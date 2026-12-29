@@ -609,11 +609,10 @@ impl Typer<'_> {
     /// conjuncts relate. Empty where it bounds none, or where a group has
     /// more than can be tried: that proves nothing. `None` where a group has
     /// no combination left.
-    pub(super) fn trials_stated(&self) -> Option<Vec<Vec<Trial>>> {
+    pub(super) fn trials_stated(&self, domains: &FiniteDomains) -> Option<Vec<Vec<Trial>>> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Some(Vec::new());
         };
-        let domains = self.conversion_domains();
         if domains.contradictory() {
             return None;
         }
@@ -629,7 +628,7 @@ impl Typer<'_> {
             let members: Vec<_> = memberships
                 .extract_if(.., |(of, _)| group.contains(of))
                 .collect();
-            let trials = self.admitted_trials(&domains, &members);
+            let trials = self.admitted_trials(domains, &members);
             if trials.is_empty() {
                 return None;
             }

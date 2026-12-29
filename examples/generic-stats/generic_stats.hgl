@@ -442,6 +442,13 @@ const fn bin_edges<const Edges: i64, const Bins: i64>(
     edges: list<f64, Edges>, counts: list<i64, Bins>
 ) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
 
+/** Start a batch of the same type as its first reading (GEN-7d). */
+const fn start_batch<Batch, T>(reading: T) -> Batch requires Batch == list<T> => [reading]
+
+test begins_batches_with_the_first_reading {
+    assert start_batch<list<f64>, f64>(2.5) == [2.5]
+}
+
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N

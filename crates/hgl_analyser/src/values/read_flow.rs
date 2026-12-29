@@ -121,6 +121,8 @@ pub(super) struct Flow {
     /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
+    /// Exact type relationships used in declaration-time conversions (GEN-7d).
+    conversion_types: Rc<[(Location, Argument)]>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
@@ -331,6 +333,14 @@ impl Flow {
             );
         }
         all
+    }
+
+    /// Symbolic types for conversion checking, unless the bounds rule out every trial.
+    pub(super) fn conversion_types(&self) -> &[(Location, Argument)] {
+        if self.nothing_left {
+            return &[];
+        }
+        &self.conversion_types
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
@@ -677,6 +687,11 @@ impl Flow {
     pub(super) fn state_trials(&mut self, stated: Option<Vec<Vec<Trial>>>) {
         self.nothing_left = stated.is_none();
         self.stated_trials = stated.unwrap_or_default().into();
+    }
+
+    /// Sets the exact relationships used to check conversions (GEN-7d).
+    pub(super) fn state_conversion_types(&mut self, types: Vec<(Location, Argument)>) {
+        self.conversion_types = types.into();
     }
 
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`

@@ -448,8 +448,11 @@ impl Typer<'_> {
         // Judged with what is bound in place.
         let structs = self.structs_stated();
         self.flow.state_structs(structs);
-        let trials = self.trials_stated();
+        let domains = self.conversion_domains();
+        let trials = self.trials_stated(&domains);
         self.flow.state_trials(trials);
+        self.flow
+            .state_conversion_types(domains.symbolic_types(&self.env.signature.generics));
     }
 
     /// The constants that the `requires` says are the same: a generic value
@@ -558,7 +561,10 @@ fn itself(generic: &GenericParameter) -> ConstantValue {
 /// GEN-3c: substitute inner shapes before their enclosing patterns.
 /// Only a slot with no remaining dependencies enters the queue. A cycle
 /// thus keeps its written outer shapes without expanding recursively.
-fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Argument>]) {
+pub(super) fn resolve_nested_shapes(
+    generics: &[GenericParameter],
+    shapes: &mut [Option<Argument>],
+) {
     let mut dependents = vec![Vec::new(); shapes.len()];
     let mut needs = vec![Vec::new(); shapes.len()];
     let mut ready = Vec::new();

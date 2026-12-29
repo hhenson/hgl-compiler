@@ -372,6 +372,17 @@ impl<'a> Typer<'a> {
                 ..
             } => {
                 let reported = self.results.diagnostics.len();
+                // GEN-7d.2: a dependent list type supplies each entry's place.
+                let context = expected
+                    .filter(|ty| matches!(ty, Type::Parameter { .. }))
+                    .and_then(|ty| self.symbolic_conversion_type(ty))
+                    .filter(|ty| {
+                        whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
+                    });
+                if context.is_some() {
+                    self.results.defer_type_fit();
+                }
+                let expected = context.as_ref().or(expected);
                 let literal = self.sequence(node, expected, fit);
                 self.written_identity(node, expected, literal, reported)
             }
@@ -877,12 +888,11 @@ impl<'a> Typer<'a> {
         let Type::Parameter { at, .. } = expected else {
             return matches!(expected, Type::Nullable(_));
         };
-        let Some(trials) = self.flow.stated_trials(&[*at]) else {
-            return false;
-        };
-        Self::every_trial_type(&trials, *at, |ty| {
-            matches!(ty.omission_removed(), Type::Nullable(_))
-        })
+        let nullable = |ty: &Type| matches!(ty.omission_removed(), Type::Nullable(_));
+        self.flow
+            .stated_trials(&[*at])
+            .is_some_and(|trials| Self::every_trial_type(&trials, *at, nullable))
+            || self.holds_as_equated([expected, expected], |ty, _| nullable(ty))
     }
 
     /// A literal, with the type its form gives it. `null` has the type

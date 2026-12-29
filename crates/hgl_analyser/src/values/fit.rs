@@ -778,10 +778,11 @@ impl<'a> Typer<'a> {
     /// EXPR-5, GEN-7d.2: whether an integer literal is a value of `expected`
     /// with each type that the `requires` leaves, widened or not.
     fn literal_fits_as_listed(&self, expected: &Type) -> bool {
+        let fits = |ty: &Type| accepts_float(ty) || self.admits(ty, &Type::Scalar(Scalar::I64));
         self.holds_as_listed([expected, expected], |map| {
             let expected = substitute_within(expected, map);
-            accepts_float(&expected) || self.admits(&expected, &Type::Scalar(Scalar::I64))
-        })
+            fits(&expected)
+        }) || self.holds_as_equated([expected, expected], |expected, _| fits(expected))
     }
 
     /// GEN-7d, D4: whether a place of type `expected` takes a `ty` with each
@@ -793,6 +794,8 @@ impl<'a> Typer<'a> {
                 &substitute_within(expected, map),
                 &substitute_within(ty, map),
             )
+        }) || self.holds_as_equated([expected, ty], |expected, actual| {
+            self.admits(expected, actual)
         })
     }
 
@@ -804,13 +807,57 @@ impl<'a> Typer<'a> {
         }
         let of = |function: &FunctionType| Type::Function(Box::new(function.clone()));
         let (expected, actual) = (of(expected), of(actual));
-        self.holds_as_listed([&expected, &actual], |map| {
+        let fits = |expected: &Type, actual: &Type| {
             matches!(
-                (substitute_within(&expected, map), substitute_within(&actual, map)),
+                (expected, actual),
                 (Type::Function(expected), Type::Function(actual))
-                    if matches_template(self.env.program, &expected, &actual)
+                    if matches_template(self.env.program, expected, actual)
             )
-        })
+        };
+        self.holds_as_listed([&expected, &actual], |map| {
+            fits(
+                &substitute_within(&expected, map),
+                &substitute_within(&actual, map),
+            )
+        }) || self.holds_as_equated([&expected, &actual], fits)
+    }
+
+    /// GEN-7d.1: a written equality can supply a literal's context even
+    /// when the type on its other side still names an open parameter.
+    pub(super) fn symbolic_conversion_type(&self, ty: &Type) -> Option<Type> {
+        let bindings = self.flow.conversion_types();
+        if !bindings.iter().any(|(at, _)| mentions(ty, &[*at])) {
+            return None;
+        }
+        let map: Vec<_> = bindings
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some(substitute_within(ty, &map))
+    }
+
+    /// Whether `holds` with the exact relationships the `requires` states,
+    /// including ones whose types cannot be enumerated (GEN-7d.1).
+    pub(super) fn holds_as_equated(
+        &self,
+        types: [&Type; 2],
+        holds: impl FnOnce(&Type, &Type) -> bool,
+    ) -> bool {
+        let [left, right] = types;
+        let placed_left = self.symbolic_conversion_type(left);
+        let placed_right = self.symbolic_conversion_type(right);
+        if placed_left.is_none() && placed_right.is_none() {
+            return false;
+        }
+        let (left, right) = (
+            placed_left.as_ref().unwrap_or(left),
+            placed_right.as_ref().unwrap_or(right),
+        );
+        if whole(left) && whole(right) && holds(left, right) {
+            self.results.defer_type_fit();
+            return true;
+        }
+        false
     }
 
     /// Whether `holds` with each combination that the `requires` leaves for

@@ -13,7 +13,7 @@ use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
 use crate::type_facts::stays_atomic;
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type};
 use crate::values::Typer;
 use crate::values::fit::whole;
 use crate::values::inference::mentions;
@@ -563,6 +563,50 @@ pub(in crate::values) struct FiniteDomains {
 }
 
 impl FiniteDomains {
+    /// GEN-7d.1: keep exact type relationships even when the parameters
+    /// they name have no finite choices to enumerate.
+    pub(super) fn symbolic_types(&self, generics: &[GenericParameter]) -> Vec<(Location, Argument)> {
+        let mut representatives = vec![None; self.groups.len()];
+        let mut shapes = vec![None; generics.len()];
+        for (slot, generic) in generics.iter().enumerate() {
+            if !matches!(generic.kind, GenericKind::Type | GenericKind::Plain) {
+                continue;
+            }
+            if let Some(group) = self.group(&FiniteSlot::Parameter(generic.at)) {
+                let first = *representatives[group].get_or_insert(slot);
+                let first = &generics[first];
+                if generic.at != first.at {
+                    shapes[slot] = Some(Argument::Type(Type::Parameter {
+                        name: first.name.clone(),
+                        at: first.at,
+                    }));
+                }
+            }
+        }
+        for (at, alternatives) in &self.dependent {
+            let [TypeAlternative::Written(ty, _)] = alternatives.as_slice() else {
+                continue;
+            };
+            let Some(slot) = generics.iter().position(|generic| generic.at == *at) else {
+                continue;
+            };
+            let slot = self
+                .group(&FiniteSlot::Parameter(*at))
+                .and_then(|group| representatives[group])
+                .unwrap_or(slot);
+            shapes[slot].get_or_insert_with(|| Argument::Type(ty.clone()));
+        }
+        super::equated::resolve_nested_shapes(generics, &mut shapes);
+        generics
+            .iter()
+            .zip(shapes)
+            .filter_map(|(generic, shape)| match shape {
+                Some(Argument::Type(ty)) if whole(&ty) => Some((generic.at, Argument::Type(ty))),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn group(&self, slot: &FiniteSlot) -> Option<usize> {
         self.groups
             .iter()
