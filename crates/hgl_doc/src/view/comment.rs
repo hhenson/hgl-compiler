@@ -195,28 +195,19 @@ fn prose_sections(
     let opening_summary = summary
         .as_ref()
         .is_some_and(|(_, has_opening)| *has_opening);
-    let heading_at = |at: usize| {
-        if (at == 0 && opening_summary) || literal[at] {
-            None
-        } else {
-            authored_heading(&lines[at..])
-        }
-    };
+    let headings = authored_headings(text, &lines, &literal, opening_summary);
+    let heading_at = |at| headings[at];
     let mut at = 0;
     if let Some((summary, _)) = summary {
-        while at < lines.len() && !blank(lines[at]) && !literal[at] && heading_at(at).is_none() {
-            at += 1;
-        }
-        // SDOC-7: a fence inside the opening list belongs to the same
-        // CommonMark block, even across a blank line in a loose list.
-        if at < lines.len() && (literal[at] || blank(lines[at])) {
-            let mut blocks = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
-            if let Some((Event::Start(Tag::List(_)), range)) = blocks.next() {
-                let end = text[..range.end].lines().count();
-                if end > at && literal[at..end].contains(&true) {
-                    at = end;
-                }
-            }
+        // SDOC-7: only a root paragraph is a summary. Leave an opening
+        // list intact in the prose, including fences after a blank line.
+        if headings.first().is_some_and(Option::is_none)
+            && let Some((Event::Start(Tag::Paragraph), range)) =
+                Parser::new_ext(text, Options::ENABLE_TABLES)
+                    .into_offset_iter()
+                    .next()
+        {
+            at = text[..range.end].lines().count();
         }
         *summary = Markdown::read(lines[..at].join("\n"), false);
         summary.collect_examples(false, examples);
@@ -271,6 +262,61 @@ fn prose_sections(
             prose: None,
         });
     }
+}
+
+/// SDOC-3, SDOC-7: a heading can begin only at a root Markdown paragraph.
+fn authored_headings<'a>(
+    text: &str,
+    lines: &[&'a str],
+    literal: &[bool],
+    opening_summary: bool,
+) -> Vec<Option<&'a str>> {
+    let mut offset = 0;
+    let offsets: Vec<_> = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len();
+            start
+        })
+        .collect();
+    let mut headings = vec![None; lines.len()];
+    let mut start = 0;
+    while start < lines.len() {
+        let base = offsets[start];
+        let mut depth = 0;
+        let heading = Parser::new_ext(&text[base..], Options::ENABLE_TABLES)
+            .into_offset_iter()
+            .find_map(|(event, range)| {
+                match event {
+                    Event::Start(tag) => {
+                        let paragraph = depth == 0 && matches!(tag, Tag::Paragraph);
+                        depth += 1;
+                        if paragraph
+                            && let Ok(at) = offsets.binary_search(&(base + range.start))
+                            && !(at == 0 && opening_summary || literal[at])
+                            && let Some(heading) = authored_heading(&lines[at..])
+                        {
+                            return Some((at, heading));
+                        }
+                    }
+                    Event::End(_) => depth -= 1,
+                    _ => {}
+                }
+                None
+            });
+        let Some((at, heading)) = heading else {
+            break;
+        };
+        headings[at] = Some(heading);
+        // The authored section owns its indented body. Parse the remaining
+        // prose from that boundary, including a consecutive authored heading.
+        start = at + 1;
+        while start < lines.len() && (blank(lines[start]) || lines[start].starts_with("    ")) {
+            start += 1;
+        }
+    }
+    headings
 }
 
 fn authored_heading<'a>(lines: &[&'a str]) -> Option<&'a str> {

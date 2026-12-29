@@ -162,8 +162,11 @@ inline auto stub(const Dense<i64>& assigned) {
     };
 }
 
+/// What a call in the form `F` hears of the dictionary that `Books` makes of
+/// `assigned`, while `on` is 1. Where `says`, the call says its form before the
+/// run, as the compiler has it.
 template <Form F>
-Ran books(const Dense<i64>& assigned, const Dense<i64>& on) {
+Ran books(const Dense<i64>& assigned, const Dense<i64>& on, bool says = false) {
     using Result = typename services::detail::Received<F, Book>::schema;
     return run<void, Book>(
         [&](Wiring& wiring, const auto&) {
@@ -171,6 +174,9 @@ Ran books(const Dense<i64>& assigned, const Dense<i64>& on) {
                                                 hgraph::wire<Books>(wiring, replayed(wiring, assigned)));
         },
         [&](Wiring& wiring, const auto&) {
+            if (says) {
+                hglrt::channels::receives(wire, F);
+            }
             const auto selector = replayed(wiring, on);
             say(wiring, "heard", selected<CallsWith<F, void, Book>, Result>(wiring, selector, selector));
         });

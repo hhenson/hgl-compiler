@@ -9,14 +9,16 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
+use super::call_terms::CallKeys;
+use super::candidates::Given;
 use super::fit::open_slot;
 use super::read_results::{Event, Reports};
 use super::{Typer, Written};
-use crate::declared::mentions;
+use crate::declared::{mentions, substitute_within};
 use crate::hir::TypePackArgument;
 use crate::instance_set::Decision;
 pub(crate) use crate::instance_set::TestEqualities;
-use crate::types::Argument as Binding;
+use crate::types::{Argument as Binding, GenericKind};
 use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
@@ -34,6 +36,15 @@ impl TestEqualities {
             }
         }
     }
+}
+
+/// GEN-7: whether a known binding depends on a parameter declared at `own`.
+fn names_generic(bindings: &[Option<Binding>], own: &[Location]) -> bool {
+    bindings.iter().flatten().any(|binding| match binding {
+        Binding::Type(ty) => mentions(ty, own),
+        Binding::Constant(c) => c.value.names_one_of(own),
+        Binding::NoResult => false,
+    })
 }
 
 fn direct_equality(call: &Call) -> bool {
@@ -623,14 +634,12 @@ impl<'a> Typer<'a> {
             return;
         }
         let own = self.env.generic_locations();
-        if fixed.iter().flatten().any(|binding| match binding {
-            Binding::Type(ty) => mentions(ty, &own),
-            Binding::Constant(c) => c.value.names_one_of(&own),
-            Binding::NoResult => false,
-        }) || pack.is_some_and(|pack| {
-            pack.types.iter().any(|ty| mentions(ty, &own))
-                || pack.forwarded_from.is_some_and(|at| own.contains(&at))
-        }) {
+        if names_generic(fixed, &own)
+            || pack.is_some_and(|pack| {
+                pack.types.iter().any(|ty| mentions(ty, &own))
+                    || pack.forwarded_from.is_some_and(|at| own.contains(&at))
+            })
+        {
             self.report_per_instance(at);
         }
     }
@@ -691,6 +700,48 @@ impl<'a> Typer<'a> {
             }
         }
         Some(expected)
+    }
+
+    /// GEN-2, GEN-7: keep what a symbolic request, `found`, says of each
+    /// input of the operator. No candidate may fit before specialization, as
+    /// for a fallible call whose success type is open. The operand is then
+    /// read again in this place, where its closed parts still ask for their
+    /// own types and its open parts leave their calls to the instances.
+    pub(super) fn note_symbolic_places(
+        &self,
+        public: &crate::Signature,
+        found: &[Option<Binding>],
+        given: &mut [Given],
+    ) {
+        if !self.modes.reporting_default_slots()
+            || !names_generic(found, &self.env.generic_locations())
+        {
+            return;
+        }
+        let packs: Vec<_> = public
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+            .map(|generic| generic.at)
+            .collect();
+        // An input that the request leaves out stays unknown.
+        let unknown = Binding::Type(Type::Unknown);
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .zip(found)
+            .map(|(generic, binding)| (generic.at, binding.as_ref().unwrap_or(&unknown)))
+            .collect();
+        for argument in given.iter_mut().filter(|argument| argument.retried) {
+            let Some(slot) = argument.key.public_parameter(public) else {
+                continue;
+            };
+            let parameter = &public.parameters[slot];
+            // GEN-10: the request does not say which entry of a pack this is.
+            if parameter.pack.is_none() && !mentions(&parameter.ty, &packs) {
+                argument.symbolic_place = Some(substitute_within(&parameter.ty, &map));
+            }
+        }
     }
 
     pub(super) fn report_header(
