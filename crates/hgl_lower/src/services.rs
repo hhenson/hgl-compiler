@@ -47,7 +47,8 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
 use hgl_analyser::{
-    Argument as GenericArgument, CallableLimits, Detail, LocalKind, Parameter, Program,
+    Argument as GenericArgument, CallableLimits, DeclarationKind, Detail, LocalKind, Parameter,
+    Program,
 };
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
@@ -68,8 +69,8 @@ pub use adaptor::{
     ServiceTypes,
 };
 pub use bodies::{
-    BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
-    OutputKind, Received, ServiceInstance, Sites,
+    AskPath, AskSite, BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id,
+    Input, Output, OutputKind, Received, ServiceInstance, Sites,
 };
 pub use unmade::{Unmade, WhyUnmade};
 
@@ -263,6 +264,21 @@ struct Run<'a> {
     real_time: bool,
 }
 
+/// What one run composes from ([`Services::roots`]).
+pub(crate) struct Root {
+    /// Its module.
+    pub(crate) module: usize,
+    /// The test it is in; `None` for the application's.
+    pub(crate) test: Option<usize>,
+    /// The run statement, or the `eval` or `run` expression.
+    pub(crate) at: Location,
+    /// What the call of its entry composes.
+    pub(crate) entry: Sites,
+    /// The graphs of the adaptors it binds. None of a run that failed
+    /// admission.
+    pub(crate) adaptors: Vec<BodyId>,
+}
+
 /// Each run of `program`: each eval and run of its tests, then its
 /// applications' run statements, by module.
 fn runs(program: &Program) -> Vec<Run<'_>> {
@@ -303,12 +319,39 @@ fn runs(program: &Program) -> Vec<Run<'_>> {
 }
 
 impl Services {
-    /// True where `program` declares an interface, or binds an adaptor.
+    /// True where `program` declares an interface or a mesh, or binds an
+    /// adaptor: where what each body calls is read. A mesh is no service, and
+    /// its asks are among what is read ([`Sites::asks`]).
     pub(crate) fn declared(program: &Program) -> bool {
         program.modules.iter().any(|unit| {
-            let mut kinds = unit.declarations.iter().map(|one| &one.kind);
-            !unit.binds.is_empty() || kinds.any(|kind| kind.interface().is_some())
+            let mut kinds = unit.declarations.iter().map(|one| one.kind);
+            !unit.binds.is_empty()
+                || kinds.any(|kind| kind.interface().is_some() || kind == DeclarationKind::Mesh)
         })
+    }
+
+    /// Each run of `program`, with what its entry composes and the graphs of
+    /// the adaptors that it binds, before [`Services::time`].
+    pub(crate) fn roots(&mut self, program: &Program, made: &Monomorphised) -> Vec<Root> {
+        let bodies = Bodies { program, made };
+        runs(program)
+            .into_iter()
+            .map(|run| {
+                let entry = bodies.entry(run.call, &mut self.table, &self.bodies);
+                let plan = match run.test {
+                    Some(test) => self.eval(run.module, test, run.at),
+                    None => self.application(run.module),
+                };
+                let graphs = plan.into_iter().flat_map(|plan| &plan.graphs);
+                Root {
+                    module: run.module,
+                    test: run.test,
+                    at: run.at,
+                    entry,
+                    adaptors: graphs.filter_map(|graph| graph.body).collect(),
+                }
+            })
+            .collect()
     }
 
     /// Makes the instances that `program` asks for under a target's

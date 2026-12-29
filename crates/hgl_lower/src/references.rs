@@ -1752,6 +1752,15 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
             }
+            // MESH-2: a member has a connection of its own with the key's value,
+            // and the asker one with the member's result.
+            Wired::Ask { ask } => {
+                for input in ask.evaluation_order() {
+                    if let Some(node) = self.result_node(&input.from, run, locals, demand) {
+                        demand.seed_proj(node);
+                    }
+                }
+            }
             Wired::Alias { of: Ok(op), .. } => {
                 let node = self.operand_node(op, run, locals, demand);
                 if let (Some(dst), Some(src)) = (target, node) {

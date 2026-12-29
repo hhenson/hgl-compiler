@@ -131,6 +131,8 @@ pub mod codes {
     pub const IMPL_PARAMETER: &str = "impl.parameter";
     /// MESH-1, MESH-10: the result must carry the standard error.
     pub const MESH_RESULT: &str = "mesh.result";
+    /// MESH-10: no mesh asks the called mesh in line, and it asks none.
+    pub const MESH_NO_ASK: &str = "mesh.no_ask";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
     pub const DISPATCH_SELECTOR: &str = "dispatch.selector";
     /// GEN-39g: a call on a round must select a part.

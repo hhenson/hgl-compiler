@@ -19,9 +19,10 @@ analyser: partial
 
 ## MESH-2
 
-lowering: planned
+lowering: partial
 
-- Share one member per instance and key (#3901).
+- `hgl_lower::meshes` has each implementation that a key can take as one graph, with the parameter that is the key, for each set of generic arguments in use in an application or a test (conditions 2 and 4). A block and a candidate with generic parameters are made for the arguments that take them.
+- Left: one member per instance and key, which the host makes (#3903, #3905).
 
 hgl-rust: planned
 
@@ -29,9 +30,11 @@ hgl-rust: planned
 
 ## MESH-3
 
-lowering: planned
+lowering: partial
 
-- Distinguish inline asks from asks outside a member, and track admission and feedback (#3901, #3902).
+- An ask is a step of its own (`Wired::Ask`) with the mesh, the key, the options and the path it writes. That of a mesh given to a `map` or a `capture` is in the child. A graph that a member and an entry call is written once, and `Stands` says where it is composed, so whether the ask is in line (condition 1).
+- An ask is a sink (`Graph::holds_sink`), so one whose result nobody reads stays and has no `statement.no_effect` (condition 5). Two equal asks stay two (FN-3).
+- Left: admission and the feedback of an ask from outside (#3902).
 
 hgl-rust: planned
 
@@ -67,16 +70,23 @@ hgl-rust: planned
 
 ## MESH-8
 
-lowering: planned
+lowering: partial
 
-- Put joined meshes on one host and retain the order of their reads and publications (#3901, #3902).
+- Condition 1: `MeshRun::groups` has the joined meshes of each run, over the implementations that it lays out, the graphs that they call and the functions that they give. A group is one host.
+- Left: the place of the host among what it reads and publishes, and its admission (conditions 2 to 4, #3902).
 
 ## MESH-9
 
 analyser: partial
 
 - Check fixed configuration options and supply the implicit `path` on calls and function references. For a generic callback, check each option against its type after substitution. Declaring `path` rejects.
-- Instance sharing and inherited paths await #3901.
+
+lowering: partial
+
+- Condition 3: `Stands::path` gives the path of the instance that an ask is for. One of the member's own mesh with no path is for the member's, and any other for the instance at none. An option left out has its default in each ask.
+- Condition 5: generic arguments that change without end are `generic.instance_limit`.
+- A `path` from a constant that the compiler does not work out is refused in a run that reaches it, as that of a service is (local `admission.path_unread`).
+- Left: the values of options, and `graph.instance_limit` (#3905).
 
 hgl-rust: planned
 
@@ -86,4 +96,8 @@ hgl-rust: planned
 
 diagnostics: partial
 
-- The catalogues list `mesh.result`, `mesh.circle` and `mesh.no_ask`. ERR-16 reserves `mesh.circle`. The analyser reports `mesh.result` at the result type. The warning and execution error await #3901 and #3905.
+- The catalogues list `mesh.result`, `mesh.circle` and `mesh.no_ask`. ERR-16 reserves `mesh.circle`. The analyser reports `mesh.result` at the result type. The execution error awaits #3905.
+
+lowering: done
+
+- `mesh.no_ask` is told at the function that a run statement takes, by `hgl check` and by a build, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known, as below a graph with no instance. `@suppress_warning` before that function acknowledges it (ERR-10).
