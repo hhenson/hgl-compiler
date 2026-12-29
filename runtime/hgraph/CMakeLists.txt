@@ -308,6 +308,8 @@ install(DIRECTORY include/ TYPE INCLUDE)
 
 include(CTest)
 if(BUILD_TESTING)
+    # The macOS runtime CTest jobs run this case. The Linux runtime jobs
+    # omit it. Configuring the runtime registers the case for CTest.
     if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
         add_test(NAME hglrt_checks_linker_stubs
             COMMAND "${CMAKE_COMMAND}"
