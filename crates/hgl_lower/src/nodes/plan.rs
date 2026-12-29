@@ -398,7 +398,9 @@ impl Nodes {
                     || unit.is_source(index)
                     || !matches!(
                         written.kind,
-                        DeclarationKind::Function(_) | DeclarationKind::Implementation(..)
+                        DeclarationKind::Function(_)
+                            | DeclarationKind::Dispatch
+                            | DeclarationKind::Implementation(..)
                     )
                 {
                     continue;

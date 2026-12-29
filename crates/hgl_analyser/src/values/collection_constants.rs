@@ -26,7 +26,12 @@ impl Typer<'_> {
             self.defer_value_check(&value, node);
             let at = node.at();
             if let Some(first) = written.repeats(&value, at) {
-                self.results.diagnostics.emit(kind.report(first, at));
+                let report = kind.report(first, at);
+                // ERR-9: a required constant may already have reported
+                // this pair of occurrences before the expression read.
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.results.diagnostics.emit(report);
+                }
             }
         }
     }
