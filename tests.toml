@@ -159,13 +159,17 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # Gate uses gate.txt. Nightly and release run all cases, also sanitized.
 # At one job the step is serial, so its time covers the old SDK (90m),
 # Core (60m) and, on Linux, documentation (60m) allowances together.
-# After `test`: of 41 runs on 27 and 28 December 21 failed, each in `test` within 11 minutes
-# and none in this step alone, which used 54 processor hours for them.
+# Run the SDK step on every landing stack via `train` (hgl-ai#6210).
+# In the last 400 test runs as of 29 December, the SDK step ran 277 times
+# for a single change and failed 4 times. The `test` step failed 40 times.
+# On Linux the SDK step costs about 3 processor hours per run, and the gate
+# waits for the same machines. An SDK-only failure stops the stack, then
+# the lander searches for the change that caused it.
 # Charge each job at the heavier documentation estimate (1,280 MiB)
 # until there are measured peaks for concurrent SDK and Core work.
 [[step]]
 name = "sdk-plain"
-on = ["main", "pull-request", "workflow-dispatch"]
+on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -259,7 +263,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-plain"
-on = ["main", "pull-request", "workflow-dispatch"]
+on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
