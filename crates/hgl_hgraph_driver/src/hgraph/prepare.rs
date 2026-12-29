@@ -9,12 +9,10 @@
 //! compiler and no SDK is needed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::SystemTime;
 
 use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostic, Diagnostics, Severity};
@@ -133,7 +131,7 @@ pub(super) fn run(
         cache,
     };
     if !mine.is_empty() && can_write {
-        failed |= !write(project, &mine, &mut Spellings::default());
+        failed |= !write(project, &mine);
     } else if !failed {
         println!("nothing to prepare for {}", hgl_hgraph::TARGET);
     }
@@ -175,7 +173,7 @@ fn prefixes(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Writes `providers` under `project`, and says whether each could be.
-fn write(project: &Project<'_>, providers: &[Provider], entries: &mut Spellings) -> bool {
+fn write(project: &Project<'_>, providers: &[Provider]) -> bool {
     // Two names that differ in case alone are one file, or one directory,
     // on macOS. A module's path is ASCII.
     let mut spellings: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
@@ -200,30 +198,23 @@ fn write(project: &Project<'_>, providers: &[Provider], entries: &mut Spellings)
             good = false;
         }
     };
-    let mut staged_header = false;
-    let headers: Vec<_> = providers
-        .iter()
-        .map(|provider| {
-            if ambiguous(&provider.header) {
-                return Outcome::Refused(
-                    "another module's path, or the start of it, differs from this one in case alone, \
-                     and the two are one on some systems"
-                        .into(),
-                );
-            }
-            place(project, entries, &provider.header)
-                .and_then(|path| header(&path, &provider.text, &mut staged_header))
+    for provider in providers {
+        let outcome = if ambiguous(&provider.header) {
+            Outcome::Refused(
+                "another module's path, or the start of it, differs from this one in case alone, \
+                 and the two are one on some systems"
+                    .into(),
+            )
+        } else {
+            place(project, &provider.header)
+                .and_then(|path| header(&path, &provider.text))
                 .unwrap_or_else(Outcome::Refused)
-        })
-        .collect();
-    entries.after_headers(staged_header);
-
-    for (provider, outcome) in providers.iter().zip(headers) {
+        };
         let refused = matches!(outcome, Outcome::Refused(_));
         say(&provider.header, outcome);
-        // A source for a refused header would include that header.
+        // A source for a header that is not ours would include that one.
         if !refused {
-            let outcome = place(project, entries, &provider.source)
+            let outcome = place(project, &provider.source)
                 .and_then(|path| source(&path, &provider.stub))
                 .unwrap_or_else(Outcome::Refused);
             say(&provider.source, outcome);
@@ -246,18 +237,18 @@ fn slashed(path: &Path) -> String {
 
 /// Where `path` goes under `project`: every directory on the way is the
 /// project's own, and nothing there is spelled in another case.
-fn place(project: &Project<'_>, entries: &mut Spellings, path: &str) -> Result<PathBuf, String> {
+fn place(project: &Project<'_>, path: &str) -> Result<PathBuf, String> {
     let mut at = project.args.directory.clone();
     let parts: Vec<_> = DIRECTORY.into_iter().chain(path.split('/')).collect();
     let (name, directories) = parts.split_last().expect("a provider's file has a name");
     for part in directories {
-        entries.check(&at, part)?;
+        spelled(&at, part)?;
         at.push(part);
         if let Some(why) = foreign(project, &at)? {
             return Err(why);
         }
     }
-    entries.check(&at, name)?;
+    spelled(&at, name)?;
     Ok(at.join(name))
 }
 
@@ -293,7 +284,7 @@ fn split(path: &Path) -> Result<Option<(&Path, &Path)>, String> {
 /// Whether two names lead, or would once made, to one directory. The
 /// names of what exists prove nothing: a casefolded parent or a second
 /// mount gives one directory several. Those of what does not exist yet
-/// are compared by the case rule of [`Spellings::check`].
+/// are compared by the case rule of [`spelled`].
 fn same_place(left: &Path, right: &Path) -> Result<bool, String> {
     let (Some((left, left_missing)), Some((right, right_missing))) = (split(left)?, split(right)?)
     else {
@@ -347,137 +338,31 @@ fn foreign(project: &Project<'_>, directory: &Path) -> Result<Option<String>, St
     Ok(same.then(|| format!("{shown} is the library cache, which is never written here (LIB-11)")))
 }
 
-type DirectoryNames = BTreeMap<OsString, BTreeSet<OsString>>;
-
-struct DirectoryListing {
-    modified: Option<SystemTime>,
-    names: DirectoryNames,
-}
-
-/// Reuse directory entries during placement while the modification time
-/// matches. Start source placement with fresh listings after header writes.
-#[derive(Default)]
-struct Spellings {
-    directories: BTreeMap<PathBuf, DirectoryListing>,
-    #[cfg(test)]
-    visited: usize,
-}
-
-impl Spellings {
-    /// Refuses names that differ in ASCII case alone. Such names can open
-    /// the same entry on macOS and name different entries on Linux.
-    fn check(&mut self, directory: &Path, name: &str) -> Result<(), String> {
-        let modified = Self::modified(directory);
-        if modified.is_none()
-            || self
-                .directories
-                .get(directory)
-                .is_none_or(|listing| listing.modified != modified)
-        {
-            if self.directories.contains_key(directory)
-                && modified.is_some()
-                && missing_in_every_case(directory, name)?
-            {
-                return Ok(());
-            }
-            self.directories.remove(directory);
-            let unread = |error| format!("{} cannot be read: {error}", directory.display());
-            let entries = match fs::read_dir(directory) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(unread(error)),
-            };
-            let mut names = DirectoryNames::new();
-            for entry in entries {
-                let spelling = entry.map_err(unread)?.file_name();
-                #[cfg(test)]
-                {
-                    self.visited += 1;
-                }
-                names
-                    .entry(spelling.to_ascii_lowercase())
-                    .or_default()
-                    .insert(spelling);
-            }
-            self.directories.insert(
-                directory.to_path_buf(),
-                DirectoryListing { modified, names },
-            );
-        }
-        let folded = name.to_ascii_lowercase();
-        if let Some(other) = self.directories[directory]
-            .names
-            .get(OsStr::new(&folded))
-            .and_then(|names| {
-                names
-                    .iter()
-                    .find(|spelling| spelling.as_os_str() != OsStr::new(name))
-            })
-        {
+/// Refuses `name` where `directory` has an entry that differs from it in
+/// case alone. On macOS that entry is what `name` would open, and a tree
+/// committed there has the other spelling, which Linux does not find.
+fn spelled(directory: &Path, name: &str) -> Result<(), String> {
+    let unread = |error| format!("{} cannot be read: {error}", directory.display());
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unread(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(unread)?;
+        if entry.file_name() != name && entry.file_name().eq_ignore_ascii_case(name) {
             return Err(format!(
                 "{} differs from it in case alone, and the two are one on some systems. Rename \
                  or remove it, then run `hgl prepare` again",
-                directory.join(other).display()
+                entry.path().display()
             ));
         }
-        Ok(())
     }
-
-    fn modified(directory: &Path) -> Option<SystemTime> {
-        fs::metadata(directory)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-    }
-
-    fn after_headers(&mut self, staged_header: bool) {
-        if staged_header {
-            // Staging can change several directories, even if a write
-            // fails. The timestamp cannot distinguish our changes from
-            // those of another writer.
-            self.directories.clear();
-        }
-    }
-}
-
-/// A short, absent name can be checked directly when a listing is stale.
-/// Keep the number of probes bounded. If any spelling exists, scan to
-/// learn its actual spelling, since some filesystems match several probes
-/// to the same entry.
-fn missing_in_every_case(directory: &Path, name: &str) -> Result<bool, String> {
-    let letters: Vec<_> = name
-        .bytes()
-        .enumerate()
-        .filter_map(|(index, byte)| byte.is_ascii_alphabetic().then_some(index))
-        .collect();
-    if letters.len() > 6 || !name.is_ascii() {
-        return Ok(false);
-    }
-
-    let mut candidate = name.to_ascii_lowercase().into_bytes();
-    // Open the directory to preserve the read-permission check even when
-    // search permission would allow all the individual probes.
-    fs::read_dir(directory)
-        .map_err(|error| format!("{} cannot be read: {error}", directory.display()))?;
-    for mask in 0..(1 << letters.len()) {
-        for (bit, &index) in letters.iter().enumerate() {
-            candidate[index] = if mask & (1 << bit) == 0 {
-                candidate[index].to_ascii_lowercase()
-            } else {
-                candidate[index].to_ascii_uppercase()
-            };
-        }
-        let path = directory.join(std::str::from_utf8(&candidate).expect("the spelling is ASCII"));
-        match fs::symlink_metadata(&path) {
-            Ok(_) => return Ok(false),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
-    }
-    Ok(true)
+    Ok(())
 }
 
 /// Writes a header where there is none, or where a marked one differs.
-fn header(path: &Path, text: &str, staged_header: &mut bool) -> Result<Outcome, String> {
+fn header(path: &Path, text: &str) -> Result<Outcome, String> {
     match fs::symlink_metadata(path) {
         Ok(found) if !found.is_file() => {
             return Err(
@@ -487,7 +372,6 @@ fn header(path: &Path, text: &str, staged_header: &mut bool) -> Result<Outcome, 
         Ok(_) => {}
         // A file that appears after this look is not replaced.
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            *staged_header = true;
             return match staged(path, text)?.persist_noclobber(path) {
                 Ok(_) => Ok(Outcome::Written),
                 Err(error) => Err(unwritable(&error.error)),
@@ -504,7 +388,6 @@ fn header(path: &Path, text: &str, staged_header: &mut bool) -> Result<Outcome, 
             "hgl prepare did not write this file. Move it, then run `hgl prepare` again".into(),
         );
     }
-    *staged_header = true;
     staged(path, text)?
         .persist(path)
         .map_err(|error| unwritable(&error.error))?;
@@ -624,178 +507,14 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
     (found, unread)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    fn provider_fixture(
-        count: usize,
-        module_name: impl Fn(usize) -> String,
-    ) -> (tempfile::TempDir, PrepareArgs, Vec<Provider>) {
-        let scratch = tempfile::tempdir().unwrap();
-        let args = PrepareArgs {
-            directory: scratch.path().to_path_buf(),
-            manifest: "hgl.toml",
-            cache: None,
-        };
-        let providers = (0..count)
-            .map(|i| {
-                let module = module_name(i);
-                let path = module.replace('.', "/");
-                let leaf = module.rsplit('.').next().unwrap();
-                Provider {
-                    header: format!("{path}.hpp"),
-                    source: format!("{path}.cpp"),
-                    stub: format!("#include \"{leaf}.hpp\"\n"),
-                    text: format!("// header {i}\n"),
-                    module,
-                    namespace: String::new(),
-                    functions: Vec::new(),
-                }
-            })
-            .collect();
-        (scratch, args, providers)
-    }
-
-    /// Restoring stubs visits each original directory entry once (#2488).
-    #[test]
-    fn restoring_sources_scans_siblings_once() {
-        for count in [32, 64] {
-            let (_scratch, args, providers) = provider_fixture(count, |i| format!("demo.m{i}"));
-            let project = Project {
-                args: &args,
-                cache: None,
-            };
-            let target = args.directory.join("native/hgraph");
-            let directory = target.join("demo");
-            fs::create_dir_all(&directory).unwrap();
-            for provider in &providers {
-                fs::write(target.join(&provider.header), &provider.text).unwrap();
-            }
-
-            let mut entries = Spellings::default();
-            assert!(write(&project, &providers, &mut entries));
-            assert_eq!(entries.visited, count + 3);
-            assert_eq!(fs::read_dir(directory).unwrap().count(), 2 * count);
-            for provider in &providers {
-                assert_eq!(
-                    fs::read(target.join(&provider.header)).unwrap(),
-                    provider.text.as_bytes()
-                );
-                assert_eq!(
-                    fs::read(target.join(&provider.source)).unwrap(),
-                    provider.stub.as_bytes()
-                );
-            }
-        }
-    }
-
-    /// Creating fresh nested providers does not repeatedly scan their siblings.
-    #[test]
-    fn creating_nested_providers_visits_entries_linearly() {
-        for count in [32, 64] {
-            let (_scratch, args, providers) =
-                provider_fixture(count, |i| format!("demo.m{i}.tick"));
-            let project = Project {
-                args: &args,
-                cache: None,
-            };
-            let mut entries = Spellings::default();
-            assert!(write(&project, &providers, &mut entries));
-            // At most four entries during header placement, then
-            // three ancestors, N child directories and N headers.
-            assert!(entries.visited <= 2 * count + 7, "{}", entries.visited);
-            let target = args.directory.join("native/hgraph");
-            for provider in &providers {
-                assert!(target.join(&provider.header).is_file());
-                assert!(target.join(&provider.source).is_file());
-            }
-        }
-    }
-
-    /// A later header is checked after an earlier write.
-    #[cfg(unix)]
-    #[test]
-    fn a_later_header_detects_a_new_spelling() {
-        let (_scratch, args, providers) = provider_fixture(2, |i| format!("demo.m{i}"));
-        let project = Project {
-            args: &args,
-            cache: None,
-        };
-        let directory = args.directory.join("native/hgraph/demo");
-        fs::create_dir_all(&directory).unwrap();
-        fs::File::open(&directory)
-            .unwrap()
-            .set_modified(std::time::UNIX_EPOCH)
-            .unwrap();
-        let mut entries = Spellings::default();
-        let first = place(&project, &mut entries, &providers[0].header).unwrap();
-        let mut staged_header = false;
-        assert!(matches!(
-            header(&first, &providers[0].text, &mut staged_header),
-            Ok(Outcome::Written)
-        ));
-        let other = directory.join("M1.hpp");
-        fs::write(&other, "author header").unwrap();
-
-        let error = place(&project, &mut entries, &providers[1].header).unwrap_err();
-        assert!(error.contains("M1.hpp differs from it in case alone"));
-        assert_eq!(fs::read_to_string(other).unwrap(), "author header");
-    }
-
-    /// Changes during header writes remain visible to source placement,
-    /// even when the directory timestamp is unchanged.
-    #[cfg(unix)]
-    #[test]
-    fn header_writes_invalidate_the_source_spelling_lookup() {
-        let scratch = tempfile::tempdir().unwrap();
-        let directory = scratch.path();
-        let handle = fs::File::open(directory).unwrap();
-        let stamp = std::time::UNIX_EPOCH;
-        handle.set_modified(stamp).unwrap();
-        let mut entries = Spellings::default();
-        entries.check(directory, "text.hpp").unwrap();
-
-        let other = directory.join("Text.cpp");
-        fs::write(&other, "int mine;").unwrap();
-        let mut staged_header = false;
-        assert!(matches!(
-            header(&directory.join("text.hpp"), "// header", &mut staged_header),
-            Ok(Outcome::Written)
-        ));
-        handle.set_modified(stamp).unwrap();
-        entries.after_headers(staged_header);
-        let error = entries.check(directory, "text.cpp").unwrap_err();
-        assert!(error.contains("Text.cpp differs from it in case alone"));
-        assert_eq!(fs::read_to_string(other).unwrap(), "int mine;");
-    }
-
-    /// Another writer can add a case-only name after the index was filled.
-    #[cfg(unix)]
-    #[test]
-    fn a_changed_directory_is_scanned_again() {
-        let scratch = tempfile::tempdir().unwrap();
-        let directory = scratch.path();
-        // Start with an old timestamp so the test works on coarse clocks.
-        fs::File::open(directory)
-            .unwrap()
-            .set_modified(std::time::UNIX_EPOCH)
-            .unwrap();
-        let mut entries = Spellings::default();
-        entries.check(directory, "text.hpp").unwrap();
-
-        let other = directory.join("Text.cpp");
-        fs::write(&other, "int mine;").unwrap();
-        let error = entries.check(directory, "text.cpp").unwrap_err();
-        assert!(error.contains("Text.cpp differs from it in case alone"));
-        assert_eq!(fs::read_to_string(other).unwrap(), "int mine;");
-    }
 
     /// A link to the project stands in for the second name that a
     /// casefolded parent or another mount gives it: no lookup turns either
     /// name into the other. Neither file has a place in the cache, whichever
     /// of its directories exist (LIB-11, #3706).
-    #[cfg(unix)]
     #[test]
     fn a_cache_under_a_second_name_of_the_project_is_not_written() {
         let scratch = tempfile::tempdir().unwrap();
@@ -821,7 +540,7 @@ mod tests {
                     cache: Some(cache),
                 };
                 for file in ["demo/text.hpp", "demo/text.cpp"] {
-                    let placed = place(&project, &mut Spellings::default(), file);
+                    let placed = place(&project, file);
                     assert_eq!(placed.is_err(), refused, "{existing}: {placed:?}");
                 }
             }
