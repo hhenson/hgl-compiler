@@ -14,7 +14,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | Part | Where | What it does |
 | --- | --- | --- |
 | Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `expectations`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; `anonymous` (the function behind a checked static argument), `configuration` (a `const` parameter held as a node's configuration), `each` (composition passes lowering chose), `equality` (`==` by parts), `formatting` (core's format call), `lifecycle` (a run's bounds and `run_config`), `mapping` (`map` over split dictionaries and lists), `reasons` (the emitter's named refusals), `reduction` (the growing ordered reduction), `services` (adaptors, calls of services, and what a run opens for them), `channels` (calls of channels, and the native adaptors a run binds), `store` (the checks of the run's store keys); the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
-| Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps the pieces the target can write and the generic instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-` units |
+| Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps clear project pieces and the declarations and instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-` units |
 | Runtime library | `crates/hgl_hgraph/src/runtime.rs`, `build.rs` | Carries `runtime/hgraph` in `hgl`, and reads from its headers which of core's natives it defines |
 | Build driver | `crates/hgl_hgraph_driver` | Finds the toolchain, prepares it once, builds a program in a workspace kept between runs, runs the executables and reads their results |
 
@@ -718,6 +718,39 @@ tests. `--format json` reports a versioned object with `workspace`, `target`,
 path in `units`, such as `p21.a`. A separate test unit uses `test:p21.a`.
 The path repeats for each unit of that kind.
 
+After checking all pieces, the assembler starts with every clear project
+declaration, application, included test and explicit instance (GEN-8).
+It follows calls and type references into compiler-supplied Core (UNIT-11)
+and local and fetched dependencies (LIB-10 to LIB-12). Building a library
+or Core from its own sources keeps its ordinary declarations. A file with
+only type definitions needs no object. A dependency with no reachable
+pieces needs no module files.
+
+The registration audit covered generated namespace initializers, registry
+calls in the runtime and provider link inputs (#4149).
+
+- Operator selection records the chosen implementation in value calls,
+  structural equality and graph wiring (OPS-2, GEN-4). The collection
+  conversion test follows these calls across Core parts through `join`.
+- Node hooks and state descriptors live in the node definition (TIME-5).
+  The library pricing test checks a helper used only in a handler.
+- A silent parent can need a leaf without calling its constructor (TYPE-3).
+  The consuming module includes the leaf's types header even when the
+  parent is reached through fields in other modules or parts. Test-only
+  descendants contribute dependencies after the production inventory
+  is fixed (TST-2). The nullable parent test and `whole_forms` cover
+  concrete and generic registrations.
+- An enum may occur only as an inferred template argument (GEN-13).
+  Both function and struct applications record the enumerator's owner.
+- The bytes descriptor calls `register_stored_bytes` in the runtime.
+  `bytes_tests.cpp` round-trips a checkpoint and a window. The SDK octets
+  test exercises the store, hooks and provider together.
+- Provider checks and direct native calls have their own link inputs
+  (NATIVE-7). The provider test links `trim` without a generated library unit.
+
+The Rust writer in `hgl_rust/src/program.rs` already follows transitive
+uses into Core. It still writes all clear functions in other libraries.
+
 The assembler groups pieces by declaring file (UNIT-1, GEN-2) and shares
 the module header. A single file or the unnamed file keeps the module
 stem. In a multi-file module, part `rates` of `desk` produces
@@ -777,7 +810,8 @@ run `hgl test spec/hgl_core/tests/core_conformance --target hgraph -j8
   Both application runs reused the build.
 
 The driver estimates repeated parsing from the generated bytes in the
-plan. It precompiles Core when the extra copies of its declarations
+plan after pruning. With no Core reader there is no workspace PCH.
+It precompiles Core when the extra copies of its declarations
 (one per planned reader after the first) exceed the combined size of
 Core, the readers' sources and their module headers, each counted once.
 Programs with native providers retain their include order. Clang chains
@@ -787,6 +821,21 @@ declarations (including generic instances, GEN-2) and transitive type
 headers, so an unchanged header survives body edits.
 The PCH is a verified workspace artifact. Compiler dumps beside it use
 the same digest tracking as object side files. `--no-pch` disables both levels.
+
+For the isolated node in `an_isolated_node_needs_no_core` (#4149),
+the plan has one module object and zero Core readers. With up to two
+readers the repeated bytes cannot exceed the distinct bytes, since the
+distinct total includes the header itself.
+
+To measure the workspace PCH separately, keep the runtime PCH warm and
+use fresh workspaces for the node, `examples/pricing` and the gate's
+`crates/hgl_cli/tests/hgraph/fixtures/temporal`. Replay the same Ninja
+object targets with the generated PCH and with its implicit dependency
+and per-unit `pch` override removed. Include building the workspace PCH
+in the first timing. Where no Core header exists there is no second
+variant. Compare user plus system CPU time including child processes.
+Ninja's log gives elapsed time per edge. Count compiled objects separately
+from PCH and link steps, including across the full SDK gate.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module, entry and provider rules.

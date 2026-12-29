@@ -225,6 +225,10 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
     }
 
     let core = fs::read_to_string(out.join("modules/mod-core.cpp")).unwrap();
+    // UNIT-11, FMT-5: the selected operator reaches the ordinary helpers
+    // and join across parts. The unrelated logging functions stay out.
+    assert!(!core.contains("log_debug_hgl"));
+    assert!(!out.join("modules/mod-core.part-calendar.cpp").exists());
     let (_, joined) = core
         .split_once("// join{separator: str = ...}(pieces: ...list<str>)")
         .unwrap_or_else(|| panic!("{core}"));
