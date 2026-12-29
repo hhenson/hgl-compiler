@@ -19,7 +19,7 @@ use super::{
 use crate::body::terms::Predicate;
 use crate::hir::TypePackArgument;
 use crate::program::{Binding, Declaration};
-use crate::substitution::EqualConstants;
+use crate::substitution::{EqualConstants, Equalities};
 use crate::type_facts::mentions_any;
 use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Scalar, Type};
 use crate::values::{SourceUse, Typer};
@@ -466,26 +466,28 @@ impl Typer<'_> {
                 _ => false,
             }
         }
-        let mut equalities = Vec::new();
+        let mut equalities = Equalities::new();
+        // `bound` has each parameter once, with a value that is held for the
+        // body in any case. The limit is for what is copied beside those.
         let mut state = |at: Location, argument: &Argument| {
             let mut generics = self.env.signature.generics.iter();
             if let Argument::Constant(constant) = argument
                 && !zero(&constant.value)
                 && let Some(generic) = generics.find(|generic| generic.at == at)
             {
-                equalities.push((itself(generic), constant.value.clone()));
+                equalities.add(itself(generic), constant.value.clone(), usize::MAX);
             }
         };
         for (at, argument) in bound {
             state(*at, argument);
         }
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return EqualConstants::new(equalities);
+            return equalities.follow();
         };
         // A membership binds nothing (GEN-3), and one that leaves a single
         // choice still says what the parameter is: `n in {3}`.
-        for (at, choices) in self.finite_domains().memberships() {
-            if let [choice] = choices.as_slice() {
+        for (at, choices) in self.finite_domains().parameter_memberships() {
+            if let [choice] = choices {
                 state(at, choice);
             }
         }
@@ -494,11 +496,12 @@ impl Typer<'_> {
         for relation in relations {
             if relation.predicate() == Some(Predicate::Equal)
                 && let Some((left, right)) = relation.predicate_pair()
+                && let Some((one, other)) = self.equal_constants(&left, &right)
             {
-                equalities.extend(self.equal_constants(&left, &right));
+                equalities.add(one, other, left.text().len() + right.text().len());
             }
         }
-        EqualConstants::new(equalities)
+        equalities.follow()
     }
 
     /// GEN-3, GEN-7: the constants that the operands of an equality come to,

@@ -143,6 +143,36 @@ fn texts_the_requires_doubles_stay_bounded() {
     }
 }
 
+/// GEN-3, GEN-7: a `requires` may name a long module constant many times,
+/// alone and in a computed side. Each name of it is that one value.
+#[test]
+fn a_long_constant_the_requires_repeats_is_one_value() {
+    let computed = "u + \"y\" == big + \"y\"";
+    let mut terms = Vec::new();
+    for _ in 0..64 {
+        terms.push("s == big".to_string());
+        terms.push("big == t".to_string());
+        terms.push(computed.to_string());
+    }
+    // Joined in pairs, since the parser limits how deep a condition nests.
+    while terms.len() > 1 {
+        let pairs = terms.chunks(2).map(|pair| pair.join(" && "));
+        terms = pairs.map(|pair| format!("({pair})")).collect();
+    }
+    let condition = &terms[0];
+    let big = "x".repeat(500_000);
+    let own = "const s: str, const t: str, const u: str";
+    let checked = module(&format!(
+        "const big: str = \"{big}\"\n\
+         struct Tag<const s: str> {{ v: i64 }}\n\
+         const fn known<{own}>(v: Tag<big>) -> Tag<s> requires {condition} => v\n\
+         const fn named<{own}>(v: Tag<t>) -> Tag<s> requires {condition} => v\n\
+         const fn joined<{own}>(v: Tag<big + \"y\">) -> Tag<u + \"y\"> requires {condition} => v\n"
+    ));
+    // A failure is not to print the long text.
+    assert!(checked.summary().is_empty());
+}
+
 /// GEN-7, D1 and TYPE-18: a type held as a value is read with the sizes that
 /// the `requires` equates too.
 #[test]

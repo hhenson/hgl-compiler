@@ -958,6 +958,79 @@ fn substituted_weight(
 /// longer one stays the expression it is.
 const WORKED_OUT_TEXT: usize = 1024;
 
+/// The equalities of a `requires` while they are read, for
+/// [`EqualConstants`]. Each name of a module constant reads a copy of its
+/// value, so a short condition could ask for any number of long copies.
+/// A long value is held once here, and what the values weigh beyond the
+/// source that writes them has one limit, that of a type (GEN-10).
+pub(crate) struct Equalities {
+    /// Each equality, with the heavier side second.
+    pairs: Vec<(ConstantValue, ConstantValue)>,
+    /// Which of `pairs` have a long second side.
+    long: Vec<usize>,
+    /// The weight that may still be held beyond the source.
+    room: usize,
+}
+
+impl Equalities {
+    /// The most a side weighs that is not looked up among the earlier ones:
+    /// a text of about a thousand bytes.
+    const SHORT: usize = WORKED_OUT_TEXT / TEXT_UNIT;
+
+    /// No equality yet.
+    pub(crate) fn new() -> Self {
+        Self {
+            pairs: Vec::new(),
+            long: Vec::new(),
+            room: WEIGHT,
+        }
+    }
+
+    /// Adds that `one` and `other` are one constant, which `written` bytes of
+    /// source say. A long side that an earlier equality holds is not kept
+    /// again: after `s == big`, `t == big` is kept as `t == s`, and another
+    /// `s == big` not at all. An equality past the limit is left out, and so
+    /// says nothing.
+    pub(crate) fn add(&mut self, one: ConstantValue, other: ConstantValue, written: usize) {
+        let stored = |side: &ConstantValue| constant_weight_with(side, true);
+        let (one, other) = (self.shared(one), self.shared(other));
+        if known_same(&one, &other) {
+            return;
+        }
+        let (first, second) = (stored(&one), stored(&other));
+        let grown = first.saturating_add(second).saturating_sub(written);
+        if charge(&mut self.room, grown).is_err() {
+            return;
+        }
+        if first.max(second) > Self::SHORT {
+            self.long.push(self.pairs.len());
+        }
+        if first <= second {
+            self.pairs.push((one, other));
+        } else {
+            self.pairs.push((other, one));
+        }
+    }
+
+    /// `side`, or where it is long and an earlier equality has it as its
+    /// heavier side, the other side of that one.
+    fn shared(&self, side: ConstantValue) -> ConstantValue {
+        if constant_weight_with(&side, true) <= Self::SHORT {
+            return side;
+        }
+        let mut long = self.long.iter().map(|index| &self.pairs[*index]);
+        match long.find(|(_, heavier)| known_same(heavier, &side)) {
+            Some((lighter, _)) => lighter.clone(),
+            None => side,
+        }
+    }
+
+    /// What follows from all that were added.
+    pub(crate) fn follow(self) -> EqualConstants {
+        EqualConstants::new(self.pairs)
+    }
+}
+
 /// The constants that the `requires` of a declaration says are the same, for
 /// the reading of its body (GEN-7, D1): `n` and `m + 1` under
 /// `requires n == m + 1`.
@@ -995,7 +1068,7 @@ impl EqualConstants {
     /// What follows from `equalities`, each of two constants that are one.
     /// An equality of two known constants that differ says nothing: no call
     /// meets such a `requires`.
-    pub(crate) fn new(equalities: Vec<(ConstantValue, ConstantValue)>) -> Self {
+    fn new(equalities: Vec<(ConstantValue, ConstantValue)>) -> Self {
         let mut rules: Vec<(ConstantValue, ConstantValue)> = Vec::new();
         let mut pending = equalities;
         // One room for all: each `xs[i + 1] == 1`, `xs[i + 2] == 1`, ...
@@ -1661,6 +1734,42 @@ mod tests {
         };
         assert_eq!(equated.placed_in(&holding(next(1))), Some(holding(n)));
         assert_eq!(equated.placed_in(&holding(next(2))), None);
+    }
+
+    /// GEN-3, GEN-7, GEN-10: a long value that many equalities name is held
+    /// once, and distinct ones share a limit. What the source writes in full
+    /// is not limited.
+    #[test]
+    fn a_long_value_that_equalities_repeat_is_held_once() {
+        let (s, t) = (parameter("s", 0), parameter("t", 2));
+        let text = |end: &str| ConstantValue::Str("x".repeat(500_000) + end);
+        let mut read = Equalities::new();
+        for _ in 0..50 {
+            read.add(s.clone(), text(""), 4);
+            read.add(text(""), t.clone(), 4);
+        }
+        assert_eq!(read.long, [0]);
+        let equated = read.follow();
+        for name in [&s, &t] {
+            // `Typer::admits` places again until no rule applies.
+            let mut named = tag(name.clone());
+            while let Some(placed) = equated.placed_in(&named) {
+                named = placed;
+            }
+            // A failure is not to print the long text.
+            assert!(named == tag(text("")));
+        }
+
+        // `s + "0" == big + "0"`, `s + "1" == big + "1"`, ...
+        for (written, held) in [(8, 1), (500_000, 20)] {
+            let mut read = Equalities::new();
+            for end in 0..20 {
+                let end = end.to_string();
+                let computed = sum(s.clone(), ConstantValue::Str(end.clone()));
+                read.add(computed, text(&end), written);
+            }
+            assert_eq!(read.pairs.len(), held);
+        }
     }
 
     /// `Tag<value>`, of a struct that takes one constant.
