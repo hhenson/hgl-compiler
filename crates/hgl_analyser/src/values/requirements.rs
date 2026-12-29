@@ -462,9 +462,8 @@ impl<'a> Typer<'a> {
         self.type_bound(&condition, parameter, &own)
     }
 
-    /// The written and substituted result. An unknown member leaves the
-    /// set incomplete. A known non-type leaves only the written type
-    /// and is skipped (GEN-1a.3).
+    /// The type that `member` of a membership writes, and what it is with
+    /// `map` in place, where that is known. `None` for a member of another kind.
     pub(super) fn listed_type(
         &self,
         member: &SourceUse,
@@ -475,13 +474,8 @@ impl<'a> Typer<'a> {
             return None;
         }
         let written = &(self.env.program).written_of(member.owner, member.used)?.ty;
-        let ty = super::held::listed_output(self.env.program, written, &|part| {
-            placed(substitute_within(part, map), own)
-        });
-        if ty.as_ref().is_some_and(|ty| !whole(ty)) {
-            return None;
-        }
-        Some((written, ty))
+        let ty = placed(substitute_within(written, map), own);
+        Some((written, Some(ty).filter(whole)))
     }
 
     /// The types an operator's requirement admits for its result, with
@@ -509,9 +503,14 @@ impl<'a> Typer<'a> {
             let mut slots = Vec::new();
             for member in set.parts() {
                 let (written, ty) = self.listed_type(&member, map, own)?;
-                let Some(ty) = ty else { continue };
                 if origins.is_some() {
                     slots.push(super::requests::output_parameter(public, written));
+                }
+                let ty = ty?;
+                // GEN-1a: an alternative that is no type asks nothing.
+                if super::held::result_of_a_connection(self.env.program, &ty) {
+                    slots.pop();
+                    continue;
                 }
                 types.push(ty);
             }

@@ -174,7 +174,7 @@ impl<'a> Typer<'a> {
         if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
-            && (matches!(only.value.ty, Type::Unknown) || self.pending_brace(&only.value))
+            && matches!(only.value.ty, Type::Unknown)
         {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
             return (
@@ -1240,12 +1240,12 @@ impl<'a> Typer<'a> {
         // A graph operand may gain its type during instance selection
         // (GEN-7). Keep the identity when only the types of already-read
         // operands prevent selection, and leave intrinsic forms alone.
-        if self.modes.graph()
+        if blocked
+            && self.modes.graph()
             && !faulty
             && let Some(identity) = identity
-            && (blocked || self.pending_brace(&left.value) || self.pending_brace(&right.value))
             && [&left, &right].into_iter().all(|operand| {
-                (!operand.by_place || self.pending_brace(&operand.value))
+                !operand.by_place
                     && !stands_alone(operand)
                     && (!as_written(operand) || !whole(&operand.value.ty))
             })
@@ -1359,17 +1359,6 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         self.call_symbol(symbol, identity, given)
-    }
-
-    /// GEN-7, EXPR-9: braces already identify a set or dictionary, but a
-    /// graph entry can still determine its type. An empty literal waiting
-    /// only for a candidate's parameter must go through selection now.
-    fn pending_brace(&self, value: &Expr) -> bool {
-        matches!(
-            (&value.kind, &value.ty),
-            (ExprKind::Sequence(_), Type::Set(_)) | (ExprKind::Pairs(_), Type::Dict { .. })
-        ) && !whole(&value.ty)
-            && super::shared_packs::waiting_for_part(self, value)
     }
 
     /// Select a graph symbol once its operands have settled (GEN-5, GEN-7).

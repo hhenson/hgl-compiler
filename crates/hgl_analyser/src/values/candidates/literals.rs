@@ -86,15 +86,9 @@ fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<us
         } else if let Some(values) = value.kind.branch_values() {
             // CTRL-10: each branch has the place of the whole.
             open.extend(values.into_iter().map(|value| (value, operand)));
-        } else if value.ty == Type::Scalar(Scalar::I64)
-            && let Some(inner) = negated(value)
-        {
+        } else if let Some(inner) = negated(value) {
             open.push((inner, true));
-        } else if value.ty == Type::Scalar(Scalar::I64)
-            && let Some((_, left, right)) = arithmetic(value)
-        {
-            // GEN-5h.4: only an integer expression can change reading here.
-            // For example, 1 / 2 already gives f64 with two i64 operands.
+        } else if let Some((_, left, right)) = arithmetic(value) {
             open.extend([(left, true), (right, true)]);
         } else {
             match &value.kind {

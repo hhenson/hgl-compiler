@@ -386,6 +386,16 @@ impl<'a> RankingType<'a> {
         }
     }
 
+    /// The same of a list's size, which may be left out or `unbounded`.
+    fn size(self, size: &Option<Constant>) -> WrittenValue {
+        match size {
+            Some(size) if !matches!(size.value, ConstantValue::Unbounded) => {
+                self.written_value(size)
+            }
+            _ => WrittenValue::Unsized,
+        }
+    }
+
     fn tuple_source(self) -> Option<&'a [Type]> {
         match self.pattern? {
             Type::Tuple(elements) => Some(elements),
@@ -641,16 +651,6 @@ fn specificity(
             supplied_part(index),
         )
     };
-    // GEN-12a.4, GEN-12b.2: unequal fixed values tie in specificity,
-    // but the candidates then differ in more than variable sharing.
-    let compare_values = |l: Option<&Constant>, r: Option<&Constant>| {
-        let a = l.map_or(WrittenValue::Unsized, |v| left.written_value(v));
-        let b = r.map_or(WrittenValue::Unsized, |v| right.written_value(v));
-        if a == WrittenValue::Fixed && b == WrittenValue::Fixed && l != r {
-            occurrences.other_types.set(true);
-        }
-        value_specificity(a, b)
-    };
     // GEN-5, TYPE-16: a bare `W` is admitted where a `delta<atomic<W?>>`
     // is expected, as a `T` is where a `T?` is. Beside a pattern that is
     // no delta, variable, or nullable, the delta is compared as its twin
@@ -725,8 +725,14 @@ fn specificity(
             let least = minimum.as_ref().unwrap_or(maximum);
             let other_least = other_minimum.as_ref().unwrap_or(other_maximum);
             compare(value, other_value, 0)
-                .and(compare_values(Some(maximum), Some(other_maximum)))
-                .and(compare_values(Some(least), Some(other_least)))
+                .and(value_specificity(
+                    left.written_value(maximum),
+                    right.written_value(other_maximum),
+                ))
+                .and(value_specificity(
+                    left.written_value(least),
+                    right.written_value(other_least),
+                ))
         }
         (
             Type::List { element, size },
@@ -737,11 +743,8 @@ fn specificity(
         ) => {
             // GEN-5n, GEN-12a.4, TYPE-10: a size written outranks a generic
             // one, and either an unsized list, which also admits a fixed size.
-            let bounded = |size: &&Constant| !matches!(size.value, ConstantValue::Unbounded);
-            compare(element, other_element, 0).and(compare_values(
-                size.as_ref().filter(bounded),
-                other_size.as_ref().filter(bounded),
-            ))
+            compare(element, other_element, 0)
+                .and(value_specificity(left.size(size), right.size(other_size)))
         }
         (Type::Tuple(left_elements), Type::Tuple(right_elements))
             if left_elements.len() == right_elements.len() =>
@@ -798,7 +801,7 @@ fn specificity(
                     (Argument::Type(left), Argument::Type(right)) => compare(left, right, index),
                     // GEN-12a.4: a value is a part as a type is.
                     (Argument::Constant(l), Argument::Constant(r)) => {
-                        compare_values(Some(l), Some(r))
+                        value_specificity(left.written_value(l), right.written_value(r))
                     }
                     _ => Specific::Same,
                 }))
@@ -852,11 +855,7 @@ fn specificity(
         // Two types with no variable in them: one type, where both
         // candidates admit the call.
         (left, right) if left == right => Specific::Same,
-        _ if let Some(order) = parent_specificity(parent_order, left, right, supplied) => {
-            // GEN-12b.2: unrelated parents are still distinct types.
-            occurrences.other_types.set(true);
-            order
-        }
+        _ if let Some(order) = parent_specificity(parent_order, left, right, supplied) => order,
         // Of another shape. GEN-5: "Concrete types outrank variables".
         (left, right) => match (names_parameter(left), names_parameter(right)) {
             (false, true) => Specific::More,
