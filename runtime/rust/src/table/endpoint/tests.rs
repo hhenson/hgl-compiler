@@ -71,7 +71,11 @@ fn an_evaluation_reports_its_net_change() {
 #[test]
 fn removing_a_key_with_no_value() {
     let mut place = Stamped::never(Dict::<i64, i64>::default());
-    let slot = Evaluation::new(&mut place, 1).edit().table.enter(7).unwrap();
+    let slot = Evaluation::new(&mut place, 1)
+        .edit()
+        .table
+        .enter(7)
+        .unwrap();
     assert_eq!(place.inside().slots().member(&7), Some(slot));
     assert!(place.inside().value(slot).is_none());
 
