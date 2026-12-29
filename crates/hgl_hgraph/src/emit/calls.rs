@@ -129,13 +129,12 @@ impl Emitter<'_> {
         limit: CallableLimit,
     ) -> String {
         let name = &self.program.modules[module].declarations[declaration].name;
+        let limits = self.instances.callable_limits();
         let (reason, count) = match limit {
-            CallableLimit::Size => (&reasons::CALLABLE_SIZE_LIMIT, crate::CALLABLE_LIMITS.size),
-            CallableLimit::Depth => (&reasons::CALLABLE_DEPTH_LIMIT, crate::CALLABLE_LIMITS.depth),
-            CallableLimit::Growth => (
-                &reasons::CALLABLE_GROWTH_LIMIT,
-                crate::CALLABLE_LIMITS.growth,
-            ),
+            CallableLimit::Total => (&reasons::CALLABLE_TOTAL_LIMIT, limits.total),
+            CallableLimit::Size => (&reasons::CALLABLE_SIZE_LIMIT, limits.size),
+            CallableLimit::Depth => (&reasons::CALLABLE_DEPTH_LIMIT, limits.depth),
+            CallableLimit::Growth => (&reasons::CALLABLE_GROWTH_LIMIT, limits.growth),
         };
         self.missing_reason(at, reasons::with(reason, &[name, &count]))
     }

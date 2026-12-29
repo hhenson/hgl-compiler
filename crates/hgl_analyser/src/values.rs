@@ -1592,7 +1592,7 @@ fn retry_module_patterns(
                 }
                 let callee = match &mut value.kind {
                     ExprKind::Call { callee, .. } => callee,
-                    ExprKind::StaticCallable(callee) => callee.as_mut(),
+                    ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
                     _ => return,
                 };
                 if let Callee::Anonymous(function) = callee {

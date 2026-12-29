@@ -540,6 +540,7 @@ fn a_captured_anonymous_function_takes_its_captures() {
         &program,
         crate::instances::CallableLimits {
             size: 128,
+            total: usize::MAX,
             depth: 16,
             growth: 16,
         },
