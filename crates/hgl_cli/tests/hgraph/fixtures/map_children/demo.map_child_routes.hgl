@@ -123,7 +123,7 @@ test nested_empty_to_silent {
 test nested_value_update_then_silent_row {
     assert eval inner_keys(d: [
         {"a": {2: 7}, "b": {2: 8}},
-        delta<dict<str, dict<i64, i64>>>(updated: {"b": {2: 9}}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 9})}),
         delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {2,}, updated: {1: 0})}),
         delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
     ]) == [{2,}, _, delta<set<i64>>(added: {1,}, removed: {2,}), {1, 3}]
