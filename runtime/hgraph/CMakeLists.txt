@@ -127,8 +127,10 @@ endforeach()
 # from `IMPORTED_LOCATION`: every one of these, for every configuration
 # this build may take and the usual ones, is looked at. A single-config
 # build with no build type takes the configuration NOCONFIG, and every
-# configuration's mapping is followed, so an implicit one is too. The
-# libraries are looked at again each time the runtime is linked, below.
+# configuration's mapping is followed. The same configurations are
+# checked for `IMPORTED_IMPLIB`, which can name a
+# macOS linker stub even when the dylib itself is in the right prefix.
+# The libraries are looked at again each time the runtime is linked, below.
 set(hglrt_library_dir_hgraph "${sdk_prefix}/lib")
 set(hglrt_library_dir_fmt "${deps_prefix}/lib")
 set(hglrt_active_configurations ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
@@ -144,7 +146,7 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
     # empty, and tested as a string, never with `if(VALUE)`: a configuration
     # may be named `OFF`, `NO` or `FALSE`, which `if` takes as false. An
     # empty mapping names no configuration (CMake then takes
-    # `IMPORTED_LOCATION`, which is looked at in any case).
+    # the unsuffixed properties, which are looked at in any case).
     get_property(imported TARGET ${target} PROPERTY IMPORTED_CONFIGURATIONS)
     # However the list spells one, CMake reads its properties in upper case.
     string(TOUPPER "${imported}" imported)
@@ -157,9 +159,9 @@ foreach(target hgraph::runtime hgraph::wiring fmt::fmt)
         list(APPEND configurations ${mapped})
     endforeach()
     list(REMOVE_DUPLICATES configurations)
-    set(properties IMPORTED_LOCATION)
+    set(properties IMPORTED_LOCATION IMPORTED_IMPLIB)
     foreach(configuration IN LISTS configurations)
-        list(APPEND properties "IMPORTED_LOCATION_${configuration}")
+        list(APPEND properties "IMPORTED_LOCATION_${configuration}" "IMPORTED_IMPLIB_${configuration}")
     endforeach()
     set(locations)
     foreach(property IN LISTS properties)
@@ -254,9 +256,8 @@ target_compile_features(hglrt PUBLIC cxx_std_23)
 # library, which generated code does not use (docs/hgraph-target.md).
 target_link_libraries(hglrt PUBLIC hgraph::runtime hgraph::wiring fmt::fmt)
 # The library files the linked targets resolve to for the configuration
-# being built, `$<TARGET_FILE:...>`, are checked as above as part of every
-# link of a target that links them (PRE_LINK): a library's link changed
-# since the last build, even to an older file, is followed again.
+# being built are checked again before linking (PRE_LINK). This follows
+# symlinks retargeted since configure, even when they point to older files.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
     "include([==[${CMAKE_CURRENT_SOURCE_DIR}/cmake/hglrtPaths.cmake]==])\n" [=[
 foreach(library IN LISTS LIBRARIES)
@@ -268,12 +269,19 @@ foreach(library IN LISTS LIBRARIES)
 endforeach()
 ]=])
 function(hglrt_check_linked target)
+    set(sdk_libraries "$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>")
+    set(deps_libraries "$<TARGET_FILE:fmt::fmt>")
+    # Since CMake 3.27 the linker file on macOS can be a .tbd.
+    if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
+        string(APPEND sdk_libraries "$<SEMICOLON>$<TARGET_LINKER_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_LINKER_FILE:hgraph::wiring>")
+        string(APPEND deps_libraries "$<SEMICOLON>$<TARGET_LINKER_FILE:fmt::fmt>")
+    endif()
     add_custom_command(TARGET ${target} PRE_LINK
         COMMAND "${CMAKE_COMMAND}"
-            "-DLIBRARIES=$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
+            "-DLIBRARIES=${sdk_libraries}"
             "-DDIRECTORY=${sdk_prefix}/lib"
             -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
-        COMMAND "${CMAKE_COMMAND}" "-DLIBRARIES=$<TARGET_FILE:fmt::fmt>" "-DDIRECTORY=${deps_prefix}/lib"
+        COMMAND "${CMAKE_COMMAND}" "-DLIBRARIES=${deps_libraries}" "-DDIRECTORY=${deps_prefix}/lib"
             -P "${CMAKE_CURRENT_BINARY_DIR}/hglrt-check-linked.cmake"
         VERBATIM)
 endfunction()
@@ -300,6 +308,13 @@ install(DIRECTORY include/ TYPE INCLUDE)
 
 include(CTest)
 if(BUILD_TESTING)
+    if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
+        add_test(NAME hglrt_checks_linker_stubs
+            COMMAND "${CMAKE_COMMAND}"
+                "-DRUNTIME_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DSDK_STAMP=${HGL_HGRAPH_SDK}/hgl-sdk.txt"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_linker_stubs.cmake")
+    endif()
     # doctest, the unit-test framework: a package where one is installed,
     # otherwise its release, fetched.
     find_package(doctest 2.5 CONFIG QUIET)
