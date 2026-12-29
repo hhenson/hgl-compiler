@@ -545,7 +545,7 @@ fn transpile_with(
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
-    let written: Vec<emit::Written> = (0..program.modules.len())
+    let mut written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {
                 emit::module(
@@ -561,6 +561,7 @@ fn transpile_with(
             }
         })
         .collect();
+    emit::add_window_overloads(&mut written);
     let (output, blocking) = assemble::output(
         program,
         &written,

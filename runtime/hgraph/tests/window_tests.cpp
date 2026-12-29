@@ -25,6 +25,46 @@ using namespace std::chrono_literals;
 
 using hglrt_test::start;
 
+/// Count actual member copies independently of the SDK's value registry.
+struct Sample {
+    int* copies;
+    i64 value;
+
+    Sample(int& count, i64 number) : copies(&count), value(number) {}
+    Sample(const Sample& other) : copies(other.copies), value(other.value) { ++*copies; }
+
+    template <class V>
+    const V& checked_as() const { return *this; }
+};
+
+struct Samples {
+    const Sample* first;
+
+    std::size_t size() const { return 3; }
+    const Sample& at(std::size_t index) const { return first[index]; }
+};
+
+TEST_CASE("a two-pass reader copies no window members (FN-12, TYPE-11)") {
+    int copies = 0;
+    const Sample held[]{{copies, 1}, {copies, 2}, {copies, 3}};
+    const hglrt::window_samples<Sample, Samples> values{Samples{held}};
+    i64 total = 0;
+    for (const Sample& sample : values) {
+        total += sample.value;
+    }
+    const auto mean = total / hglrt::len_list_T_(values);
+    i64 squared = 0;
+    for (const Sample& sample : values) {
+        squared += (sample.value - mean) * (sample.value - mean);
+    }
+    CHECK(squared == 2);
+    CHECK(hglrt::item(values, -1).value == 3);
+    CHECK(copies == 0);
+    const list<Sample> owned{held, held + 3};
+    CHECK(owned.size() == 3);
+    CHECK(copies == 3);
+}
+
 /// `fn collect(reading: i64) -> rolling_window<i64, ...> { when { return
 /// reading } }`: each reading arrives at the window `W`.
 template <class W>
@@ -91,8 +131,17 @@ Seen seen_of(datetime at, const E& window) {
     if (const hglrt::result<list<i64>> whole = hglrt::window_value_checked(window); whole.has_value()) {
         held = *whole;
         CHECK(hglrt::window_value(window) == *whole);
+        const auto samples = hglrt::borrow_window(window);
+        REQUIRE(samples.size() == whole->size());
+        std::size_t index = 0;
+        for (const auto& sample : samples) {
+            CHECK(sample == whole->at(index++));
+        }
+        CHECK(index == whole->size());
+        CHECK(hglrt::item(samples, -1) == whole->back());
     } else {
         CHECK(whole.error().code == "value.unset_read");
+        CHECK(code_raised([&] { (void)hglrt::borrow_window(window); }) == "value.unset_read");
         CHECK(code_raised([&] { (void)hglrt::window_value(window); }) == "value.unset_read");
     }
     return Seen{at,

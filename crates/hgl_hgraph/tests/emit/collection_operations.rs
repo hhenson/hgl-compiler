@@ -31,7 +31,25 @@ fn field(feed: Feed) -> i64 => len(feed.prices)
 ",
     );
     has(&unit, "::hglrt::len_list_T_<::hgraph::Float>(", 3);
-    has(&unit, "::hglrt::window_value(", 3);
+    has(&unit, "::hglrt::borrow_window(", 3);
+}
+
+/// FN-12, TYPE-11: reading through a second helper still borrows the
+/// samples. Returning the entire list must take an independent snapshot.
+#[test]
+fn window_readers_and_owned_results() {
+    let unit = written(
+        "module m
+const fn first(xs: list<i64>) -> i64 => xs[0]
+const fn score(xs: list<i64>) -> i64 => first(xs) + len(xs)
+const fn keep(xs: list<i64>) -> list<i64> => xs
+fn scored(w: rolling_window<i64, 3, 1>) -> i64 => score(w)
+fn saved(w: rolling_window<i64, 3, 1>) -> list<i64> => keep(w)
+",
+    );
+    has(&unit, "score_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 2);
+    has(&unit, "keep_hgl(::hglrt::window_value(", 1);
 }
 
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact

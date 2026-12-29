@@ -99,9 +99,12 @@ mod windows;
 pub(crate) use apps::APPLICATION;
 pub(crate) use composites::{Layout, specialized_leaf};
 pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
+pub(crate) use windows::add_window_overloads;
 
 /// What writing a module gave.
 pub(crate) struct Written {
+    /// Value functions called with a borrowed window in this module.
+    window_readers: windows::Readers,
     /// A piece for each declaration of the module, in the order
     /// declared.
     pub(crate) declarations: Vec<Piece>,
@@ -124,6 +127,8 @@ pub(crate) struct Written {
 /// named test.
 #[derive(Default)]
 pub(crate) struct Piece {
+    /// Alternate prototype and definition for a borrowed list argument.
+    window_overload: Option<(String, String)>,
     /// What the module's header declares of it: a function's prototype.
     /// Empty for a piece that declares nothing, and for a test, which
     /// its entry unit declares.
@@ -199,6 +204,7 @@ pub(crate) fn module(
     let graphs = &lowered.graphs;
     let mut emitter = Emitter {
         program,
+        window_readers: windows::Readers::default(),
         module: index,
         abstract_structs: composites::abstract_structs(program),
         provides,
@@ -257,6 +263,7 @@ pub(crate) fn module(
         .map(|(declaration, suffix, _)| (*declaration, suffix.clone()))
         .collect();
     Written {
+        window_readers: emitter.window_readers,
         declarations,
         tests,
         application,
@@ -267,6 +274,8 @@ pub(crate) fn module(
 
 /// Writes the pieces of one module.
 struct Emitter<'a> {
+    /// Overloads requested while writing calls, including across modules.
+    window_readers: windows::Readers,
     /// The program.
     program: &'a Program,
     /// The position of the module being written in `program.modules`.

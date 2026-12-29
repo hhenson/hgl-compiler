@@ -16,6 +16,7 @@
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
+//! | A direct window input to a unary list reader (FN-12, TYPE-11) | `borrow_window(view)` supplies the live samples for iteration, indexing and length, including through other such readers |
 //! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
 //! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; the trace of a V whose own delta is by parts, a struct's, a collection's or a tuple's, is of `::hglrt::atomic_trace<V>`, whose delta is the whole V; a source's payload a V |
 //!
@@ -29,10 +30,12 @@
 //! select on their own window result, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
+use hgl_analyser::hir::{
+    Callee, EndpointOperation, Expr, ExprKind, Hook, Node, Publication, Stmt, walk_statement_nodes,
+};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Endpoint, Pass};
+use hgl_lower::code::{Call, Endpoint, Instance, Pass, Source};
 use hgl_lower::types::fixed_list_size;
 
 use hgl_lower::nodes::When;
@@ -278,6 +281,182 @@ fn window_type(
         _ => return None,
     };
     matches!(ty, Type::RollingWindow { .. }).then_some(ty)
+}
+
+/// FN-12: declarations and concrete instances reached by a borrowed list.
+pub(super) type Readers = std::collections::HashSet<(usize, usize, Option<String>)>;
+
+/// Write only requested overloads. A caller can follow its callee or be
+/// in another module, so the set is complete only after all calls are written.
+pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
+    let readers: Readers = modules
+        .iter_mut()
+        .flat_map(|module| module.window_readers.drain())
+        .collect();
+    for (module, index, suffix) in readers {
+        let module = &mut modules[module];
+        let piece = match suffix {
+            None => &mut module.declarations[index],
+            Some(suffix) => {
+                let Some((_, _, piece)) = module
+                    .instances
+                    .iter_mut()
+                    .find(|(id, name, _)| *id == index && *name == suffix)
+                else {
+                    continue;
+                };
+                piece
+            }
+        };
+        if let Some((prototype, definition)) = piece.window_overload.take() {
+            piece.declaration.push_str(&prototype);
+            piece.text.push('\n');
+            piece.text.push_str(&definition);
+        }
+    }
+}
+
+impl Emitter<'_> {
+    /// FN-12, TYPE-11: borrow a direct input for a synchronous reader.
+    /// Defaults, converted arguments and staged outputs keep their owned reads.
+    pub(super) fn borrowed_argument(&mut self, scope: &mut Scope, call: &Call) -> Option<String> {
+        let [argument] = call.arguments.as_slice() else {
+            return None;
+        };
+        if !matches!(argument.source, Source::Written)
+            || !matches!(argument.pass, Pass::Value | Pass::Refer)
+            || !reads_endpoints(self.kind())
+        {
+            return None;
+        }
+        let local = argument.value.local()?;
+        let locals = &scope.body.locals;
+        if self.role(local) != Role::Input || self.input_reader(local).is_some() {
+            return None;
+        }
+        let ty = window_type(self, locals, local)?;
+        window(self, &ty)?;
+        let view = self.observation_view(locals, local)?;
+        let instance = match call.instance {
+            Instance::Single => None,
+            Instance::Made(position) => Some(position),
+            Instance::Missing(_) => return None,
+        };
+        let readers = self.window_calls(call.declaration?, instance, &ty)?;
+        self.window_readers.extend(readers);
+        scope.acted = true;
+        scope.read = true;
+        Some(format!("{}({view})", library("borrow_window")))
+    }
+
+    /// Check the whole chain before requesting any overload. Count every
+    /// read of parameter zero against the direct uses the view supports.
+    /// A return of the list, a binding, or an unknown call needs ownership.
+    fn window_calls(
+        &self,
+        root: (usize, usize),
+        instance: Option<usize>,
+        window: &Type,
+    ) -> Option<Readers> {
+        let Type::RollingWindow { value, .. } = window else {
+            return None;
+        };
+        let mut pending = vec![(root, instance)];
+        let mut readers = Readers::new();
+        while let Some(((module, index), position)) = pending.pop() {
+            let declared = &self.program.modules[module];
+            if Some(module) == self.program.core()
+                && names::provider(self.program, self.operations, module, index)
+                    .is_some_and(|(name, _)| name == "len_list_T_")
+            {
+                continue;
+            }
+            let (signature, body, guards, suffix) = match position {
+                Some(position) => {
+                    let made = self.instances.at(position)?;
+                    (
+                        &made.signature,
+                        &made.body,
+                        made.expectations.as_ref(),
+                        Some(made.suffix.clone()),
+                    )
+                }
+                None => {
+                    if self.instances.instanced(self.program, module, index) {
+                        return None;
+                    }
+                    let hgl_analyser::Detail::Callable(signature) = declared.details.get(index)?
+                    else {
+                        return None;
+                    };
+                    (
+                        signature,
+                        declared.bodies.get(index)?.as_ref()?,
+                        declared.expectations.get(index),
+                        None,
+                    )
+                }
+            };
+            if !readers.insert((module, index, suffix)) {
+                continue;
+            }
+            let [parameter] = signature.parameters.as_slice() else {
+                return None;
+            };
+            if parameter.var
+                || !matches!(&parameter.ty, Type::List { element, size: None } if element == value)
+            {
+                return None;
+            }
+            let mut captures_list = false;
+            let mut reads = 0;
+            let mut supported = 0;
+            let mut check = |node: Node<'_>| match node {
+                Node::Statement(Stmt::For { sequence, .. }) if sequence.local_read() == Some(0) => {
+                    supported += 1;
+                }
+                Node::Expression(expr) => match &expr.kind {
+                    // FN-14: captures are implicit reads outside this walk.
+                    ExprKind::StaticCallable(callee) => {
+                        if let Callee::Anonymous(function) = callee.as_ref() {
+                            captures_list |= function.captures.contains(&0);
+                        }
+                    }
+                    ExprKind::Call {
+                        callee: Callee::Anonymous(function),
+                        ..
+                    } => captures_list |= function.captures.contains(&0),
+                    ExprKind::Index { base, .. } if base.local_read() == Some(0) => supported += 1,
+                    ExprKind::Call {
+                        callee, arguments, ..
+                    } => {
+                        if let [arg] = arguments.as_slice()
+                            && arg.value.local_read() == Some(0)
+                            && let Some(target) = callee.declaration()
+                        {
+                            let made = self.instances.find_call(self.program, callee, arguments);
+                            pending.push((target, made.map(|instance| instance.position())));
+                            supported += 1;
+                        }
+                    }
+                    _ if expr.named_local() == Some(0) => reads += 1,
+                    _ => {}
+                },
+                _ => {}
+            };
+            walk_statement_nodes(&body.statements, &mut check);
+            // FN-20: guards have their own locals with the same parameters.
+            if let Some(guards) = guards {
+                for line in &guards.lines {
+                    line.condition.walk_nodes(&mut check);
+                }
+            }
+            if captures_list || reads != supported {
+                return None;
+            }
+        }
+        Some(readers)
+    }
 }
 
 /// True where `kind` reads endpoints: a node's hook, or a lifted call's

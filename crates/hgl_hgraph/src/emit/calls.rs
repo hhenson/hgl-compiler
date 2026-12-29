@@ -298,6 +298,9 @@ impl Emitter<'_> {
         if call.assigns && !statement {
             return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
         }
+        if let Some(samples) = self.borrowed_argument(scope, call) {
+            return format!("{called}({samples})");
+        }
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call

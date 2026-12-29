@@ -123,3 +123,30 @@ fn a_direct_window_value_index_reads_the_held_list_on_the_sdk() {
          executable cases: 1 passed, 0 failed, 0 not run\n"
     );
 }
+
+/// FN-12, TYPE-11, END-9: the same two-pass reader sees partial, wrapped
+/// and expiring windows. The oldest member makes order observable.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_window_reader_can_scan_twice_and_index_on_the_sdk() {
+    let _ = run_two_sdk_cases(
+        "window_scans",
+        "src/audit/scans.hgl",
+        "module audit.scans
+const fn total(xs: list<i64>) -> i64 {
+    var sum: i64 = 0
+    for x in xs { sum += x }
+    return sum
+}
+const fn score(xs: list<i64>) -> i64 {
+    var sum = total(xs)
+    for x in xs { sum += x }
+    return sum + xs[0] + len(xs)
+}
+fn count(w: rolling_window<i64, 3, 2>) -> i64 => score(w)
+fn recent(w: rolling_window<i64, 3us, 0s>) -> i64 => score(w)
+test wrapped { assert eval count([1, 2, 3, 4]) == [_, 9, 16, 23] }
+test expired { assert eval recent([1, 2]) == [4, 9, _, _, 7] }
+",
+    );
+}

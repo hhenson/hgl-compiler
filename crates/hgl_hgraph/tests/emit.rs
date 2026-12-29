@@ -2078,7 +2078,7 @@ fn windows_are_written() {
         // FN-12: a lifted helper is given the window's `list<V>`, and is
         // not called where the window is valid and not all valid.
         "::hgraph::In<\"readings\", ::hgraph::TSW<::hgraph::Int, 3, 2>> readings_hgl",
-        "if (!::hglrt::fn_admitted(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));",
+        "if (!::hglrt::fn_admitted(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }

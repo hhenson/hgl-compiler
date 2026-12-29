@@ -116,13 +116,14 @@ impl Emitter<'_> {
             return;
         };
         let Some((prototype, head)) =
-            self.head(&name, signature, body, &local_names, declaration.at)
+            self.head(&name, signature, body, &local_names, declaration.at, None)
         else {
             return;
         };
         // Depending on how the native parameters are passed, a debugger
         // may enter on the signature or on the opening brace.
         let mut text = self.debug_stamp(declaration.at, format!("{head}\n"));
+        let body_start = text.len();
         text.push_str(&self.debug_stamp(declaration.at, "{\n".to_string()));
         // FN-20: "A value function's lines are checked at each call,
         // before its body". An instance's have its arguments in place.
@@ -158,6 +159,33 @@ impl Emitter<'_> {
         let comment = format!("// {described}, {place}\n");
         self.piece.declaration = within(namespace.as_deref(), &format!("{comment}{prototype};\n"));
         self.piece.text = within(namespace.as_deref(), &format!("{comment}{text}"));
+
+        // FN-12: reuse the emitted body verbatim. Only the parameter changes.
+        // Calls request this overload after checking every use of the list.
+        if let [parameter] = signature.parameters.as_slice()
+            && !parameter.var
+            && let Type::List { element, size: None } = &parameter.ty
+            && let Some(element) = self.named_type(element)
+        {
+            let library = runtime::NAMESPACE;
+            let borrowed = format!("const ::{library}::window_samples<{element}>&");
+            let Some((prototype, head)) = self.head(
+                &name,
+                signature,
+                body,
+                &local_names,
+                declaration.at,
+                Some(&borrowed),
+            ) else {
+                return;
+            };
+            let mut overload = self.debug_stamp(declaration.at, format!("{head}\n"));
+            overload.push_str(&text[body_start..]);
+            self.piece.window_overload = Some((
+                within(namespace.as_deref(), &format!("{prototype};\n")),
+                within(namespace.as_deref(), &overload),
+            ));
+        }
     }
 
     /// Writes the statements of the body of a function written in place,
@@ -271,6 +299,7 @@ impl Emitter<'_> {
         body: &Body,
         local_names: &names::LocalNames,
         at: Location,
+        window_parameter: Option<&str>,
     ) -> Option<(String, String)> {
         let result = match &signature.result {
             Some(ty) => self.written_type(ty, at)?,
@@ -279,11 +308,12 @@ impl Emitter<'_> {
         let mut parameters = Vec::new();
         let mut defined = Vec::new();
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let taken = match &parameter.ty {
+            let taken = match (&parameter.ty, window_parameter) {
+                (Type::List { .. }, Some(samples)) => samples.to_string(),
                 // FN-14, ERR-14: hidden captures hold the endpoint;
                 // the callable decides when to read it.
-                Type::Endpoint(payload) => self.bound_child_type(payload, parameter.at)?,
-                ty => {
+                (Type::Endpoint(payload), _) => self.bound_child_type(payload, parameter.at)?,
+                (ty, _) => {
                     let written = self.written_type(ty, parameter.at)?;
                     parameter_type(self.program, ty, parameter.var, &written)
                 }
