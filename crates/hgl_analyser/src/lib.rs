@@ -108,6 +108,7 @@ mod constant;
 mod constant_terms;
 mod cycles;
 mod declared;
+pub mod denied;
 mod documentation;
 pub mod formatting;
 mod forms;

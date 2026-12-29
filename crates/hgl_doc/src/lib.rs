@@ -55,7 +55,7 @@ pub fn write_json(
     private: bool,
 ) -> io::Result<()> {
     // The JSON model has no signature field (it is `serde(skip)`), so skip
-    // the HTML-only projection of each header (#1521).
+    // the HTML-only classification and projection of each header (#1521, #2004).
     let model = extract::build(program, sources, &path, private, Signatures::Skip);
     serde_json::to_writer_pretty(&mut output, &model)?;
     output.write_all(b"\n")

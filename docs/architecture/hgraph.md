@@ -802,7 +802,7 @@ After Ninja succeeds, the driver records a stamp with the BLAKE3 digest of
 each built object and executable. The key includes the source contents,
 core, every file under `native/hgraph/` of each tree the sources are in and
 where each link to a directory there leads, where each source's providers
-are kept or why it has none, the HGL compiler version and executable
+are kept or why it has none, the checks `--deny` asked for, the HGL compiler version and executable
 contents, the prepared toolchain and flags, and any application
 replacements. Provider scans skip the selected toolchain's cache entry during
 preparation and recovery. Other entries need a local cache marker or a valid

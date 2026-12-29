@@ -59,7 +59,7 @@ clean-up itself.
 | 12 | Typing: statements and flow | Statements, control, a node's body, tests |
 | 13 | Typing: driver | Runs typing over every declaration; reads its constants, defaults and identities (`values/defaults`); reads again the patterns that waited for a helper's body |
 | 14 | Instances | A generic declaration for the types of one call; the const inputs a check demands of it (`const_inputs`) |
-| 15 | Whole-program checks | Constant and time cycles, dispatch coverage and rounds. Dispatch and monomorphisation share the callback bindings in `call_inputs` (GEN-39g, MAP-1). |
+| 15 | Whole-program checks | Constant and time cycles, dispatch coverage and rounds. Dispatch and monomorphisation share the callback bindings in `call_inputs` (GEN-39g, MAP-1). The checks a command asks for with `--deny` (`denied`) |
 | 16 | Output | What the stages after the analyser read; the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
 | 17 | Entry | The order of the passes |
 
