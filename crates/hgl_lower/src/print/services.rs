@@ -13,7 +13,8 @@ use super::{at, body_name, declaration_name, numbers};
 use crate::Lowered;
 use crate::instances::Instances;
 use crate::services::{
-    AdaptorGraph, Binding, BodyId, Composed, Delivery, Id, Received, ServicePlan, Services, Sites,
+    AdaptorGraph, Binding, BodyId, Composed, Composition, Delivery, Id, Received, ServicePlan,
+    Services, Sites,
 };
 
 /// Adds the services of `lowered` to `out`.
@@ -202,7 +203,14 @@ impl Names<'_> {
         for (number, graph) in plan.graphs.iter().enumerate() {
             self.graph(out, number, graph);
         }
-        let order: Vec<String> = plan.order.iter().map(usize::to_string).collect();
+        let order: Vec<String> = plan
+            .composition
+            .iter()
+            .map(|part| match part {
+                Composition::Adaptor(graph) => graph.to_string(),
+                Composition::Host(host) => format!("host{host}"),
+            })
+            .collect();
         let _ = writeln!(out, "  order {}", order.join(" "));
         for (instance, serving) in &plan.serving {
             let called = if serving.called { "" } else { ", not called" };

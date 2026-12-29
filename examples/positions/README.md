@@ -326,6 +326,13 @@ The book has no total. Summing a dictionary's entries is
 `reduce(add_, exposures, 0.0)`, which the hgraph target does not write
 yet (hgl-compiler#370).
 
+For a feed that assigns each venue a position in a growing list of
+prices, the element type matters ([RED-2][core-mapping]). In a
+`list<f64?>`, an ordered fold can count a published null as a venue
+that declined to quote. It skips a venue whose position has no value.
+Counting gaps too, by passing a `list<f64>` to a combiner that takes
+`f64?`, needs the temporal declarations in hgl_core#871.
+
 Two sources replay the streams, one value a second apart
 ([SOURCE-1][sources], [SOURCE-2][sources]). The price feed yields
 changes, each a `delta<dict<str, f64>>`, and a `yield`, as a `return`

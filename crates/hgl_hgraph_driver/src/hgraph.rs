@@ -17,6 +17,7 @@ mod sdk;
 mod stamp;
 mod timing;
 
+use hgl_driver::outln;
 use std::collections::BTreeSet;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::ffi::OsString;
@@ -101,11 +102,11 @@ impl TargetDriver for Hgraph {
         let name = hgl_hgraph::TARGET;
         progress::end();
         if diagnostics.has_errors() {
-            println!("nothing written: the {name} target does not write all of the program yet");
+            outln!("nothing written: the {name} target does not write all of the program yet");
             return report(sources, diagnostics);
         }
         match write(&files, out) {
-            Ok(()) => println!(
+            Ok(()) => outln!(
                 "wrote {} for {name} to {}",
                 count(files.len(), "file"),
                 out.display()
@@ -478,6 +479,9 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let (inputs, session) =
         match commands::BuildRequest::tests(arguments).start(paths, &interrupt, Some(selection)) {
             Ok(commands::BuildStart::Hit(session, built)) => {
+                if let Err(status) = built.program.warnings.show() {
+                    return status;
+                }
                 let cases = built.program.tests.as_deref().unwrap_or_default();
                 let ready = interrupt.finish();
                 return match ready {
@@ -505,6 +509,10 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };
+    let warnings = hgl_driver::report::Warnings::new(&sources, &prepared.report.surviving);
+    if let Err(status) = warnings.show() {
+        return status;
+    }
     if (arguments.keep.is_none() || selection.rejections_only)
         && let Some(shown) =
             hgl_driver::report::checked_selection(&sources, &mut prepared.report, selection, json)
@@ -568,7 +576,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let providers = Providers::new(&output, &sources, &trees);
     let written = Written { output, providers };
     let output = &written.output;
-    let program = plan::Program::new(output, Some(&prepared.report), &sources);
+    let program = plan::Program::new(output, Some(&prepared.report), &sources, warnings);
     let cases = program.tests.as_deref().unwrap_or_default();
     let chosen = match select_tests(cases, selection) {
         Ok(chosen) => chosen,
