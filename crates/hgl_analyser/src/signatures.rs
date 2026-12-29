@@ -28,6 +28,7 @@ use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
 use crate::{codes, error};
 
 mod native;
+pub(crate) use native::Relation;
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
 /// (`run` true) or an `eval`, shared by signature checks and body typing.
@@ -59,11 +60,12 @@ pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tes
 pub(crate) fn check_parameters(
     program: &Program,
     store: &BodyStore,
+    read_relation: native::ReadRelation,
     diagnostics: &mut Diagnostics,
 ) {
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
-    native::check(program, store, diagnostics);
+    native::check(program, store, read_relation, diagnostics);
 }
 
 /// The parameters a callable writes, as `read` reads them: its

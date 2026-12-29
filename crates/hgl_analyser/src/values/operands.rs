@@ -124,6 +124,35 @@ impl Declaration {
     }
 }
 
+/// NATIVE-2, GEN-3: expose the operands of a single relation to the
+/// signature pass. Only a bare name can be a generic parameter itself.
+pub(crate) fn native_relation(
+    program: &Program,
+    declaration: &Declaration,
+) -> Option<crate::signatures::Relation> {
+    use crate::body::terms::Predicate;
+    use crate::signatures::Relation;
+
+    let Some(requires) = declaration.requirement(program) else {
+        return Some(Relation::Unrestricted);
+    };
+    let relation = requires.ungrouped();
+    let predicate = relation.predicate()?;
+    let (left, right) = relation.predicate_pair()?;
+    let left = left.ungrouped();
+    let right = right.ungrouped();
+    match predicate {
+        Predicate::Membership if left.is_name() && right.constraint_set() => {
+            let members = right.parts().map(|part| part.ungrouped().used).collect();
+            Some(Relation::Membership(left.used, members))
+        }
+        Predicate::Equal | Predicate::NotEqual if left.is_name() || right.is_name() => {
+            Some(Relation::Comparison(predicate, left.used, right.used))
+        }
+        _ => None,
+    }
+}
+
 /// The parts of a retained operand, as of a borrowed one.
 #[ext(SourceOperands)]
 impl SourceUse {
