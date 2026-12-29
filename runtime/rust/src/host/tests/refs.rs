@@ -10,6 +10,7 @@ use crate::common::refs::{
 };
 use crate::common::refs_model::random_refs;
 use crate::common::refs_ways::{comes_back_with_another_key, leaves_without_a_value, random_ways};
+use crate::common::selects::chosen_by_name;
 use crate::trial;
 use crate::{Dict, In, Join, Stored, Wiring};
 
@@ -452,6 +453,33 @@ fn an_entry_away_and_back_runs_no_resolver() {
     let made = cycles.iter().map(|(_, counts)| counts.resolved);
     // With those of the two entries at the start.
     assert_eq!(made.collect::<Vec<_>>(), [1 + 2, 0, 1, 0, 1]);
+}
+
+/// A key of text wakes those that select it, and no other, as a number does.
+#[test]
+fn a_key_of_text_runs_the_resolvers_of_its_readers() {
+    let mut wiring = Wiring::new();
+    let who = (1..=5).map(|member| Set(member, member % 2)).collect();
+    let who = dict(&mut wiring, vec![(0, who)]);
+    let d = vec![
+        (0, vec![Set(0, 10), Set(1, 11)]),
+        (1, vec![Set(0, 12)]),
+        (2, vec![Set(1, 13)]),
+        (3, vec![Set(2, 14)]),
+        (4, vec![Remove(0)]),
+    ];
+    let d = dict(&mut wiring, d);
+    let made = chosen_by_name(&mut wiring, who, d, 3);
+    wiring.result(made);
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
+    let texts: Vec<_> = cycles.iter().map(|(text, _)| text.as_str()).collect();
+    let first = "{1: 11, 2: 10, 3: 11, 4: 10, 5: 11}";
+    assert_eq!(
+        texts[..4],
+        [first, "{2: 12, 4: 12}", "{1: 13, 3: 13, 5: 13}", ""]
+    );
+    let resolved = cycles.iter().map(|(_, counts)| counts.resolved);
+    assert_eq!(resolved.collect::<Vec<_>>(), [5, 2, 3, 0, 2]);
 }
 
 /// "Wake whoever wants this key" stands alone: it can be called between two

@@ -75,7 +75,8 @@ impl crate::mesh::Moving for bool {}
 impl crate::mesh::Moving for i64 {}
 impl crate::mesh::Moving for f64 {}
 impl<T: 'static + Send + Sync + ?Sized> crate::mesh::Moving for Box<T> {}
-given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str);
+given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
+    std::sync::Arc<dyn crate::refs::AnyKey>);
 
 // SAFETY: the same requirements as `Stored`.
 unsafe impl<T: Stored> Part for T {}

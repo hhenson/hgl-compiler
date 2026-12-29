@@ -786,7 +786,14 @@ impl<'a> Typer<'a> {
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
-        if judgement.invalid_positions {
+        // ERR-9: a concrete value call with an unknown input after a
+        // rejection cannot make an instance from its expected result alone.
+        if judgement.invalid_positions
+            || read.read.unknown
+                && !self.modes.graph()
+                && self.env.signature.generics.is_empty()
+                && self.results.diagnostics.has_errors()
+        {
             return (unread_call_kind(read.read.arguments), Type::Unknown);
         }
         self.finish_function_call(call, read, packs, (judgement, waits))
@@ -3991,7 +3998,8 @@ impl<'a> Typer<'a> {
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
         let inferring = given.is_none() && !read.generics.is_empty();
-        let structure = |arguments| Type::Named {
+        let structure = |arguments, widths| Type::Named {
+            widths,
             name: declared.name.clone(),
             module,
             declaration,
@@ -4001,8 +4009,8 @@ impl<'a> Typer<'a> {
         // FN-19: a constructor receives the named entries through its
         // ordinary field binding once the enclosing pack is known.
         if super::pack_entries::spread_operands(list).next().is_some() {
-            let result =
-                (!inferring && !reported).then(|| structure(given.clone().unwrap_or_default()));
+            let result = (!inferring && !reported)
+                .then(|| structure(given.clone().unwrap_or_default(), None));
             if let Some(call) = self.defer_pack_call(list, result.as_ref(), None) {
                 return call;
             }
@@ -4020,7 +4028,7 @@ impl<'a> Typer<'a> {
             Some(given) => self
                 .env
                 .program
-                .specialized_members(read, given)
+                .specialized_members(read, given, None)
                 .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
             None => read
                 .members
@@ -4057,6 +4065,7 @@ impl<'a> Typer<'a> {
         // values are read against it.
         let mut pending = hir::PendingFields::default();
         let mut defaulted = Vec::new();
+        let mut widths = None;
         let (arguments, arguments_of_type) = match given {
             Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
             None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
@@ -4176,6 +4185,21 @@ impl<'a> Typer<'a> {
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is
                 // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
+                // GEN-10d: a flat list gives every pack after the first
+                // one argument. Keep the actual widths when that would
+                // change the inferred split, including an empty later pack.
+                if let Some(first) = read.generics.iter().position(is_pack)
+                    && type_packs.iter().any(|pack| {
+                        pack.parameter > first
+                            && match pack.types.as_slice() {
+                                [Type::Parameter { at, .. }] => program.is_type_pack(*at),
+                                [ty] => matches!(ty, Type::Expansion { .. }),
+                                _ => true,
+                            }
+                    })
+                {
+                    widths = read.pack_widths(&type_packs);
+                }
                 let mut position = 0;
                 let found: Vec<Argument> = found
                     .into_iter()
@@ -4205,13 +4229,15 @@ impl<'a> Typer<'a> {
         let ty = if reported {
             Type::Unknown
         } else {
-            structure(arguments_of_type)
+            structure(arguments_of_type, widths)
         };
         // GEN-3: the struct's `requires` holds with its arguments. Not
         // where something else was reported of the construction
         // (ERR-9).
         if let Type::Named {
-            arguments: applied, ..
+            arguments: applied,
+            widths,
+            ..
         } = &ty
             && self.results.diagnostics.len() == before
         {
@@ -4229,14 +4255,16 @@ impl<'a> Typer<'a> {
             }
             let checked_from = self.results.diagnostics.len();
             self.with_defaulted((module, declaration), &defaulted, |typer| {
-                typer.requires_met(at, (module, declaration), applied);
+                typer.struct_requires_met(
+                    at,
+                    (module, declaration),
+                    applied,
+                    widths.as_deref(),
+                    inferring,
+                );
             });
-            let deferred = self.defer_provisional_use(
-                (list, at),
-                ((module, declaration), applied),
-                &arguments,
-                checked_from,
-            );
+            let deferred =
+                self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
             // GEN-3, ERR-9: a rejected application supplies no type to
             // another call. A provisional read still waits for its instance.
             if !deferred && super::requirements::unmet_within(self.results.diagnostics, at) {
