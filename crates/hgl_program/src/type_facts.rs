@@ -43,6 +43,14 @@ pub fn leaves_out_offset(text: &str) -> bool {
 
 // ---- Plain types ----
 
+impl Type {
+    /// TYPE-8, TYPE-14: a required or optional box.
+    pub fn is_any_box(&self) -> bool {
+        matches!(self, Type::Scalar(crate::Scalar::Any))
+            || matches!(self, Type::Nullable(inner) if **inner == Type::Scalar(crate::Scalar::Any))
+    }
+}
+
 /// True for a scalar type but `any`, and for an enum: a type whose name
 /// alone says what a generic value parameter is a value of (GEN-7c).
 pub fn plain_value_type(ty: &Type) -> bool {
@@ -415,24 +423,18 @@ impl ConstantValue {
     /// of a generic declaration from another on a target. `None` for
     /// one not valued, or that names a generic parameter.
     pub fn key(&self) -> Option<String> {
-        self.key_with(&Type::identity)
-    }
-
-    /// TYPE-8: targets supply qualified names for boxed types in place
-    /// of compilation-local identities, including inside aggregates.
-    pub(crate) fn key_with(&self, payload: &dyn Fn(&Type) -> Option<String>) -> Option<String> {
         use ConstantValue as V;
         let all = |values: &[ConstantValue]| -> Option<String> {
             Some(
                 values
                     .iter()
-                    .map(|value| value.key_with(payload))
+                    .map(ConstantValue::key)
                     .collect::<Option<Vec<String>>>()?
                     .join(", "),
             )
         };
         Some(match self {
-            V::Boxed(ty, value) => format!("any<{}>({})", payload(ty)?, value.key_with(payload)?),
+            V::Boxed(ty, value) => format!("any<{}>({})", ty.identity()?, value.key()?),
             V::Type(ty) => format!("type({})", ty.identity()?),
             V::Int(value) => value.to_string(),
             // `0.0` and `-0.0` are one value (NUM-4); `{:?}` writes a

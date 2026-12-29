@@ -2329,13 +2329,16 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
         let mut has_null = false;
         for part in &parts {
             match part.ty() {
+                // EXPR-9: [] needs a sibling's type. Do not let its
+                // provisional list<Unknown> determine the outer box.
+                Some(ty) if partly_unknown(ty) => continue,
                 Some(ty) => known.push(ty),
                 None if matches!(part.value, ConstantValue::Null) => has_null = true,
                 None => return None,
             }
         }
         let inferred = sequence_element(&known, has_null)?;
-        if !has_null && known.iter().all(|ty| **ty == inferred) {
+        if known.len() == parts.len() && known.iter().all(|ty| **ty == inferred) {
             return Some(inferred);
         }
         values = parts

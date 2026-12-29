@@ -570,9 +570,40 @@ fn inferred_boxes_have_the_explicit_instance_key() {
             "const Y: any = [1, null]\n",
             "const F: list<f64> = [1.0, 2.0]\n",
             "const I: list<i64?> = [1, null]\n",
+            "const EMPTY_FIRST: any = [[], [1]]\n",
+            "const NESTED: list<list<i64>> = [[], [1]]\n",
+            "const fn nested(x: Tag<EMPTY_FIRST>) -> Tag<NESTED> => x\n",
             "const fn floats(x: Tag<X>) -> Tag<F> => x\n",
             "const fn optional(x: Tag<Y>) -> Tag<I> => x\n",
         ),
         &[],
     );
+}
+
+/// GEN-5k, UNIT-13: canonical types and instance arguments use the same
+/// declaration for a call inside either kind of aggregate.
+#[test]
+fn nested_boxes_keep_declared_keys() {
+    let checked = module(concat!(
+        "const fn make_optional() -> i64? => 7\n",
+        "const CALLED: i64? = make_optional()\n",
+        "struct Batch<const XS: list<any>> { v: i64 }\n",
+        "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
+        "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let index = module
+        .declarations
+        .iter()
+        .position(|d| d.name == "probe")
+        .unwrap();
+    let Detail::Callable(signature) = &module.details[index] else {
+        panic!("expected probe's signature");
+    };
+    assert_eq!(signature.parameters.len(), 2);
+    for parameter in &signature.parameters {
+        let key = hgl_analyser::canonical::canonical(&checked.program, &parameter.ty).unwrap();
+        assert!(key.contains("any<i64?>(m::CALLED)"), "{key}");
+    }
 }

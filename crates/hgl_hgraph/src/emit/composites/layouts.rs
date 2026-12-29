@@ -716,6 +716,10 @@ fn constant_argument(
         | ConstantValue::InstanceTypeQuery { .. }
         | ConstantValue::Boxed(..) => type_tag(program, value, queries),
         ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(program, value),
+        // UNIT-13: a call returning any already supplies a box.
+        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box()) => {
+            value_tag(program, value)
+        }
         ConstantValue::Null if matches!(kind, GenericKind::Value(ty) if is_nullable_any(ty)) => {
             value_tag(program, value)
         }

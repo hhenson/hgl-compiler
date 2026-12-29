@@ -1054,6 +1054,27 @@ impl Program {
         }
     }
 
+    /// TYPE-14: lift a named nullable before deciding whether the
+    /// destination also requires a null read (ERR-12).
+    pub(crate) fn lifted_box(
+        &self,
+        payload: &Type,
+        value: &ConstantValue,
+        at: Location,
+    ) -> Option<Expr> {
+        let source = self.declared_constant(value, at)?;
+        if !matches!(&source.ty, Type::Nullable(inner) if **inner == *payload) {
+            return None;
+        }
+        Some(Expr {
+            kind: ExprKind::NullableValue(Box::new(source)),
+            ty: Type::Nullable(Box::new(Type::Scalar(Scalar::Any))),
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        })
+    }
+
     /// A constant a generic value parameter is given, `value` of type
     /// `ty`, as the expression that reads it, written at `at`: `None`
     /// for one whose value is not held. A list, string set and tuple
@@ -1072,18 +1093,7 @@ impl Program {
             | ConstantValue::Field(..)
             | ConstantValue::Entry(..)
             | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
-            // TYPE-14: lift a named nullable before deciding whether
-            // the destination also requires a null read (ERR-12).
-            ConstantValue::Boxed(payload, value) => self
-                .declared_constant(value, at)
-                .filter(|source| matches!(&source.ty, Type::Nullable(inner) if inner == payload))
-                .map(|source| Expr {
-                    kind: ExprKind::NullableValue(Box::new(source)),
-                    ty: Type::Nullable(Box::new(Type::Scalar(Scalar::Any))),
-                    at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                }),
+            ConstantValue::Boxed(payload, value) => self.lifted_box(payload, value, at),
             _ => None,
         };
         if let Type::Nullable(payload) = ty {
@@ -1131,6 +1141,18 @@ impl Program {
             })
         };
         match value {
+            // OPS-2, TYPE-14: reconstruct both operands at the optional
+            // box type so that absence and a boxed null stay distinct.
+            ConstantValue::Binary(..) if *ty == Type::Scalar(Scalar::Bool) => {
+                let (operator, left, right) = value.boxed_comparison(self)?;
+                let optional = Type::Nullable(Box::new(Type::Scalar(Scalar::Any)));
+                Some(ExprKind::Binary {
+                    operator,
+                    left: Box::new(element(left, &optional)?),
+                    right: Box::new(element(right, &optional)?),
+                    test_candidates: None,
+                })
+            }
             // TYPE-8, GEN-5k: reconstruct the typed payload before boxing
             // it. In particular a nullable needs its own NullableValue.
             ConstantValue::Boxed(payload, value) if *ty == Type::Scalar(Scalar::Any) => {

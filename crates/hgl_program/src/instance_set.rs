@@ -422,6 +422,33 @@ impl ConstKey {
     }
 }
 
+impl ConstantValue {
+    /// TYPE-8, TYPE-14: a comparison whose boxes depend on a declaration
+    /// can be named and evaluated even though its Boolean is still unknown.
+    pub fn boxed_comparison(
+        &self,
+        program: &Program,
+    ) -> Option<(hir::BinaryOperator, &Self, &Self)> {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let Self::Binary(op @ (Equal | NotEqual), left, right) = self else {
+            return None;
+        };
+        let operand = |value: &Self| match value {
+            Self::Boxed(..) | Self::Null => true,
+            Self::Named {
+                module,
+                declaration,
+                ..
+            } => matches!(
+                program.modules[*module].details.get(*declaration),
+                Some(Detail::Constant(ty)) if ty.is_any_box()
+            ),
+            _ => false,
+        };
+        (operand(left) && operand(right)).then_some((*op, left, right))
+    }
+}
+
 /// The text of a constant in an instance's key. One held by its name, a
 /// struct or what a call computes (UNIT-13), or a field or an entry of one,
 /// is the declaration it is read from: "The constant has that one value wherever
@@ -439,6 +466,19 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             .map(|texts| texts.join(", "))
     };
     match value {
+        ConstantValue::Binary(..) => {
+            let (operator, left, right) = value.boxed_comparison(program)?;
+            let operation = if operator == hir::BinaryOperator::Equal {
+                "eq"
+            } else {
+                "ne"
+            };
+            Some(format!(
+                "{operation}({}, {})",
+                declared_text(program, left)?,
+                declared_text(program, right)?
+            ))
+        }
         // LEX-12: one with its offset left out is no compile-time constant.
         ConstantValue::Named {
             module,
