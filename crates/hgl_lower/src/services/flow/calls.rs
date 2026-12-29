@@ -17,6 +17,7 @@ use crate::calls::{
     KeyedMap, KeyedMapInput, LeftOut, OrderedReduction, keyed_map_call, left_out,
     ordered_list_reduction,
 };
+use crate::work::{Work, note};
 
 impl<'a> Flows<'a> {
     /// The call `value`: its arguments in written order, then what it calls.
@@ -347,11 +348,19 @@ impl<'a> Flows<'a> {
     }
 
     fn numbered(&mut self, call: ServiceCall) -> CallId {
-        let found = self.calls.iter().position(|known| *known == call);
-        CallId(found.unwrap_or_else(|| {
-            self.calls.push(call);
-            self.calls.len() - 1
-        }))
+        // Two calls are one only at one place, where few stand.
+        let there = self.places.entry(call.at).or_default();
+        let known = there.iter().find(|known| {
+            note(Work::CallCompared);
+            self.calls[known.0] == call
+        });
+        if let Some(&known) = known {
+            return known;
+        }
+        let number = CallId(self.calls.len());
+        there.push(number);
+        self.calls.push(call);
+        number
     }
 
     /// A temporal function that HGL has no graph of. One that is given a

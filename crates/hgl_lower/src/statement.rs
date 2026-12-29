@@ -183,22 +183,22 @@ pub(crate) fn lower(
 
 /// Lowers `statements`, a run in the graph `site` is in, each with what the
 /// ones before it bind. Gives them, and what is bound at their end.
-pub(crate) fn run(
-    site: &Site,
+pub(crate) fn run<'s>(
+    site: &Site<'s>,
     statements: &[Stmt],
     in_value: bool,
-) -> (Vec<Statement>, Vec<LocalId>) {
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
     run_with_case_reads(site, statements, None, in_value)
 }
 
 /// Lowers the statements before a result, including uses in that result
 /// when checking for escapes from temporal switches (UNIT-12).
-pub(crate) fn run_with_tail(
-    site: &Site,
+pub(crate) fn run_with_tail<'s>(
+    site: &Site<'s>,
     statements: &[Stmt],
     tail: Option<&Expr>,
     in_value: bool,
-) -> (Vec<Statement>, Vec<LocalId>) {
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
     let Some(tail) = tail else {
         return run(site, statements, in_value);
     };
@@ -221,13 +221,14 @@ pub(crate) fn result_after_case_refusal(body: &mut [Statement]) -> bool {
 
 /// Lowers a run with later uses in an enclosing ordinary case or a result
 /// available for case-binding checks (UNIT-12, EXPR-17).
-pub(crate) fn run_with_case_reads(
-    site: &Site,
+pub(crate) fn run_with_case_reads<'s>(
+    site: &Site<'s>,
     statements: &[Stmt],
     outer_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
-) -> (Vec<Statement>, Vec<LocalId>) {
-    let mut bound = site.bound.to_vec();
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
+    // Copied at the first statement that something can follow.
+    let mut bound = Cow::Borrowed(site.bound);
     let mut lowered = Vec::with_capacity(statements.len());
     let reads = selection::case_binding_reads(statements, None);
     for (index, statement) in statements.iter().enumerate() {
@@ -249,7 +250,9 @@ pub(crate) fn run_with_case_reads(
         if ends {
             break;
         }
-        bind_statement(site.program, &mut bound, statement);
+        if !matches!(statement, Stmt::Return { .. }) {
+            bind_statement(site.program, bound.to_mut(), statement);
+        }
     }
     (lowered, bound)
 }

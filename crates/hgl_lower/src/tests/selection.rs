@@ -1943,3 +1943,40 @@ fn a_refused_switch_keeps_its_labels() {
     let labels: Vec<_> = cases.iter().map(|case| case.label.clone()).collect();
     assert_eq!(first, labels);
 }
+
+/// CTRL-5, CTRL-15: a range of no pass costs neither a pass nor a map of the
+/// locals around it.
+#[test]
+fn an_empty_range_that_returns_is_dropped() {
+    use crate::each::expand_returning_loops;
+    use crate::work::{Work, counted};
+
+    let source = |loops: usize, end: usize| {
+        let mut text = "module m\nfn empties(key: bool) -> i64 {\n".to_string();
+        for index in 0..loops {
+            let end = if index == 0 { end } else { 0 };
+            text += &format!("    for i{index} in 0..<{end} {{ if key {{ return i{index} }} }}\n");
+        }
+        text + "    return 0\n}\n"
+    };
+    for loops in [32, 64] {
+        let program = program(&[("m.hgl", &source(loops, 0))]);
+        let written = body(&program, "m", "empties");
+        let (expanded, slots) = counted(Work::RemappedLocal, || {
+            expand_returning_loops(&program, written, 0).unwrap()
+        });
+        assert_eq!(slots, 0);
+        assert_eq!(expanded.locals, written.locals);
+        assert!(matches!(
+            expanded.statements.as_slice(),
+            [Stmt::Return { .. }]
+        ));
+    }
+    // One pass is over a budget of none, and has an item of its own.
+    let program = program(&[("m.hgl", &source(3, 1))]);
+    let written = body(&program, "m", "empties");
+    let refused = expand_returning_loops(&program, written, 0).unwrap_err();
+    assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
+    let expanded = expand_returning_loops(&program, written, 1).unwrap();
+    assert_eq!(expanded.locals.len(), written.locals.len() + 1);
+}

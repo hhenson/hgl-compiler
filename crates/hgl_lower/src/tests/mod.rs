@@ -19,6 +19,7 @@ mod dispatch;
 mod flow;
 mod golden;
 mod graph_bodies;
+mod growth;
 mod instances;
 mod meshes;
 mod nodes;

@@ -30,6 +30,7 @@ use crate::{
     wire::{
         self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector,
     },
+    work::{Work, note_all},
 };
 use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
@@ -1277,6 +1278,9 @@ fn selection(
         configured,
         stores,
     });
+    // What every child has a value for as it starts.
+    let given = [captures.inputs.as_slice(), &captures.configured].concat();
+    note_all(Work::BoundInput, given.len());
     let branches = branches
         .into_iter()
         .zip(branch_writes)
@@ -1313,7 +1317,13 @@ fn selection(
                         .filter(|&var| locals[var].kind == hgl_analyser::LocalKind::Var),
                 );
             }
-            let (body, sources) = child(site, (&captures, &built), &branch, &gives, at);
+            // CAP-6: a store is bound anew as the child starts.
+            let mut bound = Cow::Borrowed(given.as_slice());
+            if built.on_activation() {
+                note_all(Work::BoundInput, given.len());
+                bound.to_mut().extend(&captures.stores);
+            }
+            let (body, sources) = child(site, &bound, &branch, &gives, at);
             Branch {
                 key: branch.key,
                 declares,
@@ -1344,11 +1354,11 @@ fn selection(
 }
 
 /// The statements of `branch`, a graph of its own in which only what it
-/// takes has a value (CTRL-7), and the sources of what it `gives`, taken in
-/// a last statement (CTRL-3, CTRL-4).
+/// takes, `bound`, has a value (CTRL-7), and the sources of what it `gives`,
+/// taken in a last statement (CTRL-3, CTRL-4).
 fn child(
     site: &Site,
-    (captures, built): (&Captures, &Built),
+    bound: &[LocalId],
     branch: &Pending,
     gives: &[Output],
     at: Location,
@@ -1356,13 +1366,8 @@ fn child(
     if matches!(branch.key, Key::Unmatched) {
         return (Vec::new(), Vec::new());
     }
-    let mut bound = [captures.inputs.as_slice(), &captures.configured].concat();
-    // CAP-6: a store is bound anew as the child starts.
-    if built.on_activation() {
-        bound.extend(&captures.stores);
-    }
     let site = Site {
-        bound: &bound,
+        bound,
         hoisted: &[],
         result: match gives {
             [output] => Some(output.ty(site.locals)),

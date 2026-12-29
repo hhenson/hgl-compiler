@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{CallId, Id, PASSES};
+use crate::work::{Work, note_all};
 
 /// Where a connection that a graph reads comes from, as [`Flow`] tells
 /// one from another.
@@ -188,9 +189,15 @@ impl Flow {
         self.0.is_empty()
     }
 
-    /// Adds what `other` has: both are composed.
+    /// Adds what `other` has, as [`Join::Both`] joins the two: both are
+    /// composed.
     pub(super) fn add(&mut self, other: &Flow) {
-        *self = Join::Both.flow(std::mem::take(self), other.clone());
+        note_all(Work::AddedSource, other.0.len());
+        for (&source, &reach) in &other.0 {
+            let known = self.0.entry(source).or_insert(reach);
+            known.dependence = known.dependence.max(reach.dependence);
+            known.step = known.step.max(reach.step);
+        }
     }
 
     pub(super) fn with(mut self, other: &Flow) -> Flow {
@@ -345,5 +352,33 @@ impl Shape {
             return self;
         }
         self.map(&|child| child.with(flow))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work::counted;
+
+    /// EXPR-7: a child that nothing reaches adds nothing to the whole, and
+    /// costs nothing however much the children before it have.
+    #[test]
+    fn empty_children_add_no_source() {
+        for count in [32, 64] {
+            let given = (0..count).map(|call| Shape::Leaf(Flow::of(Source::Given(CallId(call)))));
+            let empty = std::iter::repeat_n(Shape::default(), count);
+            let shape = Shape::parts(given.chain(empty).collect());
+            let (whole, added) = counted(Work::AddedSource, || shape.whole());
+            assert_eq!(added, count);
+            assert_eq!(whole.sources().count(), count);
+            for source in whole.sources() {
+                assert_eq!(whole.depends(source), Some(Certainty::Certain));
+                assert_eq!(whole.step(source), Some(Certainty::Certain));
+            }
+            assert!(shape.part(2 * count - 1).whole().is_empty());
+        }
+        let source = Source::Given(CallId(0));
+        let chosen = Join::Choice.flow(Flow::of(source), Flow::default());
+        assert_eq!(chosen.step(source), Some(Certainty::Possible));
     }
 }

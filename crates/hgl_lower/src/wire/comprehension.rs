@@ -1,12 +1,15 @@
 //! EXPR-17: lower a composed list in the enclosing graph. Its source
 //! runs once, while its entry has a fresh run for each pass.
 
+use std::borrow::Cow;
+
 use super::{Builder, Operand, Unwritten};
 use crate::each::{Each, Entry, Over};
 use crate::reasons;
 use crate::selection::{self, Output, Site, Step};
 use crate::statement::{self, Statement};
 use crate::types::fixed_list_size;
+use crate::work::{Work, note_all};
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, ValueCategory};
 use hgl_analyser::{ConstantValue, Type};
 
@@ -84,13 +87,19 @@ impl Builder<'_, '_> {
 
         // The leading statements of the entry and its tail are one pass.
         let rebound = crate::graphs::assigned_outside(&[], tail);
-        let mut leading = Vec::new();
+        let mut leading: Cow<'_, [Stmt]> = Cow::Borrowed(&[]);
         while let Some(ExprKind::Block {
             statements,
             value: Some(next),
         }) = tail.map(|expr| &expr.kind)
         {
-            leading.extend_from_slice(statements);
+            // A copy of one block would copy every comprehension in it too.
+            if leading.is_empty() {
+                leading = Cow::Borrowed(statements);
+            } else {
+                note_all(Work::CopiedLeading, leading.len() + statements.len());
+                leading.to_mut().extend_from_slice(statements);
+            }
             tail = Some(next);
         }
         // CTRL-7, CTRL-10: the pass shares outer locals. A temporal

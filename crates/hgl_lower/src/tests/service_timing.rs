@@ -9,6 +9,7 @@ use hgl_diagnostics::Diagnostics;
 use super::PASSES;
 use super::service_plans::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
 use crate::services::Delivery;
+use crate::work::{Work, counted};
 
 /// The interfaces and the functions that the adaptors below name.
 const SHARED: &str = r#"module m
@@ -2231,4 +2232,91 @@ fn a_value_that_a_call_changes_decides_no_feedback() {
             "{call}: {found:#?}"
         );
     }
+}
+
+/// SVC-23, SVC-39 item 4, SVC-50: a `publish` assigns no output, so none is
+/// asked whether what is published reaches it.
+#[test]
+fn a_publish_asks_no_output() {
+    for count in [32, 64] {
+        let declared: String = (0..count)
+            .map(|index| format!("publish p{index}(event: i64)\n"))
+            .collect();
+        let served: Vec<String> = (0..count).map(|index| format!("p{index}")).collect();
+        let serves = served.join(", ");
+        let cycle = format!("{declared}adaptor x serves {serves} {{ p0(1) }}");
+        let (found, probes) = counted(Work::OutputProbe, || failed(&cycle, "x"));
+        assert_eq!(probes, 0);
+        assert!(
+            matches!(&found[..], [one] if one.contains("which it serves itself")),
+            "{found:#?}"
+        );
+        // With no call each dictionary arrives as it is published.
+        fed_back(&format!("{declared}adaptor x serves {serves} {{ }}"), &[]);
+    }
+}
+
+/// SVC-39: the order of the graphs is worked out for a run that has no cycle
+/// of connections, and no other.
+#[test]
+fn a_run_with_a_cycle_is_not_ordered() {
+    let source = |body: &str| {
+        let extra = 0..32;
+        let binds: String = extra
+            .clone()
+            .map(|index| format!("    bind still{index}\n"))
+            .collect();
+        let declared: String = extra
+            .map(|index| {
+                format!("feed g{index}() -> i64\nadaptor still{index} serves g{index} {{ g{index} = 1 }}\n")
+            })
+            .collect();
+        let text = spied(body);
+        assert_eq!(text.matches("    bind spy\n").count(), 1);
+        text.replace("    bind spy\n", &format!("    bind spy\n{binds}")) + &declared
+    };
+    let closed = source("    return ask(echo_sent()).request");
+    let (found, tried) = counted(Work::OrderCandidate, || failures(&[("m.hgl", &closed)]));
+    assert_eq!(tried, 0);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)),
+        "{found:#?}"
+    );
+    let open = source("    return ask(y).request + echo_sent()");
+    let (_, order) = timing(&[("m.hgl", &open)]);
+    let still: Vec<&String> = order
+        .iter()
+        .filter(|name| name.starts_with("still"))
+        .collect();
+    let bound: Vec<String> = (0..32).map(|index| format!("still{index}")).collect();
+    assert_eq!(still, bound.iter().collect::<Vec<_>>());
+}
+
+/// CTRL-1, UNIT-12: what a branch of an ordinary `if` declares ends with it,
+/// so a later branch starts with what the body around it has.
+#[test]
+fn the_locals_of_a_branch_end_with_it() {
+    let client = |branches: usize, first: &str| {
+        let mut body = "    let at = unknown()\n    var x = y\n".to_string();
+        for index in 0..branches {
+            let from = if index == 0 { first } else { "y" };
+            body += &format!(
+                "    if at > 0 {{\n        let t{index} = {from}\n        x = t{index}\n    }}\n"
+            );
+        }
+        spied(&(body + "    return ask(x).request")) + PLACES
+    };
+    let [once, twice] = [16, 32].map(|branches| {
+        let source = client(branches, "y");
+        let (found, bindings) = counted(Work::ArmBinding, || reports(&[("m.hgl", &source)]));
+        assert!(found.is_empty(), "{found:#?}");
+        bindings
+    });
+    assert!(once > 0 && twice <= 2 * once, "{once} and then {twice}");
+    // What such a local gives stays in what it was assigned to.
+    let found = reports(&[("m.hgl", &client(2, "echo_sent()"))]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with("services.wired_timing")),
+        "{found:#?}"
+    );
 }

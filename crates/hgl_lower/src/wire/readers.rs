@@ -7,8 +7,11 @@ use crate::calls::runtime_arguments;
 use crate::instances::Instances;
 use hgl_analyser::hir::{Callee, Expr, ExprKind, NodeMut, Stmt, Value, walk_statement_nodes_mut};
 use hgl_analyser::{Constant, ConstantValue, Detail, Phase, Program, Type};
+use hgl_diagnostics::Location;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+use crate::work::{Work, note};
 
 type InstanceKey = (usize, usize, Option<String>);
 
@@ -24,8 +27,24 @@ pub(super) struct Variant {
 /// The full operand shape, with float literals compared as constants.
 #[derive(PartialEq)]
 struct Form {
+    at: Location,
     shape: Stmt,
     floats: Vec<Constant>,
+}
+
+impl Variant {
+    /// Where each operand is written. Two that differ there are not equal.
+    fn places(&self) -> Vec<Location> {
+        self.forms.iter().map(|form| form.at).collect()
+    }
+}
+
+/// The variants of one node, by their numbers.
+#[derive(Default)]
+struct Numbered {
+    variants: Vec<Variant>,
+    /// The numbers of those whose operands are at the same places.
+    by_places: HashMap<Vec<Location>, Vec<usize>>,
 }
 
 impl Form {
@@ -34,7 +53,8 @@ impl Form {
         let mut floats = Vec::new();
         // The mutable HIR walk starts at a slice of statements.
         take_floats(std::slice::from_mut(&mut shape), &mut floats);
-        Self { shape, floats }
+        let at = value.at;
+        Self { at, shape, floats }
     }
 }
 
@@ -76,18 +96,27 @@ pub(crate) fn take_floats(statements: &mut [Stmt], floats: &mut Vec<Constant>) {
 pub struct Collector {
     // Wiring sites share the collector. Borrow it only while numbering a
     // call, so its arguments and anonymous graph can register calls too.
-    variants: RefCell<BTreeMap<InstanceKey, Vec<Variant>>>,
+    variants: RefCell<BTreeMap<InstanceKey, Numbered>>,
 }
 
 impl Collector {
     /// Assign the same number to repeated uses of the same typed operand.
     pub(super) fn register(&self, key: InstanceKey, wanted: Variant) -> usize {
         let mut table = self.variants.borrow_mut();
-        let variants = table.entry(key).or_default();
-        if let Some(number) = variants.iter().position(|variant| *variant == wanted) {
+        let Numbered {
+            variants,
+            by_places,
+        } = table.entry(key).or_default();
+        let there = by_places.entry(wanted.places()).or_default();
+        let known = there.iter().find(|&&number| {
+            note(Work::VariantCompared);
+            variants[number] == wanted
+        });
+        if let Some(&number) = known {
             return number;
         }
         let number = variants.len();
+        there.push(number);
         variants.push(wanted);
         number
     }
@@ -98,8 +127,9 @@ impl Collector {
             .variants
             .into_inner()
             .into_iter()
-            .map(|(key, variants)| {
-                let reads = variants.into_iter().map(|variant| variant.reads).collect();
+            .map(|(key, numbered)| {
+                let variants = numbered.variants.into_iter();
+                let reads = variants.map(|variant| variant.reads).collect();
                 (key, reads)
             })
             .collect();

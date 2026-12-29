@@ -6,7 +6,7 @@ use hgl_analyser::hir::{Body, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::check::{self, Rule, Scope, Violation};
-use crate::choice::Choice;
+use crate::choice::{Block, Choice};
 use crate::instances::{CallableLimits, Instances};
 use crate::selection::{Output, Selection, Site, Step};
 use crate::statement::{Evaluate, Ordinary, Statement};
@@ -1454,4 +1454,42 @@ fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<
     for node in nodes.iter() {
         assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
     }
+}
+
+/// #1042 rule 3, CTRL-10: a block that ends in a statement that is one step
+/// alone takes nothing the block has not, as any other does.
+#[test]
+fn a_whole_statement_does_not_hide_what_its_block_gives() {
+    use hgl_analyser::{Scalar, Type};
+
+    let program = program(&[("m.hgl", SOURCE)]);
+    let module = program.module_index("m").expect("module m");
+    let at = program.modules[module].declarations[0].at;
+    let run = |from: Operand| Run {
+        steps: vec![Step::Block(Block {
+            at,
+            body: vec![Statement {
+                at,
+                steps: vec![Step::Reserve(0)],
+                ends: false,
+                discarded_call: false,
+            }],
+            from: Some(from),
+            gives: Some(Output::Value {
+                name: Temp(0),
+                ty: Type::Scalar(Scalar::I64),
+            }),
+        })],
+        result: Operand::Temp { name: Temp(0) },
+    };
+    let scope = Scope {
+        locals: 1,
+        inputs: 0,
+    };
+    assert_eq!(
+        run_broken(&run(Operand::Input { index: 0 }), scope),
+        [located("run/step 0/body/0/statement", 0, Rule::NoInput(0))]
+    );
+    let control = run_broken(&run(Operand::Local { local: 0 }), scope);
+    assert!(control.is_empty(), "{control:?}");
 }

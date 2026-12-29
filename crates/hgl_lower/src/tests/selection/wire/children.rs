@@ -2,6 +2,7 @@
 
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
 use crate::wire::{Follow, Parts, Position, Selector};
+use crate::work::{Work, counted};
 use hgl_analyser::hir::{ExprKind, Value};
 
 const CHILDREN: &str = include_str!("../../fixtures/children/m.hgl");
@@ -614,4 +615,64 @@ fn a_negative_tuple_index_selects_the_canonical_member() {
         child(&run[0]).1,
         Selector::Member { index: 1, .. }
     ));
+}
+
+/// TYPE-5: whether a field is left out is asked of each field once, and those
+/// written stay in the order written.
+#[test]
+fn a_constructor_looks_at_each_field_once() {
+    for count in [32, 64] {
+        let fields: String = (0..count)
+            .map(|index| format!("    f{index}: f64\n"))
+            .collect();
+        let written: Vec<String> = (0..count)
+            .rev()
+            .map(|index| format!("f{index}: x"))
+            .collect();
+        let source = format!(
+            "module m\nstruct Wide {{\n{fields}}}\nfn made(x: f64) -> Wide => Wide({})\n",
+            written.join(", ")
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let (run, looked) = counted(Work::FieldLookup, || steps(&program, "made"));
+        assert_eq!(looked, count);
+        let expected: Vec<_> = (0..count).rev().map(|index| (index, None)).collect();
+        assert_eq!(members(run.last().unwrap()), expected);
+    }
+}
+
+/// GEN-21a, FN-6: an element of an element of a `str` is a lifted call of a
+/// lifted call. The base of each is wired where it stands, and not copied for
+/// each call around it.
+#[test]
+fn nested_elements_are_not_copied() {
+    let copies = [8, 16].map(|depth| {
+        let source = format!(
+            "module m\nfn letter(word: str) -> str => word{}\n",
+            "[0]".repeat(depth)
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let word = At::new(&program, "letter", 0).local("word");
+        let (run, copies) = counted(Work::CopiedArgument, || steps(&program, "letter"));
+        assert_eq!(run.len(), depth);
+        for (index, step) in run.iter().enumerate() {
+            let Step::Wire(Wire {
+                what: Wired::Lifted { lifted },
+                ..
+            }) = step
+            else {
+                panic!("a lifted call: {step:?}")
+            };
+            let [input] = lifted.call.inputs.as_slice() else {
+                panic!("the base alone is connected: {lifted:?}")
+            };
+            match (index, &input.from) {
+                (0, Ok(Operand::Local { local })) => assert_eq!(*local, word),
+                (_, Ok(Operand::Temp { name })) => assert_eq!(name.0 as usize + 1, index),
+                (_, other) => panic!("{index}: {other:?}"),
+            }
+        }
+        copies
+    });
+    assert!(copies[1] <= 2 * copies[0], "{copies:?}");
 }

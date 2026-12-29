@@ -384,6 +384,8 @@ pub struct Flows<'a> {
     instances: &'a Instances,
     children: Children,
     calls: Vec<ServiceCall>,
+    /// Those written at each place, in the order met.
+    places: HashMap<Location, Vec<CallId>>,
     /// The bodies whose walk is final. `None` for one that never ends.
     finished: HashMap<Key, Option<Exit>>,
     /// What is known so far of the bodies being walked, which call each
@@ -414,6 +416,7 @@ impl<'a> Flows<'a> {
             instances,
             children,
             calls: Vec::new(),
+            places: HashMap::new(),
             finished: HashMap::new(),
             round: HashMap::new(),
             walked: HashSet::new(),

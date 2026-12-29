@@ -505,3 +505,43 @@ fn a_choice_and_a_block_are_steps_of_a_run() {
         [Step::Block(_), Step::Wire(Wire {what: Wired::Call {call}, ..})]
             if matches!(call.inputs[0].from, Ok(Operand::Temp { name: Temp(0) }))));
 }
+
+/// EXPR-17: the leading statements of a pass are lowered where they stand, so
+/// a comprehension in one is not copied for each around it.
+#[test]
+fn nested_comprehensions_copy_no_declaration() {
+    use crate::work::{Work, counted};
+
+    for depth in [8, 16] {
+        let mut entry = String::from("{\n let saved = item\n saved\n}");
+        for level in 0..depth - 1 {
+            let item = if level == 0 {
+                "item".to_string()
+            } else {
+                format!("item{level}")
+            };
+            entry = format!(
+                "{{\n let inner{level} = [for {item} in xs: {entry}]\n inner{level}[0]\n}}"
+            );
+        }
+        let source = format!(
+            "module m\nfn nest(xs: list<i64, 1>) -> list<i64, 1> => [for outer in xs: {entry}]\n"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let (run, copied) = counted(Work::CopiedLeading, || steps(&program, "nest"));
+        assert_eq!(copied, 0);
+        let mut passes = 0;
+        let mut inner = run.as_slice();
+        while let Some(each) = inner.iter().find_map(|step| match step {
+            Step::Each(each) => Some(each),
+            _ => None,
+        }) {
+            let [declared, _] = each.pass.as_slice() else {
+                panic!("a declaration and the entry: {:?}", each.pass)
+            };
+            passes += 1;
+            inner = &declared.steps;
+        }
+        assert_eq!(passes, depth);
+    }
+}

@@ -14,6 +14,7 @@ use crate::selection::Step;
 use crate::services::{AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, Sites};
 use crate::statement::Statement;
 use crate::wire::Wired;
+use crate::work::{Work, counted};
 
 /// The adaptor `name` of module `m` as a graph.
 fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
@@ -603,4 +604,77 @@ adaptor silent serves audit { }
         assert!(matches!(served.types.value, Some(Type::Atomic(_))));
         assert!(served.types.result.is_none());
     }
+}
+
+/// SVC-12, SVC-13: the names and the wakes of an adaptor's channels are put
+/// before its own locals at once, and given to the calls in one pass. With no
+/// member read, no call is compared with another.
+#[test]
+fn many_channels_of_an_adaptor_are_named_in_one_pass() {
+    let source = |channels: usize| {
+        let mut text = "module m\nfeed held() -> i64\n".to_string();
+        let mut body = String::new();
+        for index in 0..channels {
+            text += &format!("channel c{index}() -> i64\n");
+            body += &format!("    let x{index} = c{index}()\n");
+        }
+        let sum: Vec<String> = (0..channels).map(|index| format!("x{index}")).collect();
+        format!(
+            "{text}adaptor all serves held {{\n{body}    held = {}\n}}\n",
+            sum.join(" + ")
+        )
+    };
+    let units = |work: Work| {
+        [32, 64].map(|channels| {
+            let program = program(&[("m.hgl", &source(channels))]);
+            counted(work, || graph(&program, "all").expect("a graph")).1
+        })
+    };
+    assert_eq!(units(Work::Alternative), [0, 0]);
+    for work in [Work::MovedLocal, Work::NamedCall] {
+        let [once, twice] = units(work);
+        assert!(
+            once >= 32 && twice <= 2 * once,
+            "{work:?}: {once} and then {twice}"
+        );
+    }
+
+    let program = program(&[("m.hgl", &source(3))]);
+    let all = graph(&program, "all").expect("a graph");
+    let names: Vec<&str> = all.body.locals.iter().map(|local| &*local.name).collect();
+    let expected = [
+        "held_instance",
+        "c0_called",
+        "c0_wake",
+        "c1_called",
+        "c1_wake",
+        "c2_called",
+        "c2_wake",
+        "x0",
+        "x1",
+        "x2",
+    ];
+    assert_eq!(names[..expected.len()], expected);
+    assert!(all.chosen.is_empty());
+    assert!(all.calls.iter().all(|call| call.members.is_empty()));
+    // Each call has its own name and then its wake.
+    let mut given = Vec::new();
+    walk_statements(&all.body.statements, &mut |value: &Expr| {
+        if let ExprKind::Call {
+            callee: Callee::Function { .. },
+            arguments,
+            ..
+        } = &value.kind
+            && value.kind.binary().is_none()
+        {
+            given.push(
+                arguments
+                    .iter()
+                    .map(|argument| argument.value.kind.clone())
+                    .collect::<Vec<_>>(),
+            );
+        }
+    });
+    let locals = [1, 3, 5].map(|name| vec![ExprKind::Local(name), ExprKind::Local(name + 1)]);
+    assert_eq!(given, locals);
 }

@@ -2,7 +2,8 @@
 //! instances by number, what each body that calls one calls, and the plan
 //! of each run. Part of [`super`], whose form it follows.
 //!
-//! A program with no service prints nothing here.
+//! A program with no service prints nothing here. A body whose calls name no
+//! instance that is known is printed with what is not known of them.
 
 use std::fmt::Write;
 
@@ -19,7 +20,8 @@ use crate::services::{
 /// Adds the services of `lowered` to `out`.
 pub(super) fn services(out: &mut String, lowered: &Lowered) {
     let services = &lowered.services;
-    if services.is_empty() {
+    let said = |(_, sites): &(BodyId, &Sites)| !says_nothing(sites);
+    if services.is_empty() && !services.bodies().any(|body| said(&body)) {
         return;
     }
     let names = Names {
@@ -32,10 +34,7 @@ pub(super) fn services(out: &mut String, lowered: &Lowered) {
         let kind = services.instances()[number].kind.as_str();
         let _ = writeln!(out, "#{number} {kind} {}", names.instance(number));
     }
-    for (body, sites) in services.bodies() {
-        if says_nothing(sites) {
-            continue;
-        }
+    for (body, sites) in services.bodies().filter(said) {
         let _ = writeln!(out, "--- body {}", names.body(body));
         names.sites(out, sites);
     }
@@ -52,7 +51,7 @@ pub(super) fn services(out: &mut String, lowered: &Lowered) {
 
 /// True for a body that has nothing to do with a service.
 fn says_nothing(sites: &Sites) -> bool {
-    sites.reaches.is_empty()
+    sites.reaches_nothing()
         && sites.channels.is_empty()
         && sites.inputs.is_empty()
         && sites.outputs.is_empty()
@@ -105,7 +104,7 @@ impl Names<'_> {
         }
         for call in &sites.calls {
             let reached = self.services.sites(call.body);
-            if reached.is_some_and(|sites| !sites.reaches.is_empty()) {
+            if reached.is_some_and(|sites| !sites.reaches_nothing()) {
                 let _ = writeln!(
                     out,
                     "  composes {}{} {}",

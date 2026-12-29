@@ -365,7 +365,7 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
 /// A module whose `N` and `M` are constants that lowering does not work out.
 /// A graph or an adaptor called with `N` has an instance, which reads it, and
 /// one called with `N + 1` has none (GEN-2, UNIT-13).
-const UNMADE: &str = r#"module m
+pub(super) const UNMADE: &str = r#"module m
 const fn two(on: bool) -> i64 {
     if on { return 2 }
     return 3
@@ -1407,4 +1407,68 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
         );
         assert_eq!(failed("    bind journal\n"), Vec::<String>::new(), "{call}");
     }
+}
+
+/// The printed services of `text`, a module `m` that lowers.
+fn dumped(text: &str) -> String {
+    let (sources, program) = analysed(&[("m.hgl", text)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    printed(&sources, &lowered)
+}
+
+/// The lines of `dump` for the body `name` of module `m`, where it has any.
+fn section<'d>(dump: &'d str, name: &str) -> Option<&'d str> {
+    let (_, after) = dump.split_once(&format!("--- body m::{name}\n"))?;
+    after.split("--- ").next()
+}
+
+/// SVC-9, #1997: an adaptor that no run binds is printed, in a program that
+/// names no instance.
+#[test]
+fn an_adaptor_with_no_instance_named_is_printed() {
+    let dump = dumped(
+        "module m
+subscribe quotes(symbol: str) -> f64
+fn all(keys: set<str>) -> dict<str, f64> { when { } }
+adaptor fix serves quotes { quotes = all(quotes.keys) }
+",
+    );
+    assert!(dump.starts_with("=== services 0\n"), "{dump}");
+    let fix = section(&dump, "fix").unwrap_or_else(|| panic!("the body of fix: {dump}"));
+    assert!(
+        fix.contains("  reads m::quotes.keys `quotes.keys`"),
+        "{fix}"
+    );
+    assert!(fix.contains("  assigns Service m::quotes "), "{fix}");
+}
+
+/// SVC-3 item 2, UNIT-13: a body whose one call names no instance that is
+/// known is printed with what is not known, and so is a call of it.
+#[test]
+fn a_call_that_names_no_known_instance_is_printed() {
+    let run = "fn entry(s: str) -> f64 => quotes(s)
+test t {
+    bind fix
+    let seen = eval entry([\"x\"])
+}
+";
+    let dump = dumped(&format!(
+        "{UNREAD}fn mixed(s: str) -> f64 => quotes(s) + deep(s)\n{run}"
+    ));
+    let deep = section(&dump, "deep").unwrap_or_else(|| panic!("the body of deep: {dump}"));
+    assert!(deep.contains("  path not known `VENUE`"), "{deep}");
+    let mixed = section(&dump, "mixed").unwrap_or_else(|| panic!("the body of mixed: {dump}"));
+    assert!(mixed.contains("  client of #"), "{mixed}");
+    assert_eq!(mixed.matches("  composes m::deep `deep(s)`").count(), 1);
+    // A helper that reaches no service has nothing to print.
+    assert!(section(&dump, "once").is_none(), "{dump}");
+
+    let dump = dumped(&format!("{UNMADE}{run}"));
+    let picked = section(&dump, "picked").unwrap_or_else(|| panic!("the body of picked: {dump}"));
+    assert!(
+        picked.contains("  no instance of m::times (Argument) `times<N + 1>(s)`"),
+        "{picked}"
+    );
 }

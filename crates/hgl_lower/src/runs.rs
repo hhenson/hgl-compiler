@@ -43,6 +43,7 @@ use crate::reasons::{self, Reason};
 use crate::selection::Site;
 use crate::statement::{Ordinary, statement_at};
 use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Collector};
+use crate::work::{Work, note};
 
 /// The plan of one eval, by the place of its `eval` expression.
 pub type Planned = (Location, Result<RunPlan, Unwritten>);
@@ -1004,8 +1005,12 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     // target", each given its literal or recorded trace (CEVAL-2); with a
     // `const` argument held where the run is sequenced.
     let mut given = Vec::new();
+    // The positions a held call takes, or those a lifted one does, each of
+    // these with the type of its replay.
     let mut positions = Vec::new();
     let mut lifted = Vec::new();
+    // The inputs are in the order of the arguments they are of.
+    let mut inputs = inputs.iter().peekable();
     for (position, argument) in runtime_arguments(arguments) {
         let at = argument.value.at;
         if !matches!(argument.value.ty, Type::Trace { .. }) {
@@ -1026,12 +1031,16 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                     ty: argument.value.ty.clone(),
                     constant,
                 });
-                positions.push(position);
-                lifted.push((position, None));
+                if temporal {
+                    positions.push(position);
+                } else {
+                    lifted.push((position, None));
+                }
             }
             continue;
         }
-        let Some((_, ty)) = inputs.iter().find(|(given, _)| *given == position) else {
+        note(Work::ReplayPosition);
+        let Some((_, ty)) = inputs.next_if(|(given, _)| *given == position) else {
             return Err(refused(at, &reasons::EVAL_TRACE, None));
         };
         let trace = match &argument.value.kind {
@@ -1046,8 +1055,11 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             replay: core(site, "replay", ty, at),
             trace,
         }));
-        positions.push(position);
-        lifted.push((position, Some(ty.clone())));
+        if temporal {
+            positions.push(position);
+        } else {
+            lifted.push((position, Some(ty.clone())));
+        }
     }
     // EXPR-2: "the arguments written, then the defaults of those left
     // out": where the parts are held, each default is held too, in the

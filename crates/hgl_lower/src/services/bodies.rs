@@ -15,7 +15,7 @@
 //! a client there stands in the child too.
 
 use hgl_analyser::ConstInputs;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hgl_analyser::hir::{
     Argument, Body, Callee, Expr, ExprKind, Node, ReceivingForm, ServiceMember, Stmt,
@@ -31,7 +31,8 @@ use hgl_diagnostics::Location;
 use crate::calls::{keyed_map_call, ordered_list_reduction};
 use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
 
-use super::unmade::{Unmade, Use};
+use super::unmade::{Searched, Unmade, Use};
+use crate::work::{Work, note};
 
 /// A declaration: its module and its place there.
 pub type Id = (usize, usize);
@@ -72,6 +73,8 @@ pub(super) struct Table {
     pub(super) all: Vec<ServiceInstance>,
     /// The number of each, by what it is.
     by_key: HashMap<(InstanceKey, Option<String>), usize>,
+    /// The declarations searched for a call of any.
+    searched: Searched,
 }
 
 impl Table {
@@ -480,7 +483,7 @@ pub struct Sites {
 
 impl Sites {
     /// True where no call of an interface stands in it at any depth.
-    pub(super) fn reaches_nothing(&self) -> bool {
+    pub(crate) fn reaches_nothing(&self) -> bool {
         self.reaches.is_empty() && !self.reaches_unknown
     }
 
@@ -503,7 +506,10 @@ impl Sites {
     pub fn alternatives(&self, call: usize) -> Vec<usize> {
         let channel = self.channels[call].channel;
         let all: Vec<usize> = (0..self.channels.len())
-            .filter(|&other| self.channels[other].channel == channel)
+            .filter(|&other| {
+                note(Work::Alternative);
+                self.channels[other].channel == channel
+            })
             .collect();
         if all.len() > 1 { all } else { Vec::new() }
     }
@@ -713,6 +719,17 @@ struct Walk<'a, 't> {
     /// Of a function given to a graph that has no instance, the call of that
     /// graph.
     given_to: Option<Unmade>,
+    /// Those in [`Sites::unmade`].
+    unmade: HashSet<Unmade>,
+}
+
+/// What a call composes that the walk knows of.
+enum Composes {
+    /// A client, a channel call, an ask or a graph, which is recorded.
+    Recorded,
+    /// Nothing. Where that is as it is of a graph with no instance, or is
+    /// given to a call of one, that call.
+    Nothing(Option<Unmade>),
 }
 
 impl<'a, 't> Walk<'a, 't> {
@@ -725,6 +742,7 @@ impl<'a, 't> Walk<'a, 't> {
             counted: false,
             returning: None,
             given_to: None,
+            unmade: HashSet::new(),
         }
     }
 
@@ -938,9 +956,10 @@ impl<'a, 't> Walk<'a, 't> {
     /// Reads the call `value` itself, its arguments read before it.
     fn call(&mut self, value: &Expr, callee: &Callee, arguments: &[Argument]) {
         let program = self.bodies.program;
-        if self.composes(callee, Use::Call(arguments), value.at) {
-            return;
-        }
+        let unmade = match self.composes(callee, Use::Call(arguments), value.at) {
+            Composes::Recorded => return,
+            Composes::Nothing(unmade) => unmade,
+        };
         // No body of HGL makes the calls of a native `map` or `reduce`:
         // each child is the function given, composed.
         if let Some(Ok(map)) = keyed_map_call(program, value) {
@@ -960,10 +979,6 @@ impl<'a, 't> Walk<'a, 't> {
                 }
                 _ => ChildKind::Map,
             };
-            let unmade = self
-                .bodies
-                .unmade(callee, Use::Call(arguments), value.at)
-                .or(self.given_to);
             let around = std::mem::replace(&mut self.given_to, unmade);
             for argument in arguments {
                 if let ExprKind::StaticCallable(given) = &argument.value.kind {
@@ -976,9 +991,8 @@ impl<'a, 't> Walk<'a, 't> {
         }
     }
 
-    /// Records what `callee`, called or given at `at`, composes: a client, a
-    /// channel call, or a graph. False where that is nothing.
-    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> bool {
+    /// Records what `callee`, called or given at `at`, composes.
+    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> Composes {
         let arguments = match used {
             Use::Call(arguments) => arguments,
             Use::Given => &[],
@@ -988,22 +1002,29 @@ impl<'a, 't> Walk<'a, 't> {
             let around = self.returning.take();
             self.block(&function.body.statements, None);
             self.returning = around;
-            return true;
+            return Composes::Recorded;
         }
         if self.interface(callee, arguments, at, Received::Each) {
-            return true;
+            return Composes::Recorded;
         }
         let asked = self.chosen(callee, arguments, at);
         let Some(body) = self.bodies.called(callee, arguments) else {
             let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
             self.sites.calls_unmade |= unmade.is_some();
             if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
-                && !self.sites.unmade.contains(&unmade)
-                && self.bodies.may_call_a_service(declaration)
+                && !self.unmade.contains(&unmade)
+                && self
+                    .bodies
+                    .may_call_a_service(&mut self.table.searched, declaration)
             {
+                self.unmade.insert(unmade);
                 self.sites.unmade.push(unmade);
             }
-            return asked;
+            return if asked {
+                Composes::Recorded
+            } else {
+                Composes::Nothing(unmade)
+            };
         };
         let call = GraphCall {
             at,
@@ -1015,7 +1036,7 @@ impl<'a, 't> Walk<'a, 't> {
         if !self.sites.calls.contains(&call) {
             self.sites.calls.push(call);
         }
-        true
+        Composes::Recorded
     }
 
     /// Records what a call of a mesh or a dispatch chooses from (GEN-39c,

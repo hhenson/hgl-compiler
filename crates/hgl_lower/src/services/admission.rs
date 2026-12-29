@@ -34,11 +34,12 @@ use hgl_analyser::{
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table, key};
-use super::unmade::{Unmade, Use as Used, WhyUnmade};
+use super::unmade::{Searched, Unmade, Use as Used, WhyUnmade};
 use super::{
     AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
 };
 use crate::codes;
+use crate::work::{Work, note};
 
 /// A use of a generic binding: its module and its place there, and its
 /// adaptor with the generic arguments. Their text is no identity: two
@@ -71,15 +72,33 @@ pub(super) fn failure(
     Diagnostic::error(Category::Phase, Code::Local(code), at, message).with_rule(rule)
 }
 
-/// Puts `reports` in `diagnostics`, each once however many runs fail alike.
-pub(super) fn tell(reports: Vec<Diagnostic>, diagnostics: &mut Diagnostics) {
-    for report in reports {
-        let told = diagnostics.as_slice().iter().any(|told| {
-            (told.code, told.primary, &told.message)
-                == (report.code, report.primary, &report.message)
-        });
-        if !told {
-            diagnostics.emit(report);
+/// A sink that has each report once, however many runs fail alike.
+pub(super) struct Told<'d> {
+    diagnostics: &'d mut Diagnostics,
+    /// The messages in it, by the code and the place of each.
+    known: HashMap<(Code, Location), HashSet<String>>,
+}
+
+impl<'d> Told<'d> {
+    /// `diagnostics`, with what it has already.
+    pub(super) fn of(diagnostics: &'d mut Diagnostics) -> Self {
+        let mut known: HashMap<_, HashSet<String>> = HashMap::new();
+        for told in diagnostics.as_slice() {
+            let messages = known.entry((told.code, told.primary)).or_default();
+            messages.insert(told.message.clone());
+        }
+        Told { diagnostics, known }
+    }
+
+    /// Puts each of `reports` that is not in the sink there, in order.
+    pub(super) fn tell(&mut self, reports: Vec<Diagnostic>) {
+        for report in reports {
+            note(Work::ReportLookup);
+            let known = self.known.entry((report.code, report.primary)).or_default();
+            if !known.contains(&report.message) {
+                known.insert(report.message.clone());
+                self.diagnostics.emit(report);
+            }
         }
     }
 }
@@ -174,18 +193,18 @@ impl Admission {
     }
 
     /// The plan, once every round is over: `None` where there is nothing to
-    /// plan. What a run fails on is put in `diagnostics`, once however many
+    /// plan. What a run fails on is put in `told`, once however many
     /// runs fail alike, and the first of it is the error given here. That
     /// has no report only where the analyser rejected the program. (It is
     /// boxed as a `Diagnostic` is large beside a plan that is not there.)
     pub(super) fn end(
         self,
-        diagnostics: &mut Diagnostics,
+        told: &mut Told<'_>,
     ) -> Result<Option<ServicePlan>, Option<Box<Diagnostic>>> {
         // One that still waits had a request that the pass rejected.
         let failed = self.failed || !self.finished || !self.failures.is_empty();
         let report = self.failures.first().cloned().or(self.rejected);
-        tell(self.failures, diagnostics);
+        told.tell(self.failures);
         if failed {
             return Err(report.map(Box::new));
         }
@@ -354,7 +373,7 @@ impl Step<'_, '_, '_> {
         };
         let bodies = self.shared.bodies;
         let unmade = bodies.unmade(callee, Used::Call(arguments), binding.at)?;
-        let calls = bodies.may_call_a_service(unmade.declaration);
+        let calls = bodies.may_call_a_service(&mut Searched::default(), unmade.declaration);
         calls.then(|| self.unmade(unmade))
     }
 
@@ -695,6 +714,7 @@ impl Step<'_, '_, '_> {
         };
         let mut found = Reached::default();
         let mut seen = BTreeSet::new();
+        let mut named = BTreeSet::new();
         // Each body with the last call outside core on the way to it.
         let mut waiting = VecDeque::from([(root, None)]);
         while let Some((sites, outside)) = waiting.pop_front() {
@@ -703,8 +723,8 @@ impl Step<'_, '_, '_> {
                 _ => at,
             };
             for client in &sites.clients {
-                let mut known = found.instances.iter();
-                if !known.any(|(known, _)| *known == client.instance) {
+                note(Work::ReachedLookup);
+                if named.insert(client.instance) {
                     found.instances.push((client.instance, place(client.at)));
                 }
             }
