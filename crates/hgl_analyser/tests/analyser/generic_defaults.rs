@@ -227,6 +227,27 @@ fn a_configuration_default_makes_its_calls_only_where_it_is_left_out() {
     );
 }
 
+/// FN-17, FN-18, UNIT-8, GEN-7l: invoking a named callback uses its
+/// configuration default with the callback's generic arguments.
+#[test]
+fn a_named_callback_makes_the_calls_of_its_configuration_default() {
+    let checked = module(concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "const fn pick<const K: i64>() -> Side => Side(K)\n",
+        "const fn take<const K: i64>{s: Side = pick<K>()}() -> Side => s\n",
+        "const fn apply(f: const fn() -> Side) -> Side => f()\n",
+        "const fn bad() -> Side => apply(take<7>)\n",
+        "const fn good() -> Side => apply(take<1>)\n",
+        "const fn given() -> Side => take<7>{s: .buy}()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:33 name/member.unknown TYPE-7"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10, UNIT-8, GEN-7l: a default whose parameter's type spreads a pack
 /// is judged with the types the call gives the pack, an empty one too.
 #[test]

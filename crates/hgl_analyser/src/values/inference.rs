@@ -4279,7 +4279,7 @@ impl Typer<'_> {
     pub(super) fn defer_provisional_use(
         &mut self,
         (source, at): (&super::SourceUse, Location),
-        (callee, applied): ((usize, usize), &[Argument]),
+        (ty, inferred): (&Type, bool),
         arguments: &[hir::Argument],
         from: usize,
     ) -> bool {
@@ -4299,6 +4299,17 @@ impl Typer<'_> {
         if provisional.is_empty() {
             return false;
         }
+        let Type::Named {
+            module,
+            declaration,
+            arguments: applied,
+            widths,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let callee = (*module, *declaration);
         // The generic arguments a selected result gives, unknown: what
         // fails still fails for every instance.
         let masked: Vec<Argument> = applied
@@ -4313,7 +4324,16 @@ impl Typer<'_> {
             })
             .collect();
         let before = self.results.diagnostics.len();
-        let told = self.requires_told_with_packs(callee, &masked, &[], None);
+        let program = self.env.program;
+        let packs = crate::key_types::construction_packs(
+            program,
+            callee,
+            &masked,
+            widths.as_deref(),
+            inferred,
+        );
+        let slots = super::requirements::requirement_slots(program, callee, &masked, &packs);
+        let told = self.requires_told_with_packs(callee, &slots, &packs, None);
         self.results.drop_diagnostics(before);
         if matches!(told, Some((_, Some(false), _))) {
             return false;

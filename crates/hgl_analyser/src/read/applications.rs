@@ -663,6 +663,7 @@ impl Reader<'_> {
                     }
                 };
                 let ty = Type::Named {
+                    widths: None,
                     name: declaration.name.clone(),
                     module: *module,
                     declaration: index,

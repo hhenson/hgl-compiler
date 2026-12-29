@@ -673,7 +673,18 @@ impl Program {
         arguments: &[Argument],
         expected: &Type,
     ) -> Option<DefaultExpr> {
-        self.read_field_default(field, arguments, expected, &mut Diagnostics::new())
+        self.specialize_field_default_in(field, arguments, None, expected)
+    }
+
+    /// UNIT-7, GEN-10d: specialize a default in its inferred application.
+    pub fn specialize_field_default_in(
+        &self,
+        field: FieldRef,
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+        expected: &Type,
+    ) -> Option<DefaultExpr> {
+        self.read_field_default(field, arguments, widths, expected, &mut Diagnostics::new())
     }
 }
 
