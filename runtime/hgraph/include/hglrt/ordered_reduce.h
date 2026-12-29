@@ -90,7 +90,6 @@ struct MemberPresent {
         hgraph::In<"member", Member, hgraph::InputValidity::Unchecked> member,
         hgraph::Out<hgraph::TS<hgraph::Bool>> out
     ) {
-        Calls step;
         const auto present = fn_valid(accumulator) && fn_valid(member);
         if (!out.valid() || present != out.value().checked_as<hgraph::Bool>()) {
             out.set(present);

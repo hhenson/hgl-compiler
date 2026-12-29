@@ -1,5 +1,5 @@
 module demo.shared_calls
-# eval-run: compiler, 27 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
+# eval-run: compiler, 30 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
 
 fn pick(second: bool, a: i64, b: i64) -> ref i64 {
     when modified(second) {
@@ -227,4 +227,38 @@ fn whole_pair(d: dict<str, i64>, x: i64, y: i64, second: bool) -> i64 {
 }
 test whole_alias {
     assert eval whole_pair([{"a": 1}], [7, _, 8], [2], [false, true, _]) == [7, _, 8]
+}
+
+# EXPR-7. Only the projected field needs to have the same origin.
+fn shared_first(d: dict<str, i64>, x: i64, y: i64, z: i64, second: bool) -> i64 =>
+    map(parts, d, (x, y), (x, z), second)["a"]
+fn distinct_first(d: dict<str, i64>, x: i64, y: i64, z: i64, second: bool) -> i64 =>
+    map(parts, d, (x, y), (z, y), second)["a"]
+test projected_alias {
+    assert eval shared_first([{"a": 1}], [7, _, 8], [2], [3], [false, true, _]) == [7, _, 8]
+    assert eval distinct_first([{"a": 1}], [7, _, 8], [2], [7, _, 9], [false, true, _]) == [7, 7, 9]
+}
+
+# TYPE-9, FN-3. Atomic projections share by whole input and position.
+fn tuple_branch(open: bool, second: bool, a: atomic<tuple<i64, i64>>, b: atomic<tuple<i64, i64>>, const same_index: bool) -> i64 {
+    if open {
+        if same_index { tick(pick(second, mark(a[0]), mark(b[0]))) }
+        else { tick(pick(second, mark(a[0]), mark(b[1]))) }
+    }
+}
+fn tuple_alias(open: bool, second: bool, x: atomic<tuple<i64, i64>>, const same_index: bool) -> i64 =>
+    tuple_branch(open, second, x, x, same_index)
+test atomic_tuple_alias {
+    assert eval tuple_alias([true], [false, true, _], [(7, 7), _, (8, 9)], true) == [7, _, 8]
+    assert eval tuple_alias([true], [false, true, _], [(7, 7), _, (8, 9)], false) == [7, 7, 9]
+}
+
+fn element_branch(open: bool, second: bool, a: atomic<list<i64, 2>>, b: atomic<list<i64, 2>>, const index: i64) -> i64 {
+    if open { tick(pick(second, mark(a[0]), mark(b[index]))) }
+}
+fn element_alias(open: bool, second: bool, x: atomic<list<i64, 2>>, const index: i64) -> i64 =>
+    element_branch(open, second, x, x, index)
+test atomic_element_alias {
+    assert eval element_alias([true], [false, true, _], [[7, 7], _, [8, 9]], 0) == [7, _, 8]
+    assert eval element_alias([true], [false, true, _], [[7, 7], _, [8, 9]], 1) == [7, 7, 9]
 }

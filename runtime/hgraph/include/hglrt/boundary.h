@@ -79,6 +79,8 @@ template <class S>
 struct WholeInput {
     static constexpr auto name = "hgl.whole_input";
 
+    static const Endpoint& structural_origin(const Endpoint& input) { return input; }
+
     static void eval(hgraph::In<"whole", hgraph::REF<S>, hgraph::InputValidity::Unchecked> whole,
                      hgraph::Out<hgraph::REF<S>> out) {
         follow_designation(whole, out);

@@ -92,6 +92,7 @@ struct Connections {
     std::vector<Endpoint> inputs;
     std::unordered_map<const hgraph::WiringInstance*, std::size_t> producers;
     std::shared_ptr<BoundarySlots> slots{};
+    std::unordered_map<const hgraph::WiringInstance*, Endpoint> origins{};
 
     std::size_t boundary_slot(const PortRef& port);
 
@@ -99,6 +100,11 @@ struct Connections {
         Endpoint result;
         switch (port.source_kind()) {
         case PortRef::SourceKind::Peered: {
+            if (auto it = origins.find(port.peered_node()); it != origins.end()) {
+                result = it->second;
+                for (auto index : port.peered_path()) result.project(index);
+                break;
+            }
             auto& id = producers[port.peered_node()];
             if (!id) id = producer_id();
             result.producer = id;
@@ -249,6 +255,15 @@ class Calls {
         auto& table = current_->calls_;
         if (auto found = table.find(key); found != table.end()) return found->second;
         auto port = make();
+        // MAP-7, EXPR-7. A reference adapter can expose a structural input
+        // or one of its parts. A dynamic designation keeps its own producer.
+        if constexpr (requires(const detail::Endpoint& input) { Node::structural_origin(input); }) {
+            const auto& input = std::any_cast<const detail::Endpoint&>(key.bindings.front().value);
+            // A split names a member, not the collection's structural parts.
+            if (input.path.empty() && !input.parts.empty()) {
+                current_->connections_->origins.emplace(port.peered_node(), Node::structural_origin(input));
+            }
+        }
         table.emplace(std::move(key), port);
         return port;
     }

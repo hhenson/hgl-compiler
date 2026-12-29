@@ -20,6 +20,7 @@
 // can be read whole (`held`).
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/checked.h>
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
@@ -323,6 +324,8 @@ struct TupleChildReference {
     static constexpr auto name = "hgl.tuple_child_reference";
     using ChildSchema = typename field_of<I, S>::schema;
 
+    static const Endpoint& structural_origin(const Endpoint& input) { return input.parts.at(I); }
+
     static void eval(hgraph::In<"parent", hgraph::REF<S>, hgraph::InputValidity::Unchecked> parent,
                      hgraph::Out<hgraph::REF<ChildSchema>> out) {
         // MAP-8: an absent split has no designation to publish.
@@ -411,7 +414,7 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
             if (type && type->output_schema == hgraph::schema_descriptor<hgraph::REF<S>>::ts_meta()) {
                 auto& wiring = port.checked_wiring();
                 const auto child = [&wiring](const hgraph::Port<S>& whole) {
-                    return hgraph::wire<detail::TupleChildReference<I, S>>(wiring, whole).template as<Field>();
+                    return ::hglrt::shared_node<detail::TupleChildReference<I, S>>(wiring, whole).template as<Field>();
                 };
                 // CTRL-13: the child has the samples of a selection's result.
                 if (auto selected = detail::selected_child(wiring, port.erased(), [&](hgraph::WiringPortRef whole) {
@@ -1333,7 +1336,7 @@ struct AtomicField {
 /// atomic struct or an atomic tuple (EXPR-7), whose form is `Field`.
 template <std::size_t I, class Field, class S>
 hgraph::Port<Field> atomic_field(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<S>>& whole) {
-    return hgraph::wire<AtomicField<S, I, Field>>(wiring, whole);
+    return ::hglrt::shared_node<AtomicField<S, I, Field>>(wiring, whole);
 }
 
 /// The node of an element of an atomic list in a graph, `items[1]`: at each
@@ -1361,7 +1364,7 @@ hgraph::Port<Element> atomic_element(hgraph::Wiring& wiring, const hgraph::Port<
     if constexpr (detail::is_fixed_list<L>::value) {
         static_cast<void>(detail::list_position(index, std::tuple_size_v<L>, where));
     }
-    return hgraph::wire<AtomicElement<L, Element>>(wiring, whole, index);
+    return ::hglrt::shared_node<AtomicElement<L, Element>>(wiring, whole, index);
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and
