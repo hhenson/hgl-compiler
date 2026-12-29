@@ -451,10 +451,7 @@ impl<'a> Typer<'a> {
                           written: &RequirementType<'_>,
                           entries: &[PackEntry]|
          -> Option<bool> {
-            let read = {
-                let typer = typer.borrow();
-                read_requirement(&typer, owner, call, written, (parameters, &map))
-            }?;
+            let read = read_requirement(&typer.borrow(), owner, call, written, (parameters, &map))?;
             let (_, operands, result, _) = &read;
             // GEN-10: a read at a site required of every member is kept,
             // once however often the condition's reading comes to it.
