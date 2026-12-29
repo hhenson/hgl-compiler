@@ -671,17 +671,20 @@ impl SourceUse {
         ))
     }
 
+    /// Whether this node is a symbol with its operands, grouping aside.
+    pub(crate) fn is_operation(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
+                ..
+            }
+        )
+    }
+
     /// Include operators below aggregates and short-circuit connectives.
     pub(crate) fn has_value_operator(&self) -> bool {
-        self.operations().any(|node| {
-            matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
-                    ..
-                }
-            )
-        })
+        self.operations().any(|node| node.is_operation())
     }
 
     /// GEN-3: generic parameters read in this condition.

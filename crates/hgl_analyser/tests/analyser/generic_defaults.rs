@@ -635,3 +635,90 @@ fn an_inferred_window_size_distinguishes_duration_from_ticks() {
         }
     }
 }
+
+/// GEN-8, OPS-2: a sibling reading an earlier parameter cannot defer
+/// a concrete error, even when no call ever takes the default.
+#[test]
+fn a_generic_read_does_not_hide_a_concrete_operator_failure() {
+    for (parameters, left) in [("const b: bool", "b"), ("T, const x: T", "1 == x")] {
+        let checked = module(&format!(
+            "const fn n<{parameters}, const on: bool = {left} || (1 + \"a\" == 2)>() -> bool => on\n"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.primary == "+" && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5, EXPR-6: folding cannot break a tie with a Core candidate.
+#[test]
+fn ambiguous_symbols_reject_defaults_and_exclude_candidates() {
+    let competing = "impl const fn and_(lhs: bool, rhs: bool) -> bool => false\n";
+    let checked = module(&format!(
+        "{competing}const fn n<const on: bool = true && false>() -> bool => on\n"
+    ));
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.primary == "&&" && finding.code == "operator/operator.ambiguous"
+        }),
+        "{}",
+        checked.report
+    );
+    let candidate = concat!(
+        "operator choose<T, const x: T>(v: T) -> bool\n",
+        "impl const fn choose<T, const x: T, const on: bool = false && x>(v: T) -> bool => on\n",
+        "const fn c() -> bool => choose(true, x: true)\n",
+    );
+    let control = module(candidate);
+    assert!(control.summary().is_empty(), "{}", control.report);
+    let checked = module(&format!("{competing}{candidate}"));
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.at.starts_with("m.hgl:5:") && finding.code == "operator/operator.no_candidate"
+        }),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6g, EXPR-6: the operator alone declares the omitted option.
+/// Its own substitutions decide the comparison, unless the call supplies it.
+#[test]
+fn a_public_only_default_checks_operators_with_public_arguments() {
+    let checked = module(concat!(
+        "operator choose<T, const x: T, const on: bool = true || 1 == x>(v: T) -> bool\n",
+        "impl const fn choose<U, const x: U>(v: U) -> bool => true\n",
+        "const fn integer() -> bool => choose(2, x: 2)\n",
+        "const fn given() -> bool => choose(\"a\", x: \"a\", on: true)\n",
+        "const fn omitted() -> bool => choose(\"a\", x: \"a\")\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:31 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, GEN-5: an empty list inferred from the requested result
+/// keeps the element type of the struct slot that supplied it.
+#[test]
+fn the_requested_result_fixes_an_inferred_candidates_slot_type() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: i64 }\n",
+        "operator made<R>() -> R\n",
+        "impl const fn made<T, const k: list<i64>>() -> Held<T, k> => Held<T, k>(v: 1)\n",
+        "const fn good() -> Held<list<i64>, []> => made()\n",
+        "const fn bad() -> Held<list<str>, []> => made()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:42 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}

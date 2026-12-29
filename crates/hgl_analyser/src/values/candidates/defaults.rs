@@ -8,7 +8,36 @@ use crate::substitution::Specialization;
 use crate::values::inference::{failing_default, generic_value_place};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::requirements::tests_its_body;
+use crate::values::requirements::{contains_location, tests_its_body};
+
+/// GEN-8, OPS-2: defer selection only where the failing operation reads
+/// an unresolved operand. A sibling in the same default may be concrete.
+pub(in crate::values) fn settled_operator_error(
+    program: &Program,
+    signature: &Signature,
+    default: &SourceUse,
+    report: &Diagnostic,
+) -> bool {
+    if !matches!(
+        report.code,
+        hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE | codes::OPERATOR_AMBIGUOUS)
+    ) {
+        return false;
+    }
+    let operation = default
+        .operations()
+        .filter(|node| node.is_operation() && contains_location(node.at(), report.primary))
+        .min_by_key(|node| node.span().len());
+    let operand = operation.as_ref().unwrap_or(default);
+    !operand.generic_reads(program).any(|at| {
+        signature.generics.iter().any(|generic| {
+            let GenericKind::Value(ty) = &generic.kind else {
+                return false;
+            };
+            generic.at == at && (!whole(ty) || names_parameter(ty))
+        })
+    })
+}
 
 /// Reads a candidate's default and whether it fails under the current bindings.
 pub(super) type CandidateDefault<'a> =
@@ -141,6 +170,9 @@ impl Typer<'_> {
             &program.modules[trial.operator.module].declarations[trial.operator.declaration];
         let signature = trial.declared;
         let implementation = ((candidate, signature), (operator, trial.public));
+        if self.public_default_misfits(trial, written, operator) {
+            return Some(false);
+        }
         trial.defaulted.iter().find_map(|&index| {
             let generic = &signature.generics[index];
             let default = self.candidate_default(implementation, generic)?;
@@ -192,6 +224,64 @@ impl Typer<'_> {
                 Err(_) => Some(fits(declared).is_err()),
             }
         })
+    }
+
+    /// GEN-6g: an option absent from the implementation has no slot in
+    /// trial.defaulted. Check it only if the public call took its default.
+    fn public_default_misfits(
+        &self,
+        trial: &CandidateTrial<'_>,
+        written: Option<&[Option<Argument>]>,
+        operator: &Declaration,
+    ) -> bool {
+        let program = self.env.program;
+        let public = trial.public;
+        let asked = std::cell::LazyCell::new(|| {
+            self.public_arguments(
+                trial.operator,
+                public,
+                trial.taken,
+                (trial.place, written),
+                trial.given,
+            )
+        });
+        for (index, generic) in public.generics.iter().enumerate() {
+            let GenericKind::Value(ty) = &generic.kind else {
+                continue;
+            };
+            if trial
+                .declared
+                .generics
+                .iter()
+                .any(|g| g.name == generic.name)
+            {
+                continue;
+            }
+            let Some(default) = generic_default(program, operator, generic) else {
+                continue;
+            };
+            if !default.has_value_operator()
+                || self.checking_defaults.contains(&default.at())
+                || crate::laws::predicate(default.body(), default.used).is_some()
+                || !asked.1.contains(&index)
+            {
+                continue;
+            }
+            let map: Vec<_> = public.generics.iter().map(|g| g.at).zip(&asked.0).collect();
+            let expected = substitute_within(ty, &map);
+            if !whole(&expected) || names_parameter(&expected) {
+                continue;
+            }
+            let _apart = program.read_apart();
+            let module = &program.modules[trial.operator.module];
+            let scope = (module, operator, public);
+            if self.read_default_in_instance(scope, &default, &map, |reader| {
+                reader.default_operator_error(&default, &expected).is_some()
+            }) {
+                return true;
+            }
+        }
+        false
     }
 
     /// GEN-13, UNIT-8: check a candidate default without publishing
@@ -276,23 +366,13 @@ impl Typer<'_> {
         default: &SourceUse,
         expected: &Type,
     ) -> Option<Diagnostic> {
-        if default.generic_reads(self.env.program).any(|at| {
-            self.env.signature.generics.iter().any(|generic| {
-                let GenericKind::Value(ty) = &generic.kind else {
-                    return false;
-                };
-                generic.at == at && (!whole(ty) || crate::declared::names_parameter(ty))
-            })
-        }) {
-            return None;
-        }
         self.read_source(default, Some(expected));
         self.results
             .diagnostics
             .as_slice()
             .iter()
             .find(|report| {
-                report.code == hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE)
+                settled_operator_error(self.env.program, self.env.signature, default, report)
             })
             .cloned()
     }

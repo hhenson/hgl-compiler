@@ -15,9 +15,10 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::Written;
+use super::candidates::settled_operator_error;
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
-use super::operands::{SourceOperands, written_default_at, written_generic_default};
+use super::operands::{written_default_at, written_generic_default};
 use super::{PackInputs, PackTypes, Reports, Tables, Typer, tables};
 use crate::body::{
     Slot, Term, TermKey,
@@ -96,13 +97,10 @@ pub(super) fn header_constants<'a>(
     };
     for (index, written, ty) in numbers.chain(generics) {
         let (value, diagnostics) = read(written, Some(ty).filter(|ty| !names_parameter(ty)));
-        if diagnostics.has_errors()
-            && declaration.kind != DeclarationKind::Enum
-            && !names_parameter(ty)
-            && written.retain().generic_reads(program).next().is_none()
-        {
+        if diagnostics.has_errors() && declaration.kind != DeclarationKind::Enum {
+            let default = written.retain();
             for report in diagnostics.as_slice() {
-                if report.code == hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE)
+                if settled_operator_error(program, signature, &default, report)
                     && !sink.as_slice().iter().any(|previous| {
                         previous.code == report.code && previous.primary == report.primary
                     })
