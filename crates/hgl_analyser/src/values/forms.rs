@@ -135,11 +135,23 @@ impl<'a> Typer<'a> {
             let success = self.take_with(value, Taken::Value, context);
             return self.take_with(success, Taken::Read, context);
         }
+        let ty = value.ty.clone();
+        self.take_form(value, ty, taken, context)
+    }
+
+    /// Record the read of a value's ordinary form, preserving its input type.
+    fn take_form(
+        &mut self,
+        value: Expr,
+        ty: Type,
+        taken: Taken,
+        context: Option<&ConfigurationRead>,
+    ) -> Expr {
         let at = value.at;
-        let (kind, ty) = match (taken, value.ty.clone()) {
-            (Taken::Value, Type::Result { value: success, .. }) => {
+        let (kind, ty) = match (taken, ty) {
+            (Taken::Value, Type::Result { value: success, error }) => {
                 let raise = context.map_or_else(|| self.raise_here(), |context| context.raise);
-                self.raisable(&value, raise, context);
+                self.raisable(&value, &error, raise, context);
                 let kind = ExprKind::Raised {
                     result: Box::new(value),
                     raise,
@@ -348,10 +360,13 @@ impl<'a> Typer<'a> {
     /// (`result.propagation_type`): in a function that gives a
     /// `result<U,E>`, one of another E, and elsewhere one whose E is not
     /// `error`."
-    fn raisable(&mut self, result: &Expr, raise: Raise, context: Option<&ConfigurationRead>) {
-        let Type::Result { error: failure, .. } = &result.ty else {
-            return;
-        };
+    fn raisable(
+        &mut self,
+        result: &Expr,
+        failure: &Type,
+        raise: Raise,
+        context: Option<&ConfigurationRead>,
+    ) {
         let anonymous = context.map_or(self.env.anonymous.is_some(), |context| context.anonymous);
         let (allowed, place) = match (raise, self.result_in(context)) {
             (_, Some(result)) if anonymous && open(result) => return,
@@ -374,7 +389,7 @@ impl<'a> Typer<'a> {
                 format!("{} raises an `error`", raise_place(raise)),
             ),
         };
-        if **failure == allowed {
+        if *failure == allowed {
             return;
         }
         self.results.diagnostics.emit(
@@ -472,25 +487,18 @@ pub(super) fn indexed_payload(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
-    /// GEN-21h: a connection of an atomic carries its entire payload.
-    /// Only a hook can read a null or failure inside that payload.
-    pub(super) fn atomic_slice_ready(&mut self, base: &Expr) -> bool {
-        let ty = indexed_payload(&base.ty);
-        if matches!(ty.omission_removed(), Type::Atomic(_))
-            && owns_slice(ty)
-            && !is_row(ty)
-            && self.composes(base)
+    /// GEN-21h and FN-12: the lifted slice receives an atomic's whole
+    /// value, and reads any nullable or result inside it in the same node.
+    pub(super) fn slice_payload(&mut self, base: Expr) -> Expr {
+        if let Type::Atomic(payload) = base.ty.omission_removed()
+            && index_collection(indexed_payload(payload))
+            && let Some((read, _)) = index_read(payload)
         {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TYPE_MISMATCH,
-                base.at,
-                format!("a slice of `{ty}` needs its row payload: read it in a node"),
-                "GEN-21",
-            ));
-            return false;
+            let payload = (**payload).clone();
+            let base = self.take_form(base, payload, read, None);
+            return self.index_receiver(base);
         }
-        true
+        base
     }
 
     /// Read a bracket base through the same wrappers as indexed_payload.

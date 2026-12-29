@@ -76,14 +76,15 @@ impl Typer<'_> {
             return;
         }
         for given in given {
-            if given.key.public_parameter(public) == sequence(public)
-                && !given.by_place
-                && self.atomic_slice_ready(&given.value)
-                && !self.composes(&given.value)
-            {
+            if given.key.public_parameter(public) == sequence(public) && !given.by_place {
                 let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, given.value.at);
                 let value = std::mem::replace(&mut given.value, unread);
-                given.value = self.index_receiver(value);
+                let value = if self.composes(&value) {
+                    value
+                } else {
+                    self.index_receiver(value)
+                };
+                given.value = self.slice_payload(value);
             }
         }
     }

@@ -1550,7 +1550,7 @@ fn in_a_hook(whole: atomic<list<i64>>?, row: atomic<tuple<i64, str>>?, window: r
 /// the payload before slicing it, including a nullable or a result.
 #[test]
 fn an_atomic_wrapped_row_has_the_slices_of_core() {
-    sliced(
+    let checked = sliced(
         r#"module m
 impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: T, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
 fn nullable(xs: atomic<list<i64>?>) -> tuple<list<i64>, list<i64>> {
@@ -1559,12 +1559,24 @@ fn nullable(xs: atomic<list<i64>?>) -> tuple<list<i64>, list<i64>> {
 fn fallible(xs: atomic<result<list<i64>, error>>) -> tuple<list<i64>, list<i64>> {
     when valid(xs) { return (xs[1:], slice(xs, 1)) }
 }
-fn nullable_graph(xs: atomic<list<i64>?>) -> list<i64> => xs[1:] #! type/type.mismatch GEN-21
-fn nullable_named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1) #! type/type.mismatch GEN-21
-fn fallible_graph(xs: atomic<result<list<i64>, error>>) -> list<i64> => xs[1:] #! type/type.mismatch GEN-21
-fn fallible_named(xs: atomic<result<list<i64>, error>>) -> list<i64> => slice(xs, 1) #! type/type.mismatch GEN-21
+fn nullable_graph(xs: atomic<list<i64>?>) -> list<i64> => xs[1:]
+fn nullable_named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
+fn fallible_graph(xs: atomic<result<list<i64>, error>>) -> list<i64> => xs[1:]
+fn fallible_named(xs: atomic<result<list<i64>, error>>) -> list<i64> => slice(xs, 1)
 "#,
     );
+    for name in [
+        "nullable_graph",
+        "nullable_named",
+        "fallible_graph",
+        "fallible_named",
+    ] {
+        let calls = super::common::selected(&checked, name);
+        assert!(
+            calls.iter().any(|call| call.starts_with("lifted slice(")),
+            "{name}: {calls:?}"
+        );
+    }
 }
 
 /// GEN-8, GEN-19e, GEN-19f: the S written for a slice is held to what is

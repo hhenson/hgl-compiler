@@ -95,7 +95,7 @@ impl<'a> Typer<'a> {
         let ty = row_slice(&base.ty);
         let sized = matches!(atomic_payload(&base.ty), Type::List { size: Some(_), .. });
         let stands = self.slices_stand(&base, node.at());
-        let Some(given) = self.row_operands(&written, base) else {
+        let Some(mut given) = self.row_operands(&written, base) else {
             return unread;
         };
         if sized && given.iter().any(|part| part.value.ty == Type::Unknown) {
@@ -108,6 +108,9 @@ impl<'a> Typer<'a> {
         // GEN-21h: the row's value is what is sliced, and the table above
         // says its type, which binds the call as a written place does.
         let place = matches!(given[0].value.ty, Type::Atomic(_)).then(|| ty.clone());
+        let receiver = &mut given[0].value;
+        let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, receiver.at);
+        *receiver = self.slice_payload(std::mem::replace(receiver, unread));
         self.call_of_slice(node.at(), given, ty, place.as_ref())
     }
 
@@ -706,9 +709,6 @@ impl<'a> Typer<'a> {
     /// GEN-21h, condition 3: even an empty structural slice cannot
     /// select through a result. Only the lifted call also rejects a T?.
     fn slice_receiver(&mut self, base: &Expr, node: Written<'_>) -> bool {
-        if !self.atomic_slice_ready(base) {
-            return false;
-        }
         if matches!(
             base.kind,
             ExprKind::NullRead { .. } | ExprKind::Raised { .. }
@@ -1011,7 +1011,7 @@ fn before_row(written: &WrittenSlice<'_>, part: Written<'_>) -> bool {
 
 /// EXPR-35's table: the type of the slice of a `ty` that is no tuple.
 fn row_slice(ty: &Type) -> Type {
-    match atomic_payload(ty) {
+    match super::places::owner_shape(ty) {
         Type::List { element, .. } => Type::list(element.as_ref().clone(), None),
         // TYPE-11: a window's value is read as its list.
         Type::RollingWindow { value, .. } => Type::list(value.as_ref().clone(), None),
