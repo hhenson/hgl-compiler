@@ -40,6 +40,12 @@
 //! nullables. The compiler uses `nodes::unique` when an opaque HGL
 //! configuration may hide an `f64` from that comparison (NUM-2).
 //!
+//! A value that holds an `error` at any depth is held as
+//! `::hglrt::identified<T>` (`collections.h`), whatever it is otherwise: its
+//! comparison takes in each error's context and place and each zero's sign,
+//! so that equal calls share a node and no other does (FN-3, ERR-4). One that
+//! can also hold an `any` or an abstract struct is wired with `nodes::unique`.
+//!
 //! This is the boundary for configuration only. What the run's store holds
 //! natively is decided by the runtime library (`store_as_container`,
 //! `capabilities.h`): it takes a `timezone` part and, recursively, an
@@ -49,6 +55,7 @@
 //! | --- | --- | --- | --- |
 //! | as it is | `T` | `value` | `name.value()` |
 //! | wrapped | `::hglrt::configured<T>` | `::hglrt::configured<T>{value}` | `name.value().held` |
+//! | with an `error` | `::hglrt::identified<T>` | `::hglrt::identified<T>{value}` | `name.value().held` |
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Program, Scalar, Type};
 use hgl_lower::types::fixed_list_size;
@@ -66,8 +73,6 @@ use crate::runtime;
 pub(super) fn direct(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
-        // ERR-4: configured<error> also distinguishes provenance.
-        Type::Error => false,
         Type::Named { .. } => is_enum(program, ty) || bundle(program, ty),
         Type::List { element, size } if fixed_list_size(size.as_ref()).is_none() => {
             named(program, element)
@@ -190,33 +195,42 @@ fn is_enum(program: &Program, ty: &Type) -> bool {
         if program.modules[*module].declarations[*declaration].kind == DeclarationKind::Enum)
 }
 
+/// The library's type that wraps a configuration of `ty`, or `None` where it
+/// is held as it is (`direct`).
+fn wrapper(program: &Program, ty: &Type) -> Option<&'static str> {
+    if super::nodes::identified_configuration(program, ty) {
+        Some("identified")
+    } else if direct(program, ty) {
+        None
+    } else {
+        Some("configured")
+    }
+}
+
 /// The type an `hgraph::Scalar` holds a configuration of `ty` as, whose
 /// C++ type is `written`.
 pub(super) fn held(program: &Program, ty: &Type, written: &str) -> String {
-    if direct(program, ty) {
-        written.to_string()
-    } else {
-        format!("::{}::configured<{written}>", runtime::NAMESPACE)
+    match wrapper(program, ty) {
+        None => written.to_string(),
+        Some(wrapper) => format!("::{}::{wrapper}<{written}>", runtime::NAMESPACE),
     }
 }
 
 /// `value`, a value of `ty` whose C++ type is `written`, as the node is
 /// given it where it is wired.
 pub(super) fn given(program: &Program, ty: &Type, written: &str, value: &str) -> String {
-    if direct(program, ty) {
-        value.to_string()
-    } else {
-        format!("::{}::configured<{written}>{{{value}}}", runtime::NAMESPACE)
+    match wrapper(program, ty) {
+        None => value.to_string(),
+        Some(_) => format!("{}{{{value}}}", held(program, ty, written)),
     }
 }
 
 /// The value of the configuration `name`, of `ty`, as a hook reads it
 /// from its `hgraph::Scalar`.
 pub(super) fn read(program: &Program, ty: &Type, name: &str) -> String {
-    if direct(program, ty) {
-        format!("{name}.value()")
-    } else {
-        format!("{name}.value().held")
+    match wrapper(program, ty) {
+        None => format!("{name}.value()"),
+        Some(_) => format!("{name}.value().held"),
     }
 }
 
@@ -284,21 +298,36 @@ mod tests {
         VISITS_LEFT.set(usize::MAX);
     }
 
-    /// ERR-4: scalar error configurations have their own comparison.
-    /// Even native tuple and list representations lose it when nested.
+    /// FN-3, ERR-4: hgraph interns a configuration with an error at any depth
+    /// by its identity. One that can also hide it in an `any` keeps its node.
     #[test]
-    fn nested_errors_keep_their_own_nodes() {
+    fn errors_are_interned_by_identity() {
         use super::super::nodes::unique_configuration;
         let program = Program::default();
-        let unique = |ty| unique_configuration(&program, &ty);
-        assert!(!unique(Type::Error));
-        assert!(unique(tuple(Type::Error)));
-        assert!(unique(fixed(tuple(Type::Nullable(Box::new(Type::Error))))));
-        assert!(unique(Type::List {
-            element: Box::new(Type::Error),
-            size: None
-        }));
-        assert!(!unique(fixed(tuple(Type::Scalar(Scalar::I64)))));
+        let list = |element| Type::List {
+            element: Box::new(element),
+            size: None,
+        };
+        for ty in [
+            Type::Error,
+            Type::Nullable(Box::new(Type::Error)),
+            tuple(Type::Error),
+            fixed(tuple(Type::Nullable(Box::new(Type::Error)))),
+            list(Type::Error),
+            Type::Tuple(vec![Type::Error, Type::Scalar(Scalar::F64)]),
+        ] {
+            assert_eq!(super::held(&program, &ty, "T"), "::hglrt::identified<T>");
+            assert!(!unique_configuration(&program, &ty));
+        }
+        let hidden = Type::Tuple(vec![Type::Error, Type::Scalar(Scalar::Any)]);
+        assert_eq!(
+            super::held(&program, &hidden, "T"),
+            "::hglrt::configured<T>"
+        );
+        assert!(unique_configuration(&program, &hidden));
+        let plain = fixed(tuple(Type::Scalar(Scalar::I64)));
+        assert_eq!(super::held(&program, &plain, "T"), "T");
+        assert!(!unique_configuration(&program, &plain));
     }
 
     /// FN-1: a set in an unsized list or a nullable is a scalar the library

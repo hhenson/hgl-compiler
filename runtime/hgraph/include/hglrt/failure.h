@@ -60,26 +60,6 @@ struct error {
     }
 };
 
-/// FN-1, ERR-4: two configurations can compare equal in HGL but give
-/// different contexts or locations on a later raise. Keep those nodes apart.
-template <>
-struct configured<error> {
-    error held;
-
-    bool operator==(const configured& other) const {
-        const auto same_site = [](std::source_location a, std::source_location b) {
-            return a.line() == b.line() && a.column() == b.column() &&
-                   std::string_view{a.file_name()} == b.file_name();
-        };
-        const auto& a = held.context;
-        const auto& b = other.held.context;
-        return held == other.held && a.has_value() == b.has_value() &&
-               (!a || (a->node == b->node && a->phase == b->phase && a->evaluation_time == b->evaluation_time)) &&
-               same_site(held.place.where, other.held.place.where) &&
-               same_site(held.place.expectation, other.held.place.expectation);
-    }
-};
-
 /// FN-3, ERR-17.5: hgraph keeps the first configuration of an interned
 /// node. Its call location never distinguishes otherwise equal calls.
 struct Caller {

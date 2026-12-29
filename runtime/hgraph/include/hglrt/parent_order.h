@@ -163,6 +163,10 @@ std::partial_ordering order_of(const T& lhs, const T& rhs) {
     } else if constexpr (std::is_same_v<T, tenor>) {
         return ordering_of(compare__tenor_tenor(lhs, rhs));
     } else if constexpr (abstract_value<T>) {
+        if (!lhs.held_ || !rhs.held_) {
+            return !lhs.held_ && !rhs.held_ ? std::partial_ordering::equivalent
+                                            : std::partial_ordering::unordered;
+        }
         return lhs.held_->order_(*rhs.held_);
     } else if constexpr (is_set<T>::value || is_dict<T>::value) {
         // Of one size, `equivalent` where they are equal, and `unordered`
@@ -178,7 +182,7 @@ std::partial_ordering order_of(const T& lhs, const T& rhs) {
             return lhs.size() <=> rhs.size();
         }
         for (std::size_t at = 0; at < lhs.size(); ++at) {
-            const std::partial_ordering outcome = order_of(lhs[at], rhs[at]);
+            const std::partial_ordering outcome = order_of<typename T::value_type>(lhs[at], rhs[at]);
             if (outcome != 0) {
                 return outcome;
             }
@@ -228,7 +232,7 @@ std::partial_ordering held_order(const S& lhs, const S& rhs) {
 /// generic struct with different arguments; otherwise `held_order` of them.
 template <abstract_value S>
 CmpResult compare__S_S(const S& lhs, const S& rhs) {
-    return detail::outcome_of(lhs.held_->order_(*rhs.held_));
+    return detail::outcome_of(detail::order_of(lhs, rhs));
 }
 
 } // namespace hglrt

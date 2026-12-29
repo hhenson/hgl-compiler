@@ -1136,18 +1136,18 @@ fn configurations_are_written() {
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
-        // ERR-4: error configurations distinguish provenance.
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_)",
-        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_)",
-        "::hgraph::Scalar<\"failure\", ::hglrt::configured<::hglrt::error>> failure_hgl",
-        "::hgraph::Scalar<\"failure\", ::std::optional<::hglrt::error>> failure_hgl",
-        "::hgraph::Scalar<\"failures\", ::hglrt::list<::hglrt::error>> failures_hgl",
+        // FN-3, ERR-4: error configurations are interned by identity.
+        "::hgraph::Scalar<\"failure\", ::hglrt::identified<::hglrt::error>> failure_hgl",
+        "::hgraph::Scalar<\"failure\", ::hglrt::identified<::std::optional<::hglrt::error>>> failure_hgl",
+        "::hgraph::Scalar<\"failures\", ::hglrt::identified<::hglrt::list<::hglrt::error>>> failures_hgl",
+        "::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::mark_hgl::impl_>(",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
     for absent in [
-        "::hglrt::configured<::std::optional<::hglrt::error>>",
-        "::hglrt::configured<::hglrt::list<::hglrt::error>>",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::mark_hgl::impl_)",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Noted_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>",

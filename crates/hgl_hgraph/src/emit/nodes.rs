@@ -2055,14 +2055,30 @@ impl Emitter<'_> {
     }
 }
 
-/// ERR-4, ERR-17.7: `configured<error>` compares provenance, but
-/// containers use HGL equality, which ignores it. Keep them separate.
+/// True where a node given a configuration of `ty` is wired as one of its
+/// own (`unique`), as hgraph's comparison can take two that differ for one:
+/// a zero's sign (NUM-2), or an error beside an `any` or an abstract struct
+/// (ERR-4). A value that `hglrt::identified` compares is interned (FN-3).
 pub(super) fn unique_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    opaque_float_configuration(program, ty)
-        || (!matches!(ty, Type::Error)
-            && contains_leaf(program, ty, &mut Vec::new(), |leaf| {
-                matches!(leaf, Type::Error)
-            }))
+    !identified_configuration(program, ty)
+        && (opaque_float_configuration(program, ty) || holds_error(program, ty))
+}
+
+/// True where a configuration of `ty` holds an `error`, whose context and
+/// place HGL's `==` leaves out, and no `any` or abstract struct, whose held
+/// type is not known here (FN-3, ERR-4).
+pub(super) fn identified_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    holds_error(program, ty)
+        && !contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+            matches!(leaf, Type::Scalar(hgl_analyser::Scalar::Any))
+        })
+}
+
+/// True where a value of `ty` holds an `error`, or an abstract struct, which may.
+fn holds_error(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+        matches!(leaf, Type::Error)
+    })
 }
 
 /// True where a configuration of `ty` can hide an `f64` from hgraph's
