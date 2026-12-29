@@ -1940,6 +1940,26 @@ fn a_default_reads_no_field_inherited_through_a_parent_chain() {
     );
 }
 
+/// UNIT-7: where several bases have a field of the name, the report points at
+/// the first in base order, each base with what is above it before the next.
+#[test]
+fn a_default_names_the_first_inherited_field_in_base_order() {
+    let checked = module(concat!(
+        "const x: i64 = 2\n",
+        "abstract struct Root { x: i64 }\n",
+        "abstract struct Left : Root {}\n",
+        "abstract struct Right { x: i64 }\n",
+        "struct Leaf : Left, Right { copied: i64 = x }\n",
+    ));
+    let report = checked
+        .report
+        .split("\n\n")
+        .find(|report| report.contains("default.formal_argument"))
+        .unwrap_or_else(|| panic!("{}", checked.report));
+    assert!(report.contains("abstract struct Root { x"), "{report}");
+    assert!(!report.contains("abstract struct Right { x"), "{report}");
+}
+
 /// UNIT-7: through a long chain a default reads no field of any struct
 /// above it, and the report points at the nearest that declares the name.
 #[test]

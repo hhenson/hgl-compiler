@@ -445,7 +445,67 @@ fn independent_splits_keep_only_their_own_entries() {
             assert_eq!(tokens(&list).count(), 1);
             let root = list.parent().unwrap();
             assert!(root.parent().is_none());
-            assert!(root.children().count() <= u32::BITS as usize + 1);
+            assert_eq!(root.children().count(), 2);
+            let padding = root.first_child().unwrap();
+            assert_eq!(padding.span(), Span::new(0, entry.span().start));
+            assert!(padding.children().count() <= u32::BITS as usize);
         }
+    }
+}
+
+/// GEN-14: each of many independent choices keeps its other reading at its
+/// own bytes, and no copy of the statements around it.
+#[test]
+fn independent_choices_keep_no_copy_of_their_block() {
+    use std::fmt::Write;
+
+    use crate::body::test_inputs;
+
+    for calls in [32, 64] {
+        let mut text = String::from(
+            "module m\nconst fn id<const N: i64>(x: i64) -> i64 => x\n\
+             const fn f(v0: i64) -> i64 {\n",
+        );
+        for call in 1..=calls {
+            writeln!(text, "    let v{call} = id<1>(v{})", call - 1).unwrap();
+        }
+        writeln!(text, "    return v{calls}\n}}").unwrap();
+        let mut sources = hgl_source::SourceMap::new();
+        let file = test_inputs::parsed(&mut sources, "m.hgl", &text);
+        let nodes: Vec<SyntaxNode> = file.root.descendants().collect();
+        let angles = Angles::new(&nodes, &file.comparisons);
+        let mut starts = Vec::new();
+        // The entries of each list that a kept tree holds, by where the list
+        // is in memory.
+        let mut lists: HashMap<usize, usize> = HashMap::new();
+        for (constructor, forks) in &angles.forks {
+            for (_, comparison) in forks {
+                let span = comparison.span();
+                assert_eq!(constructor.span(), span);
+                let written = &text[span.start as usize..span.end as usize];
+                assert_eq!(comparison.text().to_string(), written);
+                assert!(written.starts_with("id<1>("), "{written}");
+                starts.push(span.start);
+                for around in comparison.ancestors() {
+                    if around.kind() == SyntaxKind::Block || around.parent().is_none() {
+                        let entries = around
+                            .children()
+                            .filter(|entry| entry.kind() != SyntaxKind::Error)
+                            .count();
+                        lists.insert(std::ptr::from_ref(around.green()).addr(), entries);
+                    }
+                }
+            }
+        }
+        starts.sort_unstable();
+        starts.dedup();
+        assert_eq!(starts.len(), calls, "a decision for each call");
+        let entries: usize = lists.values().sum();
+        assert!(entries <= 2 * calls, "{entries} entries for {calls} calls");
+
+        let store = test_inputs::store(&text);
+        let body = store.owners.last().unwrap();
+        assert_eq!(body.comparisons.len(), calls);
+        assert!(body.limited_choices.is_empty());
     }
 }

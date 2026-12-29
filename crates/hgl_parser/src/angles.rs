@@ -54,7 +54,10 @@ pub struct Comparisons(pub(crate) HashMap<(Span, bool), (GreenNode, bool)>);
 pub struct Fork {
     /// The smallest enclosing expression in the lossless tree.
     pub constructor: SyntaxNode,
-    /// The corresponding expression with the name read as a value.
+    /// The corresponding expression with the name read as a value, at the
+    /// same bytes. A block of several statements around it holds that one
+    /// statement alone, after a node that stands for the text before it, and
+    /// so does the root: a kept fork keeps no copy of their lists.
     pub comparison: SyntaxNode,
 }
 
@@ -212,18 +215,21 @@ impl Comparisons {
         } else {
             fragment.children().next()?.into_node()?.to_owned()
         };
-        // Retain the original ancestors for byte positions, including
-        // when the expression is inside a runnable comment (SDOC-9).
-        let mut path = Vec::new();
-        for node in slot.ancestors() {
-            if node.parent().is_some() {
-                path.push(node.index());
+        // GEN-14, EXPR-35: a nested trial can still expose a comma or a
+        // slice `::` after this choice. Carry both roots to its enclosing
+        // list or index so the builder visits the nested selection under
+        // the comparison arm.
+        let levels = if may_split && !split {
+            match slot.parent()?.kind() {
+                K::Arg | K::PackSpreadArg => 3,
+                K::ExprStmt => 2,
+                K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr | K::IndexExpr => 1,
+                _ => return None,
             }
-        }
-        let mut comparison = SyntaxNode::new_root(replace(&slot, alternate)?);
-        for &index in path.iter().rev() {
-            comparison = comparison.children_with_tokens().nth(index)?.into_node()?;
-        }
+        } else {
+            0
+        };
+        let mut comparison = placed(&slot, alternate, levels)?;
         // GEN-14, EXPR-35: once a `SliceExpr` stands at this bracket level,
         // upgrade any directly splitting run at the same delimiter level to
         // `TypedConstructor` so a second `::` cannot split while legal
@@ -231,27 +237,12 @@ impl Comparisons {
         if in_slice || comparison.kind() == K::SliceExpr {
             let at_slice_root = comparison.kind() == K::SliceExpr;
             if let Some(restricted) = self.restrict_slice_splits(&comparison, at_slice_root) {
-                comparison = SyntaxNode::new_root(replace(&comparison, restricted)?);
-                for &index in path.iter().rev() {
-                    comparison = comparison.children_with_tokens().nth(index)?.into_node()?;
-                }
+                comparison = placed(&comparison, restricted, levels)?;
             }
         }
-        // GEN-14, EXPR-35: a nested trial can still expose a comma or a
-        // slice `::` after this choice. Carry both roots to its enclosing
-        // list or index so the builder visits the nested selection under
-        // the comparison arm.
-        if may_split && !split {
-            let levels = match slot.parent()?.kind() {
-                K::Arg | K::PackSpreadArg => 3,
-                K::ExprStmt => 2,
-                K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr | K::IndexExpr => 1,
-                _ => return None,
-            };
-            for _ in 0..levels {
-                slot = slot.parent()?;
-                comparison = comparison.parent()?;
-            }
+        for _ in 0..levels {
+            slot = slot.parent()?;
+            comparison = comparison.parent()?;
         }
         debug_assert_eq!(slot.span(), comparison.span());
         Some(Fork {
@@ -383,14 +374,58 @@ fn in_comma_list(run: &SyntaxNode) -> bool {
     }
 }
 
-/// Rowan derives byte offsets from preceding siblings. Give a detached
-/// fragment its source offset with at most 32 shared padding nodes, one
-/// per set bit. Only the last child is part of the comparison.
+/// Rowan derives byte offsets from preceding siblings. Only the last
+/// child of this detached root belongs to the comparison.
 fn positioned(fragment: GreenNode, start: u32) -> SyntaxNode {
+    let children = [blank(start).into(), fragment.into()];
+    let root = GreenNode::new(rowan::SyntaxKind(K::Fragment.to_raw()), children);
+    SyntaxNode::new_root(root).last_child().unwrap()
+}
+
+/// `replacement` in the place of `node`, at the same byte position and under
+/// the same kinds of ancestors, including when the expression is inside a
+/// runnable comment (SDOC-9).
+///
+/// A tree keeps every child of every ancestor alive, so a block of `n`
+/// statements would be copied for each of its forks. A block that holds more
+/// than one node, and the root, keep the way to `node` alone. The nearest
+/// `whole` ancestors keep all their children.
+fn placed(node: &SyntaxNode, replacement: GreenNode, whole: usize) -> Option<SyntaxNode> {
+    node.parent()?;
+    let mut green = replacement;
+    // Where each node on the way stands among its parent's children.
+    let mut path = Vec::new();
+    let mut slot = node.clone();
+    let mut above = 0;
+    while let Some(parent) = slot.parent() {
+        above += 1;
+        let list = parent.kind() == K::Block || parent.parent().is_none();
+        // One statement alone can be the entries of a set (CTRL-10), so a
+        // block of one keeps its form.
+        if above > whole && list && parent.children().nth(1).is_some() {
+            let before = slot.span().start - parent.span().start;
+            path.push(1);
+            green = GreenNode::new(parent.green().kind(), [blank(before).into(), green.into()]);
+        } else {
+            path.push(slot.index());
+            green = parent.green().replace_child(slot.index(), green.into());
+        }
+        slot = parent;
+    }
+    let mut found = SyntaxNode::new_root(green);
+    for index in path.into_iter().rev() {
+        found = found.children_with_tokens().nth(index)?.into_node()?;
+    }
+    Some(found)
+}
+
+/// A node over `length` bytes of blank text. Its parts double in length and
+/// share their halves, so it takes a few nodes however long it is.
+fn blank(length: u32) -> GreenNode {
     use std::sync::LazyLock;
 
     static PADDING: LazyLock<Vec<GreenNode>> = LazyLock::new(|| {
-        let kind = rowan::SyntaxKind(K::Fragment.to_raw());
+        let kind = rowan::SyntaxKind(K::Error.to_raw());
         let space = rowan::GreenToken::new(rowan::SyntaxKind(K::Whitespace.to_raw()), " ");
         let mut sizes = vec![GreenNode::new(kind, [space.into()])];
         for bit in 1..u32::BITS as usize {
@@ -401,14 +436,21 @@ fn positioned(fragment: GreenNode, start: u32) -> SyntaxNode {
         sizes
     });
     let mut children = Vec::new();
-    let mut remaining = start;
+    let mut remaining = length;
     while remaining != 0 {
         children.push(PADDING[remaining.trailing_zeros() as usize].clone().into());
         remaining &= remaining - 1;
     }
-    children.push(fragment.into());
-    let root = GreenNode::new(rowan::SyntaxKind(K::Fragment.to_raw()), children);
-    SyntaxNode::new_root(root).last_child().unwrap()
+    GreenNode::new(rowan::SyntaxKind(K::Error.to_raw()), children)
+}
+
+#[test]
+fn blank_text_has_its_length() {
+    for length in [0, 1, 2, 3, 300, 65_537] {
+        let node = SyntaxNode::new_root(blank(length));
+        assert_eq!(node.span(), Span::new(0, length));
+        assert!(node.children().count() <= 32);
+    }
 }
 
 // Rowan's replace_with requires equal kinds. Replace at the parent

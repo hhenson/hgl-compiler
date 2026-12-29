@@ -1,0 +1,7 @@
+module sheet.market
+
+export enum Side { buy, sell }
+
+export fn replay<T>(const value: T) -> T {
+    yield 1s: value
+}

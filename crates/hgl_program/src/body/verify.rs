@@ -13,12 +13,14 @@
 //!   node of an equal span, and no answer for a miss. A literal
 //!   `descendants().find` scan, `node_at`'s own code, checks every answer
 //!   of a small owner and a sample of a large one;
-//! * every written use is at its origin, a wrapper or a recovery gap;
+//! * every site the index gives is of the same file and span;
+//! * every written use is at its origin, a wrapper or a recovery gap, and
+//!   names the term made there;
 //! * each owner node opens exactly one owner, no two owners have one
 //!   key, and every term is reached from its owner's roots;
 //! * each input edge stands at its value's origin or around it, a function
-//!   type's result at its `->` annotation, and the operands of `!`, `&&`
-//!   and `||` have their own places and modes.
+//!   type's result at its `->` annotation where one is written, and the
+//!   operands of `!`, `&&` and `||` have their own places and modes.
 //!
 //! A difference panics. With `HGL_BODY_TREE_STATS` set to a file, each
 //! run appends one line of counts to it, for the acceptance evidence,
@@ -294,8 +296,7 @@ fn sites(
         queries.push(Span::empty(span.start));
         queries.push(Span::empty(span.end));
     }
-    let end = root.span().end;
-    queries.push(Span::new(root.span().start, end + 1));
+    queries.extend(past(root.span()));
     queries.sort();
     queries.dedup();
     let literal_every = if first.len() <= LITERAL_ALL {
@@ -305,10 +306,24 @@ fn sites(
     };
     for (index, span) in queries.iter().enumerate() {
         let at = Location::new(file, *span);
-        let found = body
-            .sites
-            .at(at)
-            .map(|site| store.origin(site).source_order);
+        let site = body.sites.at(at);
+        if let Some(site) = site {
+            // Preorder positions start again in each tree, so they do not
+            // tell two files, or a file and its examples, apart.
+            assert_eq!(
+                store.owner(site.owner).key.file,
+                body.key.file,
+                "owner {}: site at {span:?} is of another file",
+                owner.0
+            );
+            assert_eq!(
+                store.origin(site).span,
+                *span,
+                "owner {}: site at {span:?} is elsewhere",
+                owner.0
+            );
+        }
+        let found = site.map(|site| store.origin(site).source_order);
         let expected = first.get(span).cloned();
         assert_eq!(found, expected, "owner {}: site at {span:?}", owner.0);
         if index % literal_every == 0 {
@@ -362,7 +377,50 @@ fn sites(
             owner.0,
             at.form
         );
+        // A group makes no term: it has the one of what it holds. A name that
+        // two readings share is made at one of them (GEN-14).
+        let mut made = used.at;
+        while !made_at[made.index()]
+            && let Some(inner) = body.origin(made).wrapped
+        {
+            made = inner;
+        }
+        if made_at[made.index()] {
+            assert_eq!(
+                body.term_site(used.term),
+                made,
+                "owner {}: origin {index} uses a term made elsewhere",
+                owner.0
+            );
+        }
     }
+}
+
+/// A span one byte past `span`, which no node has: `None` where a file can
+/// be no longer.
+fn past(span: Span) -> Option<Span> {
+    Some(Span::new(span.start, span.end.checked_add(1)?))
+}
+
+/// Whether the function type written at `site` has its own `-> T`. `None`
+/// where the comparison reading of a choice wrote it (GEN-14): the origins
+/// of that reading are not in one row.
+fn writes_a_result(body: &super::OwnerBody, site: OriginId) -> Option<bool> {
+    let own = site.index();
+    if own >= body.primary {
+        return None;
+    }
+    // The children of a node follow it, each before what it holds.
+    let end = own + body.origin(site).written_node_count as usize;
+    let mut child = own + 1;
+    while child < end {
+        let origin = &body.origins[child];
+        if origin.form == WrittenForm::ReturnType {
+            return Some(true);
+        }
+        child += origin.written_node_count as usize;
+    }
+    Some(false)
 }
 
 /// Every term of an owner is reached from its roots, and every use names
@@ -403,7 +461,7 @@ fn reached(body: &super::OwnerBody, index: usize) {
 /// Where each input edge of an owner stands, and the places and modes of
 /// the logical predicates' operands (GEN-15).
 fn edges(body: &super::OwnerBody, index: usize) {
-    for term in &body.terms {
+    for (term, site) in body.terms.iter().zip(&body.term_sites) {
         let Term::Apply { head, inputs } = term else {
             continue;
         };
@@ -426,6 +484,17 @@ fn edges(body: &super::OwnerBody, index: usize) {
         };
         match primitive {
             Primitive::Type(TypeConstructor::Function(_)) => {
+                let results = inputs
+                    .iter()
+                    .filter(|input| input.role == Role::Operand(Operand::Result))
+                    .count();
+                if let Some(written) = writes_a_result(body, *site) {
+                    assert_eq!(
+                        results,
+                        usize::from(written),
+                        "owner {index}: a function type has the result it writes"
+                    );
+                }
                 for input in inputs
                     .iter()
                     .filter(|input| input.role == Role::Operand(Operand::Result))
@@ -451,8 +520,24 @@ fn edges(body: &super::OwnerBody, index: usize) {
                     ]
                 };
                 assert_eq!(places, expected, "owner {index}: operands of {predicate:?}");
+                // Both are read, as a value or as a type, where they stand.
+                assert!(
+                    inputs.iter().all(|input| matches!(
+                        input.mode,
+                        ReadMode::Value | ReadMode::Type | ReadMode::Conditional
+                    )),
+                    "owner {index}: read modes of {predicate:?}"
+                );
             }
             _ => {}
         }
     }
+}
+
+/// The longest file ends at the last position there is.
+#[test]
+fn the_miss_past_an_owner_ends_within_a_position() {
+    let end = u32::MAX;
+    assert_eq!(past(Span::new(5, end - 1)), Some(Span::new(5, end)));
+    assert_eq!(past(Span::new(5, end)), None);
 }
