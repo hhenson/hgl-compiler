@@ -2048,6 +2048,22 @@ fn nested_key_quantifiers_cannot_use_a_forwarded_marker_as_a_witness() {
 }
 
 #[test]
+fn an_empty_splice_cannot_prove_a_later_positional_key() {
+    // GEN-10a, GEN-17c: the lone fixed element has key 0 after expansion.
+    let source = "module m\n\
+        const fn need<...Ts>(rest: tuple<...Ts>) -> i64\n\
+            requires each k in arg_keys(Ts) { k in {1} } => 1\n\
+        const fn relay<...Us{0}>(rest: tuple<...Us, i64>) -> i64 => need(rest)\n";
+    let rejected = check(&[("m.hgl", source)]);
+    assert_eq!(
+        codes(&rejected),
+        ["constraint/requires.unmet"],
+        "{}",
+        rejected.report
+    );
+}
+
+#[test]
 fn a_position_a_named_pack_has_not_bounds_no_length() {
     // GEN-17a, GEN-17c: entries under names have no position, and a tuple of
     // the pack's types has one for each of them (#2786).

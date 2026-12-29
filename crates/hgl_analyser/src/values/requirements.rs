@@ -310,7 +310,7 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
-        for (struct_, arguments) in &found {
+        for (position, (struct_, arguments)) in found.iter().enumerate() {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -318,7 +318,14 @@ impl<'a> Typer<'a> {
                 }
                 Argument::NoResult => false,
             });
-            self.struct_forwards_fit(at, *struct_, arguments);
+            // Two identical applications in one annotation have distinct
+            // written entries. Count earlier occurrences only on failure.
+            self.struct_forwards_fit(at, *struct_, arguments, || {
+                found[..position]
+                    .iter()
+                    .filter(|prior| **prior == found[position])
+                    .count()
+            });
             if !deferred && required(self.env.program, *struct_).is_some() {
                 self.requires_met(at, *struct_, arguments);
             }
@@ -1522,7 +1529,7 @@ impl<'a> Typer<'a> {
         }) && used_value_type.get()
     }
 
-    /// GEN-7c: read direct written plain type bounds on forwarded values. They
+    /// GEN-7c: read direct type bounds on forwarded values. They
     /// stay independent of the ordinary type and reflected member trials.
     fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
         let own = self.env.generic_locations();
@@ -1553,9 +1560,9 @@ impl<'a> Typer<'a> {
         if forwarded.is_empty() {
             return (!computed.is_empty()).then_some(vec![computed]);
         }
-        // GEN-7c item 2: a plain scalar or enum type declared on a
-        // forwarded value parameter supplies its own single-type domain
-        // when the caller's `requires` states no bound for it.
+        // GEN-7c item 2: a declared type can supply a single-type domain.
+        // A concrete list is evidence only for a directly forwarded
+        // value in an unmarked struct slot (see plain_forwarding).
         let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
         for (_, at) in &forwarded {
             if bounds.iter().any(|(source, _)| source == at) {
@@ -1572,7 +1579,7 @@ impl<'a> Typer<'a> {
             };
             let types = match &parameter.stated_types {
                 Some(types) if *mark == Type::Unknown => types.clone(),
-                _ if !plain_value_type(mark) => return None,
+                _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
                 Some(types) => types
                     .iter()
                     .filter(|ty| same_type(ty, mark) == Some(true))
@@ -5393,6 +5400,18 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let exact = pack_keys::exact(pack);
+        // GEN-10a: an empty pack has no passes. For a mixed capture, keep
+        // the representative keys aligned with the types used by projection.
+        if !exact
+            && !pack.keys_from_arguments
+            && pack.types.iter().all(|ty| {
+                pack.element_source(ty)
+                    .0
+                    .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+            })
+        {
+            return held;
+        }
         if let Some((operand, present)) = pack_keys::quantified_operand(node) {
             let bound = constraint_key(&operand, keys);
             // GEN-17: a representative key cannot witness membership.
@@ -5410,16 +5429,6 @@ fn each_holds(
         }
         let mut nested = keys.to_vec();
         for (position, key) in pack.keys.iter().enumerate() {
-            // GEN-10a: a splice that admits no entries has no pass.
-            if !pack.keys_from_arguments
-                && let Some(source) = pack
-                    .types
-                    .get(position)
-                    .and_then(|ty| pack.element_source(ty).0)
-                && (scope.caller_pack)(source).is_empty()
-            {
-                continue;
-            }
             let value = match key {
                 hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
                 hir::PackKey::Position(position) => {
