@@ -1468,12 +1468,14 @@ fn wild_any_as_unknown(ty: &Type) -> Type {
         Type::Atomic(inner) => Type::Atomic(Box::new(wild_any_as_unknown(inner))),
         Type::Delta(inner) => Type::Delta(Box::new(wild_any_as_unknown(inner))),
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,
@@ -1712,17 +1714,20 @@ fn types_match_exact(cand_ty: &Type, req_ty: &Type, open_public: &[Location]) ->
                 module: c_mod,
                 declaration: c_decl,
                 arguments: c_args,
+                widths: c_widths,
                 ..
             },
             Type::Named {
                 module: r_mod,
                 declaration: r_decl,
                 arguments: r_args,
+                widths: r_widths,
                 ..
             },
         ) => {
             c_mod == r_mod
                 && c_decl == r_decl
+                && c_widths == r_widths
                 && c_args.len() == r_args.len()
                 && c_args.iter().zip(r_args).all(|(c, r)| match (c, r) {
                     (Argument::Type(ct), Argument::Type(rt)) => {

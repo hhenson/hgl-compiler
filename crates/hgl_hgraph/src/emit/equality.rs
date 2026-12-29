@@ -530,6 +530,7 @@ mod tests {
             .find(|(_, module)| module.path == "m")
             .expect("module m");
         let named = |name: &str| Type::Named {
+            widths: None,
             module,
             declaration: found
                 .declarations
