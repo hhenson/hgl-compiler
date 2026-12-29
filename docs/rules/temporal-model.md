@@ -562,7 +562,9 @@ analyser: done
   payload that names a generic parameter, in a constant too (`list<i64, N>`),
   has the type each instance gives it, and a conflict only an instance has is
   told at the call outside every generic body that led to it (GEN-7p). The
-  conditions of `expect` lines are read as the body is (FN-20).
+  conditions of `expect` lines are read as the body is (FN-20). The check
+  includes anonymous functions, including those in an application's
+  `run` or `eval` arguments (FN-14, RUN-1).
 - The run's own key `"run.output"` rejects with `store.reserved_key` where the
   text fixes it, at the call that fixes it (GEN-7); keys that can differ
   between calls of a cycle or are computed in composition are left to the

@@ -88,6 +88,7 @@ parser: done
 analyser: partial
 
 - When binding a callback or forwarding a pack selects a call whose `requires` fails, the analyser reports that rejection at the making call and skips the rejected instance's body (FN-4, FN-19, ERR-9). Test in `forwarded_packs`.
+- An explicit `instantiate` request checks `requires` before checking collection keys in the instance's body, including those in a selected pack loop branch (GEN-8, ERR-9, TYPE-1).
 - An equality or a membership of a computed or grouped operand, `n + 1 == 3`, `n == m * 2`, `(T) == i64` or a pack's key in a set, is worked out with the call's arguments in place by the constant reader (`constant::equal`). A condition not told though every generic argument is known, `s == F` with `F` a constant it does not work out, is `requires.unmet`, "not known to hold"; one rejected where it is written is not reported again at a call. A struct's `requires` reads the types that an application, written or inferred, gives its type pack; one that gives it a parameter of the body as one type is proved by what the body states (GEN-7c.5), and where it spreads a pack of the body, each condition that reads what the pack fills is judged in each instance (GEN-10, #2101). A struct with such a condition whose fields add to its pack without end, `next: Grow<...Ts, i64>?`, is `generic.instance_limit` (GEN-13). For multiple inferred packs each condition reads the pack the constructor supplied (#4100). A written application with an ambiguous split still leaves those packs unresolved.
 - The same of a candidate: where the call leaves nothing in its condition open and this compiler still cannot judge it, `w == F` with `F` a constant it does not work out, a call that could take that candidate is `requires.unmet`, "not known to hold" (GEN-5). A candidate the ranking passes over, an option given at run time and a generic parameter of the caller are not reported so
 - A parameter named in a `requires`, marked `const` or not, alone or inside an expression, `y == 1` or `quote.size == 1`, of a candidate too, rejects where it is written (`type.not_a_type`); a `const` one is fixed when the graph is built (FN-1), and the note gives the generic value parameter to declare instead. `type(x)` reads its type alone (GEN-13)
@@ -297,6 +298,7 @@ parser: done
 
 analyser: partial
 
+- A written `any` fills a function request's fixed or positional pack slot when checking `requires` (GEN-8a.3). A retained `_` leaves the request open. A request containing `any` cannot supply a standalone instance.
 - Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
 - An instance whose body or `expect` lines are read again keeps what the declaration settled for a call's bare result parameter, also where the instance's type is nullable (GEN-2, GEN-7)
 - A value function call can supply all or the first of its generic arguments. An operator call can supply generic arguments for its requested result. An undecidable reflected requirement with an unresolved result type parameter reports `generic.unresolved` at the operator name (#2288).
