@@ -173,7 +173,13 @@ impl<'a> Typer<'a> {
                 .any(|(_, argument)| self.reads_runtime_binding(&argument.retain())),
             Term::Select { .. } if expression.conditional() => expression
                 .guard()
-                .is_some_and(|guard| self.reads_runtime_binding(&guard)),
+                .into_iter()
+                .chain(expression.branch(true))
+                .chain(expression.branch(false))
+                .any(|part| self.reads_runtime_binding(&part)),
+            Term::Region { .. } if expression.block() => expression
+                .tail()
+                .is_some_and(|tail| self.reads_runtime_binding(&tail)),
             // In particular, a cold type query reads no value (TYPE-18).
             _ => false,
         }

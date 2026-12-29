@@ -1532,14 +1532,24 @@ const fn control(var x: i64) -> i64
     x = 3
     return x
 }
+
+const fn early_return(x: i64) -> i64
+    expect {
+        if x < 0 { return 5 }
+        x > 0
+    } raises "order.floor"
+{
+    return x
+}
 "#,
         ),
     )]);
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:12 type/type.mismatch FN-20",
+            "m.hgl:4:14 type/type.mismatch FN-20",
             "m.hgl:12:9 name/binding.immutable EXPR-3",
+            "m.hgl:31:20 type/type.mismatch FN-20",
         ],
         "{}",
         checked.report,

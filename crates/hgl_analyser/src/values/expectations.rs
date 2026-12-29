@@ -131,21 +131,9 @@ impl Typer<'_> {
                 let selected = self.results.selections_recorded();
                 let direct = self.results.direct_bodies();
                 let value = self.expression(&condition, Some(&BOOL));
-                let value = if self.flow.returned() {
-                    // FN-20: a return supplies no condition. Read the
-                    // next line on its own path.
-                    self.flow.begin_path();
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        value.at,
-                        "an `expect` condition must give a bool".to_string(),
-                        "FN-20",
-                    ));
-                    value
-                } else {
-                    self.boolean_condition(value)
-                };
+                // Each line starts on its own path, even after a rejected return.
+                self.flow.begin_path();
+                let value = self.boolean_condition(value);
                 self.fixed_condition(&value, reported);
                 // GEN-7: what each instance selects and what the selected
                 // candidate asks of the call (I1, I2), and the uses of the

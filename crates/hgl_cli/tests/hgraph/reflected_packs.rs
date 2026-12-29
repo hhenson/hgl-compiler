@@ -410,32 +410,7 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
             "a pack loop needs `arg_keys` of a type pack",
         ),
     ];
-    for (index, (entry, code, message)) in cases.into_iter().enumerate() {
-        let root = scratch(&format!("computed-pack-rejection-{index}"));
-        let body = if entry.starts_with('{') { "" } else { "=> " };
-        let file = write(
-            &root,
-            "m.hgl",
-            &format!(
-                "module m\n\
-                 const fn pair(item: i64, other: i64) -> i64 => item + other\n\
-                 const fn g<...Ps>(f: const fn(...{{Ps}}) -> i64, b: bool, x: i64) -> i64 {body}{entry}\n"
-            ),
-        );
-        let checked = hgl_in(&["check", &file], &[], &[]);
-        let stderr = text(&checked.stderr);
-        assert_eq!(checked.status.code(), Some(1), "{entry}\n{stderr}");
-        assert!(
-            stderr.contains(&format!("error[{code}]")) && stderr.contains(message),
-            "{entry}\n{stderr}",
-        );
-    }
-}
-
-/// FN-19: a spread or a bound comprehension needs a constant guard.
-#[test]
-fn computed_pack_guards_cannot_read_runtime_values() {
-    let cases = [
+    let guards = [
         (
             "const fn",
             "one(...{for k in arg_keys(Ts): if pos(c) { 1 }})",
@@ -456,10 +431,33 @@ fn computed_pack_guards_cannot_read_runtime_values() {
             "const fn",
             "{ let p = {for k in arg_keys(Ts): if xs[k] > 0 { 1 }}\n return one(...p) }",
         ),
+        (
+            "const fn",
+            "one(...{for k in arg_keys(Ts): if (if k == \"a\" { c > 0 } else { false }) { 1 }})",
+        ),
         ("fn", "one(...{for k in arg_keys(Ts): if xs[k] > 0 { 1 }})"),
     ];
-    for (index, (role, entry)) in cases.into_iter().enumerate() {
-        let root = scratch(&format!("computed-pack-guard-{index}"));
+    let cases = cases
+        .into_iter()
+        .map(|(entry, code, message)| {
+            (
+                "const fn g<...Ps>(f: const fn(...{Ps}) -> i64, b: bool, x: i64) -> i64"
+                    .to_string(),
+                entry,
+                code,
+                message,
+            )
+        })
+        .chain(guards.into_iter().map(|(role, entry)| {
+            (
+                format!("{role} g<...Ts>(c: i64, flag: Flag, xs: ...{{Ts}}) -> i64"),
+                entry,
+                "type/type.mismatch",
+                "a pack loop condition must be constant",
+            )
+        }));
+    for (index, (signature, entry, code, message)) in cases.enumerate() {
+        let root = scratch(&format!("computed-pack-rejection-{index}"));
         let body = if entry.starts_with('{') { "" } else { "=> " };
         let file = write(
             &root,
@@ -469,15 +467,15 @@ fn computed_pack_guards_cannot_read_runtime_values() {
                  struct Flag {{ on: bool }}\n\
                  const fn one(a: i64 = 7) -> i64 => a\n\
                  const fn pos(n: i64) -> bool => n > 0\n\
-                 {role} g<...Ts>(c: i64, flag: Flag, xs: ...{{Ts}}) -> i64 {body}{entry}\n"
+                 const fn pair(item: i64, other: i64) -> i64 => item + other\n\
+                 {signature} {body}{entry}\n"
             ),
         );
         let checked = hgl_in(&["check", &file], &[], &[]);
         let stderr = text(&checked.stderr);
         assert_eq!(checked.status.code(), Some(1), "{entry}\n{stderr}");
         assert!(
-            stderr.contains("error[type/type.mismatch]")
-                && stderr.contains("a pack loop condition must be constant"),
+            stderr.contains(&format!("error[{code}]")) && stderr.contains(message),
             "{entry}\n{stderr}",
         );
     }
