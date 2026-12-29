@@ -317,6 +317,7 @@ pub(crate) fn output(
         // A field includes only the parent's types header. Its module
         // header may never be read, so carry registrations to the consumer
         // through nested layouts, even when they live in another part.
+        let mut header_providers = BTreeSet::new();
         if !registrations.is_empty() {
             let mut layouts = BTreeSet::new();
             let roots = defined
@@ -339,6 +340,7 @@ pub(crate) fn output(
                 index,
                 &layouts,
                 &registrations,
+                &mut header_providers,
             ));
         }
         let mut leaves = BTreeSet::new();
@@ -439,7 +441,9 @@ pub(crate) fn output(
                 .chain(headers.iter().copied())
                 .flat_map(|piece| piece.natives.iter().copied())
                 .collect();
-            called.entry(owner).or_default().extend(own.iter().copied());
+            let required = called.entry(owner).or_default();
+            required.extend(own.iter().copied());
+            required.extend(header_providers.iter().copied());
             let own: Vec<&Native> = own
                 .iter()
                 .filter_map(|module| provider_of.get(module))
@@ -475,7 +479,9 @@ pub(crate) fn output(
                     .collect();
                 let mut used = BTreeSet::new();
                 follow_uses(roots, &mut used, test_dependencies);
-                for module in registration_modules(written, index, &used, &test_registrations) {
+                let modules =
+                    registration_modules(written, index, &used, &test_registrations, required);
+                for module in modules {
                     calls.insert(UnitOwner {
                         module,
                         tests_only: true,
@@ -856,24 +862,38 @@ fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
 }
 
 /// Foreign type headers with concrete leaf registrations for these parents.
+/// NATIVE-7: inline metadata calls the providers of native fields even
+/// when the leaf has no object file. Follow only the registered layouts.
 fn registration_modules(
     written: &[Written],
     index: usize,
     parents: &BTreeSet<Used>,
     registrations: &BTreeMap<Used, Reach>,
+    providers: &mut BTreeSet<usize>,
 ) -> BTreeSet<usize> {
     let mut modules = BTreeSet::new();
+    let mut leaves = Vec::new();
     for children in parents.iter().filter_map(|used| registrations.get(used)) {
         for &(module, child, _) in &children.uses {
-            if module != index
-                && written[module].declarations[child]
-                    .layout
-                    .as_ref()
-                    .is_some_and(|layout| !layout.registration.is_empty())
+            if written[module].declarations[child]
+                .layout
+                .as_ref()
+                .is_some_and(|layout| !layout.registration.is_empty())
             {
-                modules.insert(module);
+                leaves.push((module, child, None));
+                if module != index {
+                    modules.insert(module);
+                }
             }
         }
+    }
+    let mut fields = BTreeSet::new();
+    follow_uses(leaves, &mut fields, |used| {
+        let piece = &written[used.0].declarations[used.1];
+        piece.layout.as_ref().map(|_| &piece.reach)
+    });
+    for (module, declaration, _) in fields {
+        providers.extend(&written[module].declarations[declaration].natives);
     }
     modules
 }

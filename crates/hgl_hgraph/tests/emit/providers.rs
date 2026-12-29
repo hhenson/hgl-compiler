@@ -1721,6 +1721,23 @@ fn a_header_of_an_earlier_format_leaves_a_native_type_out() {
 /// functions is through a test descendant of a production parent.
 #[test]
 fn a_test_leaf_keeps_its_native_dependency_out_of_production() {
+    check_leaf_provider(true);
+}
+
+/// NATIVE-7: a production leaf can also be registered by a header alone.
+#[test]
+fn a_production_leaf_links_its_native_field_provider() {
+    check_leaf_provider(false);
+}
+
+fn check_leaf_provider(test_only: bool) {
+    let leaf = "struct Round : Shape { stream: Wire }";
+    let declaration = if test_only {
+        format!("test {{\n    {leaf}\n}}")
+    } else {
+        leaf.to_string()
+    };
+    let cases = format!("module cases\nuse base::{{Shape}}\nuse wires::{{Wire}}\n{declaration}\n");
     let (sources, program, mut diagnostics) = analysed(&[
         (
             "base.hgl",
@@ -1730,16 +1747,7 @@ fn a_test_leaf_keeps_its_native_dependency_out_of_production() {
             "wires.hgl",
             "module wires\nexport native type Wire { number: i64 }\n",
         ),
-        (
-            "cases.hgl",
-            r#"module cases
-use base::{Shape}
-use wires::{Wire}
-test {
-    struct Round : Shape { stream: Wire }
-}
-"#,
-        ),
+        ("cases.hgl", &cases),
         (
             "consumer.hgl",
             r#"module consumer
@@ -1780,7 +1788,10 @@ eval present(values: [1])
         .iter()
         .find(|unit| unit.module == "wires")
         .unwrap();
-    assert!(wires.test_only);
+    assert_eq!(wires.test_only, test_only);
+    assert_eq!(output.executables[0].providers, [0]);
+    assert_eq!(output.providers[0].provider.module, "wires");
+    assert!(output.applications[0].providers.is_empty());
     assert!(!output.units.iter().any(|unit| unit.module == "cases"));
     let text = |path: &str| {
         &output
@@ -1790,12 +1801,16 @@ eval present(values: [1])
             .unwrap_or_else(|| panic!("missing {path}"))
             .text
     };
-    let consumer = text("modules/test-mod-consumer.cpp");
-    assert!(consumer.contains("mod-cases.h"), "{consumer}");
     assert!(text("modules/mod-cases.h").contains("type-cases.h"));
     assert!(text("modules/type-cases.h").contains("Round_hgl>::value_meta()"));
-    for path in ["modules/mod-base.h", "modules/mod-consumer.h"] {
-        assert!(!text(path).contains("cases.h"), "{}", text(path));
+    if test_only {
+        let consumer = text("modules/test-mod-consumer.cpp");
+        assert!(consumer.contains("mod-cases.h"), "{consumer}");
+        for path in ["modules/mod-base.h", "modules/mod-consumer.h"] {
+            assert!(!text(path).contains("cases.h"), "{}", text(path));
+        }
+    } else {
+        assert!(text("modules/mod-consumer.h").contains("type-cases.h"));
     }
 }
 
