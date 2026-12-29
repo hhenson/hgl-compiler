@@ -364,8 +364,10 @@ fn linux_symbol_records_reject_truncation() -> Result<()> {
     }
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
+    let source = root.join("src");
+    fs::create_dir(&source)?;
     fs::write(
-        root.join("sample.c"),
+        source.join("sample.c"),
         "int twice(int x) { return x + x; }\n",
     )?;
     let library = root.join("sample.so");
@@ -376,7 +378,7 @@ fn linux_symbol_records_reject_truncation() -> Result<()> {
             .arg(format!("-ffile-prefix-map={}=/hgl-release", root.display()))
             .args(["sample.c", "-o"])
             .arg(&library)
-            .current_dir(&root),
+            .current_dir(&source),
     )?;
     output(
         Command::new("objcopy")

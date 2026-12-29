@@ -546,8 +546,8 @@ fn a_link_with_no_target_is_no_source() {
     assert!(text(&output.stderr).contains("hgl: no .hgl file under"));
 }
 
-/// TST-13, TST-17: rejected integration tests keep their kind even though
-/// their declarations are omitted from the surviving program.
+/// TST-13, TST-14, TST-17: integration-only mode selects declaration
+/// cases and integration tests with their cases, within selected paths.
 #[test]
 fn integration_only_filters_owners_and_combines_with_test_path() {
     let root = scratch("integration_only");
@@ -570,12 +570,13 @@ fn integration_only_filters_owners_and_combines_with_test_path() {
             "}\n",
         ),
     );
-    write(
+    let other = write(
         &root,
         "other.hgl",
         "module modes.other\nintegration_test other { assert true }\n",
     );
     let root = argument(&root);
+    let standalone = format!("passed   rejection   {selected}:3 const fn standalone\n");
     let defaults = hgl(&["test", &root]);
     let printed = text(&defaults.stdout);
     assert_eq!(
@@ -586,6 +587,19 @@ fn integration_only_filters_owners_and_combines_with_test_path() {
     );
     assert!(printed.contains("ordinary_rejection\n"), "{printed}");
     assert!(!printed.contains("integrated_rejection\n"), "{printed}");
+    assert!(printed.contains(&standalone), "{printed}");
+
+    for options in [
+        &["--test", "ordinary"][..],
+        &["--integration"],
+        &["--rejections-only"],
+    ] {
+        let mut args = vec!["test", &root];
+        args.extend_from_slice(options);
+        let output = hgl(&args);
+        let printed = text(&output.stdout);
+        assert!(printed.contains(&standalone), "{options:?}: {printed}");
+    }
 
     let all = hgl(&["test", &root, "--integration-only"]);
     let printed = text(&all.stdout);
@@ -597,7 +611,7 @@ fn integration_only_filters_owners_and_combines_with_test_path() {
         "{printed}"
     );
     assert!(!printed.contains("ordinary"), "{printed}");
-    assert!(!printed.contains("standalone"), "{printed}");
+    assert!(printed.contains(&standalone), "{printed}");
 
     let path = hgl(&[
         "test",
@@ -609,7 +623,13 @@ fn integration_only_filters_owners_and_combines_with_test_path() {
     let printed = text(&path.stdout);
     assert_eq!(path.status.code(), Some(2));
     assert!(printed.contains("modes.chosen::integrated\n"), "{printed}");
+    assert!(printed.contains(&standalone), "{printed}");
     assert!(!printed.contains("modes.other::other"), "{printed}");
+
+    let path = hgl(&["test", &root, "--integration-only", "--test-path", &other]);
+    let printed = text(&path.stdout);
+    assert!(printed.contains("modes.other::other\n"), "{printed}");
+    assert!(!printed.contains("standalone"), "{printed}");
 
     let rejections = hgl(&[
         "test",
@@ -620,13 +640,14 @@ fn integration_only_filters_owners_and_combines_with_test_path() {
         &selected,
     ]);
     assert_eq!(rejections.status.code(), Some(0));
-    assert_eq!(
-        text(&rejections.stdout),
-        concat!(
-            "passed   rejection   modes.chosen::integrated_rejection\n",
-            "rejection cases: 1 passed, 0 failed\n",
-            "executable cases: none selected\n",
-        )
+    let printed = text(&rejections.stdout);
+    assert!(printed.contains(&standalone), "{printed}");
+    assert!(
+        printed.contains("passed   rejection   modes.chosen::integrated_rejection\n"),
+        "{printed}"
+    );
+    assert!(
+        printed.ends_with("rejection cases: 2 passed, 0 failed\nexecutable cases: none selected\n")
     );
 
     let conflict = hgl(&["test", &root, "--integration", "--integration-only"]);
