@@ -1161,14 +1161,12 @@ fn incoming(
                     Retained
                 }
             }),
-            Node::Expression(value) if reads.is_some() => {
-                if value.local_read() == Some(var)
-                    || crate::graphs::anonymous_captures(value).contains(&var)
-                {
-                    Read
-                } else {
-                    return true;
-                }
+            Node::Expression(value)
+                if reads.is_some()
+                    && (value.local_read() == Some(var)
+                        || crate::graphs::anonymous_captures(value).contains(&var)) =>
+            {
+                Read
             }
             _ => return true,
         };
