@@ -484,6 +484,7 @@ fn a_computed_pack_checks_only_the_selected_arm_of_a_nested_guard() {
     let cases = [
         ("a", direct, false),
         ("b", direct, true),
+        ("b", r#"if k == "b" { true }"#, true),
         (
             "a",
             r#"if !(if k == "a" { false } else { false }) { c > 0 } else { false }"#,
@@ -505,13 +506,29 @@ fn a_computed_pack_checks_only_the_selected_arm_of_a_nested_guard() {
                  const fn one(b: i64 = 7) -> i64 => b\n\
                  const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
                      one(...{{for k in arg_keys(Ts): if ({guard}) {{ 1 }}}})\n\
-                 const fn use_g(c: i64) -> i64 => g(c, {key}: 1)\n"
+                 const fn use_g(c: i64) -> i64 => g(c, {key}: 1)\n\
+                 test selected {{ assert use_g(0) == 1 }}\n"
             ),
         );
         let checked = hgl_in(&["check", &file], &[], &[]);
         let stderr = text(&checked.stderr);
         assert_eq!(checked.status.code(), Some(i32::from(!valid)), "{stderr}");
-        if !valid {
+        if valid {
+            let out = root.join("out");
+            let emitted = hgl_in(
+                &[
+                    "emit",
+                    &file,
+                    "--target",
+                    "hgraph",
+                    "--out",
+                    &argument(&out),
+                ],
+                &[],
+                &[],
+            );
+            assert_eq!(emitted.status.code(), Some(0), "{}", text(&emitted.stderr));
+        } else {
             assert!(
                 stderr.contains("error[type/type.mismatch]")
                     && stderr.contains("a pack loop condition must be a constant bool"),

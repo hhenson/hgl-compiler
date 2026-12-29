@@ -970,10 +970,12 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
 /// before the caller's Boolean is given (GEN-2d.4, GEN-3c, GEN-7c).
 /// In a concrete pack pass, CTRL-16 also selects a nonliteral branch.
 fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed, Fault> {
-    let [yes, no] = arms else {
-        return Err(Fault::NotConstant);
+    let (yes, otherwise) = match arms {
+        [yes] => (yes, None),
+        [yes, no] if matches!(no.test, Match::Default) => (yes, Some(no.body)),
+        _ => return Err(Fault::NotConstant),
     };
-    let (Match::Boolean(guard), Match::Default) = (&yes.test, &no.test) else {
+    let Match::Boolean(guard) = &yes.test else {
         return Err(Fault::NotConstant);
     };
     let literal = |branch: Use| {
@@ -989,7 +991,7 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
             _ => None,
         }
     };
-    let invert = match (literal(yes.body), literal(no.body)) {
+    let invert = match (literal(yes.body), otherwise.and_then(literal)) {
         (Some(true), Some(false)) => Some(false),
         (Some(false), Some(true)) => Some(true),
         _ if !scope.type_packs.is_empty() => None,
@@ -1028,7 +1030,12 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
         let ConstantValue::Bool(selected) = guard.value else {
             return Err(Fault::NotConstant);
         };
-        let branch = at.to(if selected { yes.body } else { no.body }).own();
+        let branch = if selected {
+            yes.body
+        } else {
+            otherwise.ok_or(Fault::NotConstant)?
+        };
+        let branch = at.to(branch).own();
         let tail = match branch.term() {
             Term::Select { subject: None, .. } => branch,
             Term::Region {
