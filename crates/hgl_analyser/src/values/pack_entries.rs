@@ -338,26 +338,9 @@ impl<'a> Typer<'a> {
         key: Option<(Location, &Argument)>,
     ) -> Result<bool, Fault> {
         let expected = Type::Scalar(Scalar::Bool);
-        match self.pack_pass_constant(condition, &expected, key) {
-            Ok(ConstantValue::Bool(value)) => Ok(value),
-            Err(Fault::NotConstant) => {
-                // CTRL-16: evaluate only the selected arm of a nested
-                // conditional. The generic constant reader handles the
-                // special case with opposite boolean literals.
-                let condition = condition.ungrouped();
-                let guard = condition.guard().ok_or(Fault::NotConstant)?;
-                let selected = self.read_pack_condition(&guard, key)?;
-                let arm = condition.branch(selected).ok_or(Fault::NotConstant)?;
-                if arm.conditional() {
-                    return self.read_pack_condition(&arm, key);
-                }
-                if !matches!(arm.term(), Term::Region { steps, .. } if steps.is_empty()) {
-                    return Err(Fault::NotConstant);
-                }
-                self.read_pack_condition(&arm.tail().ok_or(Fault::NotConstant)?, key)
-            }
-            Ok(_) => Err(Fault::NotConstant),
-            Err(fault) => Err(fault),
+        match self.pack_pass_constant(condition, &expected, key)? {
+            ConstantValue::Bool(value) => Ok(value),
+            _ => Err(Fault::NotConstant),
         }
     }
 

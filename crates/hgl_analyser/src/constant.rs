@@ -968,6 +968,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
 /// Opposite Boolean literal branches preserve the guard or its negation.
 /// Keep that value symbolic so an equality can bind from a default
 /// before the caller's Boolean is given (GEN-2d.4, GEN-3c, GEN-7c).
+/// In a concrete pack pass, CTRL-16 also selects a nonliteral branch.
 fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed, Fault> {
     let [yes, no] = arms else {
         return Err(Fault::NotConstant);
@@ -989,8 +990,9 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
         }
     };
     let invert = match (literal(yes.body), literal(no.body)) {
-        (Some(true), Some(false)) => false,
-        (Some(false), Some(true)) => true,
+        (Some(true), Some(false)) => Some(false),
+        (Some(false), Some(true)) => Some(true),
+        _ if !scope.type_packs.is_empty() => None,
         _ => return Err(Fault::NotConstant),
     };
     let boolean = Type::Scalar(Scalar::Bool);
@@ -1022,6 +1024,23 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
     if guard.ty.as_ref() != Some(&boolean) {
         return Err(Fault::NotConstant);
     }
+    let Some(invert) = invert else {
+        let ConstantValue::Bool(selected) = guard.value else {
+            return Err(Fault::NotConstant);
+        };
+        let branch = at.to(if selected { yes.body } else { no.body }).own();
+        let tail = match branch.term() {
+            Term::Select { subject: None, .. } => branch,
+            Term::Region {
+                steps,
+                tail: Some(tail),
+            } if steps.is_empty() => at.to(*tail),
+            _ => return Err(Fault::NotConstant),
+        };
+        let mut selected = value(tail, Some(&boolean), &scope)?;
+        selected.failed |= guard.failed;
+        return Ok(selected);
+    };
     let value = if invert {
         negated_or_not(UnaryOperator::Not, &guard.value)
     } else {

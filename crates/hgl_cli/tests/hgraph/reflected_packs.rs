@@ -480,8 +480,23 @@ fn a_computed_pack_spread_rejects_invalid_declaration_uses() {
 /// CTRL-16 and FN-19: a concrete key selects the nested guard's arm.
 #[test]
 fn a_computed_pack_checks_only_the_selected_arm_of_a_nested_guard() {
-    for (key, valid) in [("a", false), ("b", true)] {
-        let root = scratch(&format!("computed-pack-nested-guard-{key}"));
+    let direct = r#"if k == "a" { c > 0 } else { true }"#;
+    let cases = [
+        ("a", direct, false),
+        ("b", direct, true),
+        (
+            "a",
+            r#"if !(if k == "a" { false } else { false }) { c > 0 } else { false }"#,
+            false,
+        ),
+        (
+            "b",
+            r#"if !(if k == "a" { true } else { true }) { c > 0 } else { true }"#,
+            true,
+        ),
+    ];
+    for (index, (key, guard, valid)) in cases.into_iter().enumerate() {
+        let root = scratch(&format!("computed-pack-nested-guard-{index}"));
         let file = write(
             &root,
             "m.hgl",
@@ -489,7 +504,7 @@ fn a_computed_pack_checks_only_the_selected_arm_of_a_nested_guard() {
                 "module m\n\
                  const fn one(b: i64 = 7) -> i64 => b\n\
                  const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
-                     one(...{{for k in arg_keys(Ts): if (if k == \"a\" {{ c > 0 }} else {{ true }}) {{ 1 }}}})\n\
+                     one(...{{for k in arg_keys(Ts): if ({guard}) {{ 1 }}}})\n\
                  const fn use_g(c: i64) -> i64 => g(c, {key}: 1)\n"
             ),
         );
