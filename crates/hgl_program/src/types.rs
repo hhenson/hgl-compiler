@@ -1296,6 +1296,19 @@ impl Signature {
             .collect()
     }
 
+    /// This signature as the source writes it: without the `path` that every
+    /// mesh has (MESH-9), which no candidate declares.
+    pub fn as_written(&self) -> Cow<'_, Signature> {
+        if !self.parameters.iter().any(Parameter::unwritten) {
+            return Cow::Borrowed(self);
+        }
+        let mut written = self.clone();
+        written
+            .parameters
+            .retain(|parameter| !parameter.unwritten());
+        Cow::Owned(written)
+    }
+
     /// Maps each parameter of this operator to the candidate's index, in
     /// the operator's order. Configuration parameters match by name in
     /// the braces (FN-18); the ordinary parameters match in order
