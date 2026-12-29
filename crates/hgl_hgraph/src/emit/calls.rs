@@ -689,7 +689,9 @@ fn abstract_field(program: &Program, place: &Expr) -> bool {
                 if inherited(program, *module, *declaration))
                 || abstract_field(program, base)
         }
-        ExprKind::Index { base, .. } => abstract_field(program, base),
+        ExprKind::Index { base, .. } | ExprKind::NullRead { value: base, .. } => {
+            abstract_field(program, base)
+        }
         _ => false,
     }
 }

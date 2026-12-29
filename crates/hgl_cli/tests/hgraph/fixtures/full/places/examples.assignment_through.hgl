@@ -1,0 +1,172 @@
+module examples.assignment_through
+
+# GEN-20g, EXPR-18, FN-15.
+struct P {
+    x: i64
+}
+
+struct Holder {
+    inner: P?
+    rows: list<P>?
+}
+
+const fn bump(var count: i64) {
+    count = count + 1
+}
+
+const fn set_x(p: P?) -> P? {
+    var o: P? = p
+    o.x = 4
+    return o
+}
+
+const fn set_first(xs: list<i64>?) -> list<i64>? {
+    var n: list<i64>? = xs
+    n[0] = 9
+    return n
+}
+
+const fn deep(h: Holder?) -> Holder? {
+    var o: Holder? = h
+    o.inner.x = 4
+    o.rows[0].x += 7
+    return o
+}
+
+const fn bumped(p: P?) -> P? {
+    var o: P? = p
+    bump(o.x)
+    return o
+}
+
+const fn late(by: i64, p: P?) -> P? {
+    var o: P? = p
+    o.x = 8 // by
+    return o
+}
+
+const fn filled(p: P?) -> P? {
+    var o: P? = p
+    o.x = {
+        o = P(x: 1)
+        4
+    }
+    return o
+}
+
+test through {
+    assert set_x(P(x: 1)).x == 4
+    assert raises("value.null") { let lost = set_x(null) }
+    assert set_first([1, 2])[0] == 9
+    assert raises("value.null") { let lost = set_first(null) }
+    let whole = deep(Holder(inner: P(x: 1), rows: [P(x: 1)]))
+    assert whole.inner.x == 4
+    assert whole.rows[0].x == 8
+    assert raises("value.null") { let lost = deep(null) }
+    assert raises("value.null") { let lost = deep(Holder(inner: null, rows: [P(x: 1)])) }
+    assert raises("value.null") { let lost = deep(Holder(inner: P(x: 1), rows: null)) }
+    assert bumped(P(x: 1)).x == 2
+    assert raises("value.null") { let lost = bumped(null) }
+    assert late(2, P(x: 1)).x == 4
+    assert raises("numeric.division_by_zero") { let lost = late(0, null) }
+    assert raises("value.null") { let lost = late(2, null) }
+    assert filled(null).x == 4
+    assert filled(P(x: 10)).x == 4
+}
+
+const fn put(d: dict<str, i64>?) -> dict<str, i64>? {
+    var held = d
+    held["new"] = 2
+    bump(held["new"])
+    return held
+}
+
+const fn change_pair(pair: tuple<i64, i64>?) -> tuple<i64, i64>? {
+    var held = pair
+    held[0] = 5
+    return held
+}
+
+const fn add_first(xs: list<i64>?, by: i64) -> list<i64>? {
+    var held = xs
+    held[0] += 8 // by
+    return held
+}
+
+const fn set_to(var target: i64, value: i64) { target = value }
+
+const fn pass_first(xs: list<i64>?, by: i64) -> list<i64>? {
+    var held = xs
+    set_to(held[0], 8 // by)
+    return held
+}
+
+const fn fill_at_call(xs: list<i64>?) -> list<i64>? {
+    var held = xs
+    var index = 0
+    set_to(held[index], {
+        held = [1, 2]
+        index = 1
+        9
+    })
+    return held
+}
+
+const fn fill_compound(xs: list<i64>?) -> list<i64>? {
+    var held = xs
+    var index = 0
+    held[index] += {
+        held = [1, 2]
+        index = 1
+        9
+    }
+    return held
+}
+
+test collection_places {
+    assert put(["old": 1])["new"] == 3
+    assert raises("value.null") { let lost = put(null) }
+    assert change_pair((1, 2))[0] == 5
+    assert raises("value.null") { let lost = change_pair(null) }
+    assert add_first([1], 2)[0] == 5
+    assert raises("numeric.division_by_zero") { let lost = add_first(null, 0) }
+    assert raises("value.null") { let lost = add_first(null, 2) }
+    assert pass_first([1], 2)[0] == 4
+    assert raises("numeric.division_by_zero") { let lost = pass_first(null, 0) }
+    assert raises("value.null") { let lost = pass_first(null, 2) }
+    let filled = fill_at_call(null)
+    assert filled[0] == 9 && filled[1] == 2
+    let compounded = fill_compound(null)
+    assert compounded[0] == 10 && compounded[1] == 2
+}
+
+struct Link {
+    value: i64
+    tail: Link?
+}
+
+const fn change_tail(link: Link?) -> result<i64, error> {
+    var held = link
+    held.tail.value = 5
+    return ok(held.tail.value)
+}
+
+test recursive_and_fallible {
+    assert change_tail(Link(value: 1, tail: Link(value: 2, tail: null))) == ok(5)
+    let missing = change_tail(Link(value: 1, tail: null))
+    assert is_err(missing)
+    if is_err(missing) { assert missing.error.code == "value.null" }
+}
+
+fn update_state(tick: i64, const present: bool) -> i64 {
+    state s: P? = if present { P(x: 0) } else { null }
+    when modified(tick) {
+        s.x = tick
+        return s.x
+    }
+}
+
+test state_place {
+    assert eval update_state(tick: [3, 4], present: true) == [3, 4]
+    assert raises("value.null") { eval update_state(tick: [3], present: false) }
+}

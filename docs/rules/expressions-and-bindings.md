@@ -459,6 +459,8 @@ hgraph: partial
 - A guarded compound update of a whole atomic output publishes the new payload (TYPE-9, TIME-7).
 - One of an ordinary value evaluates its place's indices, then its right
   operand, and then reads the place, a `str` append included (`emit/calls.rs`).
+- A nullable receiver in that place is checked at lookup (GEN-20g).
+  Tests include `examples.assignment_through`.
 - Left: writes through list or dictionary indices and atomic fields.
 
 ## EXPR-19

@@ -375,7 +375,7 @@ impl Emitter<'_> {
             // EXPR-18: use the target bound after evaluating the right
             // operand. Looking up a list element can fail (EXPR-7).
             scope.read = true;
-            if reads_an_element(place) {
+            if reads_an_element(place) || place.has_nullable_receiver() {
                 scope.acted = true;
             }
             return written.clone();
@@ -837,6 +837,18 @@ impl Emitter<'_> {
             _ => {
                 let place = self.source_location(at);
                 format!("::{library}::require_non_null<{ty}>({value}, {place})")
+            }
+        }
+    }
+
+    /// GEN-20g, ERR-12: check the receiver at lookup and keep its payload writable.
+    pub(super) fn nullable_place(&mut self, raise: Raise, place: &str, at: Location) -> String {
+        let library = runtime::NAMESPACE;
+        match raise {
+            Raise::Return => format!("::{library}::propagate_non_null_place({place})"),
+            _ => {
+                let at = self.source_location(at);
+                format!("::{library}::non_null_place({place}, {at})")
             }
         }
     }
