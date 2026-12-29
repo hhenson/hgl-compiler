@@ -551,7 +551,7 @@ fn a_graphs_condition_reads_no_connection_in_a_function_it_calls() {
     );
 }
 
-/// FN-20: "The condition is a `bool` expression": an `any` is a boxed
+/// FN-20, CTRL-10: "The condition is a `bool` expression": an `any` is a boxed
 /// value, no `bool` (TYPE-8), and rejects (r6); a type not known is
 /// reported once, where it is written.
 #[test]
@@ -561,12 +561,21 @@ fn a_condition_of_any_is_no_bool() {
         &module(concat!(
             "const fn f(x: any) -> i64\n",
             "    expect x raises \"numeric.out_of_range\"\n",
+            "    expect if x { true } else { false } raises \"order.lot\"\n",
+            "    expect {\n",
+            "        while x { }\n",
+            "        true\n",
+            "    } raises \"order.lot\"\n",
             "=> 1\n",
         )),
     )]);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:12 type/type.mismatch FN-20"],
+        [
+            "m.hgl:4:12 type/type.mismatch FN-20",
+            "m.hgl:5:15 type/type.mismatch CTRL-10",
+            "m.hgl:7:15 type/type.mismatch CTRL-10",
+        ],
         "{}",
         checked.report
     );

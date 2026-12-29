@@ -102,11 +102,13 @@ jobs:
         env:
           TOOL_CACHE: ${{ runner.tool_cache }}
         run: |
-          native_key=$(cargo run --locked --quiet -p hgl_build_tool -- native-key)
+          if ! native_key=$(cargo run --locked --quiet -p hgl_build_tool -- native-key); then
+            exit 0
+          fi
           echo "native-key=$native_key" >> "$GITHUB_OUTPUT"
           echo "HGL_RELEASE_NATIVE_CACHE=$TOOL_CACHE/hgl-release-native/$native_key" >> "$GITHUB_ENV"
       - name: Cache the native SDK and libraries
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && steps.caches.outputs.native-key != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.HGL_RELEASE_NATIVE_CACHE }}
@@ -392,10 +394,13 @@ jobs:
       - name: Locate the Linux native release cache
         id: caches
         run: |
-          native_key=$(cargo run --locked --quiet -p hgl_build_tool -- native-key --target x86_64-unknown-linux-gnu)
+          if ! native_key=$(cargo run --locked --quiet -p hgl_build_tool -- native-key --target x86_64-unknown-linux-gnu); then
+            exit 0
+          fi
           echo "native-key=$native_key" >> "$GITHUB_OUTPUT"
           echo "HGL_RELEASE_NATIVE_CACHE=$RUNNER_TEMP/hgl-release-native/$native_key" >> "$GITHUB_ENV"
       - name: Cache the native SDK and libraries
+        if: steps.caches.outputs.native-key != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.HGL_RELEASE_NATIVE_CACHE }}

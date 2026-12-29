@@ -59,7 +59,12 @@ pub(crate) fn run(description: &Path) -> Result<()> {
         .current_dir(launch.working_directory)
         .stdin(Stdio::null())
         .output()?;
-    let publications = String::from_utf8(ran.stdout)?
+    let stdout = if ran.status.success() {
+        std::borrow::Cow::Borrowed(std::str::from_utf8(&ran.stdout)?)
+    } else {
+        String::from_utf8_lossy(&ran.stdout)
+    };
+    let publications = stdout
         .lines()
         .filter(|line| line.starts_with("published "))
         .count();
@@ -74,5 +79,25 @@ pub(crate) fn run(description: &Path) -> Result<()> {
         .into());
     }
     println!("the described run published {publications} times");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_fixture_reports_status_and_stderr_with_invalid_stdout() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let description = temp.path().join("launch.json");
+    for stdout in ["", r"printf '\377'; "] {
+        let plan = serde_json::json!({
+            "executable": "/bin/sh",
+            "arguments": ["-c", format!("{stdout}echo 'fixture failed' >&2; exit 7")],
+            "environment": {},
+            "workingDirectory": temp.path(),
+        });
+        fs::write(&description, serde_json::to_vec(&plan)?)?;
+        let error = run(&description).unwrap_err().to_string();
+        assert!(error.contains("ended 7"), "{error}");
+        assert!(error.contains("fixture failed"), "{error}");
+    }
     Ok(())
 }

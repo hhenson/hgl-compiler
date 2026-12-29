@@ -2,7 +2,7 @@
 //! definition it takes before a default or a first reading does (GEN-5,
 //! GEN-6g, GEN-7e, GEN-8c, FN-4).
 
-use crate::common::{Checked, body, module, selected};
+use crate::common::{Checked, body, check, locals, module, selected};
 use hgl_analyser::call_inputs::{LeftOut, left_out};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, walk_statement_nodes};
 use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Detail, Role};
@@ -462,4 +462,492 @@ impl const fn which(x: f64?) -> i64 => 2
 const fn chosen(q: bool) -> i64 => which<f64>(if q { 7 } else { null })",
     );
     assert_eq!(selected(&checked, "chosen"), ["which(f64?)"]);
+}
+
+/// The operator and the candidate of the listed-result tests: O is one of
+/// two types that what the call writes says.
+const TURNED: &str = concat!(
+    "operator turned<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+    "impl fn turned<X>(value: X) -> X => value\n",
+);
+
+/// The candidates of core's `convert` that build a window, and a reader.
+const WINDOWED: &str = concat!(
+    "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+    "    when { return value }\n",
+    "}\n",
+    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
+);
+
+/// The codes of the errors of `function`, checked beside `declarations` alone.
+fn codes(declarations: &str, function: &str) -> Vec<String> {
+    let checked = module(&format!("{declarations}{function}"));
+    (checked.judging())
+        .map(|finding| finding.code.to_string())
+        .collect()
+}
+
+/// GEN-5c, GEN-2b, GEN-8: with no typed place, a result the operator lists
+/// says the generic parameters that the arguments leave open.
+#[test]
+fn a_listed_result_binds_a_generic_candidate_in_an_untyped_binding() {
+    let checked = accepted(&format!(
+        "{WINDOWED}{}",
+        concat!(
+            "fn bound(price: f64) -> f64 {\n",
+            "    let window = convert<rolling_window<f64, 3>>(price)\n",
+            "    return mean(window)\n",
+            "}\n",
+            "fn aged(price: f64) -> i64 {\n",
+            "    let window = convert<rolling_window<f64, 5m, 0s>>(price)\n",
+            "    return len(window)\n",
+            "}\n",
+            "fn placed(price: f64) -> rolling_window<f64, 3> => ",
+            "convert<rolling_window<f64, 3>>(price)\n",
+        )
+    ));
+    assert_eq!(
+        locals(&checked, "bound"),
+        ["price: f64", "window: rolling_window<f64, 3>"]
+    );
+    assert_eq!(
+        locals(&checked, "aged"),
+        ["price: f64", "window: rolling_window<f64, 5m, 0s>"]
+    );
+}
+
+/// GEN-5c: a place of another size, and an argument of another type, admit
+/// no candidate, in a typed place and in an untyped binding.
+#[test]
+fn a_listed_result_admits_no_other_size_or_type() {
+    for function in [
+        "fn other_size(price: f64) -> rolling_window<f64, 5> => convert<rolling_window<f64, 3>>(price)\n",
+        "fn other_type(count: i64) -> rolling_window<f64, 3> => convert<rolling_window<f64, 3>>(count)\n",
+        "fn other_bound(count: i64) -> i64 {\n    let window = convert<rolling_window<f64, 3>>(count)\n    return len(window)\n}\n",
+    ] {
+        assert_eq!(
+            codes(WINDOWED, function),
+            ["operator/operator.no_candidate"],
+            "{function}"
+        );
+    }
+}
+
+/// GEN-5c: the argument can say that the result is the second listed one,
+/// of an `i64` and of an enum, of a temporal and of a value candidate,
+/// bound or in its place.
+#[test]
+fn an_argument_keeps_the_second_listed_result() {
+    for (declaration, ty) in [("", "i64"), ("enum Grade { low, high }\n", "Grade")] {
+        for phase in ["", "const "] {
+            let candidate = TURNED.replace("impl fn", &format!("impl {phase}fn"));
+            let checked = accepted(&format!(
+                "{candidate}{declaration}\
+                 fn second(outcome: result<{ty}, error>) -> result<{ty}, error> {{\n\
+                 \x20   let kept = turned<{ty}>(outcome)\n    return kept\n}}\n\
+                 fn direct(outcome: result<{ty}, error>) -> result<{ty}, error> => \
+                 turned<{ty}>(outcome)\n\
+                 fn first(given: {ty}) -> {ty} {{\n\
+                 \x20   let kept = turned<{ty}>(given)\n    return kept\n}}\n"
+            ));
+            assert_eq!(
+                locals(&checked, "second"),
+                [
+                    format!("outcome: result<{ty}, error>"),
+                    format!("kept: result<{ty}, error>")
+                ]
+            );
+            assert_eq!(
+                locals(&checked, "first"),
+                [format!("given: {ty}"), format!("kept: {ty}")]
+            );
+        }
+    }
+}
+
+/// GEN-5c, condition 5: a result that is a type parameter alone is what the
+/// arguments make it, an `i64` or the struct that inherits, and neither is
+/// a type listed for what the call writes.
+#[test]
+fn arguments_decide_a_bare_result_before_the_listed_types() {
+    let declarations = format!(
+        "{}{}",
+        TURNED.replace("impl fn", "impl const fn"),
+        "abstract struct Shape { name: str }\nstruct Round : Shape { radius: f64 }\n",
+    );
+    for function in [
+        "const fn literal() -> bool {\n    let kept = turned<f64>(1)\n    return true\n}\n",
+        "const fn widened(round: Round) -> bool {\n    let kept = turned<Shape>(round)\n    return true\n}\n",
+    ] {
+        assert_eq!(
+            codes(&declarations, function),
+            ["operator/operator.no_candidate"],
+            "{function}"
+        );
+    }
+}
+
+/// GEN-2b, condition 2: where an argument names the result's parameter, a
+/// place says what the argument is taken as: an `f64`, the parent struct,
+/// or a `result` of what `ok` holds.
+#[test]
+fn a_place_says_what_the_argument_of_a_bare_result_is_taken_as() {
+    accepted(&format!(
+        "{}{}",
+        TURNED.replace("impl fn", "impl const fn"),
+        concat!(
+            "abstract struct Shape { name: str }\n",
+            "struct Round : Shape { radius: f64 }\n",
+            "const fn literal() -> f64 => turned<f64>(1)\n",
+            "const fn widened(round: Round) -> Shape => turned<Shape>(round)\n",
+            "const fn held() -> result<i64, error> => turned<i64>(ok(3))\n",
+        )
+    ));
+}
+
+/// GEN-5c, condition 5: a place chooses no later listed type: the result is
+/// the first, by its own structure or where no argument names it, and the
+/// place is checked against that.
+#[test]
+fn a_place_chooses_no_later_listed_result() {
+    for (listed, candidate) in [
+        (
+            "{T, list<T>}",
+            "native const fn blank_of<E>(text: str) -> E\n\
+             impl const fn read<E>(text: str) -> E => blank_of<E>(text)\n",
+        ),
+        (
+            "{list<T>, list<list<T>>}",
+            "impl const fn read<X>(text: str) -> list<X> => []\n",
+        ),
+    ] {
+        let declarations =
+            format!("operator read<T, O>(text: str) -> O requires O in {listed}\n{candidate}");
+        let (first, later) = if listed.starts_with("{T") {
+            ("i64", "list<i64>")
+        } else {
+            ("list<i64>", "list<list<i64>>")
+        };
+        accepted(&format!(
+            "{declarations}const fn placed(text: str) -> {first} => read<i64>(text)\n"
+        ));
+        let function = format!("const fn placed(text: str) -> {later} => read<i64>(text)\n");
+        assert_eq!(
+            codes(&declarations, &function),
+            ["operator/operator.no_candidate"],
+            "{listed}"
+        );
+    }
+}
+
+/// GEN-5c, condition 5, GEN-6g: a parameter that names the result says
+/// nothing where the call leaves it out, or gives a `null`, so the
+/// place chooses no later listed type there either.
+#[test]
+fn an_argument_that_says_nothing_lets_no_place_choose() {
+    let declarations = concat!(
+        "operator read<T, V, O>(text: str, hint: V?) -> O requires O in {T, list<T>}\n",
+        "native const fn blank_of<E>(text: str) -> E\n",
+        "impl const fn read<E>(text: str, hint: E?) -> E => blank_of<E>(text)\n",
+    );
+    for call in ["read<i64>(text)", "read<i64>(text, null)"] {
+        accepted(&format!(
+            "{declarations}const fn placed(text: str) -> i64 => {call}\n"
+        ));
+        let later = format!("const fn placed(text: str) -> list<i64> => {call}\n");
+        assert_eq!(
+            codes(declarations, &later),
+            ["operator/operator.no_candidate"],
+            "{call}"
+        );
+    }
+    let given = "const fn placed(text: str) -> list<i64> => read<i64>(text, [1])\n";
+    accepted(&format!("{declarations}{given}"));
+}
+
+/// GEN-5c, conditions 5 and 6: a value function takes the window of such a
+/// call as it takes one that is kept, and says no other size of it.
+#[test]
+fn a_value_function_takes_the_window_a_call_writes() {
+    accepted(&format!(
+        "{WINDOWED}fn averaged(price: f64) -> f64 => mean(convert<rolling_window<f64, 3>>(price))\n"
+    ));
+    let function =
+        "fn averaged(price: str) -> f64 => mean(convert<rolling_window<str, 3>>(price))\n";
+    assert_ne!(codes(WINDOWED, function), Vec::<String>::new());
+}
+
+/// GEN-5c, condition 5: a listed result also says sizes alone, of a
+/// candidate whose window holds an `f64`.
+#[test]
+fn a_listed_result_says_the_sizes_of_a_fixed_element_window() {
+    let checked = accepted(concat!(
+        "impl fn convert<Max, Min>(value: f64) -> rolling_window<f64, Max, Min> {\n",
+        "    when { return value }\n",
+        "}\n",
+        "fn bound(price: f64) -> i64 {\n",
+        "    let window = convert<rolling_window<f64, 3>>(price)\n",
+        "    return len(window)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        locals(&checked, "bound"),
+        ["price: f64", "window: rolling_window<f64, 3>"]
+    );
+}
+
+/// An operator whose result only what the call writes says.
+const READ: &str = "operator read<T, O>(text: str) -> O requires O in {T, result<T, error>}\n";
+
+/// GEN-5c, condition 5: a result with a structure of its own is matched with
+/// the listed types in order, and the first that it can be, that type
+/// itself, binds its parameters: `result<X, error>` is no `i64?`, so X is
+/// `i64?` and not `i64`.
+#[test]
+fn a_structured_result_is_the_first_listed_type_it_can_be() {
+    for (candidate, written, place, held) in [
+        ("list<X> => []", "list<i64>", "list<i64>", "list<i64>"),
+        (
+            "result<X, error> => err(error(message: text))",
+            "i64",
+            "result<i64, error>",
+            "result<i64, error>",
+        ),
+        (
+            "result<X, error> => err(error(message: text))",
+            "i64?",
+            "result<i64?, error>",
+            "result<i64?, error>",
+        ),
+    ] {
+        let checked = accepted(&format!(
+            "{READ}impl const fn read<X>(text: str) -> {candidate}\n\
+             const fn bound(text: str) -> bool {{\n    let kept = read<{written}>(text)\n    return true\n}}\n\
+             const fn placed(text: str) -> {place} => read<{written}>(text)\n"
+        ));
+        assert_eq!(
+            locals(&checked, "bound"),
+            ["text: str".to_string(), format!("kept: {held}")]
+        );
+    }
+}
+
+/// GEN-5c, condition 5: where the arguments say nothing of a result that is
+/// a parameter alone, it is the first listed type with which the
+/// candidate's `requires` holds. A nullable place takes it too.
+#[test]
+fn an_open_bare_result_is_the_first_listed_type_its_candidate_admits() {
+    for (requires, held) in [
+        ("", "i64"),
+        (" requires E in {i64, str}", "i64"),
+        (" requires E == result<i64, error>", "result<i64, error>"),
+        (
+            " requires E == result<i64, error> || E == result<str, error>",
+            "result<i64, error>",
+        ),
+        (
+            " requires E in {result<i64, error>, result<str, error>}",
+            "result<i64, error>",
+        ),
+    ] {
+        let checked = accepted(&format!(
+            "{READ}native const fn blank_of<E>(text: str) -> E\n\
+             impl const fn read<E>(text: str) -> E{requires} => blank_of<E>(text)\n\
+             const fn bound(text: str) -> bool {{\n    let kept = read<i64>(text)\n    return true\n}}\n"
+        ));
+        assert_eq!(
+            locals(&checked, "bound"),
+            ["text: str".to_string(), format!("kept: {held}")],
+            "{requires}"
+        );
+    }
+    accepted(&format!(
+        "{READ}native const fn blank_of<E>(text: str) -> E\n\
+         impl const fn read<E>(text: str) -> E => blank_of<E>(text)\n\
+         const fn placed(text: str) -> i64? => read<i64>(text)\n"
+    ));
+}
+
+/// GEN-5c, condition 5, GEN-6: whether a candidate's `requires` holds with a
+/// listed type is told with the options of the call, one left out included.
+/// Where it holds with the first, a place chooses no later one.
+#[test]
+fn a_calls_options_say_which_listed_type_a_candidate_admits() {
+    for guard in ["strict", "strict || E == list<i64>"] {
+        for default in ["", " = true"] {
+            let declarations = format!(
+                "operator read<T, O, const strict: bool{default}>(text: str) -> O \
+                 requires O in {{T, list<T>}}\n\
+                 native const fn blank_of<E>(text: str) -> E\n\
+                 impl const fn read<E, const strict: bool{default}>(text: str) -> E \
+                 requires {guard} => blank_of<E>(text)\n"
+            );
+            let call = if default.is_empty() {
+                "read<i64>(text, strict: true)"
+            } else {
+                "read<i64>(text)"
+            };
+            let bound = |place: &str, call: &str| {
+                codes(
+                    &declarations,
+                    &format!("const fn bound(text: str) -> {place} => {call}\n"),
+                )
+            };
+            assert_eq!(bound("i64", call), Vec::<String>::new(), "{guard}{default}");
+            assert_eq!(
+                bound("list<i64>", call),
+                ["operator/operator.no_candidate"],
+                "{guard}{default}"
+            );
+            // The option is false: only the last guard admits a later type.
+            let refused = bound("list<i64>", "read<i64>(text, strict: false)");
+            assert_eq!(refused.is_empty(), guard.contains("||"), "{refused:?}");
+        }
+    }
+}
+
+/// GEN-5c, condition 5, GEN-18: so is a law that the `requires` asks of a
+/// function the call gives.
+#[test]
+fn a_calls_function_says_which_listed_type_a_candidate_admits() {
+    let declarations = |guard: &str| {
+        format!(
+            "operator read<T, O>(f: const fn(i64, i64) -> i64) -> O requires O in {{T, list<T>}}\n\
+             native const fn blank_of<E>() -> E\n\
+             impl const fn read<E>(f: const fn(i64, i64) -> i64) -> E \
+             requires {guard} => blank_of<E>()\n"
+        )
+    };
+    for (guard, function, first, later) in [
+        ("associative(f)", "add_", true, false),
+        ("associative(f)", "sub_", false, false),
+        ("associative(f) || E == list<i64>", "add_", true, false),
+        ("associative(f) || E == list<i64>", "sub_", false, true),
+    ] {
+        for (place, admits) in [("i64", first), ("list<i64>", later)] {
+            let call = format!("const fn bound() -> {place} => read<i64>({function})\n");
+            let expected: &[&str] = if admits {
+                &[]
+            } else {
+                &["operator/operator.no_candidate"]
+            };
+            assert_eq!(
+                codes(&declarations(guard), &call),
+                expected,
+                "{guard}, {function}, {place}"
+            );
+        }
+    }
+}
+
+/// GEN-5c, condition 5: a candidate's own equality still says the result
+/// from what its arguments decide.
+#[test]
+fn a_candidates_equality_says_its_listed_result() {
+    let checked = accepted(concat!(
+        "operator made<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+        "native const fn made_of<V, E>(value: V) -> E\n",
+        "impl const fn made<V, E>(value: V) -> E requires E == result<V, error> => ",
+        "made_of<V, E>(value)\n",
+        "const fn bound(count: i64) -> bool {\n",
+        "    let kept = made<i64>(count)\n",
+        "    return is_ok(kept)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        locals(&checked, "bound"),
+        ["count: i64", "kept: result<i64, error>"]
+    );
+}
+
+/// GEN-5c, condition 5: a list of types that the call does not write asks
+/// for none of them, and what the call leaves open stays so.
+#[test]
+fn a_listed_type_the_call_does_not_write_binds_no_result() {
+    let declarations = concat!(
+        "operator pick<O>(text: str) -> O requires O in {i64, f64}\n",
+        "native const fn blank_of<E>(text: str) -> E\n",
+        "impl const fn pick<E>(text: str) -> E => blank_of<E>(text)\n",
+    );
+    let function =
+        "const fn bound(text: str) -> bool {\n    let kept = pick(text)\n    return true\n}\n";
+    assert_ne!(codes(declarations, function), Vec::<String>::new());
+}
+
+/// GEN-1a, condition 3, TYPE-13: a `result` with a window for either payload
+/// is no type, at any depth, so it is passed over: an open result is the
+/// window listed after it.
+#[test]
+fn a_result_of_a_window_is_no_listed_type() {
+    for listed in [
+        "result<T, error>",
+        "result<i64, T>",
+        "list<result<T, error>>",
+        "result<result<i64, T>, error>",
+    ] {
+        let checked = accepted(&format!(
+            "operator read<T, O>(price: f64) -> O requires O in {{{listed}, T}}\n\
+             native fn window_of<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             fn bound(price: f64) -> i64 {{\n\
+             \x20   let kept = read<rolling_window<f64, 3>>(price)\n    return len(kept)\n}}\n"
+        ));
+        assert_eq!(
+            locals(&checked, "bound"),
+            ["price: f64", "kept: rolling_window<f64, 3>"],
+            "{listed}"
+        );
+    }
+}
+
+/// GEN-5c, ERR-15: a conversion that can fail gives its `result`, in a
+/// candidate of any operator that lists it.
+#[test]
+fn a_listed_fallible_result_stays_a_result() {
+    let checked = accepted(concat!(
+        "operator turned<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+        "impl const fn turned<X, const size: i64>(value: X) -> result<list<X, size>, error> ",
+        "=> ok([for i in 0..<size: value])\n",
+        "const fn tried(count: i64) -> bool {\n",
+        "    let kept = turned<list<i64, 3>>(count)\n",
+        "    return is_ok(kept)\n",
+        "}\n",
+    ));
+    assert_eq!(
+        locals(&checked, "tried"),
+        ["count: i64", "kept: result<list<i64, 3>, error>"]
+    );
+}
+
+/// GEN-5c: the candidate's module is not asked: one of an imported module
+/// is bound as one of the caller's is.
+#[test]
+fn a_listed_result_binds_a_candidate_of_another_module() {
+    let checked = check(&[
+        (
+            "windows.hgl",
+            concat!(
+                "module windows\n",
+                "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+                "    when { return value }\n",
+                "}\n",
+            ),
+        ),
+        (
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "use windows as rows\n",
+                "fn bound(price: f64) -> i64 {\n",
+                "    let window = convert<rolling_window<f64, 3>>(price)\n",
+                "    return len(window)\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "bound"),
+        ["price: f64", "window: rolling_window<f64, 3>"]
+    );
 }

@@ -5,7 +5,11 @@ use std::path::PathBuf;
 use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// Runs a two-case fixture and gives the scratch directory for any follow-up.
-fn run_two_sdk_cases(scratch_name: &str, filename: &str, source: &str) -> Option<PathBuf> {
+pub(super) fn run_two_sdk_cases(
+    scratch_name: &str,
+    filename: &str,
+    source: &str,
+) -> Option<PathBuf> {
     if !sdk_named() {
         return None;
     }

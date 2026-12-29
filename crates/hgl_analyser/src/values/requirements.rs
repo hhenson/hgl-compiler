@@ -498,7 +498,13 @@ impl<'a> Typer<'a> {
                 if origins.is_some() {
                     slots.push(super::requests::output_parameter(public, written));
                 }
-                types.push(ty?);
+                let ty = ty?;
+                // GEN-1a: an alternative that is no type asks nothing.
+                if super::held::result_of_a_connection(self.env.program, &ty) {
+                    slots.pop();
+                    continue;
+                }
+                types.push(ty);
             }
             if let Some(origins) = origins.as_deref_mut() {
                 origins.record(&types, slots);
