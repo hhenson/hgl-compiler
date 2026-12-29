@@ -25,7 +25,6 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
-const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
 const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
 
@@ -100,10 +99,5 @@ pub const PENDING: &[Pending] = &[
         file: MAPPING,
         opening: "export enum Join { inner, outer, left }",
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
-    },
-    Pending {
-        file: SOURCE_DOCS,
-        opening: "/** Runs `started`. */",
-        reason: "SDOC-1: a documentation comment before `application` (#2373)",
     },
 ];
