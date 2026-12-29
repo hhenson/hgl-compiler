@@ -6,7 +6,7 @@
 //! handlers once they are typed. Any other such write fails as the program
 //! runs (`value.write_after_invalidate`), which is the target's work.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
@@ -130,6 +130,8 @@ struct Handler<'t> {
 /// What the pass is told of the node.
 pub(super) struct Node<'t> {
     pub(super) locals: &'t [Local],
+    /// The bindings that write a type and so read a value (ERR-14).
+    pub(super) typed_lets: &'t HashSet<Location>,
     /// The local that is its injected `out`.
     pub(super) out: LocalId,
     /// Its result.
@@ -272,8 +274,10 @@ impl Handler<'_> {
             Stmt::Declare { local, value } => {
                 if let Some(value) = value {
                     self.expression(value);
-                    // TIME-7: a hook's `var` holds a value.
-                    if self.node.locals[*local].kind == LocalKind::Let
+                    // TIME-7, ERR-14: only an inferred `let` holds the endpoint.
+                    let binding = &self.node.locals[*local];
+                    if binding.kind == LocalKind::Let
+                        && !self.node.typed_lets.contains(&binding.at)
                         && let Some(ty) = self.endpoint(value)
                     {
                         self.endpoints.insert(*local, ty);
@@ -1120,8 +1124,12 @@ impl Handler<'_> {
                 }
                 ty => undeclared(&ty),
             },
-            ExprKind::CheckedChild { read, .. } => self.declared(read, root),
-            ExprKind::PresentChild(inner)
+            ExprKind::OrNull {
+                result: inner,
+                reader: false,
+            }
+            | ExprKind::CheckedChild { read: inner, .. }
+            | ExprKind::PresentChild(inner)
             | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedWindow(inner)
@@ -1241,7 +1249,17 @@ fn null(value: &Expr) -> bool {
     matches!(value.kind, ExprKind::Literal(Value::Null))
 }
 
-/// Whether `value` is a null or may be one.
+/// TYPE-16, CTRL-10: the slot can give an entire conditional a nullable
+/// type. Only a path that reaches the write with null can omit the entry.
 fn null_or_nullable(value: &Expr) -> bool {
+    if let Some(arms) = value.kind.branch_values() {
+        return matches!(
+            value.kind,
+            ExprKind::If {
+                otherwise: None,
+                ..
+            }
+        ) || arms.into_iter().any(null_or_nullable);
+    }
     null(value) || matches!(value.ty, Type::Nullable(_))
 }

@@ -915,6 +915,8 @@ impl<'a> Typer<'a> {
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
         if annotation.is_none() {
             self.record_inferred_held_local(local, value.as_ref());
+        } else if kind == LocalKind::Let && self.modes.hook().is_some() {
+            self.flow.record_typed_let(at);
         }
         if annotation.is_none()
             && !self.env.signature.generics.is_empty()

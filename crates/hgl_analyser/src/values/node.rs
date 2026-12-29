@@ -107,11 +107,15 @@ impl<'a> Typer<'a> {
             }
         }
         self.plain_cycle_reads(&statements);
-        // TIME-7, END-4: a write after an `invalidate` that the program shows.
-        if let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result) {
+        // TIME-7, END-4, GEN-7q.5: check the declaration once. A concrete
+        // instance may turn an input passed on into a whole value.
+        if self.env.inputs.arguments.is_none()
+            && let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result)
+        {
             let node = invalidated::Node {
                 fields: &|ty| self.env.program.field_types(ty),
                 locals: self.flow.locals(),
+                typed_lets: self.flow.typed_lets(),
                 out,
                 result,
                 reference: self.env.signature.reference,

@@ -61,6 +61,8 @@ pub(super) struct Flow {
     /// Inferred hook locals whose held value is non-nullable in at least
     /// one admitted instance (TYPE-14, GEN-7d).
     held_null_rejections: HashSet<Location>,
+    /// Hook bindings that read a value even when given an endpoint (ERR-14).
+    typed_lets: HashSet<Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under
@@ -451,12 +453,23 @@ impl Flow {
         self.assigned = vec![true; self.locals.len()];
     }
 
+    /// ERR-14: a written type makes this binding a whole read.
+    pub(super) fn record_typed_let(&mut self, at: Location) {
+        self.typed_lets.insert(at);
+    }
+
+    /// The hook bindings with a written type, for the TIME-7 pass.
+    pub(super) fn typed_lets(&self) -> &HashSet<Location> {
+        &self.typed_lets
+    }
+
     /// Leaves every local out of scope (UNIT-7).
     pub(super) fn leave_locals_out(&mut self) {
         self.locals.clear();
         self.declared.clear();
         self.assigned.clear();
         self.held_null_rejections.clear();
+        self.typed_lets.clear();
     }
 
     /// Hands over the locals at the end of a read.
