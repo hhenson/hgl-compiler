@@ -249,7 +249,7 @@ fn selections_of<K: Numbered>(given: &Selecting) -> [Vec<String>; 3] {
                 around.row(inner, key)
             });
             wiring.result(made);
-            return ended(cells(wiring, rows));
+            return ended(cells(wiring, rows::<K>));
         }
         let made = wiring.map(OUTER, Join::Inner, (who,), |outer, _| {
             let (around, who) = (around.inside(outer), outer.outer(who));

@@ -311,10 +311,15 @@ impl Emitter<'_> {
                         }
                     }
                 }
-                if plan.padding.is_empty() {
-                    let _ = write!(text, "{output} += {temporary_text}; ");
+                // FMT-4: temporal widths count characters, as a `str` does.
+                if let Some(layout) = formatting::text_layout(Scalar::Str, plan.padding) {
+                    let padding = text_padding(&layout);
+                    let _ = write!(
+                        text,
+                        "::hglrt::format_text({output}, {temporary_text}, {padding}, ::std::nullopt); "
+                    );
                 } else {
-                    format_scalar(text, output, &temporary_text, plan.padding);
+                    let _ = write!(text, "{output} += {temporary_text}; ");
                 }
             }
             Type::Scalar(Scalar::Str) if specifier.is_empty() => {
@@ -331,13 +336,7 @@ impl Emitter<'_> {
             }
             Type::Scalar(scalar @ (Scalar::I64 | Scalar::F64 | Scalar::Str | Scalar::Bool)) => {
                 if let Some(layout) = formatting::text_layout(*scalar, specifier) {
-                    let fill = names::string(layout.fill);
-                    let padding = format!(
-                        "::hglrt::TextPadding{{::std::string_view{{{fill}, {}}}, {}, '{}'}}",
-                        layout.fill.len(),
-                        layout.width,
-                        layout.align
-                    );
+                    let padding = text_padding(&layout);
                     if *scalar == Scalar::F64 {
                         let sign = layout.sign.map_or_else(
                             || "::std::nullopt".to_string(),
@@ -402,6 +401,16 @@ fn append_text(statements: &mut String, output: &str, text: &str) {
         names::string(text),
         text.len()
     );
+}
+
+fn text_padding(layout: &formatting::TextLayout<'_>) -> String {
+    let fill = names::string(layout.fill);
+    format!(
+        "::hglrt::TextPadding{{::std::string_view{{{fill}, {}}}, {}, '{}'}}",
+        layout.fill.len(),
+        layout.width,
+        layout.align
+    )
 }
 
 fn format_scalar(statements: &mut String, output: &str, value: &str, specifier: &str) {
