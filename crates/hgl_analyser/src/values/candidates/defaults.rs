@@ -226,6 +226,16 @@ impl Typer<'_> {
         }
     }
 
+    /// LEX-12: whether `default`, read as a `ty`, is no constant for it reads
+    /// a zoned datetime with no offset, and so is of no type to judge.
+    /// GEN-2d.7 has the call rejected for it where its value is required.
+    pub(super) fn left_out_as(&self, default: &SourceUse, ty: &Type) -> bool {
+        self.typed_value(default.view(), Some(ty)).err() == Some(Fault::NotConstant)
+            && self
+                .constants
+                .reads_left_out(self.env.program, (default.owner, default.used))
+    }
+
     /// LEX-12: whether `default`, which comes to `value`, gives a call that
     /// gives the parameters it names what `given` has no constant, because
     /// it reads a zoned datetime with no offset. Its source is asked, for

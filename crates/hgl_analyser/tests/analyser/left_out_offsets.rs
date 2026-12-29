@@ -786,3 +786,51 @@ fn judged_in_the_instance(guards: &[&str]) {
         );
     }
 }
+
+#[test]
+fn a_side_that_a_written_operand_skips_is_not_read() {
+    // EXPR-6, GEN-2d.8: the default is known where it is declared, and so is
+    // a constant that is given as a generic argument.
+    let at = "@2026-09-03T09:30[Europe/London]";
+    let same = format!("{at} == @2026-09-03T09:30+01:00[Europe/London]");
+    let default = |value: &str| {
+        format!(
+            "{HOUR}const fn n<const on: bool = {value}>() -> bool => on\n\
+             const fn called() -> bool => n()\n"
+        )
+    };
+    for value in [
+        &format!("true || ({same})"),
+        &format!("false && {same}"),
+        &format!("!(true || {same})"),
+        &format!("true || [{at}] == [@2026-09-03T09:30+01:00[Europe/London]]"),
+        "true || hour == 9",
+    ] {
+        let checked = checked(&default(value));
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+        let given = format!(
+            "{HOUR}const known: bool = {value}\n\
+             const fn n<const on: bool>() -> bool => on\n\
+             const fn called() -> bool => n<known>()\n"
+        );
+        let checked = self::checked(&given);
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+    }
+    // One that is read, and one of a type that its operator does not take.
+    for value in [
+        &format!("false || {same}"),
+        &format!("true && {same}"),
+        &format!("true || {at} == 1"),
+        &format!("true || {at} < 1"),
+        &format!("true || {at}.hour"),
+        &format!("true || [{at}] == [1]"),
+        &format!("true || [{at}, 1] == [{at}, {at}]"),
+        &format!("true || ([1 + \"a\"] == [2] && {same})"),
+        &format!("true || ({at}, 1) == ({at}, \"a\")"),
+    ] {
+        says_to_write_the_offset(
+            &default(value),
+            "m.hgl:4:29 type/generic.argument_constant GEN-8",
+        );
+    }
+}

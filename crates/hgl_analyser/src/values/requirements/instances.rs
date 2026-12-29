@@ -103,7 +103,7 @@ use crate::INSTANCES;
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
     for body in module.statement_bodies() {
-        made_in(program, None, body, given);
+        made_in(program, module, None, body, given);
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -334,7 +334,7 @@ pub(in crate::values) fn instances_hold(
                 } else {
                     body
                 };
-                made_in(program, Some((index, position)), roots, &mut made);
+                made_in(program, module, Some(position), roots, &mut made);
                 forwarding = values::has_forwarded_calls(body);
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
@@ -343,7 +343,7 @@ pub(in crate::values) fn instances_hold(
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
-                made_in(program, Some((index, position)), body, &mut calls);
+                made_in(program, module, Some(position), body, &mut calls);
                 calls
                     .iter()
                     .map(|call| source_call_key(program, call))
@@ -644,7 +644,7 @@ pub(in crate::values) fn instances_hold(
         // How many instances of each declaration this one has made.
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
-        while let Some((made, parent, making)) = waiting.pop_front() {
+        'instances: while let Some((made, parent, making)) = waiting.pop_front() {
             // TIME-12: source locations shared by other instances do not erase
             // the fixed store inputs of this making call. The guard restores
             // the outer context on every exit from this iteration.
@@ -875,7 +875,7 @@ pub(in crate::values) fn instances_hold(
             if (recheck_told || recheck_resultless) && !recheck_graph && !recheck_endpoints {
                 let paths = chain.paths(program, &root_calls);
                 for report in body_reports.as_slice() {
-                    if recheck_told && diagnostics.as_slice().contains(report) {
+                    if recheck_told && body_already_reported(diagnostics, report) {
                         continue;
                     }
                     emit_instance_report(report.clone(), &paths, diagnostics);
@@ -969,6 +969,7 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
+                        let failures = crate::declared::size_failures();
                         let place = |argument: &Argument| {
                             if let Argument::Type(ty) = argument
                                 && let Some(ty) = project_members(ty, &map, &enclosing_packs)
@@ -984,6 +985,9 @@ pub(in crate::values) fn instances_hold(
                             exhausted = true;
                             break;
                         };
+                        if substitution_exceeded(program, call, failures, &from, diagnostics) {
+                            break 'instances;
+                        }
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
                         // One fault is reported once where an instance
@@ -1130,8 +1134,8 @@ pub(in crate::values) fn instances_hold(
                     }
                     match typer.select_at_instance(call, instance, &enclosing_packs, None) {
                         AtInstance::Selected(chosen, given, _) => {
-                            let (module, declaration, generics) =
-                                (chosen.module, chosen.declaration, chosen.generics.clone());
+                            let callee = (chosen.module, chosen.declaration);
+                            let (generics, test) = (chosen.generics.clone(), chosen.test.clone());
                             let type_packs = chosen.type_packs.clone();
                             // What the call is held to once its candidate
                             // is selected (`Typer::called`): a `var`
@@ -1162,10 +1166,10 @@ pub(in crate::values) fn instances_hold(
                             if fails {
                                 continue;
                             }
-                            let answers = typer.answers(module, declaration, &generics);
+                            let answers = typer.answers_for(test.as_deref(), callee, &generics);
                             calls.push(Resolved {
                                 rejected: false,
-                                callee: (module, declaration),
+                                callee,
                                 generics,
                                 type_packs,
                                 constants,
@@ -1600,6 +1604,19 @@ impl InstanceChain<'_> {
             })
             .collect()
     }
+}
+
+/// GEN-7 D1: rereading a rejected list literal can put the concrete
+/// count in the message. Match that TYPE-10 mismatch by its location.
+fn body_already_reported(diagnostics: &Diagnostics, report: &Diagnostic) -> bool {
+    if report.rule != Some("TYPE-10") || report.code != Code::Catalogued(codes::TYPE_MISMATCH) {
+        return diagnostics.as_slice().contains(report);
+    }
+    diagnostics.as_slice().iter().any(|existing| {
+        existing.rule == report.rule
+            && existing.code == report.code
+            && existing.primary == report.primary
+    })
 }
 
 /// What is wrong with the types the body writes in the instance `made`:
@@ -2502,6 +2519,34 @@ pub(super) fn packs_pass_on(packs: &[hir::TypePackArgument], declared: &[Locatio
         .any(|ty| mentions(ty, declared))
 }
 
+/// GEN-13d: a substitution past the type-size bound yields Unknown.
+/// It cannot serve as a stable instance key for a growing argument.
+fn substitution_exceeded(
+    program: &Program,
+    call: &Made,
+    failures: u64,
+    from: &[Location],
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    // Struct expansion has its own bounds and diagnostics for recursive
+    // fields and inherited types (TYPE-4, TYPE-6). A truncated type there
+    // does not establish an unbounded chain of function instances.
+    if crate::declared::size_failures() != failures
+        && matches!(
+            &program.modules[call.callee.0].details[call.callee.1],
+            Detail::Callable(_)
+        )
+    {
+        instance_limit(
+            from,
+            "the generic arguments this call makes exceed the type-size bound".to_string(),
+            diagnostics,
+        );
+        return true;
+    }
+    false
+}
+
 /// GEN-17b: resolve `Ps[key]` anywhere in an argument type before
 /// `placed` treats a remaining reference to the caller's pack as unknown.
 /// Keep ordinary substitution for types without members and failed lookups.
@@ -2721,22 +2766,22 @@ pub(super) fn given_in(
 /// The calls a body makes at any depth, with its lexical callback laws.
 fn made_in(
     program: &Program,
-    caller: Option<(usize, usize)>,
+    module: &crate::Module,
+    caller: Option<usize>,
     body: &hir::Body,
     made: &mut Vec<Made>,
 ) {
-    let caller = caller.and_then(|(module, declaration)| {
-        let unit = &program.modules[module];
-        let Detail::Callable(signature) = &unit.details[declaration] else {
+    let caller = caller.and_then(|position| {
+        let Detail::Callable(signature) = &module.details[position] else {
             return None;
         };
         Some(LexicalLaws {
-            module: unit,
-            declaration: &unit.declarations[declaration],
+            module,
+            declaration: &module.declarations[position],
             signature,
         })
     });
-    crate::instance_set::walk_body_calls(body, &mut |expression| {
+    let mut visit = |expression: &Expr| {
         let first = made.len();
         made_at(program, expression, made);
         let ExprKind::Call { arguments, .. } = &expression.kind else {
@@ -2753,7 +2798,32 @@ fn made_in(
                 });
             }
         }
-    });
+    };
+    // FN-7, GEN-13d: a let-bound anonymous function has a checked
+    // body but no callee in the HIR. Follow those bodies too, including
+    // nested bindings, once per initializer in this enclosing body.
+    // Tests have no lexical caller, but keep initializers in their module.
+    if module.direct_anonymous.is_empty() {
+        crate::instance_set::walk_body_calls(body, &mut visit);
+        return;
+    };
+    let mut pending = vec![body.statements.as_slice()];
+    let mut seen = HashSet::new();
+    while let Some(statements) = pending.pop() {
+        crate::instance_set::walk_nested_calls(statements, &mut |expression| {
+            if matches!(expression.kind, ExprKind::Unread) && seen.insert(expression.at) {
+                for kept in &module.direct_anonymous {
+                    if kept.at == expression.at {
+                        pending.push(kept.statements.as_slice());
+                    }
+                }
+            } else if called_or_referenced(expression).is_some()
+                || matches!(expression.kind, ExprKind::Construct { .. })
+            {
+                visit(expression);
+            }
+        });
+    }
 }
 
 /// True where a generic graph deferred a tail `switch` return-coverage

@@ -265,6 +265,10 @@ pub(crate) struct Typed {
     /// Known bad operands, as distinct from an operator whose candidate
     /// cannot yet be selected when numbering enums (TYPE-7).
     pub(crate) invalid_operands: bool,
+    /// Whether an operand in it is of a type that its operator does not take,
+    /// in an element of a list or a tuple too: EXPR-6 skips an evaluation, and
+    /// no check of a type.
+    mistyped: bool,
 }
 
 /// How a constant read with no type expected may still take its
@@ -315,6 +319,7 @@ impl Typed {
             parts: Vec::new(),
             failed: false,
             invalid_operands: false,
+            mistyped: false,
         }
     }
 
@@ -329,6 +334,7 @@ impl Typed {
     fn invalid_operation() -> Typed {
         Typed {
             invalid_operands: true,
+            mistyped: true,
             ..Typed::unevaluated(None)
         }
     }
@@ -1061,6 +1067,8 @@ pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
         Literal::String(text) => decode_string(text)
             .ok()
             .map(|value| (Value::Str(value), Scalar::Str)),
+        // GEN-19: dot syntax passes the member name as a string constant.
+        Literal::Member(name) => Some((Value::Str(name.to_string()), Scalar::Str)),
         Literal::Bool(true) => Some((Value::Bool(true), Scalar::Bool)),
         Literal::Bool(false) => Some((Value::Bool(false), Scalar::Bool)),
         Literal::Duration(text) => decode_duration(text)
@@ -2180,9 +2188,11 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
+    let mut mistyped = false;
     for entry in written_inputs(at) {
         let read = value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
+        mistyped |= read.mistyped || types.first().is_some_and(|first| differ(first, &read.ty));
         types.push(read.ty.clone());
         values.push(match element {
             Some(element) => fit(read, Some(element), scope.program)?,
@@ -2204,6 +2214,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     Ok(Typed {
         parts,
         failed,
+        mistyped,
         ..Typed::of(
             ConstantValue::List(values),
             Some(Type::List {
@@ -2274,10 +2285,12 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
+    let mut mistyped = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
         let read = value(*entry, element, scope)?;
         failed |= read.failed;
+        mistyped |= read.mistyped;
         types.push(read.ty.clone());
         if element.is_none() {
             parts.push(read.clone());
@@ -2297,6 +2310,7 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     Ok(Typed {
         parts,
         failed,
+        mistyped,
         ..Typed::of(ConstantValue::Tuple(values), Some(ty))
     })
 }
@@ -2453,6 +2467,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         parts: Vec::new(),
         failed: read.failed || fails,
         invalid_operands,
+        mistyped: read.mistyped || invalid_operands,
     })
 }
 
@@ -2604,6 +2619,16 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // among them, but `==` and `!=`, which compare two of a `T?`; "A T
     // is a value where a `T?` is expected", and so is `null`.
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let compares = equality
+        || matches!(
+            operator,
+            BinaryOperator::Less
+                | BinaryOperator::LessEqual
+                | BinaryOperator::Greater
+                | BinaryOperator::GreaterEqual
+        );
+    left.mistyped |= compares && differ(&left.ty, &right.ty);
+    let mistyped = left.mistyped || right.mistyped;
     if !equality && (nullable(&left) || nullable(&right)) {
         return Ok(Typed::invalid_operation());
     }
@@ -2622,7 +2647,12 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     if equality {
         (left, right) = match equated(operator, (left_node, left), (right_node, right), scope) {
             Ok(operands) => operands,
-            Err(settled) => return Ok(*settled),
+            Err(settled) => {
+                return Ok(Typed {
+                    mistyped,
+                    ..*settled
+                });
+            }
         };
         let boolean = Some(Type::Scalar(Scalar::Bool));
         if has_deferred_type_query(&left.value) || has_deferred_type_query(&right.value) {
@@ -2639,20 +2669,29 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
             Some(boolean),
         ));
     }
-    // LEX-12, EXPR-6: what a literal with no offset gives a `bool` has no
-    // value, and a left operand not known yet may still skip it.
-    let guarded = skipping(operator).is_some()
-        && matches!(right.value, ConstantValue::Unevaluated)
+    // LEX-12, EXPR-6: a checked `bool` that reads a literal with no offset has
+    // no value, and none is needed where the left operand skips it, now or
+    // once that is known.
+    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
+    let left_out = may_skip
+        && !worked_out(&right.value)
         && right.ty.as_ref() == Some(&boolean)
         && !right.failed
-        && !right.invalid_operands
-        && !left.invalid_operands
-        && awaits_left(&left.value)
+        && !mistyped
         && scope
             .constants
             .reads_left_out(scope.program, (at.owner, right_node.used));
-    if guarded {
-        let value = ConstantValue::Binary(operator, Box::new(left.value), Box::new(right.value));
+    if left_out {
+        let value = if skipped {
+            left.value
+        } else {
+            let right = if worked_out_or_left_out(&right.value) {
+                right.value
+            } else {
+                ConstantValue::Unevaluated
+            };
+            ConstantValue::Binary(operator, Box::new(left.value), Box::new(right))
+        };
         return Ok(Typed::of(value, Some(boolean)));
     }
     Ok(fold_binary(operator, left, right))
@@ -2735,6 +2774,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         parts: Vec::new(),
         failed,
         invalid_operands,
+        mistyped: left.mistyped || right.mistyped || invalid_operands,
     }
 }
 
@@ -2866,6 +2906,29 @@ fn one_scalar_type(left: &Type, right: &Type) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether the types of two operands that a comparison takes are known not to
+/// be one (OPS-2), in their elements too. A list is compared without its size.
+fn differ(left: &Option<Type>, right: &Option<Type>) -> bool {
+    fn apart(left: &Type, right: &Type) -> bool {
+        match (left, right) {
+            _ if unknown(left) || unknown(right) => false,
+            (Type::Nullable(left), right) | (right, Type::Nullable(left)) => apart(left, right),
+            (Type::List { element: left, .. }, Type::List { element: right, .. }) => {
+                apart(left, right)
+            }
+            (Type::Tuple(left), Type::Tuple(right)) => {
+                left.len() != right.len()
+                    || (left.iter().zip(right)).any(|(left, right)| apart(left, right))
+            }
+            (Type::Scalar(_) | Type::Named { .. }, Type::Scalar(_) | Type::Named { .. }) => {
+                !one_scalar_type(left, right)
+            }
+            _ => left != right,
+        }
+    }
+    matches!((left, right), (Some(left), Some(right)) if apart(left, right))
 }
 
 /// True for `null` and for a value of a nullable type, `T?`.

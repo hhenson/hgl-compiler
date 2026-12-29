@@ -1207,8 +1207,14 @@ impl<'a> Typer<'a> {
             }];
             if let (Some(value), Some(base)) = (names.get(1), &base) {
                 let value_at = Location::new(self.env.file, value.span);
-                let (kind, ty) =
-                    self.member_value(base.clone(), &field.name, value_at, false, None);
+                let (kind, ty) = self.member_value(
+                    base.clone(),
+                    &field.name,
+                    value_at,
+                    false,
+                    None,
+                    (None, false),
+                );
                 let local = self.declare(
                     &value.text,
                     value_at,
@@ -1562,7 +1568,7 @@ impl<'a> Typer<'a> {
         self.flow.resume(&before, returned, true);
         // GEN-8c: prove a constant collection once, while its lexical
         // scope is available. Keep that proof through graph settlement.
-        let collection_size = if self.modes.graph()
+        let mut collection_size = if self.modes.graph()
             && !sequence_reported
             && over != ValueCategory::Connection
             && fixed_list_extent(&sequence.ty).is_none()
@@ -1576,10 +1582,8 @@ impl<'a> Typer<'a> {
             fixed.cloned()
         } else if let Some(size) = &collection_size {
             Some(size.clone())
-        } else if self.modes.graph() || fixed.is_some() {
-            self.comprehension_size(&sequence_node, &sequence, fixed, over)
         } else {
-            None
+            self.comprehension_size(&sequence_node, &sequence, fixed, over)
         };
         // EXPR-17: ordinary entries over an ordinary iterable make the
         // list they would make written out. A connection keeps the count.
@@ -1618,7 +1622,10 @@ impl<'a> Typer<'a> {
         } else {
             Type::List {
                 element: Box::new(element.cloned().unwrap_or_else(|| value.ty.clone())),
-                size: if category == Some(ValueCategory::Value) {
+                // EXPR-17, GEN-5d: retain the count for inference without
+                // giving an ordinary list a fixed type outside a sized place.
+                size: if fixed.is_none() && category.is_none_or(|c| c == ValueCategory::Value) {
+                    collection_size = size;
                     expected_size.cloned()
                 } else {
                     size
