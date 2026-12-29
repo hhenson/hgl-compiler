@@ -7,8 +7,8 @@ use std::sync::LazyLock;
 
 use pulldown_cmark::{Event, Tag, TagEnd};
 
+use super::common::workspace;
 use super::markdown::{markdown, markdown_in, read_text};
-use super::workspace;
 
 /// Splits a rule ID into its family and number, e.g. `LEX-8` into `("LEX", 8)`.
 pub fn rule_parts(text: &str) -> Option<(&str, u32)> {

@@ -24,14 +24,24 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "common/checked.rs"]
+mod checked;
+#[allow(dead_code)]
+#[path = "common/markdown.rs"]
+mod markdown;
+#[allow(dead_code)]
+#[path = "common/rules.rs"]
+mod rules;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use common::checked::{Checked, Document};
-use common::markdown::{markdown_in, read_text};
-use common::rules::{rule_parts, rule_shaped, rule_words, rules_defined};
+use checked::{Checked, Document};
 use common::workspace;
+use markdown::{markdown_in, read_text};
+use rules::{rule_parts, rule_shaped, rule_words, rules_defined};
 use walkdir::WalkDir;
 
 /// The stages an entry may name, each with the crates that implement it.
@@ -448,7 +458,7 @@ fn a_long_entry_needs_its_own_repositorys_issue_or_an_exception() {
 #[test]
 #[should_panic(expected = "malformed rule head")]
 fn a_code_span_cannot_close_a_rule_head() {
-    common::rules::read_chapter(
+    rules::read_chapter(
         Path::new("new.md"),
         "- **NEW-1. See `x.** y` here.",
         &mut Default::default(),

@@ -45,9 +45,10 @@ says it, the entry names the issue in a line of its own:
 `rule_table.rs` fails an entry with more words than its rule and no such
 line. The words are those under the rule's heading, without the
 `stage: state` lines. A rule's are those of its list item, without
-its code blocks, and of a table directly after it. `docs/rule-length-exceptions.txt` names the entries that
-were longer when the check began (#1264). A name leaves it with the change
-that shortens or links its entry, and `check-lists` refuses a new one.
+its code blocks, and of a table directly after it.
+`docs/rule-length-exceptions.txt` names the entries that were longer when
+the check began (#1264). A name leaves it with the change that shortens or
+links its entry, and `check-lists` refuses a new one.
 `readings_link_open_issues` takes the open issues in `HGL_OPEN_RULE_ISSUES`,
 such as `hgl_spec#12 hgl_core#3`; no scheduled run supplies them yet.
 
