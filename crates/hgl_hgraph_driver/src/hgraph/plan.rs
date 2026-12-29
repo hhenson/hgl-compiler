@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Category;
 use hgl_driver::cases::{Action, NativeTest, TestCase};
+use hgl_driver::report::Warnings;
 use hgl_hgraph::{Executable, Output, Test};
 use hgl_runner::{Case, CaseKind, Report};
 use hgl_source::SourceMap;
@@ -18,6 +19,9 @@ pub(super) struct Program {
     pub(super) units: Vec<String>,
     pub(super) applications: Vec<Application>,
     pub(super) tests: Option<Vec<TestCase>>,
+    /// The source warnings to show again on a reused build.
+    #[serde(default)]
+    pub(super) warnings: Warnings,
 }
 
 /// A program's named application and what it needs from its host (RUN-3).
@@ -33,7 +37,12 @@ pub(super) struct Application {
 }
 
 impl Program {
-    pub(super) fn new(output: &Output, report: Option<&Report>, sources: &SourceMap) -> Self {
+    pub(super) fn new(
+        output: &Output,
+        report: Option<&Report>,
+        sources: &SourceMap,
+        warnings: Warnings,
+    ) -> Self {
         Self {
             units: output
                 .units
@@ -66,6 +75,7 @@ impl Program {
                         .is_some_and(|diagnostic| diagnostic.category != Category::Build),
                 })
                 .collect(),
+            warnings,
             tests: report.map(|report| {
                 // TST-15: index each qualified identity once. Keep the first
                 // match and list cases in the runner's order.
@@ -186,7 +196,12 @@ integration_test check {
         duplicate.module = "b".into();
         output.tests.push(duplicate);
 
-        let plan = Program::new(&output, Some(&prepared.report), &parsed.sources);
+        let plan = Program::new(
+            &output,
+            Some(&prepared.report),
+            &parsed.sources,
+            Warnings::default(),
+        );
         let cases = plan.tests.unwrap();
         let [b, a] = cases.as_slice() else {
             panic!("expected two cases");

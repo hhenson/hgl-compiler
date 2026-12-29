@@ -1147,7 +1147,7 @@ fn formatting_names_the_cycle_of_a_conversion_in_a_test() {
     );
 }
 
-/// FMT-3/4/9: late module patterns use the original source phase and
+/// FMT-3/4/5/9: late module patterns use the original source phase and
 /// diagnostics, rather than treating an entire test as graph code.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
@@ -1181,6 +1181,16 @@ fn formatting_checks_late_module_patterns_in_their_original_context() {
             "{pattern}: {}",
             checked.report
         );
+        if rule == "FMT-5, GEN-16" {
+            assert!(
+                checked.report.contains(
+                    "requirement cycle: `convert<T>(value: T?) -> str` requires `convert(NoText)`, \
+                     the candidate being tested; it is left out"
+                ),
+                "{}",
+                checked.report
+            );
+        }
     }
 }
 

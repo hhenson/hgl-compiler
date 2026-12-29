@@ -40,7 +40,7 @@ analyser: partial
 docs: partial
 
 - Recognized headings, including `Options:`, `Rules:` and `Status:`, in JSON and HTML
-- Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line
+- Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line. A heading starts a root Markdown paragraph, so list items, block quotes and paragraph continuations remain prose
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
 - Fenced Markdown preserves literal text in headings and entries
 - Left: key spelling of Requires, Properties and a struct’s Args
