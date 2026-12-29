@@ -1261,6 +1261,14 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-20e: the outer member of a plain assignment needs only a setter.
+    fn read_assignment_place(&mut self, place: &SourceUse, plain: bool) -> Expr {
+        let writing = plain.then(|| place.at());
+        self.with_position(Modes::WRITING_MEMBER, writing, |typer| {
+            typer.expression(place, None)
+        })
+    }
+
     /// EXPR-3: a declaration or generic parameter names no writable
     /// place. Diagnose it and check the value without invalidating flow
     /// for the rest of the body. UNIT-10 reports unresolved names.
@@ -1374,7 +1382,7 @@ impl<'a> Typer<'a> {
             // constant, which is no `var` either.
             if let Some((declaration, _)) = self.module_constant(&root) {
                 let reported = self.results.diagnostics.len();
-                let target = self.expression(place, None);
+                let target = self.read_assignment_place(place, operator.is_none());
                 self.retract_unproven_reads(reported, &target);
                 self.results.diagnostics.emit(
                     error(
@@ -1433,8 +1441,9 @@ impl<'a> Typer<'a> {
                 .with_note("`out = items[idx]` or `return items[idx]` designates an endpoint"),
             );
             let naming = Some(root.at());
-            let target =
-                self.with_position(Modes::NAMING, naming, |typer| typer.expression(place, None));
+            let target = self.with_position(Modes::NAMING, naming, |typer| {
+                typer.read_assignment_place(place, operator.is_none())
+            });
             // The value is still read, for what it reports itself.
             let value = self.expression(value, Some(&target.ty));
             return Stmt::AssignPlace {
@@ -1454,11 +1463,16 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut target = if is_out && operator.is_none() {
             self.with_position(Modes::NAMING, Some(place.at()), |typer| {
-                typer.expression(place, None)
+                typer.read_assignment_place(place, true)
             })
         } else {
-            self.expression(place, None)
+            self.read_assignment_place(place, operator.is_none())
         };
+        if let Some(report) = self.candidate_member_place(&target) {
+            self.results.diagnostics.emit(report);
+            target.kind = ExprKind::Unread;
+            target.ty = Type::Unknown;
+        }
         // TYPE-14, TYPE-16: the `?` of a window's field marks that it may be
         // left out, and is no part of what is published.
         if is_out && matches!(target.ty.omission_removed(), Type::RollingWindow { .. }) {

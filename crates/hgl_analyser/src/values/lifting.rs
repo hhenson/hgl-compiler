@@ -1103,11 +1103,19 @@ pub(super) fn record_with(
                         at,
                         variant_proven,
                         instance_name: None,
+                        expected,
+                        writing,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {
                         let member = typer.with_graph_locals(locals, |typer| {
-                            typer.settle_member(base, name, *at, *variant_proven)
+                            typer.settle_member(
+                                base,
+                                name,
+                                *at,
+                                *variant_proven,
+                                (expected.as_deref(), *writing),
+                            )
                         });
                         if let Some((kind, ty)) = member {
                             value.kind = kind;
