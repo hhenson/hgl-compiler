@@ -61,6 +61,8 @@ pub(super) struct Modes {
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
     designating: Option<Location>,
+    /// The outer projection of a plain assignment (GEN-20e).
+    writing_member: Option<Location>,
     /// The call read for a parameter of a value function in composition: what
     /// it gives is passed as lifting passes it (FN-12, GEN-5c condition 6).
     lifted_call: Option<Location>,
@@ -153,6 +155,9 @@ impl Modes {
     /// A value given to a `ref` result (FN-16).
     pub(super) const DESIGNATING: Position<Option<Location>> =
         Position(|modes| &mut modes.designating);
+    /// The outer projection of a plain assignment (GEN-20e).
+    pub(super) const WRITING_MEMBER: Position<Option<Location>> =
+        Position(|modes| &mut modes.writing_member);
     /// A call that a lifted value function takes (GEN-5c condition 6).
     pub(super) const LIFTED_CALL: Position<Option<Location>> =
         Position(|modes| &mut modes.lifted_call);
@@ -235,6 +240,11 @@ impl Modes {
     /// The place given to a `ref` result (FN-16).
     pub(super) fn designating(&self) -> Option<Location> {
         self.designating
+    }
+
+    /// The outer projection of a plain assignment (GEN-20e).
+    pub(super) fn writing_member(&self) -> Option<Location> {
+        self.writing_member
     }
 
     /// Whether the call at `at`, its list or the token of its symbol, is read

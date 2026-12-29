@@ -4165,6 +4165,17 @@ fn required(
 /// call gives it, a default included (GEN-6).
 pub(super) type CandidateOption = (String, Type, ConstantValue);
 
+/// GEN-15b, GEN-16f: inputs to a guard that may need another reading
+/// if its candidate ties after ranking.
+pub(super) struct GuardFacts {
+    /// GEN-18 answers from the static callbacks.
+    pub(super) laws: Vec<(crate::body::Site, Option<bool>)>,
+    /// GEN-7c parts supplied by the caller's requirements.
+    pub(super) stated: Vec<crate::body::Site>,
+    /// GEN-6 option values, including defaults.
+    pub(super) options: Vec<CandidateOption>,
+}
+
 type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
