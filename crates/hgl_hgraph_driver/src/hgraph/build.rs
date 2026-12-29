@@ -1555,7 +1555,12 @@ mod tests {
             header: Some("with space/hgl_pch.h".into()),
             libraries: vec![],
         };
-        let default = super::ninja_file(&output, &description, true, None);
+        // UNIT-11: a single node without Core keeps only the toolchain PCH.
+        let plan = super::BuildPlan::program(&output, true)
+            .with_core_pch(&output, Some(description.family));
+        assert!(plan.core_pch.is_none());
+        let default = super::ninja_file(&output, &description, true, plan.core_pch.as_deref());
+        assert!(!default.contains("mod-core"));
         let variable = "pch = 'with space/hgl_pch.h'\n";
         let flags = " -Winvalid-pch -include $pch";
         assert!(default.contains(variable));

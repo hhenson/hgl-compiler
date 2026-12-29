@@ -351,8 +351,7 @@ impl Emitter<'_> {
         });
     }
 
-    /// Notes enum `declaration` of `module`, where it is another module's
-    /// and declared by no library.
+    /// TYPE-7: even a local enum must survive when only its user is reached.
     pub(super) fn note_enum(&mut self, module: usize, declaration: usize) {
         let declared = &self.program.modules[module].declarations[declaration];
         // A capability, core's native type, is the library's, and no enum
@@ -362,7 +361,11 @@ impl Emitter<'_> {
         }
         let name = &declared.name;
         let library = Some(module) == self.program.core() && runtime::declares_enum(name);
-        if module != self.module && !library {
+        if library {
+            return;
+        }
+        self.piece.reach.uses.insert((module, declaration, None));
+        if module != self.module {
             self.piece.types.insert((module, declaration));
         }
     }

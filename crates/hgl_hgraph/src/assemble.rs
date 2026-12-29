@@ -10,9 +10,9 @@
 //! the pieces those name, has a form that is not written. A test that
 //! is not clear is listed with the first such form, which
 //! `hgl_lower::pieces::blocked` finds as it finds it for the hgraph
-//! target. An instance of a generic declaration is written only where a
-//! piece that is written reaches it: one that only a piece left out asks
-//! for, an eval that reaches a form not written, is left out with it.
+//! target. Every clear project declaration is a root. Bundled core,
+//! library declarations and generic instances follow the same transitive
+//! uses as the code that needs them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,6 +55,7 @@ pub(crate) fn output(
     natives: Natives,
     entries: Entries<'_>,
     debugger: bool,
+    library: &dyn Fn(Location) -> bool,
 ) -> (Output, Vec<Diagnostic>) {
     let include_tests = matches!(entries, Entries::All | Entries::Named(_));
     let core = program.core();
@@ -109,21 +110,23 @@ pub(crate) fn output(
     let mut production = Vec::new();
     let mut testing = Vec::new();
     for (index, (module, blocked)) in written.iter().zip(&blocks).enumerate() {
-        for (declaration, (piece, blocked)) in module
-            .declarations
-            .iter()
-            .zip(&blocked.declarations)
-            .enumerate()
-        {
-            let test_only = program.modules[index].declarations[declaration].test_only;
-            if blocked.is_none() && (include_tests || !test_only) {
-                let roots = if split_tests && test_only {
-                    &mut testing
-                } else {
-                    &mut production
-                };
-                roots.extend(piece.reach.uses.iter().cloned());
+        // UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
+        // project building core or a library under its own name.
+        for (declaration, block) in blocked.declarations.iter().enumerate() {
+            let declared = &program.modules[index].declarations[declaration];
+            if block.is_some()
+                || (!include_tests && declared.test_only)
+                || declared.at.file.supplied_index().is_some()
+                || library(declared.at)
+            {
+                continue;
             }
+            let roots = if split_tests && declared.test_only {
+                &mut testing
+            } else {
+                &mut production
+            };
+            roots.push((index, declaration, None));
         }
         if let Some(piece) = &module.application
             && blocked.application.is_none()
@@ -151,34 +154,52 @@ pub(crate) fn output(
             }
         }
     }
-    let mut reached = BTreeSet::new();
-    follow_uses(production, &mut reached, pieces);
-    let production_reached = split_tests.then(|| reached.clone());
-    follow_uses(testing, &mut reached, pieces);
-    let test_only = |used: &Used| {
-        let (module, declaration, instance) = used;
-        ((!include_tests || split_tests)
-            && program.modules[*module].declarations[*declaration].test_only)
-            || (instance.is_some()
-                && production_reached
-                    .as_ref()
-                    .is_some_and(|production| !production.contains(used)))
-    };
-    // TYPE-3: only emitted declarations can contribute alternatives.
-    let mut generic_leaves = Vec::new();
+    // TYPE-3, TYPE-14: registration runs from a parent to its concrete
+    // leaves, opposite to the C++ layout dependency. Keep these edges
+    // out of blocking and header ordering, where they would create cycles.
+    let mut registrations = BTreeMap::<Used, Reach>::new();
     for (module, contents) in written.iter().enumerate() {
         for (index, piece) in contents.declarations.iter().enumerate() {
-            if piece
-                .layout
-                .as_ref()
-                .is_some_and(|layout| layout.generic_leaf)
+            if let Some(layout) = &piece.layout
                 && blocks[module].declarations[index].is_none()
-                && (include_tests || !test_only(&(module, index, None)))
+                && (include_tests || !program.modules[module].declarations[index].test_only)
             {
-                generic_leaves.push((module, index));
+                for &(owner, parent) in &layout.registration_parents {
+                    registrations
+                        .entry((owner, parent, None))
+                        .or_default()
+                        .uses
+                        .insert((module, index, None));
+                }
             }
         }
     }
+    let dependencies_of = |used: &Used| {
+        let mut found = pieces(used);
+        found.extend(registrations.get(used));
+        found
+    };
+    let mut reached = BTreeSet::new();
+    follow_uses(production, &mut reached, dependencies_of);
+    let production_reached = split_tests.then(|| reached.clone());
+    follow_uses(testing, &mut reached, dependencies_of);
+    let test_only = |used: &Used| {
+        ((!include_tests || split_tests) && program.modules[used.0].declarations[used.1].test_only)
+            || production_reached
+                .as_ref()
+                .is_some_and(|production| !production.contains(used))
+    };
+    let generic_leaves: Vec<_> = reached
+        .iter()
+        .filter_map(|&(module, index, ref suffix)| {
+            (suffix.is_none()
+                && written[module].declarations[index]
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.generic_leaf))
+            .then_some((module, index))
+        })
+        .collect();
     let mut files = Vec::new();
     let mut units = Vec::new();
     let mut units_of = BTreeMap::new();
@@ -214,16 +235,12 @@ pub(crate) fn output(
             .zip(&blocks[index].declarations)
             .enumerate()
             .map(|(of, (piece, blocked))| ((index, of, None), piece, blocked))
-            .chain(
-                module
-                    .instances
-                    .iter()
-                    .zip(&blocks[index].instances)
-                    .filter_map(|((of, suffix, piece), blocked)| {
-                        let used = (index, *of, Some(suffix.clone()));
-                        reached.contains(&used).then_some((used, piece, blocked))
-                    }),
-            )
+            .chain(module.instances.iter().zip(&blocks[index].instances).map(
+                |((of, suffix, piece), blocked)| {
+                    ((index, *of, Some(suffix.clone())), piece, blocked)
+                },
+            ))
+            .filter(|(used, _, _)| reached.contains(used))
             .map(|(used, piece, blocked)| (test_only(&used), used, piece, blocked))
             .filter(|(test_only, _, piece, blocked)| {
                 (include_tests || !test_only)
@@ -272,6 +289,24 @@ pub(crate) fn output(
         // TYPE-3, TYPE-14: a nullable or silent endpoint need never
         // construct a leaf. Register its concrete specializations before
         // wiring, outside the types header to avoid cyclic includes.
+        // A concrete leaf in another module registers in its types
+        // header. Include that header after the parent is fully defined.
+        for (used, _, piece) in &defined {
+            if piece.layout.is_some()
+                && let Some(children) = registrations.get(used)
+            {
+                for &(module, child, _) in &children.uses {
+                    if module != index
+                        && written[module].declarations[child]
+                            .layout
+                            .as_ref()
+                            .is_some_and(|layout| !layout.registration.is_empty())
+                    {
+                        named.insert(module);
+                    }
+                }
+            }
+        }
         let mut leaves = BTreeSet::new();
         for piece in pieces()
             .chain(tests.iter().map(|(_, piece)| *piece))

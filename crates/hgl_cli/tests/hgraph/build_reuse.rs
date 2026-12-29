@@ -1250,7 +1250,9 @@ fn core_pch_follows_generic_instances() {
             ),
         );
     };
-    for index in 0..12 {
+    // Keep enough readers for repeated prototypes to outweigh the bodies
+    // even after pruning every unrelated Core declaration.
+    for index in 0..20 {
         part(index, index, 12);
     }
     let mut ninja = NinjaTrace::new(&root);

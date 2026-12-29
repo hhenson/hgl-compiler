@@ -1226,11 +1226,12 @@ fn only_a_whole_first_line_is_the_mark() {
 /// provider link it.
 #[test]
 fn a_call_is_of_the_providers_function() {
-    let (_, program, mut diagnostics) = analysed(&[
+    let (sources, program, mut diagnostics) = analysed(&[
         (
             "words.hgl",
             "module demo.words\n\
              export native const fn trim(value: str, by: i64 = 1) -> str\n\
+             const fn unused() -> bool => false\n\
              native fn later(value: i64) -> i64\n\
              native const fn many(values: ...i64) -> i64\n",
         ),
@@ -1254,12 +1255,22 @@ fn a_call_is_of_the_providers_function() {
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );
-    let name = |_| "m.hgl".to_string();
     let files = ProviderFiles {
         root: &|_| Ok("/lib/native/hgraph".to_string()),
         ..kept()
     };
-    let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
+    // NATIVE-7: a direct provider call has no generated HGL wrapper.
+    // The provider and its check must survive without a library unit.
+    let output = hgl_hgraph::transpile_project(
+        &lowered,
+        &|_, line| Some(("m.hgl".to_string(), line)),
+        files,
+        hgl_hgraph::Entries::All,
+        false,
+        &|at| sources.file(at.file).name() == "words.hgl",
+        &mut diagnostics,
+    );
+    assert!(output.units.iter().all(|unit| unit.module != "demo.words"));
     assert_eq!(diagnostics.as_slice().len(), before, "{diagnostics:?}");
 
     let [native] = output.providers.as_slice() else {
@@ -1299,10 +1310,13 @@ fn a_call_is_of_the_providers_function() {
 
     // RUN-1, NATIVE-7: debug links include even unrelated providers
     // without pulling in other test modules.
-    let debug = hgl_hgraph::transpile_for_debugger(
+    let debug = hgl_hgraph::transpile_project(
         &lowered,
         &|_, line| Some(("m.hgl".to_string(), line)),
         files,
+        hgl_hgraph::Entries::All,
+        true,
+        &|at| sources.file(at.file).name() == "words.hgl",
         &mut diagnostics,
     );
     assert_eq!(debug.executables.len(), 2);

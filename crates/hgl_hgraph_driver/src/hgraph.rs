@@ -42,11 +42,19 @@ use hgl_driver::launch::{
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::target::PrepareArgs;
-use hgl_driver::tree::{SourcePath, SourceTrees};
+use hgl_driver::tree::{SourcePath, SourceTrees, TreeKind};
 use providers::{Files, Providers};
 
 use sdk::{Description, Toolchain};
 use stamp::{Coverage, PreviousBuild, Request, Stamp};
+
+/// LIB-10 to LIB-12: a library being built in its own directory is the
+/// project. Only sources brought in through dependencies can be pruned.
+fn library_source(trees: &SourceTrees, at: Location) -> bool {
+    trees
+        .tree(at.file)
+        .is_some_and(|tree| matches!(tree.kind, TreeKind::Path | TreeKind::Fetched))
+}
 
 /// Connects the CLI target interface to hgraph's emitter and build driver.
 pub struct Hgraph;
@@ -79,7 +87,16 @@ impl TargetDriver for Hgraph {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
         };
-        let files = hgl_hgraph::transpile(&lowered, &file_name, kept, &mut diagnostics).files;
+        let files = hgl_hgraph::transpile_project(
+            &lowered,
+            &|at, line| Some((file_name(at), line)),
+            kept,
+            hgl_hgraph::Entries::All,
+            false,
+            &|at| library_source(trees, at),
+            &mut diagnostics,
+        )
+        .files;
         let name = hgl_hgraph::TARGET;
         progress::end();
         if diagnostics.has_errors() {
@@ -528,11 +545,13 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         let entries = named
             .as_ref()
             .map_or(hgl_hgraph::Entries::All, hgl_hgraph::Entries::Named);
-        hgl_hgraph::transpile_entries(
+        hgl_hgraph::transpile_project(
             &lowered,
             &|at, line| Some((file_name(at), line)),
             kept,
             entries,
+            false,
+            &|at| library_source(&trees, at),
             &mut unwritten,
         )
     };

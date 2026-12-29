@@ -236,6 +236,93 @@ fn a_path_is_relative_to_the_project_and_uses_the_live_source() {
     assert!(text(&output.stdout).contains("checked 2 files"));
 }
 
+/// LIB-10, LIB-12, TYPE-7, TIME-5: a library's public node needs its
+/// private helper and enum. The same tree as the project keeps everything.
+#[test]
+fn a_dependency_is_pruned_only_for_its_consumer() {
+    let root = tempdir().unwrap();
+    let dir = root.path();
+    local(dir, "");
+    write(
+        dir,
+        "local/lib/p.hgl",
+        r#"module pricing
+enum Side { buy, sell }
+const fn selected(side: Side) -> bool => side == Side.buy
+export fn quote(x: bool) -> bool {
+    when { return selected(Side.buy) }
+}
+export const fn unrelated() -> bool => false
+"#,
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        "module app\nuse pricing::{quote}\nfn kept(x: bool) -> bool => quote(x)\n",
+    );
+    run(dir, &["emit", "--out", "out"], 0);
+    let modules = dir.join("out/modules");
+    let unit = std::fs::read_to_string(modules.join("mod-pricing.cpp")).unwrap();
+    assert!(
+        unit.contains("quote_hgl") && unit.contains("selected_hgl"),
+        "{unit}"
+    );
+    assert!(!unit.contains("unrelated_hgl"));
+    assert!(
+        !std::fs::read_to_string(modules.join("mod-pricing.h"))
+            .unwrap()
+            .contains("unrelated_hgl")
+    );
+    assert!(
+        std::fs::read_to_string(modules.join("type-pricing.h"))
+            .unwrap()
+            .contains("Side_hgl")
+    );
+    run(&dir.join("local"), &["emit", "--out", "own"], 0);
+    let own = std::fs::read_to_string(dir.join("local/own/modules/mod-pricing.cpp")).unwrap();
+    assert!(own.contains("unrelated_hgl"));
+}
+
+/// TYPE-3, TYPE-14: registration can be the only use of a concrete leaf.
+#[test]
+fn a_nullable_parent_keeps_its_library_schemas() {
+    let root = tempdir().unwrap();
+    let dir = root.path();
+    local(dir, "");
+    write(
+        dir,
+        "local/lib/p.hgl",
+        r#"module pricing
+export abstract struct Shape { id: i64 }
+struct Round : Shape { radius: i64 }
+export abstract struct Item<T> { value: T }
+struct Tagged<T> : Item<T> {}
+struct Other { x: i64 }
+"#,
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        r#"module app
+use pricing::{Shape, Item}
+struct Probe {
+    item: Shape? = null
+    next: Item<i64>? = null
+}
+"#,
+    );
+    run(dir, &["emit", "--out", "out"], 0);
+    let types = std::fs::read_to_string(dir.join("out/modules/type-pricing.h")).unwrap();
+    assert!(types.contains("Round_hgl>::value_meta()"), "{types}");
+    assert!(!types.contains("Other_hgl"));
+    let header = std::fs::read_to_string(dir.join("out/modules/mod-app.h")).unwrap();
+    assert!(
+        header.contains("Tagged_hgl<::hgraph::Int>>::value_meta()"),
+        "{header}"
+    );
+    assert!(!dir.join("out/modules/mod-pricing.cpp").exists());
+}
+
 /// LIB-10 to LIB-12: read the lock's exact commit and respect its test mark.
 #[test]
 fn cached_source_is_selected_by_name_commit_and_test_mark() {
@@ -257,7 +344,7 @@ fn cached_source_is_selected_by_name_commit_and_test_mark() {
     locked(dir, false);
     run(dir, &["check"], 0);
     run(dir, &["emit", "--out", "out"], 0);
-    assert!(dir.join("out/modules/mod-std-math.cpp").is_file());
+    assert!(!dir.join("out/modules/mod-std-math.cpp").exists());
     locked(dir, true);
     write(dir, "src/app.hgl", "module app\n");
     write(

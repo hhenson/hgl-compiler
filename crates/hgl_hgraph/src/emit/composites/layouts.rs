@@ -57,6 +57,8 @@ pub(crate) struct Layout {
     pub(crate) traits: String,
     /// Nominal descendants to register once every schema is defined.
     pub(crate) registration: String,
+    /// TYPE-3: a silent parent endpoint still needs its leaf schemas.
+    pub(crate) registration_parents: Vec<(usize, usize)>,
     /// A concrete generic bundle with one or more nominal parents.
     pub(crate) generic_leaf: bool,
     /// The module's structs its definition needs defined before it: each
@@ -1391,6 +1393,16 @@ impl Emitter<'_> {
             // The module header registers generic leaves once the
             // applications and their type headers are known (assemble).
             if !is_abstract && !bundle.is_empty() && !parents.is_empty() {
+                for ancestor in &ancestors {
+                    if let Type::Named {
+                        module,
+                        declaration,
+                        ..
+                    } = ancestor
+                    {
+                        layout.registration_parents.push((*module, *declaration));
+                    }
+                }
                 if parameters.is_empty() {
                     layout.registration = format!(
                         "inline const auto* const leaf_{index}_ = ::hgraph::value_schema_descriptor<{qualified}>::value_meta();\n"
