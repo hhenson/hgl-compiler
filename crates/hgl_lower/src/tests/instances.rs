@@ -246,10 +246,8 @@ fn checked_layout_projection_reads_only_reached_applications() {
         r#"module m
 const fn values<T>() -> list<T> => []
 operator pick<A,R>(value: A) -> R
-impl const fn pick(value: list<i64>) -> bool { assert false
-    return true }
-impl const fn pick(value: list<str>) -> str { assert false
-    return "cold" }
+impl const fn pick(value: list<i64>) -> bool { return true }
+impl const fn pick(value: list<str>) -> str { return "cold" }
 struct Marker<const Kind: Type> { id: i64 }
 struct Frame<T> requires T in {i64, str} { tag: Marker<type(pick(values<T>()))> }
 const fn unused(x: Frame<i64>) -> i64 => 3

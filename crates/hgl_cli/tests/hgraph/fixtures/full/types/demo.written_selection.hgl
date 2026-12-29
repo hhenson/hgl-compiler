@@ -147,7 +147,16 @@ impl const fn pick(value: i64) -> i64 => 1
 impl const fn pick(value: f64) -> i64 => 2
 const fn branch(q: bool) -> i64 => pick<f64>(if q { 1 } else { 2 })
 
+# GEN-8, GEN-5h: a wider candidate receives the written element type.
+operator box_list<T>(xs: list<T>) -> any
+impl const fn box_list(xs: any) -> any => xs
+operator pick_tuple<T>(x: tuple<T>) -> i64
+impl const fn pick_tuple(x: tuple<i64>) -> i64 => 1
+impl const fn pick_tuple(x: tuple<f64>) -> i64 => 2
+
 test a_written_generic_types_a_literal {
+    assert box_list<f64>([7]) == [7.0]
+    assert pick_tuple<f64>((7,)) == 2
     assert pick<f64>(7) == 2
     assert pick<f64>(-7) == 2
     assert pick<f64>({ 7 }) == 2
