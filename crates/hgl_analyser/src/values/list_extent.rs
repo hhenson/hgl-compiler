@@ -196,8 +196,9 @@ impl Extent {
         }
     }
 
-    /// A nonempty list can remain unset after a delta if none of its
-    /// positions may hold a value (TYPE-16e, TIME-9).
+    /// A list stays known unset after a delta if it was known unset before,
+    /// its size is known to be nonzero, and every position is known unset
+    /// (TYPE-16e, TIME-9).
     pub(super) fn after_list_delta(mut self, size: Option<i64>) -> Extent {
         self.may_hold_value |= size.is_none_or(|size| size == 0)
             || self.open
