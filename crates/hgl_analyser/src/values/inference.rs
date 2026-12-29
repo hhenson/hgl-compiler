@@ -729,6 +729,11 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TYPE-11: use declared parameter types for both written and inferred arguments.
+    pub(super) fn value_type_from_signature(&self, value: &ConstantValue) -> Option<Type> {
+        self.inferred_value_type(value, &|at| self.declared_parameter_type(at))
+    }
+
     /// GEN-13: the type a struct declares for the value parameter that
     /// takes, in `actual`, what `pattern` names the parameter at `at` for:
     /// the `list<str>` of `Fixed<list<str>, []>` for the `K` of
@@ -835,19 +840,12 @@ impl<'a> Typer<'a> {
         slot: Option<Type>,
         expected: &Type,
     ) -> Option<String> {
-        let declared = |at| {
-            self.env
-                .signature
-                .generics
-                .iter()
-                .find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
-                    _ => None,
-                })
-        };
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value, &declared)),
+            // GEN-13b: an unmarked struct parameter has the type of
+            // its argument. Its placeholder must not hide that type.
+            slot.filter(|ty| *ty != Type::Unknown)
+                .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
@@ -1236,7 +1234,11 @@ impl<'a> Typer<'a> {
         faulty |= self.misforwarded(
             &name.text,
             generics,
-            slots.iter().copied().zip(supplied.unwrap_or_default()),
+            slots
+                .iter()
+                .copied()
+                .zip(supplied.unwrap_or_default())
+                .map(|(slot, (at, argument))| (slot, argument, move || *at)),
         );
         let mut pack = None;
         if let Some(index) = positional

@@ -18,6 +18,8 @@ use crate::program_tables::Given;
 use crate::types::{Argument, Detail, FunctionType, GenericParameter, Scalar, Type};
 use crate::values::fit::{not_null, open, whole};
 use crate::values::operands::{SourceOperands, has_ordered_block};
+use crate::values::shared_packs::{is_pack, with_written_packs};
+use crate::values::unification::{bare_parameter, infer};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use std::cell::OnceCell;
@@ -330,6 +332,57 @@ fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<Generi
     }
 }
 
+/// GEN-2b: the type that the place `ty` of `value`, a function's call, gives
+/// each of its arguments through the function's result. `None` for one whose
+/// type the result does not say.
+pub(super) fn call_places(program: &Program, value: &Expr, ty: &Type) -> Vec<Option<Type>> {
+    let Some(GenericParts {
+        generics,
+        result: Some(mut result),
+        places,
+        arguments,
+    }) = generic_parts(program, value)
+    else {
+        return Vec::new();
+    };
+    if let Type::Result { value, .. } = result
+        && !matches!(ty, Type::Result { .. })
+    {
+        result = value;
+    }
+    let mut found = vec![None; generics.len()];
+    let result = not_null(Some(result)).unwrap_or(result);
+    infer(result, ty, generics, &mut found);
+    let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    for (generic, found) in generics.iter().zip(&found) {
+        match found {
+            Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
+                packs.push((generic.at, types.clone()));
+            }
+            Some(found) if !is_pack(generic) => map.push((generic.at, found)),
+            _ => open.push(generic.at),
+        }
+    }
+    (arguments.iter().enumerate())
+        .map(|(index, argument)| {
+            let slot = argument.parameter?;
+            let place = *places.get(slot)?;
+            if mentions(place, &open) {
+                return None;
+            }
+            let Some(pack) = bare_parameter(place, generics).filter(|at| is_pack(&generics[*at]))
+            else {
+                return Some(with_written_packs(place, &map, &packs));
+            };
+            // FN-8: each entry of a pack has the type at its position.
+            let before = arguments[..index].iter();
+            let position = before.filter(|other| other.parameter == Some(slot)).count();
+            let (_, types) = packs.iter().find(|(at, _)| *at == generics[pack].at)?;
+            types.get(position).cloned()
+        })
+        .collect()
+}
+
 /// Whether `value`, read with nothing expected of it, takes generic
 /// arguments from its place. A block does, when its value does; an `if`,
 /// when a branch does (CTRL-10).
@@ -383,10 +436,7 @@ fn same_outer(alone: &Type, place: &Type) -> bool {
 
 /// The parts of two types written alike, in order. `None` where they are not
 /// alike, or have no parts.
-pub(super) fn parts_alike<'t>(
-    alone: &'t Type,
-    place: &'t Type,
-) -> Option<Vec<(&'t Type, &'t Type)>> {
+fn parts_alike<'t>(alone: &'t Type, place: &'t Type) -> Option<Vec<(&'t Type, &'t Type)>> {
     match (alone, place) {
         (Type::Tuple(alone), Type::Tuple(place)) if alone.len() == place.len() => {
             Some(alone.iter().zip(place).collect())

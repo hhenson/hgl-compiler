@@ -244,7 +244,8 @@ impl<'a> Typer<'a> {
     /// TYPE-5, GEN-10d: the type each member of the settled struct `ty` has in
     /// the construction that gives it these fields. The arguments of `ty` do not
     /// say where one of several packs ends and the next begins; the fields do.
-    /// `None` where they do not settle each pack.
+    /// A member is `Type::Unknown` where they do not say which of the types of a
+    /// whole `ty` it names, and there are none for a `ty` still open.
     pub(super) fn settled_field_types(
         &self,
         ty: &Type,
@@ -261,33 +262,63 @@ impl<'a> Typer<'a> {
         };
         // GEN-2, GEN-2e: the fields tell how many types each pack takes. What
         // they are is written, or the place's, or came from the fields.
-        let mut left = arguments.as_slice();
-        let (mut map, mut packs) = (Vec::new(), Vec::new());
-        for (generic, said) in generics.iter().zip(self.fields_offer(ty, fields)?) {
-            if !is_pack(generic) {
-                let (given, after) = left.split_first()?;
-                map.push((generic.at, given));
-                left = after;
-                continue;
-            }
-            let Some(Argument::Type(Type::Tuple(said))) = said else {
-                return None;
-            };
-            let (given, after) = left.split_at_checked(said.len())?;
-            let types = given.iter().map(|given| match given {
-                Argument::Type(ty) => Some(ty.clone()),
+        let said = self.fields_offer(ty, fields).unwrap_or_default();
+        let mut widths: Vec<_> = (generics.iter().enumerate())
+            .map(|(index, generic)| match said.get(index) {
+                _ if !is_pack(generic) => Some(1),
+                Some(Some(Argument::Type(Type::Tuple(types)))) => Some(types.len()),
                 _ => None,
-            });
-            packs.push((generic.at, types.collect::<Option<Vec<_>>>()?));
-            left = after;
+            })
+            .collect();
+        let known: usize = widths.iter().flatten().sum();
+        let rest = arguments.len().checked_sub(known);
+        let open = widths.iter().filter(|width| width.is_none()).count();
+        match rest {
+            Some(0) if open == 0 => {}
+            _ if !whole(ty) => return None,
+            Some(rest) if open == 1 => {
+                widths
+                    .iter_mut()
+                    .for_each(|width| *width = width.or(Some(rest)));
+            }
+            Some(_) if open > 1 => {}
+            // The fields do not fit the types: they place no pack.
+            _ => (widths.iter_mut().zip(generics))
+                .filter(|(_, generic)| is_pack(generic))
+                .for_each(|(width, _)| *width = None),
         }
-        if !left.is_empty() {
-            return None;
+        // A parameter before the first open pack is counted from the start, and
+        // one after the last from the end.
+        let place = |index: usize| {
+            let width = widths[index]?;
+            let before: Option<usize> = widths[..index].iter().copied().sum();
+            let start = before.or_else(|| {
+                let after: Option<usize> = widths[index..].iter().copied().sum();
+                arguments.len().checked_sub(after?)
+            })?;
+            arguments.get(start..start + width)
+        };
+        let (mut map, mut packs, mut unplaced) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, generic) in generics.iter().enumerate() {
+            match place(index) {
+                Some([given]) if !is_pack(generic) => map.push((generic.at, given)),
+                Some(given) if is_pack(generic) => {
+                    let types = given.iter().map(|given| match given {
+                        Argument::Type(ty) => Some(ty.clone()),
+                        _ => None,
+                    });
+                    packs.push((generic.at, types.collect::<Option<Vec<_>>>()?));
+                }
+                _ => unplaced.push(generic.at),
+            }
         }
-        let members = structure.members.iter();
-        let placed =
-            |ty: &Type| program.resolve_instance_type(with_written_packs(ty, &map, &packs));
-        Some(members.map(|member| placed(&member.ty)).collect())
+        let members = structure.members.iter().map(|member| {
+            if mentions(&member.ty, &unplaced) {
+                return Type::Unknown;
+            }
+            program.resolve_instance_type(with_written_packs(&member.ty, &map, &packs))
+        });
+        Some(members.collect())
     }
 
     /// GEN-2e: what settled fields say of each generic parameter of the struct

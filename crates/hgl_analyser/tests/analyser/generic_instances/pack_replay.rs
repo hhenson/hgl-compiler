@@ -2580,6 +2580,8 @@ fn a_late_constructor_takes_the_struct_an_earlier_argument_decided() {
 fn written_types_of_two_packs_hold_a_late_field() {
     let two = "struct S<...As, ...Ps> { left: tuple<...As>\n right: tuple<...Ps> }";
     let beside = "struct S<T, ...As, ...Ps> { one: T\n left: tuple<...As>\n right: tuple<...Ps> }";
+    let omitted = "struct S<T, ...As, ...Ps, U> { one: T\n left: tuple<...As>? = null\n \
+                   right: tuple<...Ps>? = null\n last: U }";
     let mut wrong = Vec::new();
     for (declaration, construction, codes) in [
         (
@@ -2613,6 +2615,32 @@ fn written_types_of_two_packs_hold_a_late_field() {
             beside,
             "S<any, i64, i64>(one: chosen, left: (1,), right: (2,))",
             &[],
+        ),
+        // No field says where one pack ends: `one` and `last` are held still.
+        (
+            omitted,
+            "S<str, i64, i64, i64>(one: chosen, last: 1)",
+            &[MISMATCH],
+        ),
+        (
+            omitted,
+            "S<i64, i64, i64, str>(one: 1, last: chosen)",
+            &[MISMATCH],
+        ),
+        (
+            omitted,
+            "S<i64, i64, i64, i64>(one: chosen, last: chosen)",
+            &[],
+        ),
+        (
+            omitted,
+            "S<i64, str, i64, i64>(one: 1, left: (chosen,), last: 1)",
+            &[MISMATCH],
+        ),
+        (
+            omitted,
+            "S<i64, i64, str, i64>(one: 1, right: (chosen,), last: 1)",
+            &[MISMATCH],
         ),
     ] {
         let call = format!("{{ let s = {construction}\n true }}");

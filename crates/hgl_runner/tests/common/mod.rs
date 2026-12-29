@@ -12,7 +12,9 @@ use hgl_analyser::ParsedFile;
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
-use hgl_runner::{CaseKind, Executor, Outcome, Report, Selection, run};
+use hgl_runner::{
+    Analysis, CaseKind, Checked, Executor, Outcome, Report, Selection, check_program, run,
+};
 use hgl_source::SourceMap;
 
 /// A run, reduced to lines that tests compare.
@@ -41,13 +43,8 @@ pub fn run_selected(files: &[(&str, &str)], selection: &Selection) -> Ran {
     run_on(files, selection, None)
 }
 
-/// Lexes and parses a program and runs the cases `selection` selects,
-/// its tests on `executor` when there is one.
-pub fn run_on(
-    files: &[(&str, &str)],
-    selection: &Selection,
-    executor: Option<&mut dyn Executor>,
-) -> Ran {
+/// Reads the source and front-end diagnostics for either runner entry point.
+fn read(files: &[(&str, &str)]) -> (SourceMap, Vec<ParsedFile>, Diagnostics) {
     let mut sources = SourceMap::new();
     let mut front_end = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -65,6 +62,29 @@ pub fn run_on(
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
+    (sources, parsed, front_end)
+}
+
+/// Checks a program through the same entry point as `hgl check`.
+pub fn check(files: &[(&str, &str)]) -> Checked {
+    let (sources, parsed, front_end) = read(files);
+    check_program(
+        &sources,
+        &parsed,
+        &front_end,
+        &Diagnostics::new(),
+        Analysis::Tests,
+    )
+}
+
+/// Lexes and parses a program and runs the cases `selection` selects,
+/// its tests on `executor` when there is one.
+pub fn run_on(
+    files: &[(&str, &str)],
+    selection: &Selection,
+    executor: Option<&mut dyn Executor>,
+) -> Ran {
+    let (sources, parsed, front_end) = read(files);
     let report = run(&sources, &parsed, &front_end, selection, executor);
 
     // `file:line:column` of a byte of a file.

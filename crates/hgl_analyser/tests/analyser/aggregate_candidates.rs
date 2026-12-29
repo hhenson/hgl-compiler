@@ -503,10 +503,28 @@ fn brackets_in_a_constructor_are_a_list_before_other_arguments_rank() {
             "Box<set<i64>>",
             "keep(Box(value: [1, 2]))",
         ),
+        // Each bracket is read on its own: the second is a set for both.
+        (
+            "tuple<list<i64>, set<i64>>",
+            "tuple<set<i64>, set<i64>>",
+            "pair([1], [2])",
+        ),
+        (
+            "Box<tuple<list<i64>, set<i64>>?>",
+            "Box<tuple<set<i64>, set<i64>>?>",
+            "all([1], [2])",
+        ),
+        (
+            "Box<tuple<list<i64>, set<i64>>>",
+            "Box<tuple<set<i64>, set<i64>>>",
+            "Box(value: pair([1], [2]))",
+        ),
     ] {
         let checked = module(&format!(
             "struct Box<T> {{ value: T }}\n\
              const fn keep<T>(x: T) -> T => x\n\
+             const fn pair<A, B>(a: A, b: B) -> tuple<A, B> => (a, b)\n\
+             const fn all<...Ts>(items: ...Ts) -> Box<tuple<...Ts>?> => Box(value: null)\n\
              operator pick<T, U>(a: T, b: U) -> i64\n\
              impl const fn pick(a: {set}, b: i64) -> i64 => 1\n\
              impl const fn pick(a: {list}, b: i64?) -> i64 => 2\n\
@@ -537,15 +555,18 @@ fn brackets_in_a_constructor_are_a_list_before_other_arguments_rank() {
 #[test]
 fn fields_read_otherwise_by_each_candidate_are_ambiguous() {
     for (given, codes) in [
-        ("[1], b: [2]", &["operator/operator.ambiguous"][..]),
-        ("[1], b: {2,}", &[]),
+        ("Duo(a: [1], b: [2])", &["operator/operator.ambiguous"][..]),
+        ("two([1], [2])", &["operator/operator.ambiguous"]),
+        ("Duo(a: [1], b: {2,})", &[]),
+        ("two([1], {2,})", &[]),
     ] {
         let checked = module(&format!(
             "struct Duo<A, B> {{\n    a: A\n    b: B\n}}\n\
+             const fn two<A, B>(a: A, b: B) -> Duo<A, B> => Duo(a: a, b: b)\n\
              operator cross<T>(d: T) -> i64\n\
              impl const fn cross(d: Duo<list<i64>, set<i64>>) -> i64 => 1\n\
              impl const fn cross(d: Duo<set<i64>, list<i64>>) -> i64 => 2\n\
-             const fn call() -> i64 => cross(Duo(a: {given}))\n"
+             const fn call() -> i64 => cross({given})\n"
         ));
         let found: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
         assert_eq!(found, codes, "{given}: {}", checked.report);
@@ -595,6 +616,16 @@ fn an_instance_ranks_a_field_that_takes_its_type_from_its_place() {
                 checked.findings.is_empty(),
                 "{kind} {given}: {}",
                 checked.report
+            );
+            let direct = selected(&checked, "direct");
+            let direct: Vec<_> = (direct.iter())
+                .map(|one| one.trim_start_matches("lifted "))
+                .collect();
+            assert_eq!(direct, [format!("pick({left}, i64)")], "{kind} {given}");
+            assert_eq!(
+                selected_in_instances(&checked, "late"),
+                [format!("value pick<>({left}, i64)")],
+                "{kind} {given}"
             );
         }
     }

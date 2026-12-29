@@ -2137,9 +2137,15 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
+        // GEN-10d: one whose place the fields do not tell waits.
+        let unplaced = |source: &hir::ContextualArgument| {
+            let slot = arguments[source.position].parameter;
+            slot.is_some_and(|slot| matches!(types[slot], Type::Unknown))
+        };
         if arguments
             .iter()
             .any(|argument| waiting_for_part(self, &argument.value))
+            || pending.contextual.iter().any(unplaced)
             || !self.may_reread()
         {
             return false;

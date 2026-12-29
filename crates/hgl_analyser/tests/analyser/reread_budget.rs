@@ -279,6 +279,78 @@ fn a_construct_past_its_allowance_is_reported_and_the_next_is_judged() {
     );
 }
 
+/// EXPR-5, EXPR-19: a brace operand is read once to ask the candidates of
+/// its symbol. Where that reading spends the allowance the report is kept,
+/// once, on either side of the symbol, whether the reading then stands or
+/// a candidate's place takes the brace instead (#3666).
+#[test]
+fn a_brace_operand_past_the_allowance_keeps_its_report() {
+    let depth = 40;
+    let nested = format!("{}1{}", "pick([".repeat(depth), "])".repeat(depth));
+    let general =
+        "impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> C requires C == set<T> => lhs\n";
+    let concrete = "impl const fn mul_(lhs: set<i64>, rhs: set<i64>) -> set<i64> => lhs\n";
+    for candidates in [general, concrete] {
+        for operation in [
+            format!("marks * {{{nested},}}"),
+            format!("({{{nested},}}) * marks"),
+        ] {
+            let checked = on_sized_stack(format!(
+                "module m\noperator pick<T>(values: list<T>) -> T\n\
+                 impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+                 impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+                 {candidates}const fn spent(marks: set<i64>) -> i64 {{\n    \
+                 let held = {operation}\n    let wrong = true + .nan\n    return 0\n}}\n"
+            ));
+            let line = 6 + candidates.lines().count();
+            assert_eq!(
+                checked,
+                [
+                    format!("m.hgl:{line}:5 type/reading.limit EXPR-5"),
+                    format!("m.hgl:{}:22 operator/operator.no_candidate OPS-1", line + 1),
+                ],
+                "{candidates}"
+            );
+        }
+    }
+}
+
+/// EXPR-5, EXPR-13: a brace operand whose candidates all have a concrete
+/// place is read as that place alone, on either side. The deepest entry that
+/// the allowance admits in a typed `let` is then admitted in the operand: a
+/// reading that no candidate asked for would spend it (#3666). `<=>` is the
+/// symbol core declares no generic candidate for.
+#[test]
+fn a_brace_operand_of_a_concrete_place_is_read_once() {
+    let findings = |depth: usize, statement: &str| {
+        let nested = format!("{}1{}", "pick([".repeat(depth), "])".repeat(depth));
+        on_sized_stack(format!(
+            "module m\noperator pick<T>(values: list<T>) -> T\n\
+             impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+             impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+             impl const fn compare_(lhs: set<i64>, rhs: set<i64>) -> CmpResult => .equivalent\n\
+             const fn spent(marks: set<i64>) -> i64 {{\n    {}\n    return 0\n}}\n",
+            statement.replace("NESTED", &nested)
+        ))
+    };
+    let typed = "let held: set<i64> = {NESTED,}";
+    let deepest = (1..40)
+        .take_while(|depth| findings(*depth, typed).is_empty())
+        .last()
+        .expect("one level is within the allowance");
+    assert!(deepest < 39, "the allowance bounds the depth");
+    for operand in [
+        "let held = ({NESTED,}) <=> marks",
+        "let held = marks <=> {NESTED,}",
+    ] {
+        assert_eq!(
+            findings(deepest, operand),
+            [""; 0],
+            "{operand} at {deepest}"
+        );
+    }
+}
+
 /// The findings of a module `m` of `text`, checked on the analyser's
 /// sized stack, as `hgl` checks it: deep nesting needs it.
 fn on_sized_stack(text: String) -> Vec<String> {

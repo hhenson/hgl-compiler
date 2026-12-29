@@ -7,6 +7,15 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+# GEN-2d: each default uses the value of the parameter it names.
+struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }
+
+const fn resolved_width(w: W) -> W<3, 2, 2> => w
+
+test forward_defaults {
+    assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
+}
+
 struct LimitsByRule {
     if: i64
     max: i64
@@ -415,6 +424,20 @@ fn current_area(shape: atomic<Shape>) -> f64 {
 
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
 
+# TYPE-3, TYPE-9
+struct ShapeSample {
+    label: str
+    shape: Shape
+}
+
+fn sample_area(sample: atomic<ShapeSample>) -> f64 {
+    when { return sample.shape.area }
+}
+
+fn main_shape_area(shapes: dict<str, atomic<Shape>>) -> f64 {
+    when valid(shapes["main"]) { return shapes["main"].area }
+}
+
 const fn area_of(shape: Shape) -> f64 => shape.area
 const fn wider<T>(a: T, b: T) -> T requires T is Shape =>
     if a.area < area_of(b) { b } else { a }
@@ -424,6 +447,8 @@ test any_type_that_is_a_shape {
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
+    assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
+    assert eval main_shape_area(shapes: [["main": dot], ["main": circle]]) == [0.75, 12.5]
 }
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
@@ -501,6 +526,18 @@ test growing_list_with_a_nullable_combiner {
     let empty: list<i64> = []
     assert reduce{associative: true}(nullable_sum, sizes, 10) == 3
     assert reduce{associative: true}(nullable_sum, empty, 10) == 10
+}
+
+# EXPR-9, EXPR-19: the first takes a set in braces, the second a member.
+impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> set<T> requires C == set<T> => rhs
+impl const fn mul_<T>(lhs: set<T>, rhs: T) -> set<T> => lhs
+
+test a_brace_operand_of_overloads {
+    let marks: set<i64> = {1, 2}
+    let none: set<i64> = {,}
+    assert marks * {4,} == {4,}
+    assert marks * {,} == none
+    assert marks * 4 == marks
 }
 
 test tuples_part_by_part {
