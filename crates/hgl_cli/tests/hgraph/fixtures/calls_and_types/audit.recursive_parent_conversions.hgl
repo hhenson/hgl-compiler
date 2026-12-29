@@ -59,9 +59,9 @@ abstract struct ByteChain {
     data: bytes
 }
 struct ByteEnd: ByteChain {}
-const fn contiguous(const value: ByteChain?) -> bool {
+const fn byte_chain_has_contiguous_data(const value: ByteChain?) -> bool {
     if value == null { return false } else { return value.data.is_contiguous }
 }
 test constant_call_argument {
-    assert contiguous(ByteEnd(data: convert<bytes>("a" * 600) + convert<bytes>("b" * 600)))
+    assert byte_chain_has_contiguous_data(ByteEnd(data: convert<bytes>("a" * 600) + convert<bytes>("b" * 600)))
 }
