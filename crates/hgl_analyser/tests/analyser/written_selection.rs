@@ -1196,9 +1196,9 @@ fn a_listed_result_can_be_the_calls_only_generic_dependency() {
         "operator empty<T, O>(x: str) -> O requires O in {list<T>, str} && ",
         "O in {list<i64>, list<f64>}\n",
         "impl const fn empty<X>(x: str) -> list<X> => []\n",
-        "const fn run<U>(x: U) -> bool requires U in {i64, f64} {\n",
+        "const fn wrapper<U>(x: U) -> bool requires U in {i64, f64} {\n",
         "    let kept = empty<U>(\"label\")\n    return true\n}\n",
-        "const fn used() -> bool => run(1)\n",
+        "const fn used() -> bool => wrapper(1)\n",
     ));
 }
 
