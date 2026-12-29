@@ -95,16 +95,8 @@ fn listed_cases(list: &KnownGaps) -> Result<Gaps<'_>> {
     Ok(gaps)
 }
 
-/// TST-14, TST-15: compare the selected source positions with the results,
-/// including passed cases. Only the reviewed failure for each name is allowed.
-fn verify(
-    suite: &Suite,
-    directory: &Path,
-    cases: &[CaseResult],
-    status: Option<i32>,
-    gaps: &Gaps<'_>,
-    found: &mut BTreeMap<String, String>,
-) -> Result<Vec<String>> {
+/// TST-14, TST-15: account for every selected source location exactly once.
+pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
     // UNIT-1, #2685: a file missed by the runner's directory walk must
     // still contribute its cases to the gate.
     let mut files = Vec::new();
@@ -121,6 +113,36 @@ fn verify(
             .into_iter()
             .collect();
     let mut problems = Vec::new();
+    for case in cases {
+        let site = &case.site;
+        let Place { file, line, column } = &site.place;
+        if !inventory.remove(&(case.kind, site.place.clone())) {
+            problems.push(format!(
+                "unexpected or duplicate case at {file}:{line}:{column}"
+            ));
+        }
+    }
+    for (kind, at) in inventory {
+        problems.push(format!(
+            "missing {kind:?} case at {}:{}:{}",
+            at.file, at.line, at.column
+        ));
+    }
+    Ok(problems)
+}
+
+/// TST-14, TST-15: compare the selected source positions with the results,
+/// including passed cases. Only the reviewed failure for each name is allowed.
+fn verify(
+    suite: &Suite,
+    directory: &Path,
+    cases: &[CaseResult],
+    status: Option<i32>,
+    gaps: &Gaps<'_>,
+    found: &mut BTreeMap<String, String>,
+    regenerate_list: bool,
+) -> Result<Vec<String>> {
+    let mut problems = inventory_problems(directory, cases)?;
     if !cases.iter().any(|case| case.kind == suite.required) {
         problems.push(format!("no {:?} case in {}", suite.required, suite.module));
     }
@@ -129,18 +151,16 @@ fn verify(
     let prefix = format!("{}::", suite.module);
     let mut expected: BTreeMap<_, _> = gaps
         .iter()
-        .filter_map(|(&name, cause)| name.starts_with(&prefix).then_some((name, cause)))
+        .filter_map(|(&name, cause)| {
+            let replaced = regenerate_list && matches!(cause, Cause::Unsupported(_));
+            (name.starts_with(&prefix) && !replaced).then_some((name, cause))
+        })
         .collect();
     let mut names = HashSet::new();
     for case in cases {
         let site = &case.site;
-        let Place { file, line, column } = &site.place;
+        let file = &site.place.file;
         let relative = Path::new(file).strip_prefix(directory)?;
-        if !inventory.remove(&(case.kind, site.place.clone())) {
-            problems.push(format!(
-                "unexpected or duplicate case at {file}:{line}:{column}"
-            ));
-        }
         let name = match case.kind {
             CaseKind::Executable => format!("{}::{}", site.module, site.name),
             CaseKind::Rejection => format!(
@@ -167,6 +187,9 @@ fn verify(
                 if site.module == suite.module =>
             {
                 found.insert(name.clone(), form.clone());
+                if regenerate_list && !expected.contains_key(name.as_str()) {
+                    continue;
+                }
             }
             _ => {
                 problems.push(format!("unexpected {:?}: {name}", case.outcome));
@@ -182,12 +205,6 @@ fn verify(
             .keys()
             .map(|name| format!("listed case passed or is missing: {name}")),
     );
-    for (kind, at) in inventory {
-        problems.push(format!(
-            "missing {kind:?} case at {}:{}:{}",
-            at.file, at.line, at.column
-        ));
-    }
     let has = |status| cases.iter().any(|case| case.outcome == status);
     let code = if has(Status::Failed) {
         1
@@ -288,14 +305,33 @@ pub(crate) fn check(
     records: Option<&Path>,
     only: Option<&str>,
 ) -> Result<bool> {
+    check_with_list(
+        hgl,
+        core,
+        target,
+        regenerate_list,
+        records,
+        only,
+        &target.unsupported_cases(),
+    )
+}
+
+fn check_with_list(
+    hgl: &Path,
+    core: &Path,
+    target: CoreTarget,
+    regenerate_list: bool,
+    records: Option<&Path>,
+    only: Option<&str>,
+    path: &Path,
+) -> Result<bool> {
     if let Some(module) = only
         && (regenerate_list || !modules().any(|m| m == module))
     {
         return Err(format!("invalid single Core suite: {module}").into());
     }
     let hgl = hgl.canonicalize().or_else(|_| std::path::absolute(hgl))?;
-    let path = target.unsupported_cases();
-    let list_text = fs::read_to_string(&path)?;
+    let list_text = fs::read_to_string(path)?;
     let list: KnownGaps = toml::from_str(&list_text)?;
     let gaps = listed_cases(&list)?;
     if let Some(records) = records {
@@ -304,7 +340,6 @@ pub(crate) fn check(
     let scratch = tempfile::tempdir()?;
     let mut problems = Vec::new();
     let mut found = BTreeMap::new();
-    let mut complete = true;
     for suite in &SUITES {
         if only.is_some_and(|module| module != suite.module) {
             continue;
@@ -338,9 +373,9 @@ pub(crate) fn check(
                 status.code(),
                 &gaps,
                 &mut found,
+                regenerate_list,
             )?),
             Err(error) => {
-                complete = false;
                 problems.push(format!(
                     "{}: cannot read test results ({status}): {error}",
                     suite.module
@@ -349,8 +384,8 @@ pub(crate) fn check(
         }
     }
     // Never replace the list with results from only part of the run.
-    if regenerate_list && complete {
-        write_list(&path, &list_text, &found)?;
+    if regenerate_list && problems.is_empty() {
+        write_list(path, &list_text, &found)?;
         println!("wrote {} cases to {}", found.len(), path.display());
         return Ok(true);
     }

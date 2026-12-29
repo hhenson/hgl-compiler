@@ -232,6 +232,14 @@ analyser: partial
   `any` reads `any?` with `NullRead`, including the result of an `if` with
   no `else` (CTRL-10, ERR-12). A different nullable such as `i64?` widens
   whole to `any` (GEN-5k). A written `null` needs a nullable place (TYPE-14).
+- A box has a known type for iteration, result tests and error propagation
+  (CTRL-12, ERR-3, ERR-5). Constant arguments cannot narrow a box. Reading
+  an absent `any?` into a required box fails at the constant declaration,
+  default or generic argument that reads it (UNIT-13, UNIT-8, GEN-8).
+  Constant arithmetic and ordering cannot use a box's numeric payload.
+  Constant equality distinguishes absence from a boxed typed null and
+  compares contained types, as do duplicate key checks (EXPR-9).
+  Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting
   `any == null` and non-callable operations), and empty-box syntax and
@@ -255,6 +263,10 @@ hgraph: partial
   `any?` place a nullable widens its payload and preserves absence, including
   a recursive field. A value can publish as `delta<any?>` or
   `delta<any?>?` in one conversion (TYPE-14, TYPE-16g.3).
+- A recursive nullable has the same representation in a box and in an
+  atomic delta's `value` (TYPE-6, TYPE-16). An inherited named nullable
+  constant keeps its type when boxed. A required `any` cannot inherit a
+  literal `null` (GEN-6g, UNIT-8). Tests include `audit.boxed_places`.
 - `key_hash` rejects an `any` holding `f64` (statically, including through
   cyclic `recursive` payloads, or dynamically) as a set element or dictionary
   key with `key.unstable` (TYPE-1). Missing equality or hash capabilities
@@ -879,7 +891,7 @@ parser: done
 analyser: partial
 
 - Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
-- EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths and constructor defaults. A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
+- EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 
 hgraph: planned
 

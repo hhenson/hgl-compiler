@@ -8,6 +8,7 @@ use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeC
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
 use crate::constant::{Fault, Followed, LEFT_OUT, Typed, reads_left_out_offset};
+use crate::program::{Binding, LocalKind};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
     WrittenType,
@@ -705,6 +706,21 @@ impl Reader<'_> {
         Type::list(element, size)
     }
 
+    /// GEN-17, CTRL-16: a key's type is unknown until its pass. Keep
+    /// arithmetic such as `0 - k` symbolic so TYPE-10 can check each size.
+    fn size_uses_pack_key(&self, used: Use, read: &Typed) -> bool {
+        read.ty().is_none()
+            && walk::references(self.body(), used).any(|reference| {
+                matches!(
+                    self.binding(reference),
+                    Some(Binding::Local {
+                        at,
+                        kind: LocalKind::PackKey | LocalKind::PackIterationKey,
+                    }) if read.value.names_one_of(&[*at])
+                )
+            })
+    }
+
     /// TYPE-10: "fixed sizes are nonnegative constants. `unbounded` is
     /// the size sentinel."
     fn list_size(&mut self, used: Use) -> Constant {
@@ -722,6 +738,7 @@ impl Reader<'_> {
         let deferred_operator = matches!(
             &read,
             Ok(read) if read.defers_to_expected_operator(Some(&count))
+                && !self.size_uses_pack_key(used, read)
         );
         let problem = match &read {
             Ok(Typed {

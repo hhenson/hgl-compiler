@@ -266,7 +266,7 @@ impl<'a> Typer<'a> {
                     ExprKind::Pairs(items) => items.get(index).map(|(key, _)| key),
                     _ => None,
                 });
-                if let Some(constant) = self.constant_key(entry, element, expr, pool) {
+                if let Some((_, constant)) = self.constant_key(entry, element, expr, pool) {
                     entries.push((entry, constant));
                 }
             }

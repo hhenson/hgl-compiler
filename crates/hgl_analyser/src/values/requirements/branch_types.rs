@@ -52,20 +52,12 @@ impl Typer<'_> {
         owner: OwnerId,
         written: &BranchTypes<'_>,
         within: impl Fn(TermKey) -> bool,
+        map: &[(Location, &Argument)],
     ) -> bool {
         let program = self.env.program;
-        let given: Vec<(Location, Argument)> = self
-            .env
-            .instance()
-            .iter()
-            .chain(self.flow.bound())
-            .chain(self.flow.field_passes())
-            .cloned()
-            .collect();
-        let map: Vec<_> = given.iter().map(|(at, argument)| (*at, argument)).collect();
         let none = PackTypes::new(&[], &[]);
         let packs = self.env.inputs.type_packs.unwrap_or(&none);
-        let reports = faults(program, owner, written, within, (&map, packs));
+        let reports = faults(program, owner, written, within, (map, packs));
         for report in reports.as_slice() {
             self.results.diagnostics.emit(report.clone());
         }
@@ -130,14 +122,14 @@ pub(super) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     found
 }
 
-/// CTRL-16, GEN-7j: the branches of `callee` that an `instantiate` request
-/// does not select, or leaves open, of those that a test of a type selects.
-/// `map` and `packs` are what the request gives the generic parameters.
-pub(in crate::values) fn branches_left_out(
+/// CTRL-16, GEN-7j: check keys in each selected pass of an `instantiate`
+/// request. Return the branches excluded from the ordinary body check.
+pub(in crate::values) fn check_branch_keys(
     program: &Program,
     callee: (usize, usize),
     map: &[(Location, &Argument)],
     packs: &PackTypes<'_>,
+    diagnostics: &mut Diagnostics,
 ) -> Vec<Site> {
     // GEN-8: only a single trailing positional pack can be given by
     // a request. Omission or a lone hole retains that slot. A call
@@ -231,7 +223,22 @@ pub(in crate::values) fn branches_left_out(
             given.push((parameter.at, &unknown));
         }
     }
-    InstanceBranches::of(program, callee, &given, packs).left_out
+    let branches = InstanceBranches::of(program, callee, &given, packs);
+    let mut excluded = branches.left_out;
+    for (branch, pass) in branches.selected {
+        let map = with_pass(&given, &pass);
+        crate::key_types::written_keys(
+            program,
+            branch.owner,
+            program.written_in_branch(branch),
+            |ty| packs.project(ty, &map).ok(),
+            diagnostics,
+        );
+        if !excluded.contains(&branch) {
+            excluded.push(branch);
+        }
+    }
+    excluded
 }
 
 /// TYPE-18: find a retained operand for the common request scope.

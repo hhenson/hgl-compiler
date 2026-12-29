@@ -220,6 +220,31 @@ fn the_same_constant_is_not_the_equality_the_program_writes() {
     );
 }
 
+/// TYPE-8, TYPE-14: compare presence and contained type before the payload.
+#[test]
+fn optional_boxes_keep_their_contents_in_constant_equality() {
+    expect(
+        concat!(
+            "struct Flag<const X: bool> { v: i64 }\n",
+            "const NONE_I: i64? = null\n",
+            "const NONE_S: str? = null\n",
+            "const BOX_I: any = NONE_I\n",
+            "const BOX_S: any = NONE_S\n",
+            "const I: any? = BOX_I\n",
+            "const S: any? = BOX_S\n",
+            "const ABSENT: any? = null\n",
+            "const ONE_I: any? = 1\n",
+            "const ONE_F: any? = 1.0\n",
+            "const fn a(x: Flag<(I == ABSENT)>) -> Flag<false> => x\n",
+            "const fn b(x: Flag<(I == S)>) -> Flag<false> => x\n",
+            "const fn c(x: Flag<(ONE_I != ONE_F)>) -> Flag<true> => x\n",
+            "const fn d(x: Flag<(I == I)>) -> Flag<true> => x\n",
+            "const fn e(x: Flag<(ABSENT == null)>) -> Flag<true> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// UNIT-13: "How a constant is written is kept with it, for diagnostics
 /// ... and is never compared: a constant has one value however it is
 /// written." TYPE-18, FMT-5: a message names each type by its canonical
@@ -458,6 +483,79 @@ fn projected_keys_use_implicit_null_and_applied_defaults() {
         ),
         &["5 set.duplicate_member", "7 set.duplicate_member"],
     );
+}
+
+/// EXPR-9, TYPE-8, TYPE-25: an `any` that a key selects, or that stands beside
+/// one, is compared with the type that it contains, however it was given.
+#[test]
+fn projected_keys_compare_what_a_box_contains() {
+    let source = |body: &str| {
+        format!(
+            r#"module m
+const NONE_I: i64? = null
+const NONE_S: str? = null
+const ALIAS: any = NONE_I
+const ONE: any = 1
+const LIST: any = [1]
+struct Tag {{
+    id: any
+    rate: f64
+}}
+struct Named {{
+    id: any = NONE_I
+    rate: f64
+}}
+struct Bond {{
+    id: str
+    rate: f64
+}}
+{body}
+"#
+        )
+    };
+    let tags = |first: &str, second: &str| {
+        format!(
+            "const fn f() -> set<Tag with key {{.id}}> => \
+             {{Tag(id: {first}, rate: 1.0), Tag(id: {second}, rate: 2.0)}}"
+        )
+    };
+    let named = |second: &str| {
+        format!(
+            "const fn f() -> dict<Named with key {{.id}}, i64> => \
+             {{Named(rate: 1.0): 1, Named({second}rate: 2.0): 2}}"
+        )
+    };
+    let pairs = |first: &str, second: &str| {
+        format!(
+            "const fn f() -> set<tuple<any, Bond with key {{.id}}>> => \
+             {{({first}, Bond(id: \"a\", rate: 1.0)), ({second}, Bond(id: \"a\", rate: 2.0))}}"
+        )
+    };
+    for (body, repeated) in [
+        (tags("NONE_I", "NONE_S"), false),
+        (tags("NONE_I", "ALIAS"), true),
+        (tags("ALIAS", "NONE_S"), false),
+        (tags("1", "ONE"), true),
+        (tags("1", "1.0"), false),
+        (tags("[1]", "LIST"), true),
+        (tags("[1]", "[1.0]"), false),
+        (named("id: NONE_S, "), false),
+        (named("id: ALIAS, "), true),
+        (named(""), true),
+        (pairs("NONE_I", "NONE_S"), false),
+        (pairs("NONE_I", "ALIAS"), true),
+        (pairs("1", "ONE"), true),
+    ] {
+        let checked = check(&[("m.hgl", &source(&body))]);
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let code = if body.contains("dict<") {
+            "type/dict.duplicate_key"
+        } else {
+            "type/set.duplicate_member"
+        };
+        let expected: &[&str] = if repeated { &[code] } else { &[] };
+        assert_eq!(codes, expected, "{body}\n{}", checked.report);
+    }
 }
 
 #[test]

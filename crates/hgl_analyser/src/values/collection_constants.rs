@@ -15,7 +15,8 @@ use hgl_diagnostics::{Category, Location};
 use std::rc::Rc;
 
 use super::Typer;
-use crate::types::{ConstantValue, Detail, Type};
+use crate::constant::{Typed, non_null};
+use crate::types::{ConstantValue, Detail, Scalar, Type};
 use crate::values::operands::SourceOperands;
 use crate::{codes, error};
 
@@ -74,6 +75,17 @@ fn projected_leaf(value: &ConstantValue) -> ConstantValue {
             ConstantValue::Tuple(values.iter().map(projected_leaf).collect())
         }
         _ => value.clone(),
+    }
+}
+
+/// TYPE-8: `value` with the type that the `any` it stands in contains.
+fn boxed(contained: Option<String>, value: Rc<KeyValue>) -> Rc<KeyValue> {
+    match contained {
+        Some(ty) => {
+            let ty = Rc::new(KeyValue::Leaf(ConstantValue::Str(ty)));
+            Rc::new(KeyValue::Tuple(vec![ty, value]))
+        }
+        None => value,
     }
 }
 
@@ -219,91 +231,77 @@ impl Typer<'_> {
                 declaration,
                 arguments,
                 ..
-            } => {
-                let Detail::Struct(read) = program.modules[*module].details.get(*declaration)?
-                else {
-                    return None;
-                };
-                let applied = self.key_operand_type(&expr.ty, state)?;
-                let name = crate::canonical::canonical(program, &applied)?;
-                let operands = source
-                    .map(|node| super::operands::arguments_of(&node.ungrouped().retain()))
-                    .unwrap_or_default();
-                let mut fields = Vec::new();
-                for (index, field) in read.members.iter().enumerate() {
-                    let value = if let Some((i, arg)) = arguments
-                        .iter()
-                        .enumerate()
-                        .find(|(_, arg)| arg.parameter == Some(index))
-                    {
-                        self.key_value(
-                            &arg.value,
-                            operands.get(i).map(|(_, node)| node.view()),
-                            next,
-                            state,
-                        )?
-                    } else {
-                        let Type::Named { arguments, .. } = &applied else {
-                            return None;
-                        };
-                        let expected = program.specialized_member(read, arguments, index)?;
-                        if let Some(default) = field.default {
-                            self.key_default(default, &applied, &expected, next, state)?
-                        } else if matches!(expected, Type::Nullable(_)) {
-                            Rc::new(KeyValue::Leaf(ConstantValue::Null))
-                        } else {
-                            return None;
-                        }
-                    };
-                    fields.push((field.name.clone(), value));
-                }
-                Some(Rc::new(KeyValue::Record(name, fields, OnceCell::new())))
-            }
+            } => self.key_record(
+                (*module, *declaration),
+                (arguments, source),
+                &expr.ty,
+                next,
+                state,
+            ),
             ExprKind::Tuple(items) | ExprKind::Sequence(items) => {
                 let mut entries = source
                     .into_iter()
                     .flat_map(|node| node.ungrouped().entries());
+                let ty = self.key_operand_type(&expr.ty, state)?;
+                let place = |index: usize| match &ty {
+                    Type::Tuple(types) => types.get(index),
+                    Type::List { element, .. } | Type::Set(element) => Some(element.as_ref()),
+                    _ => None,
+                };
                 let values = items
                     .iter()
-                    .map(|item| self.key_value(item, entries.next(), next, state))
+                    .enumerate()
+                    .map(|(i, item)| self.key_at(item, entries.next(), place(i)?, next, state))
                     .collect::<Option<_>>()?;
                 Some(Rc::new(if matches!(expr.kind, ExprKind::Tuple(_)) {
                     KeyValue::Tuple(values)
                 } else {
-                    KeyValue::Sequence(self.key_operand_type(&expr.ty, state)?, values)
+                    KeyValue::Sequence(ty, values)
                 }))
             }
             ExprKind::Pairs(items) => {
                 let mut entries = source
                     .into_iter()
                     .flat_map(|node| node.ungrouped().entries());
+                let ty = self.key_operand_type(&expr.ty, state)?;
+                let Type::Dict {
+                    key: key_type,
+                    value: value_type,
+                } = &ty
+                else {
+                    return None;
+                };
                 let mut values = Vec::new();
                 for (key, value) in items {
                     let mut pair = entries.next().into_iter().flat_map(|entry| entry.entries());
                     values.push((
-                        self.key_value(key, pair.next(), next, state)?,
-                        self.key_value(value, pair.next(), next, state)?,
+                        self.key_at(key, pair.next(), key_type, next, state)?,
+                        self.key_at(value, pair.next(), value_type, next, state)?,
                     ));
                 }
-                Some(Rc::new(KeyValue::Pairs(
-                    self.key_operand_type(&expr.ty, state)?,
-                    values,
-                )))
+                Some(Rc::new(KeyValue::Pairs(ty, values)))
             }
             ExprKind::Tagged { success, payload } => {
                 let args = source
                     .map(|node| super::operands::arguments_of(&node.ungrouped().retain()))
                     .unwrap_or_default();
-                let value = self.key_value(
+                let Type::Result { value, error } = self.key_operand_type(&expr.ty, state)? else {
+                    return None;
+                };
+                let value = self.key_at(
                     payload,
                     args.first().map(|(_, node)| node.view()),
+                    if *success { &value } else { &error },
                     next,
                     state,
                 )?;
                 Some(Rc::new(KeyValue::Tagged(*success, value)))
             }
-            ExprKind::NullableValue(inner) | ExprKind::ParentList(inner) => {
-                self.key_value(inner, source, next, state)
+            ExprKind::ParentList(inner) => self.key_value(inner, source, next, state),
+            ExprKind::NullableValue(inner) => self.key_at(inner, source, &expr.ty, next, state),
+            // TYPE-8, GEN-5k: a whole nullable in a box.
+            ExprKind::Widen(inner) if expr.ty == Type::Scalar(Scalar::Any) => {
+                self.key_at(inner, source, &expr.ty, next, state)
             }
             ExprKind::Constant {
                 module,
@@ -320,9 +318,10 @@ impl Typer<'_> {
                     .owner(owner)
                     .root(crate::body::Slot::Value)?;
                 let previous = state.initializer.take();
-                let value = self.key_value(
+                let value = self.key_at(
                     &value.value,
                     Some(program.operand_use(owner, used)),
+                    &expr.ty,
                     next,
                     state,
                 );
@@ -332,10 +331,98 @@ impl Typer<'_> {
             }
             ExprKind::Literal(value) => Some(Rc::new(KeyValue::Leaf(value.clone().into()))),
             _ => {
-                let value = self.key_scalar(source?, &expr.ty, state)?;
-                crate::constant::worked_out(&value).then(|| Rc::new(KeyValue::Leaf(value)))
+                let (contained, value) = self.key_scalar(source?, &expr.ty, state)?;
+                crate::constant::worked_out(&value)
+                    .then(|| boxed(contained, Rc::new(KeyValue::Leaf(value))))
             }
         }
+    }
+
+    /// A constructed struct, with each of its fields in declaration order.
+    fn key_record(
+        &self,
+        (module, declaration): (usize, usize),
+        (arguments, source): (&[crate::hir::Argument], Option<Written<'_>>),
+        ty: &Type,
+        depth: usize,
+        state: &mut KeyRead<'_>,
+    ) -> Option<Rc<KeyValue>> {
+        let program = self.env.program;
+        let Detail::Struct(read) = program.modules[module].details.get(declaration)? else {
+            return None;
+        };
+        let applied = self.key_operand_type(ty, state)?;
+        let name = crate::canonical::canonical(program, &applied)?;
+        let operands = source
+            .map(|node| super::operands::arguments_of(&node.ungrouped().retain()))
+            .unwrap_or_default();
+        let mut fields = Vec::new();
+        for (index, field) in read.members.iter().enumerate() {
+            let Type::Named {
+                arguments: given, ..
+            } = &applied
+            else {
+                return None;
+            };
+            let expected = program.specialized_member(read, given, index)?;
+            let value = if let Some((i, arg)) = arguments
+                .iter()
+                .enumerate()
+                .find(|(_, arg)| arg.parameter == Some(index))
+            {
+                self.key_at(
+                    &arg.value,
+                    operands.get(i).map(|(_, node)| node.view()),
+                    &expected,
+                    depth,
+                    state,
+                )?
+            } else if let Some(default) = field.default {
+                self.key_default(default, &applied, &expected, depth, state)?
+            } else if matches!(expected, Type::Nullable(_)) {
+                Rc::new(KeyValue::Leaf(ConstantValue::Null))
+            } else {
+                return None;
+            };
+            fields.push((field.name.clone(), value));
+        }
+        Some(Rc::new(KeyValue::Record(name, fields, OnceCell::new())))
+    }
+
+    /// [`Self::key_value`] of what is given to a `place`. TYPE-8: an `any`
+    /// keeps the type that it was given, so that the nulls of an `i64?` and
+    /// of a `str?` are two keys. A value that is an `any` has it already.
+    fn key_at(
+        &self,
+        expr: &Expr,
+        source: Option<Written<'_>>,
+        place: &Type,
+        depth: usize,
+        state: &mut KeyRead<'_>,
+    ) -> Option<Rc<KeyValue>> {
+        let value = self.key_value(expr, source, depth, state)?;
+        let any = Type::Scalar(Scalar::Any);
+        let ty = self.key_operand_type(&expr.ty, state)?;
+        if *non_null(place) != any || *non_null(&ty) == any {
+            return Some(value);
+        }
+        let leaf = match value.as_ref() {
+            KeyValue::Leaf(leaf) => leaf.clone(),
+            _ => ConstantValue::Unevaluated,
+        };
+        let contained = Typed::of(leaf, Some(ty)).contained_at(place);
+        Some(boxed(contained, value))
+    }
+
+    /// A constant that no part is selected from, as a member or a key of type
+    /// `ty`. TYPE-8: fit erases the source type. Keep it alongside the key so
+    /// that, for example, i64? and str? nulls differ.
+    fn plain_key(&self, node: Written<'_>, ty: &Type) -> Option<(Option<String>, ConstantValue)> {
+        let expected = super::fit::whole(ty).then_some(ty);
+        let read = self.typed_value(node, expected).ok()?;
+        let contained = read.contained_at(ty);
+        let value = crate::constant::fit(read, expected, self.env.program).ok()?;
+        Some((contained, value))
     }
 
     fn key_operand_type(&self, ty: &Type, state: &KeyRead<'_>) -> Option<Type> {
@@ -359,9 +446,9 @@ impl Typer<'_> {
         source: Written<'_>,
         ty: &Type,
         state: &KeyRead<'_>,
-    ) -> Option<ConstantValue> {
+    ) -> Option<(Option<String>, ConstantValue)> {
         let Some((field, applied)) = &state.initializer else {
-            return self.read_value(source, Some(ty)).ok();
+            return self.plain_key(source, ty);
         };
         let program = self.env.program;
         let Detail::Struct(origin) = program.modules[field.module]
@@ -372,10 +459,12 @@ impl Typer<'_> {
         };
         let map = origin.single_arguments(applied);
         let expected = crate::declared::substitute_within(ty, &map);
-        let typed = self
+        let read = self
             .typed_field_initializer(source, &expected, &origin.generics, &map)
             .ok()?;
-        crate::constant::fit(typed, Some(&expected), program).ok()
+        let contained = read.contained_at(&expected);
+        let value = crate::constant::fit(read, Some(&expected), program).ok()?;
+        Some((contained, value))
     }
 
     /// TYPE-5, UNIT-8: evaluate the initializer in the declaring parent's
@@ -400,28 +489,32 @@ impl Typer<'_> {
             origin.fields.get(default.field)?,
         )?;
         let map = origin.single_arguments(&applied);
-        if let Ok(typed) = self.typed_field_initializer(node, expected, &origin.generics, &map)
-            && let Ok(value) = crate::constant::fit(typed, Some(expected), program)
-            && crate::constant::worked_out(&value)
-        {
-            return Some(Rc::new(KeyValue::Leaf(value)));
+        if let Ok(read) = self.typed_field_initializer(node, expected, &origin.generics, &map) {
+            let contained = read.contained_at(expected);
+            if let Ok(value) = crate::constant::fit(read, Some(expected), program)
+                && crate::constant::worked_out(&value)
+            {
+                return Some(boxed(contained, Rc::new(KeyValue::Leaf(value))));
+            }
         }
         let value = program.declared_field_default(default)?;
         let previous = state.initializer.replace((default, applied));
-        let result = self.key_value(&value.value, Some(node), depth, state);
+        let result = self.key_at(&value.value, Some(node), expected, depth, state);
         state.initializer = previous;
         result
     }
 
+    /// What the entry `node` is as a member or a key of type `ty`, where it is
+    /// a constant, with the type that an `any` contains there (TYPE-8).
     pub(super) fn constant_key(
         &self,
         node: Written<'_>,
         ty: &Type,
         expr: Option<&Expr>,
         pool: &mut KeyPool,
-    ) -> Option<ConstantValue> {
+    ) -> Option<(Option<String>, ConstantValue)> {
         if !ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
-            return self.read_value(node, Some(ty)).ok();
+            return self.plain_key(node, ty);
         }
         let expr = expr?;
         let mut state = KeyRead {
@@ -443,9 +536,10 @@ impl Typer<'_> {
                 declaration,
             } = &expr.kind
         {
-            return Some(ConstantValue::Str(format!("{module}:{declaration}")));
+            let name = format!("{module}:{declaration}");
+            return Some((None, ConstantValue::Str(name)));
         }
-        projected
+        projected.map(|value| (None, value))
     }
 
     pub(super) fn check_collection_constants<'a, 'e>(
@@ -461,9 +555,10 @@ impl Typer<'_> {
         };
         let mut pool = KeyPool::default();
         let mut known = HashMap::new();
-        let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
+        let mut symbolic: Vec<(Option<String>, ConstantValue, Location)> = Vec::new();
         for (node, expr) in nodes.zip(expressions) {
-            let Some(value) = self.constant_key(node, ty, Some(expr), &mut pool) else {
+            let Some((contained, value)) = self.constant_key(node, ty, Some(expr), &mut pool)
+            else {
                 continue;
             };
             // EXPR-9, GEN-7l: a key or a member that a generic argument
@@ -471,21 +566,21 @@ impl Typer<'_> {
             self.defer_value_check(&value, node);
             let at = node.at();
             let first = if let Some(key) = value.key() {
-                match known.entry(key) {
+                match known.entry((contained, key)) {
                     Entry::Occupied(entry) => Some(*entry.get()),
                     Entry::Vacant(entry) => {
                         entry.insert(at);
                         None
                     }
                 }
-            } else if let Some((_, first)) = symbolic
+            } else if let Some((_, _, first)) = symbolic
                 .iter()
-                .find(|(old, _)| old.same(&value) == Some(true))
+                .find(|(ty, old, _)| *ty == contained && old.same(&value) == Some(true))
             {
                 Some(*first)
             } else {
                 if value.same(&value) == Some(true) {
-                    symbolic.push((value, at));
+                    symbolic.push((contained, value, at));
                 }
                 None
             };

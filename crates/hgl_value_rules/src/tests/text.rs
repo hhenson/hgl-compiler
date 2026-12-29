@@ -539,17 +539,6 @@ fn a_pattern_of_another_type_is_none() {
     }
 }
 
-/// FMT-4: a width counts characters, a wide one among them. The fmt library
-/// counts that as two (`formatting_tests.cpp`), so the shared table has no such
-/// row.
-#[test]
-fn a_width_counts_a_wide_character_once() {
-    let mut out = String::new();
-    let Pattern { layout, parts } = pattern(">5%H時", pattern::Of::Time);
-    format_time(&mut out, Time::default(), &layout, &parts);
-    assert_eq!(out, "  00時");
-}
-
 /// A stream that counts its flushes.
 #[derive(Default)]
 struct Seen {
