@@ -4,7 +4,7 @@
 use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
 
-use super::{emit_with, read_bundled_program};
+use super::{emit_with, module, read_bundled_program};
 
 /// What the target refuses of the module `text`, when the analyser has
 /// rejected nothing in it but a `null` given to an `any` (TYPE-14). A
@@ -168,60 +168,75 @@ fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
     );
 }
 
-/// TYPE-8, TYPE-14, EXPR-2 (#1296): unsupported `any` / `any?` conversions are
-/// refused before emitting C++, and non-empty `set<any>` / `dict<any, _>`
-/// literals count as possibly failing so EXPR-2 evaluates them before a later
-/// failing operand.
+/// TYPE-8, TYPE-14, ERR-12: read an optional box and box a different
+/// nullable whole, including in arguments and aggregate entries.
 #[test]
-fn unsupported_any_conversions_refuse_and_keyed_literals_order_failures() {
-    let reported = refused_past_null_errors(concat!(
+fn nullable_values_in_boxed_places() {
+    let unit = module(concat!(
         "module m\n",
-        "struct Holder {\n",
-        "    v: any\n",
-        "}\n",
-        "const BAD_CONST: any = null\n",
-        "const fn take_any(p: any) -> bool => p == p\n",
-        "const fn take_i64(p: i64) -> i64 => p\n",
-        "const fn opt_to_any(p: any?) -> any => p\n",
-        "const fn any_to_i64(p: any) -> i64 => p\n",
-        "const fn opt_i64_to_any(p: i64?) -> any => p\n",
-        "const fn null_local() -> i64 {\n",
-        "    let x: any = null\n",
-        "    return 0\n",
-        "}\n",
-        "const fn bad_holder(p: any?) -> Holder => Holder(v: null)\n",
-        "const fn bad_holder_opt(p: any?) -> Holder => Holder(v: p)\n",
-        "const fn bad_list() -> list<any> => [null]\n",
-        "const fn bad_dict(p: str) -> dict<str, any> => {p: null}\n",
-        "const fn bad_call_any(p: any?) -> bool => take_any(p)\n",
-        "const fn bad_call_i64(p: any) -> i64 => take_i64(p)\n",
-        "const fn bad_if(c: bool) -> any => if c { 1 } else { null }\n",
-        "const fn bad_ok(p: any?) -> result<any, error> => ok(p)\n",
-        "const fn bad_dict_read(d: dict<any, i64>, p: any?) -> i64 => d[p]\n",
-        "const fn bad_dict_null(d: dict<any, i64>) -> i64 => d[null]\n",
-        "const fn bad_assign(p: any?) -> i64 {\n",
+        "struct Holder { v: any }\n",
+        "struct Link { tail: Link? = null }\n",
+        "const NONE_I64: i64? = null\n",
+        "const fn with_default(x: any = NONE_I64) -> bool => x == x\n",
+        "const fn calls_default() -> bool => with_default()\n",
+        "const fn lift_link(p: Link?) -> any? => p\n",
+        "const fn whole(p: i64?) -> any => p\n",
+        "const fn mixed(c: bool, p: any?) -> any => if c { p } else { 1 }\n",
+        "const fn holder(p: any?) -> Holder => Holder(v: p)\n",
+        "const fn comp(xs: list<any?>) -> list<any> => [for x in xs: x]\n",
+        "const fn take(p: any?) -> bool => with_default(p)\n",
+        "const fn success(p: any?) -> result<any, error> => ok(p)\n",
+        "const fn lookup(d: dict<any, i64>, p: any?) -> i64 => d[p]\n",
+        "const fn assign(p: any?) -> any {\n",
         "    var x: any = 1\n",
         "    x = p\n",
-        "    return 0\n",
+        "    return x\n",
         "}\n",
     ));
-    for (needle, count) in [
-        ("a conversion from `any?` to `any`", 6),
-        ("a conversion from `any` to `i64`", 2),
-        ("a conversion from `i64?` to `any`", 1),
-        ("a conversion from `null` to `any`", 6),
-    ] {
-        let actual = reported
-            .iter()
-            .filter(|message| message.contains(needle))
-            .count();
-        assert!(
-            actual >= count,
-            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
-            reported
-        );
-    }
+    assert!(unit.contains("::hglrt::any::box_nullable(p_hgl)"), "{unit}");
+    assert!(unit.contains("require_non_null<::hglrt::any>"), "{unit}");
+    assert!(unit.contains("propagate_non_null<::hglrt::any>"), "{unit}");
+}
 
+/// TYPE-8, EXPR-5, CTRL-10, OPS-5, TST-4: no implicit unboxing, even
+/// when a concrete type is required by an operation or an argument.
+#[test]
+fn concrete_places_reject_boxes_during_analysis() {
+    for declaration in [
+        "const fn f(p: any) -> i64 => p",
+        "const fn f(p: any?) -> i64? => p",
+        "const fn g(p: i64) -> i64 => p\nconst fn f(p: any) -> i64 => g(p)",
+        "const fn f(p: any) -> result<i64, str> => err(p)",
+        "const fn f(p: any) -> error => error(message: p)",
+        "const fn f(p: any) -> error => error(message: \"m\", code: p)",
+        "const fn f(p: any) -> i64 => if p { 1 } else { 0 }",
+        "const fn f(p: any) -> i64 {\n    if p { return 1 }\n    return 0\n}",
+        "const fn f(p: any) -> i64 {\n    while p { return 1 }\n    return 0\n}",
+        "const fn f(xs: list<i64>, p: any) -> i64 => xs[p]",
+        "const fn f(p: any) {\n    var xs = [1]\n    xs[p] = 2\n}",
+        "const fn f(p: any) -> delta<i64?> => delta<i64?>(value: p)",
+        "struct Row { x: i64 }\nconst fn f(p: any) -> delta<Row> => delta<Row>(x: p)",
+        "const fn f(p: any) -> bool => !p",
+        "const fn f(p: any) -> bool => p && true",
+        "const fn f(p: any) -> bool => false || p",
+        "const fn f(n: any) -> list<i64> => [for i in 0..<n: i]",
+        "const fn f(n: any) -> list<i64> => [for i in n..<5: i]",
+        "test bad_assert {\n    let p: any = true\n    assert p\n}",
+        "const fn f(d: delta<any?>) -> bool => !d.value",
+        "const fn f(d: delta<any?>) -> i64 => d.value",
+        "struct Row { x: any }\nconst fn f(d: delta<Row>) -> i64 => d.x",
+        "const fn f(p: any) {\n    var xs: list<i64> = []\n    append(xs, p)\n}",
+        "const fn f(d: dict<i64, i64>, p: any?) -> result<i64, error> => get(d, p)",
+    ] {
+        let source = format!("module m\n{declaration}\n");
+        let (_, _, diagnostics) = read_bundled_program(&[("m.hgl", &source)]);
+        assert!(diagnostics.has_errors(), "{declaration}");
+    }
+}
+
+/// EXPR-2: keyed literals holding boxes can fail before later operands.
+#[test]
+fn keyed_literals_order_failures() {
     let ordered = emit_with(
         &[(
             "m.hgl",
@@ -253,72 +268,9 @@ fn unsupported_any_conversions_refuse_and_keyed_literals_order_failures() {
     );
 }
 
-/// TYPE-1, TYPE-8, TYPE-14, TYPE-16g.3, EXPR-7, EXPR-17, CTRL-10, ERR-2, ERR-4,
-/// UNIT-8 (#1296 round 2): remaining unboxed/optional `any` positions refuse,
-/// `delta<any?>` admits `any` and disambiguates construction, and abstract
-/// structs emit `abstract_fields`.
+/// TYPE-8, TYPE-16g.3: explicit delta construction and abstract fields.
 #[test]
-fn round_two_any_positions_delta_and_abstract_fields() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "struct Link {\n",
-                "    tail: Link? = null\n",
-                "}\n",
-                "const NONE_I64: i64? = null\n",
-                "const fn with_opt_default(x: any = NONE_I64) -> bool => x == x\n",
-                "const fn calls_bad_default() -> bool => with_opt_default()\n",
-                "const fn bad_comp(xs: list<any?>) -> list<any> => [for x in xs: x]\n",
-                "const fn bad_err(x: any) -> result<i64, str> => err(x)\n",
-                "const fn bad_error_msg(x: any) -> error => error(message: x)\n",
-                "const fn bad_error_code(x: any) -> error => error(message: \"m\", code: x)\n",
-                "const fn bad_if_expr(p: any) -> i64 => if p { 1 } else { 0 }\n",
-                "const fn bad_if_stmt(p: any) -> i64 {\n",
-                "    if p { return 1 }\n",
-                "    return 0\n",
-                "}\n",
-                "const fn bad_else_if(c: bool, p: any) -> i64 {\n",
-                "    if c { return 1 } else if p { return 2 }\n",
-                "    return 0\n",
-                "}\n",
-                "const fn bad_while(p: any) -> i64 {\n",
-                "    while p { return 1 }\n",
-                "    return 0\n",
-                "}\n",
-                "const fn bad_index_read(xs: list<i64>, p: any) -> i64 => xs[p]\n",
-                "const fn bad_index_place(p: any) -> i64 {\n",
-                "    var xs: list<i64> = [1]\n",
-                "    xs[p] = 2\n",
-                "    return xs[0]\n",
-                "}\n",
-                "const fn lift_link(p: Link?) -> any? => p\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    for (needle, count) in [
-        ("a conversion from `i64?` to `any`", 1),
-        ("a conversion from `any?` to `any`", 1),
-        ("a conversion from `any` to `str`", 2),
-        ("a conversion from `any` to `str?`", 1),
-        ("a conversion from `any` to `bool`", 4),
-        ("a conversion from `any` to `i64`", 2),
-        ("a conversion from `Link?` to `any?`", 1),
-    ] {
-        let actual = emitted
-            .reported
-            .iter()
-            .filter(|message| message.contains(needle))
-            .count();
-        assert!(
-            actual >= count,
-            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
-            emitted.reported
-        );
-    }
-
+fn boxed_delta_construction_and_abstract_fields() {
     let ok = emit_with(
         &[(
             "m.hgl",
@@ -370,124 +322,22 @@ fn round_two_any_positions_delta_and_abstract_fields() {
     );
 }
 
-/// TYPE-14, TYPE-16, TYPE-16g.3, EXPR-6, EXPR-16, EXPR-17, OPS-5, TST-4
-/// (#1296 round 3): implicit non-`any` into `delta<any?>`, `any` in non-`any`
-/// delta properties, Boolean operators/`assert`, and range bounds refuse
-/// before emitting C++.
+/// TYPE-8, TYPE-14, TYPE-16g.3, ERR-12: implicit publication boxes
+/// the payload. Reading its optional value as any checks for null.
 #[test]
-fn round_three_any_delta_boolean_and_range_guards() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "struct Row {\n",
-                "    x: i64\n",
-                "}\n",
-                "const fn implicit_i64_to_delta_opt(p: i64) -> delta<any?> => p\n",
-                "const fn any_in_i64_delta(p: any) -> delta<i64?> => delta<i64?>(value: p)\n",
-                "const fn any_in_struct_delta(p: any) -> delta<Row> => delta<Row>(x: p)\n",
-                "const fn bad_not(p: any) -> i64 => if !p { 1 } else { 0 }\n",
-                "const fn bad_and(p: any) -> bool => p && true\n",
-                "const fn bad_or(p: any) -> bool => false || p\n",
-                "const fn bad_range_upper(n: any) -> list<i64> => [for i in 0..<n: i]\n",
-                "const fn bad_range_lower(n: any) -> list<i64> => [for i in n..<5: i]\n",
-                "test bad_assert {\n",
-                "    let p: any = true\n",
-                "    assert p\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    for (needle, count) in [
-        ("a conversion from `i64` to `delta<any?>`", 1),
-        ("a conversion from `any` to `i64?`", 2),
-        ("a conversion from `any` to `bool`", 4),
-        ("a conversion from `any` to `i64`", 2),
-    ] {
-        let actual = emitted
-            .reported
-            .iter()
-            .filter(|message| message.contains(needle))
-            .count();
-        assert!(
-            actual >= count,
-            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
-            emitted.reported
-        );
-    }
-}
-
-/// TYPE-14, TYPE-16c, TYPE-16g.3, TYPE-18, EXPR-6, OPS-5 (#1296 rounds 4-5):
-/// `hgl_analyser` keeps `any?` on `delta<any?>.value` and on `any` fields of
-/// struct deltas, so `type(...)` reports `"any?"`, `== null` checks
-/// `.has_value()`, and `!` / `-> i64` / `-> any` refuse. Optional
-/// `delta<any?>?` refuses implicit non-`any` values while admitting `any`.
-#[test]
-fn round_four_optional_any_delta_and_null_reads() {
-    let analyser_rejected = [
-        "const fn neg(d: delta<any?>) -> bool => !d.value\n",
-        "const fn n(d: delta<any?>) -> i64 => d.value\n",
-        "struct Row { x: any }\nconst fn neg_row(d: delta<Row>) -> bool => !d.x\n",
-        "struct Row { x: any }\nconst fn n_row(d: delta<Row>) -> i64 => d.x\n",
-    ];
-    for snippet in analyser_rejected {
-        let source = format!("module m\n{snippet}");
-        let (_, _, diagnostics) = read_bundled_program(&[("m.hgl", source.as_str())]);
-        if diagnostics.has_errors() {
-            continue;
-        }
-        let emitted = emit_with(
-            &[("m.hgl", source.as_str())],
-            &hgl_hgraph::runtime::provides,
-        );
-        assert!(
-            emitted.reported.iter().any(|message| {
-                message.contains("a conversion from `any` to ")
-                    || message.contains("a conversion from `any?` to ")
-            }),
-            "expected analyser or hgraph to reject `{snippet}`, got {:?}",
-            emitted.reported
-        );
-    }
-
-    let refused = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "struct OptRow {\n",
-                "    x: any?\n",
-                "}\n",
-                "struct Row {\n",
-                "    x: any\n",
-                "}\n",
-                "const fn bad_row_i64(p: i64) -> delta<OptRow> => delta<OptRow>(x: p)\n",
-                "const fn bad_opt_delta_i64(p: i64) -> delta<any?>? => p\n",
-                "const fn bad_opt_delta_any_opt(p: any?) -> delta<any?>? => p\n",
-                "const fn bad_unbox_delta_value(d: delta<any?>) -> any => d.value\n",
-                "const fn bad_unbox_row_delta(d: delta<Row>) -> any => d.x\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    for (needle, count) in [
-        ("a conversion from `i64` to `delta<any?>?`", 2),
-        ("a conversion from `any?` to `delta<any?>?`", 1),
-        ("a conversion from `any?` to `any`", 2),
-    ] {
-        let actual = refused
-            .reported
-            .iter()
-            .filter(|message| message.contains(needle))
-            .count();
-        assert!(
-            actual >= count,
-            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
-            refused.reported
-        );
-    }
+fn optional_any_delta_and_null_reads() {
+    let unit = module(concat!(
+        "module m\n",
+        "struct OptRow { x: any? }\n",
+        "struct Row { x: any }\n",
+        "const fn publish(p: i64) -> delta<any?> => p\n",
+        "const fn row(p: i64) -> delta<OptRow> => delta<OptRow>(x: p)\n",
+        "const fn maybe(p: i64) -> delta<any?>? => p\n",
+        "const fn optional(p: any?) -> delta<any?>? => p\n",
+        "const fn payload(d: delta<any?>) -> any => d.value\n",
+        "const fn field(d: delta<Row>) -> any => d.x\n",
+    ));
+    assert_eq!(unit.matches("require_non_null<::hglrt::any>").count(), 2);
 
     let ok = emit_with(
         &[(
@@ -591,38 +441,23 @@ fn conditional_any_with_a_null_side_is_a_nullable_any() {
     assert!(!unit.contains("::hglrt::any()"), "{unit}");
 }
 
-/// CTRL-10, TYPE-8, TYPE-14, ERR-12 (#2073): the `any?` of an `if` with no
-/// `else` is refused where an `any` is expected, as any other `any?` is. One
-/// with a branch written `null` is the analyser's to reject (CTRL-10).
+/// CTRL-10, TYPE-8, TYPE-14, ERR-12: read the nullable result once.
 #[test]
-fn conditional_any_with_no_else_is_refused_as_an_any() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "const fn no_else(c: bool, p: any) -> any => if c { p }\n",
-                "const fn chain(c: bool, d: bool, p: any) -> any => if c { p } else if d { p }\n",
-                "const fn local(c: bool, p: any) -> any {\n",
-                "    let x = if c { p }\n",
-                "    return x\n",
-                "}\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(
-        emitted.reported,
-        ["m.hgl:2:45", "m.hgl:3:52", "m.hgl:6:12",].map(|at| format!(
-            "{at} the hgraph target does not write a conversion from `any?` to `any` yet"
-        ))
-    );
+fn conditional_any_with_no_else_is_read_as_an_any() {
+    let unit = module(concat!(
+        "module m\n",
+        "const fn no_else(c: bool, p: any) -> any => if c { p }\n",
+        "const fn chain(c: bool, d: bool, p: any) -> any => if c { p } else if d { p }\n",
+        "const fn local(c: bool, p: any) -> any {\n",
+        "    let x = if c { p }\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert_eq!(unit.matches("require_non_null<::hglrt::any>").count(), 3);
 }
 
-/// TYPE-8, TYPE-14, LIST-1, CAP-6 (#2074): generic native functions and
-/// candidates (`append`, `get`, `put`) substitute `Type::Parameter` before
-/// checking `any` / `any?` conversions, accepting `any` arguments and
-/// refusing `i64?`, `any?`, `null` into `any` and `any` into `i64`.
+/// TYPE-8, TYPE-14, LIST-1, CAP-6: generic native calls check the
+/// substituted parameter type before boxing or reading a nullable.
 #[test]
 fn generic_native_calls_substitute_type_parameters_for_any_checks() {
     let accepted = emit_with(
@@ -671,48 +506,19 @@ fn generic_native_calls_substitute_type_parameters_for_any_checks() {
         "expected substituted generic native calls to emit cleanly:\n{unit}"
     );
 
-    let reported = refused_past_null_errors(concat!(
+    let unit = module(concat!(
         "module m\n",
-        "const fn bad_append_opt_i64(opt_i64: i64?) -> list<any> {\n",
+        "const fn add_boxes(i: i64?, p: any?) -> list<any> {\n",
         "    var xs: list<any> = []\n",
-        "    append(xs, opt_i64)\n",
-        "    return xs\n",
-        "}\n",
-        "const fn bad_append_opt_any(opt_any: any?) -> list<any> {\n",
-        "    var xs: list<any> = []\n",
-        "    append(xs, opt_any)\n",
-        "    return xs\n",
-        "}\n",
-        "const fn bad_append_null() -> list<any> {\n",
-        "    var xs: list<any> = []\n",
-        "    append(xs, null)\n",
-        "    return xs\n",
-        "}\n",
-        "const fn bad_append_i64(p: any) -> list<i64> {\n",
-        "    var xs: list<i64> = []\n",
+        "    append(xs, i)\n",
         "    append(xs, p)\n",
         "    return xs\n",
         "}\n",
-        "const fn bad_get_opt_i64(d: dict<any, i64>, opt_i64: i64?) -> result<i64, error> => get(d, opt_i64)\n",
-        "const fn bad_get_opt_any(d: dict<any, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
-        "const fn bad_get_i64_opt_any(d: dict<i64, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
+        "const fn lookup(d: dict<any, i64>, k: i64?) -> result<i64, error> => get(d, k)\n",
+        "const fn read_key(d: dict<any, i64>, k: any?) -> result<i64, error> => get(d, k)\n",
     ));
-    for (needle, count) in [
-        ("a conversion from `i64?` to `any`", 2),
-        ("a conversion from `any?` to `any`", 2),
-        ("a conversion from `null` to `any`", 1),
-        ("a conversion from `any` to `i64`", 2),
-    ] {
-        let actual = reported
-            .iter()
-            .filter(|message| message.contains(needle))
-            .count();
-        assert!(
-            actual == count,
-            "expected {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
-            reported
-        );
-    }
+    assert!(unit.contains("::hglrt::any::box_nullable("), "{unit}");
+    assert!(unit.contains("require_non_null<::hglrt::any>"), "{unit}");
 }
 
 /// CTRL-10, TYPE-8, TYPE-14 (#2121): the target refuses a block or an `if`

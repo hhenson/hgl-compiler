@@ -434,7 +434,7 @@ test any_type_that_is_a_shape {
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
     assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
-    assert eval main_shape_area(shapes: [["main": dot], ["main": circle]]) == [0.75, 12.5]
+    assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
 }
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
@@ -569,4 +569,15 @@ test numbers_as_bytes {
     assert convert<i64>{invalid: .fail}(data) == 258
     assert convert<i64>{order: .little, invalid: .fail}(data) == 513
     assert contiguous(data + data).is_contiguous
+}
+
+# TYPE-8, CTRL-10, ERR-12
+const fn chosen_tag(chosen: bool, value: any) -> any {
+    let tag: any = if chosen { value }
+    return tag
+}
+
+test reading_an_optional_tag {
+    assert chosen_tag(true, 3) == 3
+    assert raises("value.null") { chosen_tag(false, 3) }
 }
