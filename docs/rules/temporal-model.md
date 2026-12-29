@@ -63,6 +63,10 @@ analyser: partial
   use the bounds of iteration names and their immutable aliases. Reached
   initializers and loop bindings supply the category of later reads.
 
+lowering: partial
+
+- Items 3 and 4: service timing treats joined meshes as a single host with direct reads and sends. An outside key crosses a feedback (MESH-3, MESH-8). Execution of the host awaits #3905.
+
 hgraph: partial
 
 - Wires dependencies without reading live payloads. hgraph evaluates the graph in

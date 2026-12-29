@@ -796,3 +796,15 @@ fn row(n: i64) -> list<i64> {{ when valid(n) {{ return [n] }} }}
         );
     }
 }
+
+/// MESH-3, SVC-23: the key is sent through feedback. The host gives
+/// the current result, with a dependence on the key for adaptor timing.
+#[test]
+fn an_outside_ask_keeps_its_key_and_result_separate() {
+    followed(
+        "mesh price(id: i64) -> result<i64, error> => ok(1)
+adaptor a serves quotes { quotes = prices(taken(price(count_of(quotes.keys)))) }
+",
+        &["-> price = keys(quotes)", "quotes = keys(quotes)~ price()"],
+    );
+}
