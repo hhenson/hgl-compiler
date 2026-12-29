@@ -3954,7 +3954,7 @@ fn an_errors_block_stands_among_declarations_not_in_a_test() {
 /// like a directly written comparison. Both forks keep the same bytes.
 #[test]
 fn comparison_forks_end_at_the_first_common_expression() {
-    use hgl_parser::{HasSpan, Limits, outline, parse};
+    use hgl_parser::{HasSpan, outline};
     let cases = [
         ("f(a<b,c>(d))", "f(a < b,c > (d))"),
         ("x + a<b>(c) * y", "x + a < b > (c) * y"),
@@ -3973,26 +3973,13 @@ fn comparison_forks_end_at_the_first_common_expression() {
         ("{ a<b,c>(d) }", "{ a < b,c > (d) }"),
     ];
     for (written, spaced) in cases {
-        let mut sources = hgl_source::SourceMap::new();
-        let file = sources
-            .add(
-                "angles.hgl",
-                format!("let answer = flag && {written} == true\n"),
-            )
-            .unwrap();
-        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let parsed = parse(
-            &sources,
-            file,
-            &tokens,
+        let parsed = run(
             Entry::Statements,
-            Limits::default(),
-            &mut diagnostics,
+            &format!("let answer = flag && {written} == true\n"),
         );
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(parsed.findings.is_empty(), "{}", parsed.report);
         let run = parsed
-            .syntax()
+            .tree
             .descendants()
             .find(|n| n.kind() == SyntaxKind::UndecidedConstructor)
             .unwrap();
@@ -4046,23 +4033,12 @@ fn angle_readings_respect_the_expression_slot() {
 /// exposes a comma, even if several other comparisons lead to it.
 #[test]
 fn pair_restricts_only_the_run_that_splits() {
-    use hgl_parser::{Limits, parse};
-    let mut sources = hgl_source::SourceMap::new();
-    let file = sources
-        .add("pair.hgl", "let answer = {1:a<b<c<d,e>(f)>(g)>(h)}\n")
-        .unwrap();
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let parsed = parse(
-        &sources,
-        file,
-        &tokens,
+    let parsed = run(
         Entry::Statements,
-        Limits::default(),
-        &mut diagnostics,
+        "let answer = {1:a<b<c<d,e>(f)>(g)>(h)}\n",
     );
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let mut root = parsed.syntax();
+    assert!(parsed.findings.is_empty(), "{}", parsed.report);
+    let mut root = parsed.tree;
     for name in ["a", "b"] {
         let run = root
             .descendants()

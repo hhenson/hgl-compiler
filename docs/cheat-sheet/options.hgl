@@ -144,6 +144,10 @@ test a_link_with_an_option {
     assert !fair(false, 1, 1)
     # Both sides are evaluated, so nothing on the left protects the division.
     assert raises("numeric.division_by_zero") { fair(true, 1, 0) }
+    assert raises("numeric.division_by_zero") { fair(false, 1, 0) }
+    # EXPR-6, EXPR-20. A plain outer guard skips the entire call.
+    let size = 0
+    assert !(size != 0 && fair(false, 1, size))
 }
 
 const fn scaled{by: i64 = 2}(n: i64) -> i64 => n * by

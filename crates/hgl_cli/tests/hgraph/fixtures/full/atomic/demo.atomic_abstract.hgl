@@ -206,6 +206,8 @@ test atomic_struct_with_abstract_field {
     let r = Round(name: "r", radius: 2.0)
     let s = Square(name: "s", sides: 4, side: 3.0)
     assert eval make_box(flag: [true, false]) == [Box(label: "one", shape: r), Box(label: "two", shape: s)]
+    # TYPE-3, TYPE-9: whole trace equality sees descendant fields inside the box.
+    assert eval make_box(flag: [true]) != [Box(label: "one", shape: Round(name: "r", radius: 9.0))]
     assert eval boxed_info(flag: [true, false]) == ["one:r", "two:s"]
     assert eval make_atomic_box(label: ["k"], round: [r]) == ["r"]
 }

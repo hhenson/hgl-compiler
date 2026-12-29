@@ -1,4 +1,5 @@
-//! Struct literals contextualized by comparison operands (EXPR-10, TYPE-5, OPS-12).
+//! Brace literals contextualized by the other operand of a symbol
+//! (EXPR-9, EXPR-10, EXPR-19, TYPE-5, OPS-12).
 
 use crate::common;
 
@@ -165,6 +166,80 @@ fn a_literal_that_cannot_take_the_payloads_shape_keeps_its_rejection() {
     }
 }
 
+/// EXPR-19, EXPR-9, GEN-3c: a candidate whose place stays generic takes a
+/// brace operand of a symbol as it takes the named call's argument, on
+/// either side, beside a candidate that takes an element (#3666). The
+/// operators are ones core declares no set or dictionary candidate for.
+#[test]
+fn a_generic_place_takes_a_brace_operand_as_the_named_call_does() {
+    let checked = module(
+        r#"
+impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> set<T> requires C == set<T> => rhs
+impl const fn mul_<T>(lhs: set<T>, rhs: T) -> set<T> => lhs
+impl const fn div_<C, T>(lhs: set<T>, rhs: C) -> C requires C == set<T> => rhs
+impl const fn div_<T>(lhs: T, rhs: set<T>) -> set<T> => rhs
+impl const fn mod_<C, K, V>(lhs: C, rhs: dict<K, V>) -> dict<K, V>
+    requires C == dict<K, V> => rhs
+impl const fn mod_<K, V>(lhs: dict<K, V>, rhs: K) -> dict<K, V> => lhs
+const fn named(marks: set<i64>) -> set<i64> => mul_(marks, {,})
+const fn brackets(marks: set<i64>) -> set<i64> => marks * []
+const fn braces(marks: set<i64>) -> set<i64> => marks * {,}
+const fn nested(groups: set<set<i64>>) -> set<set<i64>> => groups * {{1,},}
+const fn nested_named(groups: set<set<i64>>) -> set<set<i64>> => mul_(groups, {{1,},})
+const fn left_named(marks: set<i64>) -> set<i64> => div_({,}, marks)
+const fn left(marks: set<i64>) -> set<i64> => ({,}) / marks
+const fn keyed_named(rows: dict<i64, i64>) -> dict<i64, i64> => mod_(rows, {:})
+const fn keyed(rows: dict<i64, i64>) -> dict<i64, i64> => rows % {:}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-19, EXPR-9: the module of #3666 as it was reported, beside the set
+/// candidates of core, and with its second overload declared first.
+#[test]
+fn the_reported_overloads_take_a_brace_operand_in_either_order() {
+    let general =
+        "impl const fn add_<C, T>(lhs: C, rhs: set<T>) -> set<T> requires C == set<T> => rhs\n";
+    let element = "impl const fn add_<T>(lhs: set<T>, rhs: T) -> set<T> => lhs\n";
+    for operator in ["add_", "mul_"] {
+        let symbol = if operator == "add_" { "+" } else { "*" };
+        for overloads in [
+            general.to_string(),
+            format!("{general}{element}"),
+            format!("{element}{general}"),
+        ] {
+            let checked = module(&format!(
+                "{}const fn named(marks: set<i64>) -> set<i64> => {operator}(marks, {{,}})\n\
+                 const fn brackets(marks: set<i64>) -> set<i64> => marks {symbol} []\n\
+                 const fn braces(marks: set<i64>) -> set<i64> => marks {symbol} {{,}}\n\
+                 const fn nested(groups: set<set<i64>>) -> set<set<i64>> => \
+                 groups {symbol} {{{{1,}},}}\n\
+                 const fn nested_named(groups: set<set<i64>>) -> set<set<i64>> => \
+                 {operator}(groups, {{{{1,}},}})\n",
+                overloads.replace("add_", operator)
+            ));
+            assert_eq!(checked.summary(), NONE, "{overloads}: {}", checked.report);
+        }
+    }
+}
+
+/// TYPE-5, EXPR-10: a generic place that does not take the literal leaves
+/// the struct its schema, from the candidate that does.
+#[test]
+fn a_generic_place_that_does_not_fit_keeps_the_struct_schema() {
+    let checked = module(
+        r#"
+struct Pair { p: i64 }
+impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> C requires C == Pair => lhs
+impl const fn mul_(lhs: Pair, rhs: Pair) -> Pair => rhs
+const fn fields(a: Pair) -> Pair => a * ({p: 1})
+const fn entries(a: Pair) -> Pair => a * {1,}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// EXPR-19, GEN-5d, TYPE-5: the other operand determines the same
 /// struct for a named operator call and a symbol (#2265).
 #[test]
@@ -233,4 +308,79 @@ const fn members() -> bool => joined(rhs: {p: 1}, lhs: {1, 2})
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-3, FN-12, TYPE-5: the other operand's block keeps its locals while the
+/// candidates of a brace literal are asked. Its atomic connection gives `T`
+/// the payload that `requires` names, as the connection's own name does. A
+/// local taken for a value would give the atomic, and the literal no struct
+/// (#4083).
+#[test]
+fn a_brace_operand_beside_a_block_keeps_the_blocks_connection() {
+    for operand in [
+        "quote",
+        "({\n        let alias = quote\n        alias\n    })",
+    ] {
+        for expression in [
+            format!("({{n: 1}}) * {operand}"),
+            format!("mul_({{n: 1}}, {operand})"),
+        ] {
+            let checked = module(&format!(
+                r#"
+struct Pair {{ p: i64 }}
+struct Left {{ n: i64 }}
+impl const fn mul_<T>(lhs: Left, rhs: T) -> i64 requires T == Pair => 1
+fn wired(quote: atomic<Pair>) -> i64 {{
+    return {expression}
+}}
+"#
+            ));
+            assert_eq!(checked.summary(), NONE, "{expression}: {}", checked.report);
+        }
+    }
+}
+
+/// EXPR-2, EXPR-3, EXPR-13: a keyed literal is read where it is written, so
+/// an assignment in an argument after it does not reach it, and one in an
+/// argument before it does. Each spelling takes the dictionary the generic
+/// candidate asks for, not the struct of the other (#4083).
+#[test]
+fn a_keyed_literal_is_read_before_a_later_argument_assigns() {
+    let checked = |count: &str, expression: &str| {
+        module(&format!(
+            r#"
+struct Left {{ name: i64 }}
+impl const fn mul_<K, V>(lhs: dict<K, V>, rhs: i64) -> str requires V == i64 => "dict"
+impl const fn mul_(lhs: Left, rhs: i64) -> i64 => 1
+const fn kind(name: str, size: i64) -> str {{
+    var count: i64{count}
+    let found = {expression}
+    return found
+}}
+"#
+        ))
+    };
+    let block = "{\n        count = 5\n        size\n    }";
+    let before = [
+        format!("({{name: count}}) * ({block})"),
+        format!("mul_({{name: count}}, {block})"),
+    ];
+    for expression in &before {
+        let assigned = checked(" = 1", expression);
+        assert_eq!(
+            assigned.summary(),
+            NONE,
+            "{expression}: {}",
+            assigned.report
+        );
+        let unassigned = checked("", expression);
+        let codes: Vec<_> = unassigned
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, ["name/binding.unassigned"], "{}", unassigned.report);
+    }
+    let after = checked("", &format!("mul_(rhs: {block}, lhs: {{name: count}})"));
+    assert_eq!(after.summary(), NONE, "{}", after.report);
 }

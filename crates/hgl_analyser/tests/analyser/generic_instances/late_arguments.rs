@@ -659,6 +659,49 @@ fn late_graph_nested_calls() {
     );
 }
 
+/// GEN-3, GEN-7p, ERR-9: a call that a graph's instance rejects makes no
+/// instance, so its body adds no report. The call beside it is accepted,
+/// and what its body applies is told with its own path. The conditions are
+/// memberships: `V == i64` would give `V` its type before `x` has one (GEN-2d),
+/// and the argument would be refused before the `requires` is judged.
+#[test]
+fn late_graph_rejected_call_is_not_followed() {
+    let checked = late_graph(
+        "struct One<V> requires V in {str} { v: V }\n\
+         struct Wide<V> { one: One<V>? }\n\
+         const fn wrap_one<V>(v: V) -> One<V> requires V in {str} => One(v: v)\n\
+         const fn open_one<V>(v: V) -> bool {\n\
+             let w: Wide<V>? = null\n\
+             return true\n\
+         }\n\
+         const fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(wrap_one(x)) && open_one(x)",
+    );
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for finding in &checked.findings {
+        assert_eq!(
+            finding.code, "constraint/requires.unmet",
+            "{}",
+            checked.report
+        );
+    }
+    for (told, count) in [
+        ("the `requires` of `wrap_one` does not hold", 1),
+        ("the `requires` of `One` does not hold", 1),
+        ("makes the instance `open_one<f64>`", 1),
+        ("makes the instance `wrap_one<f64>`", 0),
+    ] {
+        assert_eq!(
+            checked.report.matches(told).count(),
+            count,
+            "{told}: {}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-2, EXPR-9: an inferred struct without a pack keeps the field
 /// whose empty brackets need their sibling's dictionary type.
 #[test]
