@@ -17,6 +17,8 @@ use crate::body::{
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
+use super::call_terms::GivenTerms;
+use super::candidates::Given;
 use super::constants::INTEGER;
 use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
@@ -418,8 +420,12 @@ impl<'a> Typer<'a> {
 
     /// `base.member`: a member of an enum, or a field of a struct
     /// value. A result and a `T?` are read for the T they hold (ERR-12,
-    /// ERR-15). Any other base is for a later part.
-    pub(super) fn member(&mut self, node: Written<'_>) -> (ExprKind, Type) {
+    /// ERR-15). Other known types can take a candidate (GEN-19).
+    pub(super) fn member(
+        &mut self,
+        node: Written<'_>,
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
         // The member's name is the last token: any word (LEX-9).
         let (Some(base), Some(name)) = (
             node.operand(Operand::Base),
@@ -456,7 +462,13 @@ impl<'a> Typer<'a> {
             return self.captured(base, name, output);
         }
         let at = Location::new(self.env.file, name.span);
-        self.member_of(base, name.text.as_ref(), at, Some((node.owner, node.used)))
+        self.member_of(
+            base,
+            name.text.as_ref(),
+            at,
+            Some((node.owner, node.used)),
+            expected,
+        )
     }
 
     /// `base.name` with `base` already read: the projection, or one left
@@ -468,7 +480,13 @@ impl<'a> Typer<'a> {
         name: &str,
         at: Location,
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        expected: Option<&Type>,
     ) -> (ExprKind, Type) {
+        let writing = self.modes.writing_member().is_some_and(|target| {
+            origin.is_some_and(|(owner, used)| {
+                self.env.program.operand_use(owner, used).at() == target
+            })
+        });
         let variant_proven = self.payload_proven(&base, name);
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
@@ -496,11 +514,17 @@ impl<'a> Typer<'a> {
                 _ => false,
             });
         if deferred_graph || self.deferred_pack_selection(&base).is_some() {
+            if let Some((owner, used)) = origin {
+                let source = self.env.program.operand_use(owner, used);
+                self.retain_site(Read::Member, at, source.site());
+            }
             return (
                 ExprKind::DeferredMember {
                     base: Box::new(base),
                     name: name.to_owned(),
                     instance_name: None,
+                    expected: expected.cloned().map(Box::new),
+                    writing,
                     at,
                     variant_proven,
                 },
@@ -512,7 +536,8 @@ impl<'a> Typer<'a> {
             && whole(&base.ty);
         let delta_type = checked_delta.then(|| base.ty.clone());
         let reported = self.results.diagnostics.len();
-        let resolved = self.member_value(base, name, at, variant_proven, origin);
+        let request = (expected, writing);
+        let resolved = self.member_value(base, name, at, variant_proven, origin, request);
         // The ordinary member reader handles known fields and its own
         // diagnostics. Close its silent fallback for this GEN-7 I9 read.
         if let Some(ty) = delta_type
@@ -577,6 +602,7 @@ impl<'a> Typer<'a> {
         name: &str,
         at: Location,
         mut variant_proven: bool,
+        request: (Option<&Type>, bool),
     ) -> Option<(ExprKind, Type)> {
         if !whole(&base.ty) {
             return None;
@@ -596,7 +622,10 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        let resolved = self.member_value(base.clone(), name, at, variant_proven, None);
+        let origin = self
+            .retained_operand(Read::Member, at)
+            .map(|source| (source.owner, source.used));
+        let resolved = self.member_value(base.clone(), name, at, variant_proven, origin, request);
         // A type parameter is whole but may still need a fitted instance.
         (!matches!(resolved.0, ExprKind::DeferredMember { .. })).then_some(resolved)
     }
@@ -660,7 +689,17 @@ impl<'a> Typer<'a> {
         at: Location,
         variant_proven: bool,
         origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        request: (Option<&Type>, bool),
     ) -> (ExprKind, Type) {
+        let (expected, writing) = request;
+        // GEN-19e unwraps built-in projections. Other names on a
+        // wrapped memberless type can select a candidate on the whole.
+        if matches!(base.ty, Type::Result { .. } | Type::Nullable(_))
+            && !matches!(name, "value" | "error")
+            && super::places::missing_member(&base.ty, name, at).is_some()
+        {
+            return self.candidate_member(base, name, at, origin, request);
+        }
         let program = self.env.program;
         // What the member is read from, in the form that place takes it:
         // each form taken is read again for its member.
@@ -740,14 +779,19 @@ impl<'a> Typer<'a> {
                         base: Box::new(base),
                         name: name.to_owned(),
                         instance_name: None,
+                        expected: expected.cloned().map(Box::new),
+                        writing,
                         at,
                         variant_proven,
                     },
                     Type::Unknown,
                 );
             }
-            return (ExprKind::Unread, Type::Unknown);
+            return self.candidate_member(base, name, at, origin, request);
         };
+        if *kind == NamedKind::Enum {
+            return self.candidate_member(base, name, at, origin, request);
+        }
         if atomic && *kind != NamedKind::Struct {
             return (ExprKind::Unread, Type::Unknown);
         }
@@ -776,7 +820,17 @@ impl<'a> Typer<'a> {
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
-        let ty = if atomic {
+        let ty = self.struct_field_read_type(&base, ty, atomic);
+        let kind = ExprKind::Field {
+            base: Box::new(base),
+            member,
+        };
+        (kind, ty)
+    }
+
+    /// TYPE-9 and TYPE-11: the field type published or held by this base.
+    fn struct_field_read_type(&self, base: &Expr, ty: Type, atomic: bool) -> Type {
+        if atomic {
             // TYPE-9: an inferred field may become a scalar. Where
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
@@ -786,19 +840,14 @@ impl<'a> Typer<'a> {
                 }
                 _ => Type::atomic(ty),
             }
-        } else if self.ordinary_field_read(&base) {
+        } else if self.ordinary_field_read(base) {
             // TYPE-4, TYPE-9: on an ordinary struct value, an `atomic<V>`
             // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`),
             // and a window field the list of the values held (TYPE-11).
             held_type(self.env.program, &ty)
         } else {
             ty
-        };
-        let kind = ExprKind::Field {
-            base: Box::new(base),
-            member,
-        };
-        (kind, ty)
+        }
     }
 
     /// NATIVE-6: a property of a native type, read as an ordinary value.
@@ -849,6 +898,65 @@ impl<'a> Typer<'a> {
             member: 0,
         };
         (kind, Type::Scalar(Scalar::Bool))
+    }
+
+    /// GEN-19: ask the candidates of the call that a dot denotes.
+    fn candidate_member(
+        &mut self,
+        base: Expr,
+        name: &str,
+        at: Location,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        (expected, writing): (Option<&Type>, bool),
+    ) -> (ExprKind, Type) {
+        let unread = (ExprKind::Unread, Type::Unknown);
+        let Some(report) = super::places::missing_member(&base.ty, name, at) else {
+            return unread;
+        };
+        // GEN-20e: a direct write selects no getter. Core declares no setter.
+        if writing {
+            self.results.diagnostics.emit(report);
+            return unread;
+        }
+        let Some(operator) = self
+            .selection
+            .identity(self.env.program, CoreName::GetAttr.identity())
+        else {
+            self.results.diagnostics.emit(report);
+            return unread;
+        };
+        let operands = origin.and_then(|(owner, used)| {
+            let source = self.env.program.operand_use(owner, used);
+            if let (Some(base), Some(key)) =
+                (source.operand(Operand::Base), source.operand(Operand::Key))
+            {
+                return Some((base, key));
+            }
+            let named = [operator.declaration];
+            let found = (operator.module, named.as_slice());
+            let (_, base, key) = self.projection_operands(source, CoreName::GetAttr, found)?;
+            Some((base, key))
+        });
+        let Some((value_source, name_source)) = operands else {
+            self.results.diagnostics.emit(report);
+            return unread;
+        };
+        if self.value_candidates(operator).is_empty() {
+            self.results.diagnostics.emit(report);
+            return unread;
+        }
+        let name = Expr {
+            kind: ExprKind::Literal(Value::Str(name.to_owned())),
+            ty: Type::Scalar(Scalar::Str),
+            at,
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let given = vec![
+            Given::read(0, value_source.retain(), base),
+            Given::read(1, name_source.retain(), name),
+        ];
+        self.call_member(operator, given, at, expected)
     }
 
     /// True when reading a field of `base` reads an ordinary struct value

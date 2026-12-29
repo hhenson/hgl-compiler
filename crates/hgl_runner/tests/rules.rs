@@ -1943,10 +1943,9 @@ fn an_annotated_application_line_owns_its_file() {
     }
 }
 
-/// TST-21: a case that a file owns is declaration-owned — it always
-/// runs under named selectors, runs under `--rejections-only`, is left
-/// out of `--integration-only`, and carries file and module-line
-/// identity.
+/// TST-14, TST-21: a file-owned case runs under named selectors,
+/// `--rejections-only`, and `--integration-only`. It carries file and
+/// module-line identity.
 #[test]
 fn a_file_owned_case_is_declaration_owned() {
     let files = [

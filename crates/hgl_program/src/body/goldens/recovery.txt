@@ -3,10 +3,9 @@ file 0 SourceFile@0..322/61 module demo.recovery ModuleDecl@0..20/2
   #0 SourceFile@0..322/61 order=0
   #1 ModuleDecl@0..20/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..20/1 order=2 name="demo"@7..11 dot="."@11..12 name="recovery"@12..20
-  #3 Error@60..65/1 order=12 close=")"@60..61 operator="*"@62..63 literal="2"@64..65
-owner o0 demo.recovery.broken function file=0 FnDecl@22..59/9 name="broken"@31..37 modifier="const"@22..27
+owner o0 demo.recovery.broken function file=0 FnDecl@22..65/10 name="broken"@31..37 modifier="const"@22..27
   param[0] "a"@38..39 type=n0
-  result=n1 body=n2
+  result=n1 body=n2 recovered=n6
 n0 Ref builtin(i64) ScalarType@41..44/1
 n1 Ref builtin(i64) ScalarType@49..52/1
 n2 Region ArrowBody@53..59/3 arrow="=>"@53..55 steps=[] tail=n3
@@ -14,7 +13,9 @@ n3 Apply identity(add_) Binary@56..59/2 operator="+"@58..59
   left -> n4   right -> n5
 n4 Ref lexical(a) Name@56..57/1
 n5 Gap Missing@59..59/0 surviving=[]
-  #0 FnDecl@22..59/9 order=3 scope=#0 modifier="const"@22..27 keyword="fn"@28..30 name="broken"@31..37
+n6 Gap Recovered@22..65/10 surviving=[n7]
+n7 Gap Error@60..65/1 close=")"@60..61 operator="*"@62..63 surviving=[]
+  #0 FnDecl@22..65/10 order=3 scope=#0 modifier="const"@22..27 keyword="fn"@28..30 name="broken"@31..37
   #1 ParamList@37..45/3 order=4 scope=#0 open="("@37..38 close=")"@44..45
   #2 Param@38..44/2 order=5 scope=#0 name="a"@38..39 colon=":"@39..40
   #3 ScalarType@41..44/1 order=6 scope=#0 keyword="i64"@41..44
@@ -23,7 +24,9 @@ n5 Gap Missing@59..59/0 surviving=[]
   #6 ArrowBody@53..59/3 order=9 scope=#6 arrow="=>"@53..55
   #7 Binary@56..59/2 order=10 scope=#6 operator="+"@58..59
   #8 Name@56..57/1 order=11 scope=#6 name="a"@56..57
-  #9 Missing@59..59/0 order=10 scope=#6 synthetic
+  #9 Error@60..65/1 order=12 scope=#0 close=")"@60..61 operator="*"@62..63 literal="2"@64..65
+  #10 Missing@59..59/0 order=10 scope=#6 synthetic
+  #11 Recovered@22..65/10 order=3 scope=#0 synthetic
 owner o1 demo.recovery.missing function file=0 FnDecl@67..129/11 name="missing"@76..83 modifier="const"@67..72
   param[0] "a"@84..85 type=n0
   result=n1 body=n2

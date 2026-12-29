@@ -490,6 +490,10 @@ impl<'a> Typer<'a> {
             {
                 self.retract_unproven_reads(self.construct_reported, &argument.value);
             }
+            if let Some(report) = self.candidate_member_place(&argument.value) {
+                reports.push(report);
+                continue;
+            }
             let takes = format!("the `var` parameter `{}` of `{callee}`", parameter.name);
             // "that holds an ordinary value of the parameter's type":
             // the call gives the place what the parameter holds, so
