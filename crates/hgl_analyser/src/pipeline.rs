@@ -299,8 +299,20 @@ fn check_ordinary_inputs(
         })
         .map(|report| report.primary)
         .collect();
+    let store = &program.body_tree;
+    let mut rejected_nullable = Vec::new();
     let mut reported = HashSet::new();
+    // The reader queues named types after reading their arguments, so a
+    // malformed nullable argument is reported before its enclosing type.
     for input in inputs {
+        let key = store.annotation_key(input.owner, input.used);
+        let site = store.term_site(key);
+        if rejected_nullable
+            .iter()
+            .any(|&inner| inner != key && store.contains_term(site, inner))
+        {
+            continue;
+        }
         let ty = program
             .written_of(input.owner, input.used)
             .map_or(&input.ty, |written| &written.ty);
@@ -308,6 +320,9 @@ fn check_ordinary_inputs(
             || values::written_struct_with_a_window(program, ty, &recursive_fields).is_some())
             && reported.insert((input.at, input.rule))
         {
+            if input.rule == "TYPE-14" {
+                rejected_nullable.push(key);
+            }
             diagnostics.emit(crate::error(
                 Category::Type,
                 crate::codes::TYPE_NOT_ORDINARY,

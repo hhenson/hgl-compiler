@@ -1931,12 +1931,15 @@ fn nullable_named_windows_reject_in_generic_arguments_and_value_locals() {
         "    let v: Quote? = null\n",
         "    return v == null\n",
         "}\n",
+        "struct Box<T> { value: T }\n",
+        "const fn boxed(x: Box<Quote?>) -> bool => true\n",
     ));
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:4:30 type/type.not_ordinary TYPE-14",
             "m.hgl:6:12 type/type.not_ordinary TYPE-14",
+            "m.hgl:10:23 type/type.not_ordinary TYPE-14",
         ]
     );
 }
