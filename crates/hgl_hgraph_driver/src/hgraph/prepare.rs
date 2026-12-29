@@ -200,53 +200,31 @@ fn write(project: &Project<'_>, providers: &[Provider], entries: &mut Spellings)
             good = false;
         }
     };
-    // Place a batch before its writes so creating sibling directories
-    // cannot force a scan of the growing directory for each provider.
+    let mut staged_header = false;
     let headers: Vec<_> = providers
         .iter()
         .map(|provider| {
             if ambiguous(&provider.header) {
-                Err(
+                return Outcome::Refused(
                     "another module's path, or the start of it, differs from this one in case alone, \
                      and the two are one on some systems"
                         .into(),
-                )
-            } else {
-                place(project, entries, &provider.header)
+                );
             }
-        })
-        .collect();
-    let mut staged_header = false;
-    let headers: Vec<_> = providers
-        .iter()
-        .zip(headers)
-        .map(|(provider, path)| {
-            path.and_then(|path| {
-                check_ownership(project, &path)?;
-                header(&path, &provider.text, &mut staged_header)
-            })
-            .unwrap_or_else(Outcome::Refused)
+            place(project, entries, &provider.header)
+                .and_then(|path| header(&path, &provider.text, &mut staged_header))
+                .unwrap_or_else(Outcome::Refused)
         })
         .collect();
     entries.after_headers(staged_header);
 
-    let sources: Vec<_> = providers
-        .iter()
-        .zip(&headers)
-        .map(|(provider, outcome)| {
-            // A source for a refused header would include that header.
-            (!matches!(outcome, Outcome::Refused(_)))
-                .then(|| place(project, entries, &provider.source))
-        })
-        .collect();
-    for ((provider, outcome), path) in providers.iter().zip(headers).zip(sources) {
+    for (provider, outcome) in providers.iter().zip(headers) {
+        let refused = matches!(outcome, Outcome::Refused(_));
         say(&provider.header, outcome);
-        if let Some(path) = path {
-            let outcome = path
-                .and_then(|path| {
-                    check_ownership(project, &path)?;
-                    source(&path, &provider.stub)
-                })
+        // A source for a refused header would include that header.
+        if !refused {
+            let outcome = place(project, entries, &provider.source)
+                .and_then(|path| source(&path, &provider.stub))
                 .unwrap_or_else(Outcome::Refused);
             say(&provider.source, outcome);
         }
@@ -281,22 +259,6 @@ fn place(project: &Project<'_>, entries: &mut Spellings, path: &str) -> Result<P
     }
     entries.check(&at, name)?;
     Ok(at.join(name))
-}
-
-/// Recheck ownership just before a write. Earlier writes in the batch
-/// can make a configured cache path live.
-fn check_ownership(project: &Project<'_>, path: &Path) -> Result<(), String> {
-    let relative = path
-        .strip_prefix(&project.args.directory)
-        .expect("a placed provider is under the project");
-    let mut at = project.args.directory.clone();
-    for part in relative.parent().expect("a provider has a directory") {
-        at.push(part);
-        if let Some(why) = foreign(project, &at)? {
-            return Err(why);
-        }
-    }
-    Ok(())
 }
 
 /// LIB-11: only a missing component may be assumed safe to append.
@@ -412,6 +374,12 @@ impl Spellings {
                 .get(directory)
                 .is_none_or(|listing| listing.modified != modified)
         {
+            if self.directories.contains_key(directory)
+                && modified.is_some()
+                && missing_in_every_case(directory, name)?
+            {
+                return Ok(());
+            }
             self.directories.remove(directory);
             let unread = |error| format!("{} cannot be read: {error}", directory.display());
             let entries = match fs::read_dir(directory) {
@@ -469,6 +437,43 @@ impl Spellings {
             self.directories.clear();
         }
     }
+}
+
+/// A short, absent name can be checked directly when a listing is stale.
+/// Keep the number of probes bounded. If any spelling exists, scan to
+/// learn its actual spelling, since some filesystems match several probes
+/// to the same entry.
+fn missing_in_every_case(directory: &Path, name: &str) -> Result<bool, String> {
+    let letters: Vec<_> = name
+        .bytes()
+        .enumerate()
+        .filter_map(|(index, byte)| byte.is_ascii_alphabetic().then_some(index))
+        .collect();
+    if letters.len() > 6 || !name.is_ascii() {
+        return Ok(false);
+    }
+
+    let mut candidate = name.to_ascii_lowercase().into_bytes();
+    // Open the directory to preserve the read-permission check even when
+    // search permission would allow all the individual probes.
+    fs::read_dir(directory)
+        .map_err(|error| format!("{} cannot be read: {error}", directory.display()))?;
+    for mask in 0..(1 << letters.len()) {
+        for (bit, &index) in letters.iter().enumerate() {
+            candidate[index] = if mask & (1 << bit) == 0 {
+                candidate[index].to_ascii_lowercase()
+            } else {
+                candidate[index].to_ascii_uppercase()
+            };
+        }
+        let path = directory.join(std::str::from_utf8(&candidate).expect("the spelling is ASCII"));
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+    Ok(true)
 }
 
 /// Writes a header where there is none, or where a marked one differs.
@@ -623,34 +628,47 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
 mod tests {
     use super::*;
 
+    fn provider_fixture(
+        count: usize,
+        module_name: impl Fn(usize) -> String,
+    ) -> (tempfile::TempDir, PrepareArgs, Vec<Provider>) {
+        let scratch = tempfile::tempdir().unwrap();
+        let args = PrepareArgs {
+            directory: scratch.path().to_path_buf(),
+            manifest: "hgl.toml",
+            cache: None,
+        };
+        let providers = (0..count)
+            .map(|i| {
+                let module = module_name(i);
+                let path = module.replace('.', "/");
+                let leaf = module.rsplit('.').next().unwrap();
+                Provider {
+                    header: format!("{path}.hpp"),
+                    source: format!("{path}.cpp"),
+                    stub: format!("#include \"{leaf}.hpp\"\n"),
+                    text: format!("// header {i}\n"),
+                    module,
+                    namespace: String::new(),
+                    functions: Vec::new(),
+                }
+            })
+            .collect();
+        (scratch, args, providers)
+    }
+
     /// Restoring stubs visits each original directory entry once (#2488).
     #[test]
     fn restoring_sources_scans_siblings_once() {
         for count in [32, 64] {
-            let scratch = tempfile::tempdir().unwrap();
-            let args = PrepareArgs {
-                directory: scratch.path().to_path_buf(),
-                manifest: "hgl.toml",
-                cache: None,
-            };
+            let (_scratch, args, providers) = provider_fixture(count, |i| format!("demo.m{i}"));
             let project = Project {
                 args: &args,
                 cache: None,
             };
-            let target = scratch.path().join("native/hgraph");
+            let target = args.directory.join("native/hgraph");
             let directory = target.join("demo");
             fs::create_dir_all(&directory).unwrap();
-            let providers: Vec<_> = (0..count)
-                .map(|i| Provider {
-                    module: format!("demo.m{i}"),
-                    namespace: String::new(),
-                    header: format!("demo/m{i}.hpp"),
-                    text: format!("// header {i}\n"),
-                    source: format!("demo/m{i}.cpp"),
-                    stub: format!("#include \"m{i}.hpp\"\n"),
-                    functions: Vec::new(),
-                })
-                .collect();
             for provider in &providers {
                 fs::write(target.join(&provider.header), &provider.text).unwrap();
             }
@@ -672,41 +690,57 @@ mod tests {
         }
     }
 
-    /// Creating fresh nested providers scans sibling directories in batches.
+    /// Creating fresh nested providers does not repeatedly scan their siblings.
     #[test]
     fn creating_nested_providers_visits_entries_linearly() {
         for count in [32, 64] {
-            let scratch = tempfile::tempdir().unwrap();
-            let args = PrepareArgs {
-                directory: scratch.path().to_path_buf(),
-                manifest: "hgl.toml",
-                cache: None,
-            };
+            let (_scratch, args, providers) =
+                provider_fixture(count, |i| format!("demo.m{i}.tick"));
             let project = Project {
                 args: &args,
                 cache: None,
             };
-            let providers: Vec<_> = (0..count)
-                .map(|i| Provider {
-                    module: format!("demo.m{i}.tick"),
-                    namespace: String::new(),
-                    header: format!("demo/m{i}/tick.hpp"),
-                    text: format!("// header {i}\n"),
-                    source: format!("demo/m{i}/tick.cpp"),
-                    stub: "#include \"tick.hpp\"\n".into(),
-                    functions: Vec::new(),
-                })
-                .collect();
             let mut entries = Spellings::default();
             assert!(write(&project, &providers, &mut entries));
-            // Three ancestors, N child directories and N headers.
-            assert_eq!(entries.visited, 2 * count + 3);
-            let target = scratch.path().join("native/hgraph");
+            // At most four entries during header placement, then
+            // three ancestors, N child directories and N headers.
+            assert!(entries.visited <= 2 * count + 7, "{}", entries.visited);
+            let target = args.directory.join("native/hgraph");
             for provider in &providers {
                 assert!(target.join(&provider.header).is_file());
                 assert!(target.join(&provider.source).is_file());
             }
         }
+    }
+
+    /// A later header is checked after an earlier write.
+    #[cfg(unix)]
+    #[test]
+    fn a_later_header_detects_a_new_spelling() {
+        let (_scratch, args, providers) = provider_fixture(2, |i| format!("demo.m{i}"));
+        let project = Project {
+            args: &args,
+            cache: None,
+        };
+        let directory = args.directory.join("native/hgraph/demo");
+        fs::create_dir_all(&directory).unwrap();
+        fs::File::open(&directory)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let mut entries = Spellings::default();
+        let first = place(&project, &mut entries, &providers[0].header).unwrap();
+        let mut staged_header = false;
+        assert!(matches!(
+            header(&first, &providers[0].text, &mut staged_header),
+            Ok(Outcome::Written)
+        ));
+        let other = directory.join("M1.hpp");
+        fs::write(&other, "author header").unwrap();
+
+        let error = place(&project, &mut entries, &providers[1].header).unwrap_err();
+        assert!(error.contains("M1.hpp differs from it in case alone"));
+        assert_eq!(fs::read_to_string(other).unwrap(), "author header");
     }
 
     /// Changes during header writes remain visible to source placement,
