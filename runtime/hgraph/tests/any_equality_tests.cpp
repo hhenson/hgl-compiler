@@ -236,6 +236,15 @@ struct MemberAncestor {
     }
 };
 
+struct FreeAncestor {
+    hglrt::recursive<IndirectChecked<FreeAncestor>> next;
+};
+
+template <class U>
+bool operator==(const FreeAncestor& a, const U& b) noexcept(noexcept(a.next == b.next)) {
+    return a.next == b.next;
+}
+
 struct OverloadedAncestor final {
     hglrt::recursive<IndirectChecked<OverloadedAncestor>> next;
 
@@ -428,6 +437,11 @@ struct hglrt::fields<DeducedAncestor> {
 template <>
 struct hglrt::fields<MemberAncestor> {
     static constexpr auto members = std::tuple{&MemberAncestor::next};
+};
+
+template <>
+struct hglrt::fields<FreeAncestor> {
+    static constexpr auto members = std::tuple{&FreeAncestor::next};
 };
 
 template <>
@@ -705,6 +719,12 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     CHECK(member == any{member});
     CHECK(member != any::box_nullable(hglrt::recursive<MemberAncestor>{MemberAncestor{}}));
     CHECK(any{linked} == any{linked});
+
+    // TYPE-6, TYPE-8: a free template also needs the real operand's next.
+    const FreeAncestor free_link{IndirectChecked<FreeAncestor>{FreeAncestor{}}};
+    const auto free_box = any::box_nullable(hglrt::recursive<FreeAncestor>{free_link});
+    CHECK(free_box == any{free_box});
+    CHECK(free_box != any::box_nullable(hglrt::recursive<FreeAncestor>{FreeAncestor{}}));
 
     // TYPE-6, TYPE-8: normal lookup prefers the same-type member. The
     // losing template's exception specification needs a different operand.

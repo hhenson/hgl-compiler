@@ -411,45 +411,25 @@ inline constexpr bool equality_reaches = trait_reach<true>(
     &trait_node_holder<eq_tag, From>::value,
     [](const trait_node& node) { return node.id == trait_type_id<To>(); });
 
-// TYPE-6, TYPE-8: in a cycle neither end can always be checked first.
-// Give a normal T == T and a fallback equally good conversions of the
-// right operand. Ambiguity leaves the real operator unselected, so its
-// exception specification need not be instantiated. Use a function call
-// to keep member operators and reversed candidates out of this lookup.
-// Only compare real operands when checking the resulting candidates.
-template <class T>
-struct equality_probe {
-    struct fallback {};
-    const T& value;
-
-    operator const T&() const { return value; }
-    operator fallback() const { return {}; }
-
-    friend fallback operator==(const T&, fallback) { return {}; }
-};
-
-// TYPE-6, TYPE-8: a block-scope declaration suppresses argument-dependent
-// lookup, so check free operators separately above. With two real operands
-// this exact match ties an ordinary same-type member, leaving its noexcept
-// untouched. It beats a member template or an unrelated overload. In that
-// case the dependency walk will check equality with normal overload lookup.
-namespace member_lookup {
+// TYPE-6, TYPE-8: keep this fallback local to the probe's namespace.
+// For a mutable left operand and a const right operand, it binds the
+// left more closely than a normal const comparison, but adds volatile
+// on the right. Neither candidate wins, leaving the real operator's
+// exception specification untouched. Both operands have the real type,
+// including when a member or free template deduces its argument.
+namespace equality_lookup {
 struct fallback {};
 
 template <class T>
-consteval bool needs_check() {
-    fallback operator==(const T&, const T&);
-    return requires(const T& lhs, const T& rhs) {
-        { lhs == rhs } -> std::same_as<fallback>;
-    };
-}
-} // namespace member_lookup
+    requires (!std::is_const_v<T>)
+fallback operator==(T&, const volatile std::type_identity_t<T>&);
 
 template <class T>
-concept needs_equality_check = requires { fields<T>::members; } && member_lookup::needs_check<T>() &&
-    requires(const T& lhs, const equality_probe<T>& rhs) {
-        { operator==(lhs, rhs) } -> std::same_as<typename equality_probe<T>::fallback>;
-    };
+concept needs_check = requires(T& lhs, const T& rhs) {
+    fields<T>::members;
+    { lhs == rhs } -> std::same_as<fallback>;
+};
+} // namespace equality_lookup
 
 // A deleted operator also makes the probe ambiguous. Keep the ordering
 // from a specialization to its stored arguments for that case.
@@ -473,8 +453,8 @@ template <template <class, auto...> class F, class Arg, auto... Values, class T>
 struct equality_argument<F<Arg, Values...>, T>
     : std::bool_constant<std::same_as<typename equality_payload<Arg>::type, T>> {};
 
-// A deduced operator can miss the probe but accept real operands. Before
-// checking such a peer, walk its own stored arguments and outgoing edges.
+// When the fallback wins, confirm equality with two const operands after
+// checking the peer's own stored arguments and outgoing edges.
 // Disable peer expansion on that pass so peers cannot request each other.
 template <class T, bool CheckPeers>
 consteval bool equality_operator_ready() {
@@ -494,8 +474,10 @@ struct trait_node_holder<eq_dependency_tag<Owner, CheckPeers>, T> {
             return trait_base<eq_operator_tag, T>::value;
         } else if constexpr (equality_argument<Owner, T>::value) {
             return equality_operator_ready<T, CheckPeers>();
-        } else if constexpr (CheckPeers && !std::same_as<Owner, T> && needs_equality_check<T>) {
-            return equality_operator_ready<T, false>();
+        } else if constexpr (CheckPeers && !std::same_as<Owner, T>) {
+            if constexpr (equality_lookup::needs_check<T>) {
+                return equality_operator_ready<T, false>();
+            }
         }
         return true;
     }();
