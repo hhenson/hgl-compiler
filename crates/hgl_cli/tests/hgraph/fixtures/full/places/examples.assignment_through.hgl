@@ -1,5 +1,6 @@
 module examples.assignment_through
 
+# eval-run: compiler, 4 tests: nullable place lookup in value code and generated state handlers
 # GEN-20g, EXPR-18, FN-15.
 struct P {
     x: i64

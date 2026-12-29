@@ -147,18 +147,18 @@ export fn lots_without_null(order: atomic<Order>) -> i64 => not_null(lots_or_nul
 
 struct OrderUpdate { order: Order? = null }
 
-/** Revises the quantity in an update that carries an order (GEN-20g). */
-const fn revised(update: OrderUpdate, quantity: i64) -> OrderUpdate {
-    var amended = update
-    amended.order.quantity = quantity
-    return amended
-}
-
 /** The lots in an order update, or zero when the update carries no order. */
 fn updated_lots(update: atomic<OrderUpdate>) -> i64 {
     let order = update.order
     if order != null { return sized(order) }
     return 0
+}
+
+/** Revises the quantity in an update that carries an order (GEN-20g). */
+const fn revised(update: OrderUpdate, quantity: i64) -> OrderUpdate {
+    var amended = update
+    amended.order.quantity = quantity
+    return amended
 }
 
 /** Formats whichever side of a capture boundary ticked in the cycle. */
