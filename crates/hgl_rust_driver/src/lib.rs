@@ -25,7 +25,6 @@ use std::process::ExitCode;
 
 use hgl_analyser::Program;
 use hgl_diagnostics::{Category, Diagnostics, Severity};
-use hgl_driver::EXIT_FAILED;
 use hgl_driver::case_outcome::{CaseOutcome, place};
 use hgl_driver::cases::{Action, NativeTest, TestCase};
 use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
@@ -37,6 +36,7 @@ use hgl_driver::report::{
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
 use hgl_driver::tree::{SourcePath, SourceTrees};
+use hgl_driver::{EXIT_FAILED, outln};
 use hgl_lower::Lowered;
 use hgl_runner::{Case, CaseKind, Report, Selection};
 use hgl_rust::{CALLABLE_LIMITS, Output, RETURNING_PASSES, TARGET};
@@ -71,16 +71,16 @@ impl TargetDriver for HglRust {
         });
         if rejected {
             progress::end();
-            println!("nothing written: the program is rejected");
+            outln!("nothing written: the program is rejected");
             return print_diagnostics(sources, diagnostics);
         }
         let output = hgl_rust::transpile(&lowered, &mut diagnostics);
         progress::end();
         if diagnostics.has_errors() {
-            println!("nothing written: the {TARGET} target does not write all of the program yet");
+            outln!("nothing written: the {TARGET} target does not write all of the program yet");
         } else {
             match Workspace::open(Some(out), &[]).and_then(|workspace| workspace.write(&output)) {
-                Ok(files) => println!(
+                Ok(files) => outln!(
                     "wrote {} for {TARGET} to {}",
                     count(files, "file"),
                     out.display()
@@ -189,6 +189,7 @@ fn test(
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };
+    hgl_driver::report::Warnings::new(&sources, &prepared.report.surviving).show()?;
     if let Some(shown) = hgl_driver::report::checked_selection(
         &sources,
         &mut prepared.report,
