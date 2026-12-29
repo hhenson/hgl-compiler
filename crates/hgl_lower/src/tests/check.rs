@@ -701,16 +701,16 @@ fn a_broken_node_fails_at_the_changed_fact() {
     );
 }
 
-/// TYPE-8, TIME-3, CTRL-10. Both conditions reach lowering as `any`.
+/// TYPE-8, TIME-3, CTRL-10. A box is no Boolean guard or condition.
 #[test]
-fn any_conditions_survive_handler_checks() {
+fn handler_checks_reject_boxed_conditions() {
     use crate::code::StatementKind;
     use crate::nodes::{Guard, Work};
     use hgl_analyser::{Scalar, Type};
 
-    let node = checked_node(
+    let mut node = checked_node(
         "module m
-fn choose(x: i64, const enabled: any, const take: any) -> i64 {
+fn choose(x: i64, const enabled: bool, const take: bool) -> i64 {
     when enabled {
         if take { return x }
         return 0
@@ -719,48 +719,20 @@ fn choose(x: i64, const enabled: any, const take: any) -> i64 {
 ",
         "choose",
     );
-    let Work::Handlers(handlers) = &node.work;
-    let handler = &handlers[0];
-    let Some(Guard::Holds(guard)) = handler.guards.last() else {
+    let mut copy = node.clone();
+    let Work::Handlers(handlers) = &mut copy.work;
+    let Some(Guard::Holds(guard)) = handlers[0].guards.last_mut() else {
         panic!("missing when condition")
     };
-    let StatementKind::If(choice) = &handler.body.code.statements[0].kind else {
+    guard.ty = Type::Scalar(Scalar::Any);
+    assert_eq!(check::nodes(&[copy]), Err((0, "non-boolean guard")));
+
+    let Work::Handlers(handlers) = &mut node.work;
+    let StatementKind::If(choice) = &mut handlers[0].body.code.statements[0].kind else {
         panic!("missing hook if")
     };
-    assert_eq!(guard.ty, Type::Scalar(Scalar::Any));
-    assert_eq!(choice.cond.ty, Type::Scalar(Scalar::Any));
-}
-
-/// TYPE-8, EXPR-3, CTRL-10. Joining two `any` arms preserves `any`
-/// through lowering, including when the inferred local is a condition.
-#[test]
-fn an_inferred_any_condition_survives_handler_checks() {
-    use crate::code::StatementKind;
-    use crate::nodes::Work;
-    use hgl_analyser::{Scalar, Type};
-
-    let node = checked_node(
-        "module m
-fn choose(x: bool, const p: any, const q: any) -> i64 {
-    when {
-        let c = if x { p } else { q }
-        if c { return 1 }
-        return 0
-    }
-}
-",
-        "choose",
-    );
-    let Work::Handlers(handlers) = &node.work;
-    let statements = &handlers[0].body.code.statements;
-    let StatementKind::Let { value, .. } = &statements[0].kind else {
-        panic!("missing inferred let")
-    };
-    let StatementKind::If(choice) = &statements[1].kind else {
-        panic!("missing hook if")
-    };
-    assert_eq!(value.ty, Type::Scalar(Scalar::Any));
-    assert_eq!(choice.cond.ty, Type::Scalar(Scalar::Any));
+    choice.cond.ty = Type::Scalar(Scalar::Any);
+    assert_eq!(check::nodes(&[node]), Err((0, "non-boolean if")));
 }
 
 /// TIME-3, TIME-4, EXPR-3, CTRL-10, FN-7. Corrupt one lowered fact
