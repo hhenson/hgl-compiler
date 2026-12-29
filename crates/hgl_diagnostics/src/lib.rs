@@ -16,8 +16,7 @@
 pub mod catalogue;
 pub mod render;
 
-use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
 
 use hgl_source::{FileId, Span};
 
@@ -112,7 +111,7 @@ impl Category {
 /// The variants keep the codes an `expect-error` annotation can name, the
 /// catalogue's and the program's own, apart from this compiler's own, which
 /// none can (TST-12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Code {
     /// A code from the specification's diagnostic catalog, for example
     /// `syntax.expected_token`.
@@ -124,37 +123,27 @@ pub enum Code {
     /// An accepted code of a module (ERR-16) that an `expect` line lists,
     /// where a call is rejected with it (FN-20): the program's text, kept
     /// by [`Code::listed`].
-    Listed(&'static str),
+    Listed(Arc<str>),
 }
 
 impl Code {
     /// The code text, whichever kind it is.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
-            Code::Catalogued(text) | Code::Local(text) | Code::Listed(text) => text,
+            Code::Catalogued(text) | Code::Local(text) => text,
+            Code::Listed(text) => text,
         }
     }
 
-    /// The code `text` that an `expect` line lists (FN-20).
-    ///
-    /// A `Code` is copied freely, so it holds text that lives as long as
-    /// the process. Each distinct code is kept once, and never let go:
-    /// a program lists few.
+    /// The code `text` that an `expect` line lists (FN-20). The text is the
+    /// program's, and is let go with the last diagnostic that has it.
     pub fn listed(text: &str) -> Code {
-        static KEPT: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-        // A thread that panicked while it held the lock left a whole set.
-        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(&text) = kept.get(text) {
-            return Code::Listed(text);
-        }
-        let text: &'static str = Box::leak(text.into());
-        kept.insert(text);
-        Code::Listed(text)
+        Code::Listed(text.into())
     }
 
     /// True for a code of the specification, or one the program lists under
     /// it (FN-20): one an annotation can name. False for a local one.
-    pub fn is_catalogued(self) -> bool {
+    pub fn is_catalogued(&self) -> bool {
         !matches!(self, Code::Local(_))
     }
 }

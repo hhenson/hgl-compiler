@@ -569,3 +569,123 @@ fn a_line_with_no_accepted_code_rejects_no_call() {
         assert_eq!(found(&source), [told]);
     }
 }
+
+/// UNIT-8, GEN-7 I8: a default that a generic argument makes concrete is
+/// judged at the call that leaves the argument out, in a body, in an instance
+/// and in a constructor (TYPE-5); one a call gives an argument for is not.
+#[test]
+fn a_default_is_judged_where_a_call_leaves_it_out() {
+    let source = concat!(
+        "const fn tidy<const P: i64>(value: f64 = rounded{places: P}(1.0)) -> f64 => value\n",
+        "const fn relay<const Q: i64>() -> f64 => tidy<Q>()\n",
+        "struct Kept<const P: i64> { value: f64 = rounded{places: P}(1.0) }\n",
+        "const fn a() -> f64 => tidy<2>()\n",
+        "const fn b() -> f64 => tidy<16>()\n",
+        "const fn c() -> f64 => tidy<16>(2.0)\n",
+        "const fn d() -> f64 => relay<17>()\n",
+        "const fn e() -> f64 => Kept<16>().value\n",
+        "const fn g() -> f64 => Kept<16>(value: 1.0).value\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "5 constraint/numeric.out_of_range tidy<16>()",
+            "7 constraint/numeric.out_of_range relay<17>()",
+            "8 constraint/numeric.out_of_range Kept<16>()",
+        ]
+    );
+}
+
+/// UNIT-8, GEN-6: a function that a condition calls takes the default it
+/// leaves out, one its operator owns or a generic argument decides among
+/// them, and is run as its instance has it (GEN-7).
+#[test]
+fn a_condition_takes_the_defaults_its_calls_leave_out() {
+    let source = concat!(
+        "operator score{by: i64 = 3}(value: i64) -> i64\n",
+        "impl const fn score{by: i64}(value: i64) -> i64 => value * by\n",
+        "const fn plus<const P: i64>(value: i64, more: i64 = P + 1) -> i64 => value + more\n",
+        "operator kind<T>(value: T) -> i64\n",
+        "impl const fn kind(value: i64) -> i64 => 1\n",
+        "impl const fn kind(value: f64) -> i64 => 2\n",
+        "const fn kinds<T>(value: T) -> i64 requires T in {i64, f64} => kind(value)\n",
+        "const fn a(n: i64) -> i64 expect score(n) > 5 raises \"order.lot\" => n\n",
+        "const fn b(n: i64) -> i64 expect plus<2>(n) > 5 raises \"order.lot\" => n\n",
+        "const fn c(n: f64) -> f64 expect kinds(n) == 1 raises \"order.lot\" => n\n",
+        "const fn f() -> i64 => a(1) + a(2) + b(2) + b(3)\n",
+        "const fn g() -> f64 => c(1.0)\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "11 constraint/order.lot a(1)",
+            "11 constraint/order.lot b(2)",
+            "12 constraint/order.lot c(1.0)",
+        ]
+    );
+}
+
+/// FN-20: "the first line, in the order written, whose condition is false":
+/// where this compiler does not work out a line, no later one speaks for it.
+/// COLL-1, CTRL-6: `len` counts characters, and a `switch` is run.
+#[test]
+fn a_line_not_worked_out_ends_the_search() {
+    let source = concat!(
+        "const fn count(n: i64) -> i64 {\n",
+        "    if n <= 0 { return 0 }\n",
+        "    return 1 + count(n - 1)\n",
+        "}\n",
+        "const fn ranked(n: i64) -> i64 {\n",
+        "    switch n {\n",
+        "        case 1:\n",
+        "            return 10\n",
+        "        default:\n",
+        "            return 0\n",
+        "    }\n",
+        "}\n",
+        "const fn deep(n: i64) -> i64\n",
+        "    expect count(n) > 5 raises \"order.lot\"\n",
+        "    expect n > 5 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn short(name: str) -> str\n",
+        "    expect len(name) < 2 raises \"order.lot\"\n",
+        "    expect name == \"\" raises \"order.price\"\n",
+        "=> name\n",
+        "const fn rank(n: i64) -> i64\n",
+        "    expect ranked(n) > 5 raises \"order.lot\"\n",
+        "    expect n > 5 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn a() -> i64 => deep(1)\n",
+        "const fn b() -> str => short(\"\u{65e5}\u{672c}\")\n",
+        "const fn c() -> i64 => rank(1) + rank(2)\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "26 constraint/order.lot short(\"\u{65e5}\u{672c}\")",
+            "27 constraint/order.price rank(1)",
+            "27 constraint/order.lot rank(2)",
+        ]
+    );
+}
+
+/// NATIVE-7: a condition needs a provider through what it calls: not through
+/// a default the call gives an argument for, nor a function only named.
+#[test]
+fn a_provider_is_needed_by_what_is_called() {
+    let source = concat!(
+        "native const fn preset() -> i64\n",
+        "const fn helper(n: i64 = preset()) -> i64 => n\n",
+        "const fn ignored(by: const fn(i64) -> bool, n: i64) -> i64 => n\n",
+        "const fn applied(by: const fn(i64) -> bool, n: i64) -> bool => n > 0 && by(n)\n",
+        "const fn a(n: i64) -> i64 expect helper(n) > 0 raises \"order.lot\" => n\n",
+        "const fn b(n: i64) -> i64 expect n > 0 && helper() > 0 raises \"order.lot\" => n\n",
+        "const fn c(n: i64) -> i64 expect ignored(allowed, n) > 0 raises \"order.lot\" => n\n",
+        "const fn d(n: i64) -> i64 expect applied(allowed, n) raises \"order.lot\" => n\n",
+        "const fn f() -> i64 => a(0) + b(0) + c(0) + d(0)\n",
+    );
+    assert_eq!(
+        found(source),
+        ["9 constraint/order.lot a(0)", "9 constraint/order.lot c(0)"]
+    );
+}

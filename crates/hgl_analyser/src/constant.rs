@@ -2913,7 +2913,7 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
 /// of two `i64`, two durations or a duration by a number under the
 /// default `.fail` (NUM-12), a duration outside its range or scaled by
 /// a NaN or an infinity (OPS-10), and a tenor sum of two forms (TEN-2).
-fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
+pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
     matches!(

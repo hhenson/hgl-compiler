@@ -239,22 +239,29 @@ impl Discovery {
 
     /// TST-12: each annotation whose code neither the catalogue lists nor
     /// its module accepts (ERR-16), once `program`, the surviving source, is
-    /// analysed. A module with no surviving file declares no code: a file
-    /// that owns its own case (TST-18) is held to its own `errors` block when
-    /// that case is checked, where a code it lacks is met by no error.
-    pub fn unaccepted_codes(&self, program: &Program) -> Vec<Problem> {
-        let listed = self.owned.iter().map(|(_, expectation)| expectation);
-        listed
-            .filter(|expectation| annotation::listed_only(expectation))
-            .filter(|expectation| {
-                let module = program.modules.iter().find(|module| {
-                    let mut files = module.files.iter();
-                    files.any(|file| file.file == expectation.at.file)
-                });
-                module.is_some_and(|module| !module.accepts_code(&expectation.code))
+    /// analysed. The module is the one the case is checked in: with the owner
+    /// put back, which can bring the module's `errors` block, or a file that
+    /// is the whole of it (TST-18). Only a code the surviving module does not
+    /// accept asks for that analysis.
+    pub fn unaccepted_codes(&self, files: &[ParsedFile], program: &Program) -> Vec<Problem> {
+        let accepts = |program: &Program, expectation: &Expectation| {
+            program.modules.iter().any(|module| {
+                let mut files = module.files.iter();
+                files.any(|file| file.file == expectation.at.file)
+                    && module.accepts_code(&expectation.code)
             })
-            .map(|expectation| {
-                Problem::at(
+        };
+        let mut restored: HashMap<usize, Program> = HashMap::new();
+        let mut problems = Vec::new();
+        for (owner, expectation) in &self.owned {
+            if !annotation::listed_only(expectation) || accepts(program, expectation) {
+                continue;
+            }
+            let restored = restored.entry(*owner).or_insert_with(|| {
+                analyse(&self.without(files, Some(*owner)), &mut Diagnostics::new())
+            });
+            if !accepts(restored, expectation) {
+                problems.push(Problem::at(
                     expectation.at,
                     format!(
                         "invalid `expect-error` annotation: `{}` is no code of the diagnostic \
@@ -262,9 +269,10 @@ impl Discovery {
                         expectation.code,
                         expectation.category.as_str()
                     ),
-                )
-            })
-            .collect()
+                ));
+            }
+        }
+        problems
     }
 
     /// Step 3 of TST-13: `files` with every owner left out but `kept`.

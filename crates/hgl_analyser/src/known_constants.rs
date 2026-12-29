@@ -8,15 +8,18 @@ use crate::constant::{ConstantLiterals, ConstantSubstitution};
 use easy_ext::ext;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt,
-    UnaryOperator, Value, ValueCategory,
+    Answer, Argument, BinaryOperator, Body, Callee, Case, Expectation, Expr, ExprKind, Form,
+    LabelValue, LocalId, Stmt, UnaryOperator, Value, ValueCategory,
 };
+use crate::instance_set::Instance;
 use crate::program_tables::ConstInputFault;
+use crate::types::Parameter;
 use crate::{
     Argument as GenericArgument, Binding, ConstantValue, Detail, Program, Role, Scalar, Signature,
     Type,
@@ -128,79 +131,155 @@ pub(crate) struct Reader<'a> {
     /// with its value. Some only where [`condition_value`] or
     /// [`constant_argument`] reads: value functions are then run too.
     frame: Option<Vec<(LocalId, Rc<Expr>)>>,
+    /// What says of the calls such a read runs what only the call decides.
+    value_calls: Option<&'a dyn ValueCalls>,
+    /// Set where the read stopped at what has no value whoever evaluates it:
+    /// a failure (ERR-9), or a literal the run's provider checks (LEX-12).
+    /// Unset, it stopped at what this reader does not run.
+    no_value: bool,
+}
+
+/// What a call run while a condition is read has that its callee's
+/// declaration alone does not say. The passes above this reader answer it.
+pub(crate) trait ValueCalls {
+    /// The instance `call` makes, where its callee is generic or read in a
+    /// test's view and the call says all of its arguments (GEN-7, TST-1).
+    fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
+    /// What `callee` gives `parameter`, at `slot`, where the call leaves it
+    /// out (UNIT-8): a default its operator owns, and one read for this
+    /// call's generic arguments, among them.
+    fn omitted(&self, callee: &Callee, slot: usize, parameter: &Parameter) -> Option<Expr>;
+}
+
+/// What evaluating an expression where the call is compiled comes to.
+pub(crate) enum Evaluated<T> {
+    /// Its value.
+    Value(T),
+    /// It has none there: it reads what is no constant, it fails (ERR-9), or
+    /// a provider is asked (NATIVE-7, LEX-12).
+    None,
+    /// This reader does not say: a form it does not run, or its bounds.
+    Unsupported,
 }
 
 /// FN-20: what the condition of an `expect` line comes to with `values`
 /// for the parameters it reads, as a constant's expression is evaluated
-/// (UNIT-13), the value functions it calls included. `None` where it has no
-/// value here: it reads what `values` lacks, its evaluation fails, or it is
-/// of a form or a length this reader does not run.
+/// (UNIT-13), the value functions it calls included.
 pub(crate) fn condition_value(
     program: &Program,
+    calls: &dyn ValueCalls,
     condition: &Expr,
     generics: &[(Location, &GenericArgument)],
     values: Vec<(LocalId, Rc<Expr>)>,
-) -> Option<bool> {
+) -> Evaluated<bool> {
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
     reader.frame = Some(values);
+    reader.value_calls = Some(calls);
     match reader.scalar(condition, INPUT_DEPTH, generics) {
-        Ok(ConstantValue::Bool(value)) => Some(value),
-        _ => None,
+        Ok(ConstantValue::Bool(value)) => Evaluated::Value(value),
+        Err(ConstInputFault::Unread) if reader.no_value => Evaluated::None,
+        _ => Evaluated::Unsupported,
     }
 }
 
 /// FN-20, GEN-8: the compile-time constant a call gives a parameter, where
-/// `argument` is one that is worked out: what [`writes_constant`] admits.
-/// That a value was worked out does not make it one: `if false { x } else
-/// { 0 }` reads `x` all the same. Nor is what reads a `zoned_datetime` written with no offset
-/// (LEX-12) one; what names a zone is left to the run too.
-pub(crate) fn constant_argument(program: &Program, argument: &Expr) -> Option<Expr> {
-    if !writes_constant(program, argument) {
-        return None;
+/// `argument` is one: what [`written_constant`] admits. That a value can be
+/// worked out does not make it one: `if false { x } else { 0 }` reads `x`
+/// all the same. Nor is one what reads a `zoned_datetime` written with no
+/// offset (LEX-12); what names a zone is left to the run too.
+pub(crate) fn constant_argument(
+    program: &Program,
+    calls: &dyn ValueCalls,
+    argument: &Expr,
+) -> Evaluated<Expr> {
+    match written_constant(program, argument) {
+        Evaluated::Value(()) => {}
+        Evaluated::None => return Evaluated::None,
+        Evaluated::Unsupported => return Evaluated::Unsupported,
     }
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
     reader.frame = Some(Vec::new());
-    reader.read(argument, INPUT_DEPTH, &[]).ok()
+    reader.value_calls = Some(calls);
+    match reader.read(argument, INPUT_DEPTH, &[]) {
+        Ok(value) => Evaluated::Value(value),
+        Err(ConstInputFault::Unread) if reader.no_value => Evaluated::None,
+        Err(_) => Evaluated::Unsupported,
+    }
 }
 
 /// UNIT-13, GEN-8c: whether `value` is made of what a const expression is:
 /// "of literals, enum members, constructors, other constants, and calls of
-/// value functions and operators, and an `if`, on those". It names no
-/// parameter, local, generic value parameter (GEN-7) or connection, in a
-/// part that its evaluation skips among them.
-fn writes_constant(program: &Program, value: &Expr) -> bool {
+/// value functions and operators, and an `if`, on those". One is none that
+/// names a parameter, a local, a generic value parameter (GEN-7) or a
+/// connection, in a part that its evaluation skips among them.
+fn written_constant(program: &Program, value: &Expr) -> Evaluated<()> {
     let mut constant = true;
+    let mut supported = true;
     value.walk(&mut |part| {
-        constant &= part.category != ValueCategory::Connection
-            && match &part.kind {
-                ExprKind::Literal(_)
-                | ExprKind::EnumMember { .. }
-                | ExprKind::Constant { .. }
-                | ExprKind::Construct { .. }
-                | ExprKind::Field { .. }
-                | ExprKind::Index { .. }
-                | ExprKind::Tuple(_)
-                | ExprKind::Sequence(_)
-                | ExprKind::Pairs(_)
-                | ExprKind::Unary { .. }
-                | ExprKind::Binary { .. }
-                | ExprKind::If { .. }
-                | ExprKind::Widen(_)
-                | ExprKind::NullableValue(_) => true,
-                // An arm of an `if`, or a value in braces. A block with a
-                // statement has locals or does something.
-                ExprKind::Block { statements, value } => statements.is_empty() && value.is_some(),
-                ExprKind::Call { callee, .. } => {
-                    callee.declaration().is_some_and(|(module, at)| {
-                        program.modules[module].declarations[at].kind.role() == Some(Role::Value)
-                    })
+        constant &= part.category != ValueCategory::Connection;
+        match &part.kind {
+            ExprKind::Literal(_)
+            | ExprKind::EnumMember { .. }
+            | ExprKind::Constant { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Sequence(_)
+            | ExprKind::Pairs(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Widen(_)
+            | ExprKind::NullableValue(_) => {}
+            // An arm of an `if`, or a value in braces. A block with a
+            // statement has locals or does something.
+            ExprKind::Block { statements, value } => {
+                constant &= statements.is_empty() && value.is_some();
+            }
+            ExprKind::Call { callee, .. } => match callee.declaration() {
+                Some((module, at)) => {
+                    constant &=
+                        program.modules[module].declarations[at].kind.role() == Some(Role::Value);
                 }
-                _ => false,
-            };
+                // A function that a parameter holds is no constant (FN-17);
+                // any other callee here is not settled.
+                None => match callee {
+                    Callee::Parameter { .. } => constant = false,
+                    _ => supported = false,
+                },
+            },
+            ExprKind::Local(_)
+            | ExprKind::Narrowed(_)
+            | ExprKind::GenericValue { .. }
+            | ExprKind::PackEntry { .. }
+            | ExprKind::BoundChild(_)
+            | ExprKind::Endpoint { .. }
+            | ExprKind::PackedEndpoint { .. }
+            | ExprKind::EndpointOf(_)
+            | ExprKind::ChildEndpoint { .. }
+            | ExprKind::ChildEndpointOf(_)
+            | ExprKind::CheckedChild { .. }
+            | ExprKind::CheckedWindow(_)
+            | ExprKind::CheckedWhole(_)
+            | ExprKind::CheckedDelta(_)
+            | ExprKind::Receive { .. }
+            | ExprKind::ServiceMember { .. }
+            | ExprKind::Capture { .. }
+            | ExprKind::Captured { .. }
+            | ExprKind::Eval { .. }
+            | ExprKind::Publications(_)
+            | ExprKind::Trace(_) => constant = false,
+            _ => supported = false,
+        }
     });
-    constant
+    match (constant, supported) {
+        (false, _) => Evaluated::None,
+        (true, true) => Evaluated::Value(()),
+        (true, false) => Evaluated::Unsupported,
+    }
 }
 
 /// Normalize a known value in an immediate anonymous call's lexical scope.
@@ -288,6 +367,8 @@ impl<'a> Reader<'a> {
             read_configured: false,
             composed: None,
             frame: None,
+            value_calls: None,
+            no_value: false,
         }
     }
 
@@ -382,9 +463,12 @@ impl<'a> Reader<'a> {
                 // LEX-12: the run's provider checks the zone a literal
                 // names, and finds the offset one leaves out.
                 ExprKind::Literal(Value::Temporal(literal)) if literal.zone.is_some() => {
-                    return Err(Unread);
+                    return Err(self.fails());
                 }
                 ExprKind::Call { .. } => return self.call_value(expression, next, generics),
+                // FN-17: a function given is fixed. A call of the parameter
+                // that holds it is not run here.
+                ExprKind::StaticCallable(_) => return Ok(expression.clone()),
                 ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                     let value = self.frame_value(*local).ok_or(Unread)?;
                     return self.read(&value, next, &[]);
@@ -618,7 +702,8 @@ impl<'a> Reader<'a> {
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
                         return Err(Unread);
                     };
-                    let character = crate::hir::character_at(&text, position).ok_or(Unread)?;
+                    let character =
+                        crate::hir::character_at(&text, position).ok_or_else(|| self.fails())?;
                     ExprKind::Literal(Value::Str(character))
                 } else {
                     let (ExprKind::Tuple(entries) | ExprKind::Sequence(entries)) =
@@ -629,8 +714,8 @@ impl<'a> Reader<'a> {
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
                         return Err(Unread);
                     };
-                    let position =
-                        crate::hir::resolve_index(position, entries.len()).ok_or(Unread)?;
+                    let position = crate::hir::resolve_index(position, entries.len())
+                        .ok_or_else(|| self.fails())?;
                     entries.into_iter().nth(position).ok_or(Unread)?.kind
                 }
             }
@@ -1042,6 +1127,8 @@ impl<'a> Reader<'a> {
             read_configured: self.read_configured,
             composed: None,
             frame: None,
+            value_calls: None,
+            no_value: false,
         };
         let read = scope.read(expression, depth, &[]);
         self.steps_left = scope.steps_left;
@@ -1084,10 +1171,12 @@ impl<'a> Reader<'a> {
         let mut wanted = String::new();
         key_value(&index, &mut wanted)?;
         let mut read = String::new();
+        let mut compared = true;
         for (key, value) in entries.into_iter().rev() {
             if matches!(key.kind, ExprKind::Unread) {
                 return Err(Unread);
             }
+            compared &= key.ty == index.ty;
             if key.ty == index.ty {
                 read.clear();
                 key_value(&key, &mut read)?;
@@ -1096,7 +1185,15 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        Err(Unread)
+        // EXPR-7: a key the dictionary does not hold fails.
+        Err(if compared { self.fails() } else { Unread })
+    }
+
+    /// Records that what is read has no value, and gives the fault that ends
+    /// the read.
+    fn fails(&mut self) -> ConstInputFault {
+        self.no_value = true;
+        ConstInputFault::Unread
     }
 
     fn operation(
@@ -1134,14 +1231,27 @@ impl<'a> Reader<'a> {
             match (&left, operator) {
                 (ConstantValue::Bool(false), BinaryOperator::And)
                 | (ConstantValue::Bool(true), BinaryOperator::Or) => left,
-                _ => crate::constant::combined(
-                    operator,
-                    &left,
-                    &self.scalar(right, depth, generics)?,
-                ),
+                _ => {
+                    let right = self.scalar(right, depth, generics)?;
+                    let value = crate::constant::combined(operator, &left, &right);
+                    if matches!(value, ConstantValue::Unevaluated)
+                        && crate::constant::fails(operator, &left, &right)
+                    {
+                        return Err(self.fails());
+                    }
+                    value
+                }
             }
         } else if let Some((operator, operand)) = value.kind.unary() {
-            crate::constant::negated_or_not(operator, &self.scalar(operand, depth, generics)?)
+            let operand = self.scalar(operand, depth, generics)?;
+            let value = crate::constant::negated_or_not(operator, &operand);
+            // NUM-2, OPS-10: the least of a type has no negation in it.
+            if matches!(value, ConstantValue::Unevaluated)
+                && matches!(operand, ConstantValue::Int(_) | ConstantValue::Duration(_))
+            {
+                return Err(self.fails());
+            }
+            value
         } else {
             return Err(Unread);
         };
@@ -1220,6 +1330,7 @@ impl<'a> Reader<'a> {
             return Err(Unread);
         };
         let (module, declaration) = callee.declaration().ok_or(Unread)?;
+        let id = (module, declaration);
         let program = self.program;
         let unit = &program.modules[module];
         if is_core_length(program, callee) {
@@ -1232,12 +1343,7 @@ impl<'a> Reader<'a> {
             unit.declarations[declaration].kind,
             crate::DeclarationKind::Function(Role::Value)
                 | crate::DeclarationKind::Implementation(Role::Value, _)
-        ) || self.reading.contains(&((module, declaration), None))
-            // GEN-7: what each instance selects is not what the
-            // declaration's own reading says.
-            || [&unit.selecting, &unit.expect_selecting, &unit.default_selecting]
-                .into_iter()
-                .any(|selecting| selecting.get(declaration).is_some_and(|calls| !calls.is_empty()))
+        ) || self.reading.contains(&(id, None))
             || signature
                 .parameters
                 .iter()
@@ -1245,11 +1351,36 @@ impl<'a> Reader<'a> {
         {
             return Err(Unread);
         }
-        let body = unit
-            .bodies
-            .get(declaration)
-            .and_then(Option::as_ref)
-            .ok_or(Unread)?;
+        // GEN-7: a generic function is run as its instance has it. Where the
+        // call leaves an argument open, the declaration's own reading serves
+        // but for what each instance selects.
+        let instance = self
+            .value_calls
+            .and_then(|calls| calls.instance(expression));
+        let none: &[Expectation] = &[];
+        let stated = unit.expectations.get(declaration);
+        let stated = stated.map_or(none, |stated| &stated.lines);
+        let (body, lines, parameters) = match &instance {
+            Some(instance) => {
+                let lines = match instance.expectations() {
+                    Some(lines) => &lines.lines[..],
+                    None if stated.is_empty() => none,
+                    None => return Err(Unread),
+                };
+                (instance.body(), lines, &instance.signature().parameters)
+            }
+            None => {
+                let selects = [&unit.selecting, &unit.expect_selecting]
+                    .into_iter()
+                    .filter_map(|selecting| selecting.get(declaration))
+                    .any(|calls| !calls.is_empty());
+                let body = unit.bodies.get(declaration).and_then(Option::as_ref);
+                match body {
+                    Some(body) if !selects => (body, stated, &signature.parameters),
+                    _ => return Err(Unread),
+                }
+            }
+        };
         // GEN-13: the caller's own generic values, in place.
         let given = |at: Location| {
             generics.iter().find_map(|(own, argument)| match argument {
@@ -1280,77 +1411,44 @@ impl<'a> Reader<'a> {
             let value = self.read(&argument.value, depth, generics)?;
             frame.push((slot, Rc::new(value)));
         }
-        for (slot, parameter) in signature.parameters.iter().enumerate() {
-            if !frame.iter().any(|(given, _)| *given == slot) {
-                let id = (module, declaration);
-                let value = self.omitted_value(callee, id, slot, parameter, depth, &own)?;
+        for (slot, parameter) in parameters.iter().enumerate() {
+            if slot < signature.parameters.len() && !frame.iter().any(|(given, _)| *given == slot) {
+                let default = self
+                    .value_calls
+                    .and_then(|calls| calls.omitted(callee, slot, parameter))
+                    .ok_or(Unread)?;
+                let value = self.read_declaration(id, Some(slot), &default, depth, &own)?;
                 frame.push((slot, Rc::new(value)));
             }
         }
         let caller = self.frame.replace(frame);
-        self.reading.push(((module, declaration), None));
-        let result = self.body_value((module, declaration), body, depth, &own);
+        self.reading.push((id, None));
+        let result = self.body_value(lines, body, depth, &own);
         self.reading.pop();
         self.frame = caller;
         result
     }
 
-    /// The value of a parameter that a call leaves out (UNIT-8). A
-    /// candidate can take its operator's default (GEN-6), which is not
-    /// followed here.
-    fn omitted_value(
-        &mut self,
-        callee: &Callee,
-        (module, declaration): Declaration,
-        slot: usize,
-        parameter: &crate::types::Parameter,
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        let unit = &self.program.modules[module];
-        if !matches!(callee, Callee::Function { .. }) {
-            return Err(ConstInputFault::Unread);
-        }
-        let default = unit
-            .defaults
-            .get(declaration)
-            .and_then(|defaults| defaults.get(slot))
-            .and_then(Option::as_ref);
-        match default {
-            Some(default) => self.read_declaration(
-                (module, declaration),
-                Some(slot),
-                &default.value,
-                depth,
-                generics,
-            ),
-            None if matches!(parameter.ty, Type::Nullable(_)) => {
-                Ok(null_value(parameter.ty.clone(), parameter.at))
-            }
-            None => Err(ConstInputFault::Unread),
-        }
-    }
-
     /// The result of a value function's `body`, its frame in place. Its own
-    /// `expect` lines are checked before it (FN-20): one that is false, or
-    /// has no value here, leaves the call without one.
+    /// `expect` `lines` are checked before it (FN-20): the call fails where
+    /// one is false.
     fn body_value(
         &mut self,
-        (module, declaration): Declaration,
+        lines: &[Expectation],
         body: &Body,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Expr, ConstInputFault> {
-        let program = self.program;
-        let lines = program.modules[module].expectations.get(declaration);
-        for line in lines.into_iter().flat_map(|lines| &lines.lines) {
+        for line in lines {
             // A condition numbers its own locals from the parameters on, as
             // the body does: they are taken back after it.
             let parameters = self.frame.clone();
             let holds = self.scalar(&line.condition, depth, generics);
             self.frame = parameters;
-            if !matches!(holds?, ConstantValue::Bool(true)) {
-                return Err(ConstInputFault::Unread);
+            match holds? {
+                ConstantValue::Bool(true) => {}
+                ConstantValue::Bool(false) => return Err(self.fails()),
+                _ => return Err(ConstInputFault::Unread),
             }
         }
         self.run(&body.statements, depth, generics)?
@@ -1409,6 +1507,19 @@ impl<'a> Reader<'a> {
                         }
                     }
                     returned
+                }
+                Stmt::Switch {
+                    selector,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    let selector = self.read(selector, next, generics)?;
+                    let selected = selected_case(&selector, cases).ok_or(Unread)?;
+                    match selected.or(default.as_deref()) {
+                        Some(body) => self.run(body, next, generics)?,
+                        None => None,
+                    }
                 }
                 _ => return Err(Unread),
             };
@@ -1513,8 +1624,7 @@ impl<'a> Reader<'a> {
         Ok(None)
     }
 
-    /// COLL-1: core's `len` of a list, and of a `str` of ASCII characters.
-    /// How any other text is counted is formatting's to say (FMT-4).
+    /// COLL-1: core's `len` of a list, and of a `str` by its characters.
     fn length(
         &mut self,
         expression: &Expr,
@@ -1529,11 +1639,7 @@ impl<'a> Reader<'a> {
         };
         let read = self.read(&argument.value, depth, generics)?;
         let count = match (&read.kind, &read.ty) {
-            (ExprKind::Literal(Value::Str(text)), _)
-                if text.bytes().all(|byte| matches!(byte, b' '..=b'~')) =>
-            {
-                text.len()
-            }
+            (ExprKind::Literal(Value::Str(text)), _) => text.chars().count(),
             (ExprKind::Sequence(entries), Type::List { .. }) => entries.len(),
             _ => return Err(Unread),
         };
@@ -1544,6 +1650,28 @@ impl<'a> Reader<'a> {
             expression.at,
         ))
     }
+}
+
+/// CTRL-6: the statements of the case whose label is the value `selector`,
+/// `None` in the option inside where none is. `None` where the selector is of
+/// a type, or a label of a value, that is not worked out.
+fn selected_case<'c>(selector: &Expr, cases: &'c [Case]) -> Option<Option<&'c [Stmt]>> {
+    let value = match &selector.kind {
+        ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(*member)),
+        ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(*value)),
+        ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(*value)),
+        ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value.clone())),
+        // NUM-5: a NaN is no label's value.
+        ExprKind::Literal(Value::Float(value)) => LabelValue::float(*value),
+        _ => return None,
+    };
+    for case in cases {
+        let label = case.value.as_ref()?;
+        if value.as_ref() == Some(label) {
+            return Some(Some(&case.body));
+        }
+    }
+    Some(None)
 }
 
 /// `null` of the type `ty`.

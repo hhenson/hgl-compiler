@@ -393,7 +393,9 @@ fn prepare_cases(
     let mut surviving = Diagnostics::new();
     let surviving_files = discovery.without(files, None);
     let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
-    report.problems.extend(discovery.unaccepted_codes(&program));
+    report
+        .problems
+        .extend(discovery.unaccepted_codes(files, &program));
     // Asked whatever else is wrong, so that every call is reported.
     denied::check(&program, denied, &mut surviving);
     for diagnostic in errors(&surviving) {

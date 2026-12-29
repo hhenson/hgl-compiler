@@ -2104,3 +2104,32 @@ fn a_code_the_module_does_not_accept_is_invalid() {
         );
     }
 }
+
+/// TST-12, TST-18: a file that owns its case is held to its own module, with
+/// the `errors` block it brings; a code that lacks is invalid metadata, which
+/// stops the other files' cases too (TST-14).
+#[test]
+fn a_file_owner_is_held_to_its_own_codes() {
+    let whole = |code: &str| {
+        format!(
+            "# expect-error(module, \"import.unknown_module\")\nmodule examples.whole\n\
+             errors {{ \"order.floor\" }}\nuse examples.missing::{{thing}}\n\
+             const fn floor(n: i64) -> i64\n    expect n > 0 raises \"order.floor\"\n=> n\n\
+             # expect-error(constraint, \"{code}\")\nconst fn low() -> i64 => floor(0)\n"
+        )
+    };
+    let other = "module examples.other\ntest runs { assert true }\n";
+    let invalid = run_all(&[("whole.hgl", &whole("order.other")), ("other.hgl", other)]);
+    assert!(invalid.report.cases.is_empty(), "{:?}", invalid.report);
+    let [problem] = &invalid.report.problems[..] else {
+        panic!("{:?}", invalid.report.problems);
+    };
+    assert!(
+        problem.message.contains("`order.other` is no code"),
+        "{}",
+        problem.message
+    );
+    let valid = run_all(&[("whole.hgl", &whole("order.floor")), ("other.hgl", other)]);
+    assert_eq!(valid.report.problems, []);
+    assert_eq!(valid.report.cases.len(), 2, "{:?}", valid.report);
+}
