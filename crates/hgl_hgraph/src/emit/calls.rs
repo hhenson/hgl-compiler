@@ -130,6 +130,7 @@ impl Emitter<'_> {
     ) -> String {
         let name = &self.program.modules[module].declarations[declaration].name;
         let (reason, count) = match limit {
+            CallableLimit::Total => (&reasons::CALLABLE_TOTAL_LIMIT, crate::CALLABLE_LIMITS.total),
             CallableLimit::Size => (&reasons::CALLABLE_SIZE_LIMIT, crate::CALLABLE_LIMITS.size),
             CallableLimit::Depth => (&reasons::CALLABLE_DEPTH_LIMIT, crate::CALLABLE_LIMITS.depth),
             CallableLimit::Growth => (

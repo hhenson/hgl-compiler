@@ -908,6 +908,7 @@ fn a_nodes_condition_borrows_no_spread_endpoint() {
     )]);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
+        total: 2_000_000,
         depth: 512,
         growth: 64,
     };
@@ -1217,6 +1218,7 @@ fn a_shared_relay_tells_each_outside_call() {
     assert_eq!(checked.judged(), NONE, "{}", checked.report);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
+        total: 2_000_000,
         depth: 512,
         growth: 64,
     };
@@ -1327,6 +1329,7 @@ fn an_instance_places_its_lines_with_its_pack_entries() {
     assert_eq!(checked.summary(), NONE);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
+        total: 2_000_000,
         depth: 512,
         growth: 64,
     };
