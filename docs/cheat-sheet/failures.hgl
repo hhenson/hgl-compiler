@@ -2,12 +2,16 @@ module sheet.failures
 
 errors { "lots.negative" }
 
-# ERR-16, GEN-42: catalogue codes need no declaration.
+# ERR-16, GEN-42, TIME-9a, MESH-10: catalogue codes need no declaration.
 test execution_codes {
     let unmatched = error(message: "unknown instrument", code: "impl.unmatched")
     let limit = error(message: "too many instances", code: "graph.instance_limit")
+    let unknown = error(message: "unknown shape", code: "struct.unknown")
+    let mesh_failure = error(message: "mesh cycle", code: "mesh.circle")
     assert unmatched.code == "impl.unmatched"
     assert limit.code == "graph.instance_limit"
+    assert unknown.code == "struct.unknown"
+    assert mesh_failure.code == "mesh.circle"
 }
 
 const fn checked(value: i64, attempt: i64) -> result<i64, error> {
@@ -153,6 +157,24 @@ test a_capture_and_a_map {
     assert eval each_error(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1])]) == [_, delta<dict<str, error>>(updated: ["a": negative])]
 }
 
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+# ERR-15: a success of a connection holds a whole value, or is not valid.
+fn quoted(pulse: i64, quote: result<Quote, error>) -> bool {
+    when modified(pulse) && valid(pulse) { return valid(quote) }
+}
+fn both_sides(pulse: i64, quote: Quote) -> bool => quoted(pulse, ok(quote))
+
+test a_success_waits_for_a_whole_value {
+    assert eval both_sides(
+        pulse: [1, 2, 3],
+        quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2), delta<Quote>(removed: ["ask"])],
+    ) == [false, true, false]
+}
+
 # A failure is raised where a value is taken from an `err`.
 const fn doubled(value: i64) -> i64 {
     let checked_value: i64 = checked(value, value)
@@ -167,4 +189,15 @@ test raised {
     assert raises("lots.negative") { doubled(-1) }
     assert per_lot(10, 5) == 2
     assert raises("lots.negative") { let bad = per_lot(10, -5) }
+}
+
+# ERR-10, FN-3: give a node's unread result a sink when its effects are wanted.
+fn charge(x: i64) -> i64 { when { return x + 1 } }
+
+@suppress_warning("node.no_activation")
+fn null_sink(x: i64) { when modified([]) { } }
+
+fn invoice(x: i64) -> i64 {
+    null_sink(charge(x))
+    return x
 }

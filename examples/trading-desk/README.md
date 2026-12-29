@@ -481,6 +481,22 @@ A test checks that the building fails with each code
     }
 ```
 
+The P&L formatter selects cents for `i64` and dollars for `f64`. The desk
+view asks for dollars. The type and the constant field name together select
+the formatting branch in the field loop ([CTRL-16][control],
+[GEN-7j][generics]).
+
+```hgl
+/** Format the P&L column in cents or dollars. */
+const fn pnl_text<T>(row: Row) -> str {
+    for name in row {
+        if T is i64 && name == "pnl" { return format("{}", row.pnl) }
+        if T is f64 && name == "pnl" { return format("{:>+10.2f}", dollars(row.pnl)) }
+    }
+    return ""
+}
+```
+
 `table` reads the rows entry by entry, in the order the instruments were
 given, and lays them out with `format`'s widths and precisions
 ([FMT-4][core-formatting]):

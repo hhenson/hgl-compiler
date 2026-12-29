@@ -170,12 +170,29 @@ fn a_part_that_ends_stops_its_nodes() {
     assert_eq!(failed.phase, Phase::Run);
     assert!(held.0[0].end(sched.given()).is_err());
     assert_eq!(log(), ["break 1", "stop 3", "stop 2", "stop 1"]);
-    // It has wakes at 4 and 5, and none makes a cycle.
-    assert!(sched.hints() > 0);
-    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
+    // Ending removes the pending wakes at 4 and 5 immediately.
     assert_eq!(sched.hints(), 0);
+    assert_eq!(sched.next(&mut held, Driver::Simulation), Next::End);
     // A second end does nothing.
     assert_eq!((held.0[0].end(sched.given()), log().len()), (Ok(()), 0));
+}
+
+/// CRUN-6. A walk with another scheduler cannot attach that scheduler's
+/// queue to an instance that started without hints.
+#[test]
+fn an_untimed_instance_keeps_its_scheduler_identity() {
+    let mut empty = Sched::new(T0, T0 + 100);
+    let mut timed = Sched::new(T0, T0 + 100);
+    let mut part = Instance::start(&Arc::new(Wiring::new().plan()), T0, &mut empty).unwrap();
+    let other = Instance::start(&other(4), T0, &mut timed).unwrap();
+    assert_eq!(part.id(), other.id());
+    assert_eq!(empty.hints(), 0);
+    let walk = std::panic::AssertUnwindSafe(|| part.cycle(T0, &mut timed));
+    let walked = std::panic::catch_unwind(walk);
+    assert!(walked.is_err());
+    part.end(empty.given()).unwrap();
+    assert_eq!(timed.hints(), 1);
+    drop(other);
 }
 
 /// The cycles are those of the other instance alone, also where a wake of the
@@ -298,8 +315,8 @@ fn a_node_that_fails_leaves_no_hint() {
     let mut sched = Sched::new(T0, T0 + 100);
     fail(&["start 1"]);
     assert!(Instance::start(&plan, T0, &mut sched).is_err());
-    // That of the ticks, which had started.
-    assert_eq!(sched.hints(), 1);
+    // The previously started ticks were stopped and their hint was removed.
+    assert_eq!(sched.hints(), 0);
 
     let mut wiring = Wiring::new();
     let x = wiring.node::<Ticking>(every(1, 1), ());

@@ -648,6 +648,10 @@ impl<'a> Printer<'a> {
                 format!("constant {value}: {}", self.ty(ty))
             }
             Wired::Silent { ty } => format!("silent {}", self.ty(ty)),
+            Wired::Struct { of, ty, operation } => {
+                let of = self.result(line, of);
+                format!("struct {operation:?} {of} as {}", self.ty(ty))
+            }
             Wired::View { of, ty } => {
                 let of = self.result(line, of);
                 format!("view {of} as {}", self.ty(ty))
@@ -735,7 +739,9 @@ impl<'a> Printer<'a> {
                 self.ordinary(line, "index", index),
                 if *save_parent { " saved" } else { "" }
             ),
-            Selector::Followed { by, key, at: from } => {
+            Selector::Followed {
+                by, key, at: from, ..
+            } => {
                 let by = match by {
                     Follow::Position => "position".to_string(),
                     Follow::Offset(ty) => format!("offset {}", self.ty(ty)),
@@ -807,6 +813,9 @@ impl<'a> Printer<'a> {
     fn position(&self, line: &mut Line, position: &Position) -> String {
         match position {
             Position::Member(index) => index.to_string(),
+            Position::Indexed { key, source, .. } => {
+                format!("index {source:?} {}", self.result(line, key))
+            }
             Position::At(index) => format!("at {}", self.ordinary(line, "index", index)),
         }
     }

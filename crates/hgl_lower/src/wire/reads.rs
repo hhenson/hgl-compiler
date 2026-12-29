@@ -24,7 +24,8 @@ pub enum ReadKind {
     /// NATIVE-6: read the property of a native value at this position, or
     /// the one of a `bytes` (TYPE-24).
     Property(usize),
-    /// ERR-12: a guard proved this local present.
+    /// ERR-12, TIME-9: project the present payload, clearing the output on
+    /// null. A guard may prove presence, or a child endpoint may need it.
     Present,
     /// OPS-2: equality (true) or inequality, with null or a second input.
     Compare(bool),
@@ -163,9 +164,9 @@ impl Builder<'_, '_> {
                 } else {
                     return None;
                 };
-                // TYPE-14, TYPE-15: a nullable is held whole, so any is
-                // compared with null, and one of a scalar or a tuple with
-                // another; the target says whether it writes the payload.
+                // TYPE-9, TYPE-14, TYPE-15: compare a nullable endpoint
+                // with null, or two supported nullable endpoints with
+                // each other. The target decides which forms it writes.
                 if !input.is_connection() || !compared(&input.ty, other.is_some()) {
                     return None;
                 }
@@ -221,7 +222,8 @@ impl Builder<'_, '_> {
         Some(Ok(self.read_step(value, input, vec![read], None)))
     }
 
-    fn read_step(
+    /// Wire a payload operation separately from its producer.
+    pub(super) fn read_step(
         &mut self,
         value: &Expr,
         input: &Expr,
@@ -271,6 +273,11 @@ pub fn property(value: &Expr) -> Option<&Expr> {
 /// null, and, where it has `another` connection beside it, one of a scalar or
 /// a tuple (OPS-2).
 fn compared(ty: &Type, another: bool) -> bool {
+    // ERR-12, TYPE-9: a null test can inspect the held optional of an
+    // atomic connection without expanding its payload into children.
+    if let Type::Atomic(held) = ty {
+        return !another && matches!(held.as_ref(), Type::Nullable(_));
+    }
     let Type::Nullable(payload) = ty else {
         return false;
     };
@@ -292,7 +299,14 @@ pub fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
     else {
         return None;
     };
-    let null = |side: &Expr| matches!(side.kind, ExprKind::Literal(Value::Null));
+    let null = |side: &Expr| {
+        // GEN-8, TYPE-14: a generic argument can materialize a typed null.
+        let literal = match &side.kind {
+            ExprKind::NullableValue(inner) => &inner.kind,
+            kind => kind,
+        };
+        matches!(literal, ExprKind::Literal(Value::Null))
+    };
     let tested = match (null(left), null(right)) {
         (true, false) => right,
         (false, true) => left,

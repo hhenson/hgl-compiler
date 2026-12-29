@@ -59,7 +59,9 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use hgl_analyser::denied::{self, Denied};
 use hgl_analyser::{Detail, ImportKind, Program};
 use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_driver::checked::{self, CheckedProgram};
@@ -114,9 +116,9 @@ impl Command {
     /// standard output is JSON; `None` for one that shows none.
     fn progress_json(&self) -> Option<bool> {
         match self {
-            Command::Check(arguments) => Some(arguments.json || arguments.open_calls),
+            Command::Check(arguments) => Some(arguments.writes_json() || arguments.open_calls),
             Command::Test(arguments) => Some(arguments.debug_build.is_some()),
-            Command::Build(arguments) => Some(matches!(arguments.format, BuildFormat::Json)),
+            Command::Build(arguments) => Some(matches!(arguments.format, ReportFormat::Json)),
             Command::Run(arguments) => Some(arguments.debug_build.is_some()),
             _ => None,
         }
@@ -224,13 +226,27 @@ struct CheckArgs {
     #[arg(long, conflicts_with = "modules")]
     json: bool,
 
-    /// Write the operator calls another program could redirect, as JSON:
-    /// for a library whose calls are to be closed, as core's are.
-    #[arg(long, conflicts_with_all = ["modules", "json"])]
+    /// How to report the diagnostics: `json` is `--json`.
+    #[arg(long, value_enum, conflicts_with_all = ["modules", "json"])]
+    format: Option<ReportFormat>,
+
+    /// Write redirectable and undecided operator calls as JSON.
+    /// Exit with status 1 if the list is nonempty.
+    #[arg(long, conflicts_with_all = ["modules", "json", "format"])]
     open_calls: bool,
 
     #[command(flatten)]
+    deny: DenyArgs,
+
+    #[command(flatten)]
     limits: LimitArgs,
+}
+
+impl CheckArgs {
+    /// Whether the diagnostics are written as JSON.
+    fn writes_json(&self) -> bool {
+        self.json || matches!(self.format, Some(ReportFormat::Json))
+    }
 }
 
 /// Arguments of the hidden `hgl dump-typed-bodies`.
@@ -332,6 +348,9 @@ struct TestArgs {
     record: Option<PathBuf>,
 
     #[command(flatten)]
+    deny: DenyArgs,
+
+    #[command(flatten)]
     limits: LimitArgs,
 }
 
@@ -349,6 +368,9 @@ struct EmitArgs {
     /// and a file already in it with a written file's name is replaced.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
+
+    #[command(flatten)]
+    deny: DenyArgs,
 
     #[command(flatten)]
     limits: LimitArgs,
@@ -403,8 +425,8 @@ struct BuildArgs {
     debug: bool,
 
     /// How to report the build.
-    #[arg(long, value_enum, default_value_t = BuildFormat::Text)]
-    format: BuildFormat,
+    #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
+    format: ReportFormat,
 
     /// An application to describe or apply replacements to.
     #[arg(long, value_name = "PATH")]
@@ -419,11 +441,15 @@ struct BuildArgs {
     config: Vec<Replacement>,
 
     #[command(flatten)]
+    deny: DenyArgs,
+
+    #[command(flatten)]
     limits: LimitArgs,
 }
 
+/// The forms in which `check` and `build` report.
 #[derive(Clone, Copy, ValueEnum)]
-enum BuildFormat {
+enum ReportFormat {
     Text,
     Json,
 }
@@ -476,6 +502,9 @@ struct RunArgs {
     keep: Option<PathBuf>,
 
     #[command(flatten)]
+    deny: DenyArgs,
+
+    #[command(flatten)]
     limits: LimitArgs,
 }
 
@@ -499,6 +528,27 @@ fn jobs(text: &str) -> Result<NonZeroUsize, String> {
     // `NonZeroUsize` parses a whole number and refuses zero.
     text.parse()
         .map_err(|_| "expected a whole number from 1".to_string())
+}
+
+/// The checks a project switches on, for every command that judges a program
+/// to check, build or run it.
+#[derive(Args)]
+struct DenyArgs {
+    /// Reject what the check NAME finds, and build and run nothing then.
+    /// `debug-print` finds each call of core's `debug_print`. May be
+    /// repeated.
+    #[arg(long = "deny", value_name = "NAME", value_parser = denied_name())]
+    denied: Vec<Denied>,
+}
+
+/// Reads the value of `--deny`. `clap` refuses any other and lists these.
+fn denied_name() -> impl TypedValueParser<Value = Denied> {
+    PossibleValuesParser::new(Denied::ALL.map(Denied::option_name)).map(|name| {
+        Denied::ALL
+            .into_iter()
+            .find(|check| check.option_name() == name)
+            .expect("clap admits only the names of `Denied::ALL`")
+    })
 }
 
 /// The compiler's limits, for every command that parses. They are the
@@ -610,13 +660,14 @@ fn main() -> ExitCode {
                     out: arguments.out,
                     debug: arguments.debug,
                     format: match arguments.format {
-                        BuildFormat::Text => TargetBuildFormat::Text,
-                        BuildFormat::Json => TargetBuildFormat::Json,
+                        ReportFormat::Text => TargetBuildFormat::Text,
+                        ReportFormat::Json => TargetBuildFormat::Json,
                     },
                     application: arguments.application,
                     arguments: arguments.arguments,
                     config: arguments.config,
                     limits: arguments.limits.into(),
+                    denied: arguments.deny.denied,
                     jobs: arguments.native.jobs,
                     no_pch: arguments.native.no_pch,
                 };
@@ -638,6 +689,7 @@ fn main() -> ExitCode {
                     debug_build: arguments.debug_build,
                     keep: arguments.keep,
                     limits: arguments.limits.into(),
+                    denied: arguments.deny.denied,
                     jobs: arguments.native.jobs,
                     no_pch: arguments.native.no_pch,
                 };
@@ -878,14 +930,20 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         &example_diagnostics,
         Analysis::Tests,
     );
-    // RUN-2, SVC-11: what serves the services of each run is known here.
+    // RUN-2, SVC-11, ERR-10: check run admission and dropped graph calls.
     if !diagnostics.has_errors() {
-        let limits = Target::default().driver().callable_limits();
-        hgl_lower::admit(&program, limits, &mut diagnostics);
+        let target = Target::default().driver();
+        hgl_lower::check_program(
+            &program,
+            target.callable_limits(),
+            target.returning_passes(),
+            &mut diagnostics,
+        );
     }
+    denied::check(&program, &arguments.deny.denied, &mut diagnostics);
     // Checking is over: its line comes before the result.
     hgl_driver::progress::end();
-    if arguments.json {
+    if arguments.writes_json() {
         diagnostics.sort_by_location();
         // The document holds the expected errors too, each flagged.
         hgl_driver::progress::diagnostics(diagnostics.len() + expected.len());
@@ -901,18 +959,22 @@ fn check(arguments: &CheckArgs) -> ExitCode {
             ExitCode::SUCCESS
         };
     }
-    // CORE-11: a list for a library's own checks. It takes the place of
-    // the summary; what is reported, and the exit code, stay the same. The
-    // calls of a rejected program are not listed.
+    // CORE-11: a library's check succeeds when the list is empty.
     if arguments.open_calls {
-        if !diagnostics.has_errors() {
-            let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
-            if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
-                eprintln!("hgl: cannot write the open calls: {error}");
-                return ExitCode::from(EXIT_FAILED);
-            }
+        if diagnostics.has_errors() {
+            return report(&sources, diagnostics);
         }
-        return report(&sources, diagnostics);
+        let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
+        if let Err(error) = open_calls_json::write(std::io::stdout().lock(), &sources, &calls) {
+            eprintln!("hgl: cannot write the open calls: {error}");
+            return ExitCode::from(EXIT_FAILED);
+        }
+        let status = report(&sources, diagnostics);
+        return if status == ExitCode::SUCCESS && !calls.is_empty() {
+            ExitCode::from(EXIT_REJECTED)
+        } else {
+            status
+        };
     }
     // The module the compiler supplied is not counted or listed: the
     // counts and the listing are of what the source roots hold. It is
@@ -1125,8 +1187,8 @@ struct Accepted {
 
 /// Reads and checks a program to write something of it. Where it is
 /// rejected, the reasons and `nothing written` have been printed, and the
-/// exit status is returned.
-fn accepted(roots: &[SourcePath], limits: Limits) -> Result<Accepted, ExitCode> {
+/// exit status is returned. The checks of `denied` reject it too.
+fn accepted(roots: &[SourcePath], limits: Limits, denied: &[Denied]) -> Result<Accepted, ExitCode> {
     let Parsed {
         sources,
         files: parsed,
@@ -1140,7 +1202,7 @@ fn accepted(roots: &[SourcePath], limits: Limits) -> Result<Accepted, ExitCode> 
     // either, and do not reject what is (SDOC-6, SDOC-9).
     let CheckedProgram {
         program,
-        diagnostics,
+        mut diagnostics,
         ..
     } = checked::check(
         &sources,
@@ -1149,6 +1211,7 @@ fn accepted(roots: &[SourcePath], limits: Limits) -> Result<Accepted, ExitCode> 
         &example_diagnostics,
         Analysis::TestsWithoutExamples,
     );
+    denied::check(&program, denied, &mut diagnostics);
     if diagnostics.has_errors() {
         println!("nothing written: the program is rejected");
         return Err(report(&sources, diagnostics));
@@ -1165,7 +1228,11 @@ fn accepted(roots: &[SourcePath], limits: Limits) -> Result<Accepted, ExitCode> 
 /// it is accepted and the target can write all of it. Nothing is
 /// written otherwise: half a program is of no use to run.
 fn emit(arguments: &EmitArgs) -> ExitCode {
-    match accepted(&arguments.project.roots, arguments.limits.limits()) {
+    match accepted(
+        &arguments.project.roots,
+        arguments.limits.limits(),
+        &arguments.deny.denied,
+    ) {
         Ok(Accepted {
             program,
             sources,
@@ -1192,7 +1259,7 @@ fn prepare(arguments: &PrepareArgs) -> ExitCode {
         .project
         .prepared()
         .expect("`resolve` refuses to prepare without a manifest");
-    match accepted(&arguments.project.roots, arguments.limits.limits()) {
+    match accepted(&arguments.project.roots, arguments.limits.limits(), &[]) {
         Ok(Accepted {
             program,
             sources,
@@ -1250,6 +1317,7 @@ fn test(arguments: TestArgs) -> ExitCode {
             record: arguments.record,
             results_json: arguments.results_json,
             limits: arguments.limits.into(),
+            denied: arguments.deny.denied,
             jobs: arguments.native.jobs,
             no_pch: arguments.native.no_pch,
         };
@@ -1269,7 +1337,15 @@ fn test(arguments: TestArgs) -> ExitCode {
         Ok(program) => program,
         Err(status) => return status,
     };
-    let report = hgl_runner::run(&sources, &files, &diagnostics, &selection, None);
+    // No target was named, so no case is run.
+    let report = hgl_runner::prepare(
+        &sources,
+        &files,
+        &diagnostics,
+        &selection,
+        &arguments.deny.denied,
+    )
+    .report;
     if selection.source_files.is_some() && report.cases.is_empty() && !report.prevented() {
         return print_empty_test_selection(true, arguments.results_json.as_deref());
     }

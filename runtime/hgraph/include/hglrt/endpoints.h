@@ -283,6 +283,10 @@ void publish_as_form(const O& out, const V& value, std::source_location where) {
         publisher<S>::whole(out, value, where);
     } else if constexpr (std::is_same_v<Given, typename endpoint_read<S>::delta_type>) {
         publisher<S>::change(out, value, where);
+    } else if constexpr (requires { publisher<S>::arrival(out, value); }) {
+        // TIME-7, TYPE-11: a window takes a V, which is neither its samples
+        // nor, for a nullable V, its delta.
+        publisher<S>::arrival(out, value);
     } else if constexpr (std::is_convertible_v<Given, T>) {
         publisher<S>::whole(out, T(value), where);
     } else {

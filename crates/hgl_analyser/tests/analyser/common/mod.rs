@@ -712,6 +712,24 @@ pub fn selected(checked: &Checked, function: &str) -> Vec<String> {
     found
 }
 
+/// The generic arguments of each call of the function or the candidate
+/// `callee` in `caller` of module `m`, one entry for a call.
+pub fn call_generics(checked: &Checked, caller: &str, callee: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body(checked, caller).statements, &mut |node| {
+        if let Node::Expression(Expr {
+            kind: ExprKind::Call { callee: called, .. },
+            ..
+        }) = node
+            && let Some((module, declaration)) = called.declaration()
+            && checked.program.modules[module].declarations[declaration].name == callee
+        {
+            found.push(called.generics().iter().map(ToString::to_string).collect());
+        }
+    });
+    found
+}
+
 /// Each candidate that the instances of `function` of module `m` select, its
 /// anonymous functions included: its role, its name with its generic
 /// arguments, and its parameter types.
@@ -1133,7 +1151,7 @@ pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
 
 /// Checks a complete module against its own `# expect-error` lines.
 #[track_caller]
-pub fn as_annotated(name: &str, text: &str) {
+pub fn as_annotated(name: &str, text: &str) -> Checked {
     let checked = check(&[(name, text)]);
     let mut found: Vec<_> = checked
         .findings
@@ -1148,4 +1166,5 @@ pub fn as_annotated(name: &str, text: &str) {
     let mut wanted = expected_rejections(text);
     wanted.sort();
     assert_eq!(found, wanted, "{}", checked.report);
+    checked
 }

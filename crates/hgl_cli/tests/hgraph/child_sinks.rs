@@ -48,6 +48,24 @@ fn cap_sink(x: i64) -> i64 {
     let ignored = capture(book, x)
     return x
 }
+# FN-3, ERR-8: the restart option wires a sink in the outer capture's child.
+fn receipt_text(s: str) { when { debug_print("paid {}", s) } }
+fn bill_text(s: str) -> str {
+    let seen = capture{restart: {
+        receipt_text(s)
+        true
+    }}(slice, s, step: 1)
+    return seen.value
+}
+fn cap_restart(s: str) -> str {
+    let ignored = capture(bill_text, s)
+    return s
+}
+
+# ERR-7, EXPR-35: a live zero step is still a catchable execution failure.
+fn slice_error(s: str, step: i64) -> str =>
+    capture{restart: false}(slice, s, step: step).error.code
+
 fn mapped(d: dict<str, i64>) -> dict<str, i64> {
     let ignored = map(member, d)
     return d
@@ -183,6 +201,12 @@ test cap_case {
 test cap_sink_case {
     assert eval cap_sink(x: [1, 2]) == [1, 2]
 }
+test cap_restart_case {
+    assert eval cap_restart(["a"]) == ["a"]
+}
+test slice_error_case {
+    assert eval slice_error(["a"], [0]) == ["numeric.out_of_range"]
+}
 test mapped_case {
     assert eval mapped(d: [{"a": 1}, {"a": 2}]) == [{"a": 1}, {"a": 2}]
 }
@@ -267,7 +291,7 @@ fn child_sinks_run_on_the_sdk() {
     let stderr = text(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
     assert!(
-        stdout.contains("executable cases: 17 passed, 0 failed, 0 not run\n"),
+        stdout.contains("executable cases: 19 passed, 0 failed, 0 not run\n"),
         "{stdout}{stderr}"
     );
 
@@ -283,6 +307,7 @@ fn child_sinks_run_on_the_sdk() {
     assert_paid_and_charge("arm_case", &run("arm_case"), &[1, 2]);
     assert_paid_and_charge("cap_case", &run("cap_case"), &[1, 2]);
     assert_eq!(run("cap_sink_case"), "paid 1\npaid 2\n");
+    assert_eq!(run("cap_restart_case"), "paid a\n");
     assert_eq!(run("mapped_case"), "paid 1\npaid 2\n");
 
     // Branch in a branch, `let b = a + 1`, generic children, unread no-sink `if`.

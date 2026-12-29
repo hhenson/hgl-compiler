@@ -635,6 +635,94 @@ fn a_forwarding_call_reports_what_no_entry_can_reach() {
     assert!(open.findings.is_empty(), "{}", open.report);
 }
 
+/// GEN-5, EXPR-2, FN-18: the forwarded pack supplies the callback's
+/// arguments. It cannot fill a missing ordinary operator parameter.
+#[test]
+fn a_forwarded_operator_pack_cannot_supply_an_ordinary_input() {
+    let check = |call: &str, public_type: &str, candidate_type: &str| {
+        module(&format!(
+            r#"operator needs<R, ...Ps, ...As>(
+    f: const fn(...{{Ps}}) -> R, t: {public_type}, args: ...{{As for f}},
+) -> R
+impl const fn needs<R, ...Ps, ...As>(
+    f: const fn(...{{Ps}}) -> R, t: {candidate_type}, args: ...{{As for f}},
+) -> R => f(...args)
+const fn leaf(a: i64, b: i64) -> i64 => a - b
+const fn relay<R, ...Ps, ...As>(
+    f: const fn(...{{Ps}}) -> R, args: ...{{As for f}},
+) -> R => {call}
+const fn used() -> i64 => relay(leaf, 5, 2)"#
+        ))
+    };
+    for (call, public_type) in [
+        ("needs(f, ...args)", "i64"),
+        ("needs(f, 1, ...args)", "i64"),
+        ("needs(f, ...args)", "i64?"),
+    ] {
+        let checked = check(call, public_type, "i64");
+        let [found] = checked.findings.as_slice() else {
+            panic!("{call}: {}", checked.report);
+        };
+        assert_eq!(found.code, "operator/operator.no_candidate", "{call}");
+        assert_eq!(found.rule, "GEN-5", "{call}");
+    }
+    for (call, input_type) in [
+        ("needs{t: 1}(f, ...args)", "i64"),
+        ("needs(f, ...args)", "i64?"),
+    ] {
+        let checked = check(call, input_type, input_type);
+        assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
+    }
+}
+
+/// GEN-5, GEN-6, FN-18: an option the spread call supplies can rule out
+/// the only candidate that lets it omit an ordinary input.
+#[test]
+fn a_candidate_without_the_written_option_cannot_admit_an_omission() {
+    let checked = module(
+        r#"operator needs<R, ...Ps, ...As>(
+    f: const fn(...{Ps}) -> R, t: i64?, args: ...{As for f},
+) -> R
+impl const fn needs<R, ...Ps, ...As>(
+    f: const fn(...{Ps}) -> R, t: i64?, args: ...{As for f},
+) -> R => f(...args)
+impl const fn needs<R, ...Ps, ...As>{tag: i64}(
+    f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},
+) -> R => f(...args)
+const fn leaf(a: i64, b: i64) -> i64 => a - b
+const fn relay<R, ...Ps, ...As>(
+    f: const fn(...{Ps}) -> R, args: ...{As for f},
+) -> R => needs{tag: 1}(f, ...args)
+const fn used() -> i64 => relay(leaf, 5, 2)"#,
+    );
+    let [found] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(found.code, "operator/operator.no_candidate");
+    assert_eq!(found.rule, "GEN-5");
+}
+
+/// GEN-8, EXPR-5: a written type fixes the public input before checking
+/// whether the spread call can omit another input.
+#[test]
+fn a_spread_operator_call_checks_written_input_types_before_selection() {
+    let checked = module(
+        r#"operator needs<T, R, ...Ps, ...As>(
+    x: T, f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},
+) -> R
+impl const fn needs<T, R, ...Ps, ...As>(
+    x: T, f: const fn(...{Ps}) -> R, t: i64, args: ...{As for f},
+) -> R => f(...args)
+const fn leaf(a: i64, b: i64) -> i64 => a - b
+const fn relay<...Ts>(args: ...Ts) -> i64 => needs<i64>("wrong", leaf, ...args)
+const fn used() -> i64 => relay(5, 2)"#,
+    );
+    let [found] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(found.code, "type/type.mismatch");
+}
+
 /// EXPR-10, FN-18: the braces give a parameter the declaration writes
 /// after the function. No position in the parentheses is kept for it, as
 /// those after the function are the function's own.

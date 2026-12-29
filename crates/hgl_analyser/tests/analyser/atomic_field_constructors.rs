@@ -25,6 +25,19 @@ const FIXTURE: &str = concat!(
     "}\n",
 );
 
+/// TYPE-5, LEX-9: a keyed literal uses the same member names as a
+/// named constructor or a field read.
+#[test]
+fn keyed_struct_literals_accept_reserved_member_names() {
+    let checked = module(concat!(
+        "struct Limits {\n    if: i64\n    max: i64\n}\n",
+        "const fn named() -> Limits => Limits(if: 1, max: 2)\n",
+        "const fn read(x: Limits) -> i64 => x.if\n",
+        "const fn keyed() -> Limits => {if: 1, max: 2}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// TYPE-4, TYPE-5, TYPE-6, TYPE-9: a constructor and its keyed literal take
 /// an ordinary value of `V` for a field of `atomic<V>` (and `null` for
 /// `atomic<W?>` or `atomic<V>?`), and reading the field on an ordinary value

@@ -52,6 +52,15 @@ impl Operand {
             _ => None,
         }
     }
+
+    /// A literal option after numeric fitting (EXPR-5).
+    pub fn fitted_literal(&self) -> Option<Simple> {
+        match self {
+            Operand::Value { value } => fitted_literal(&value.value),
+            Operand::Default { value, .. } => fitted_literal(&value.value),
+            _ => None,
+        }
+    }
 }
 
 /// RUN-6: a literal bound, in microseconds or explicitly null. A
@@ -108,4 +117,15 @@ pub fn literal(value: &Expr) -> Option<Simple> {
         },
         _ => None,
     }
+}
+
+/// A written literal, including an integer literal fitted to f64 (EXPR-5).
+pub(crate) fn fitted_literal(value: &Expr) -> Option<Simple> {
+    if let ExprKind::Widen(inner) = &value.kind {
+        let Simple::Int(value) = literal(inner)? else {
+            return None;
+        };
+        return Some(Simple::Float(value as f64));
+    }
+    literal(value)
 }

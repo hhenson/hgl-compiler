@@ -177,9 +177,10 @@ pub fn divide(left: i64, right: i64) -> f64 {
     if negative { -magnitude } else { magnitude }
 }
 
-/// `left // right` of two `f64` (NUM-1): the floor of the exact quotient of
-/// finite operands, and otherwise "the floor of the IEEE quotient". By a zero
-/// it is the IEEE quotient, as `/` is (NUM-12).
+/// `left // right` of two `f64` (NUM-1): the remainder method for finite
+/// operands and a nonzero divisor, with ties rounded down. Non-finite
+/// operands use the floor of the IEEE quotient. A zero divisor gives the
+/// IEEE quotient, as `/` does (NUM-12).
 #[inline]
 pub fn floor_divide_f64(left: f64, right: f64) -> f64 {
     if !left.is_finite() || !right.is_finite() || right == 0.0 {

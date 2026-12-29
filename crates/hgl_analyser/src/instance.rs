@@ -88,9 +88,32 @@ pub(crate) struct InstanceArguments<'a> {
     unwalked: bool,
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
+    parameter_sites: RefCell<Vec<Location>>,
 }
 
 impl InstanceArguments<'_> {
+    /// EXPR-34: contextual arguments may rely on an enclosing proof.
+    fn project_argument_facts(&self, kind: &mut ExprKind) {
+        let contextual = match kind {
+            ExprKind::Call {
+                callee: Callee::Function { contextual, .. },
+                ..
+            } => Some(contextual),
+            ExprKind::Construct { pending, .. } => Some(&mut pending.contextual),
+            _ => None,
+        };
+        if let Some(arguments) = contextual {
+            for fact in arguments
+                .iter_mut()
+                .flat_map(|argument| &mut argument.facts)
+            {
+                if let crate::hir::ArgumentFact::Struct(_, ty) = fact {
+                    *ty = self.project(ty);
+                }
+            }
+        }
+    }
+
     fn project(&self, ty: &Type) -> Type {
         if ty.any_part(
             &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
@@ -270,6 +293,7 @@ impl Program {
             unwalked: true,
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         // UNIT-7: a default has no formal parameters in scope. Run the
         // same membership-based selection here as in a specialized body.
@@ -391,6 +415,7 @@ impl Program {
             unwalked: false,
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
+            parameter_sites: RefCell::new(Vec::new()),
         };
         let graph = declared.phases.get(declaration) == Some(&Some(Phase::Graph));
         let mut reread_sources = None;
@@ -427,6 +452,7 @@ impl Program {
             )
         {
             body = reread.body;
+            arguments.parameter_sites.replace(reread.parameter_sites);
             reread_sources = Some(reread.sources);
             dropped = reread.dropped;
             selected_pack_branches = reread.branches;
@@ -481,6 +507,7 @@ impl Program {
                 branch_types = reread.branch_types;
                 reread_body = true;
                 destinations = pending(&body, reread_sources);
+                arguments.parameter_sites.replace(reread.parameter_sites);
                 self.place_body(&mut body, &arguments, &functions);
             }
             result_uses = Some(ResultUseChecks {
@@ -570,6 +597,7 @@ impl Program {
                         .map_or(&[], Vec::as_slice),
                     pack_inputs: inputs.pack_inputs.unwrap_or_default(),
                     changed_results: RefCell::new(Vec::new()),
+                    parameter_sites: RefCell::new(Vec::new()),
                     ..arguments
                 };
                 self.placed_expectations(&lines, &placing, &functions)
@@ -577,6 +605,7 @@ impl Program {
         Some(CheckedInstance {
             signature: taken,
             body,
+            parameter_sites: arguments.parameter_sites.into_inner(),
             expectations,
             reread_body,
             dropped,
@@ -615,6 +644,8 @@ impl Program {
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
+        let (module, declaration) = instance.declaration;
+        let node = self.modules[module].phases.get(declaration) == Some(&Some(Phase::Node));
         // ERR-12: a read a test proved not null is the payload of its
         // local's type. Where the instance's types make the two one, as a
         // `V?` of a `V` that is itself `i64?` is, the test narrowed
@@ -631,6 +662,9 @@ impl Program {
                     != Some(&expression.ty)
             {
                 expression.kind = ExprKind::Local(local);
+            }
+            if node {
+                place_hook_read(self, locals, expression);
             }
         });
     }
@@ -706,9 +740,12 @@ impl Program {
             **ty = instance.project(ty);
         }
         // EXPR-34: "S ... may name a generic parameter".
-        if let ExprKind::StructTest { of, .. } = &mut expression.kind {
+        if let ExprKind::StructTest { of, .. } | ExprKind::StructCast { of, .. } =
+            &mut expression.kind
+        {
             *of = instance.project(of);
         }
+        instance.project_argument_facts(&mut expression.kind);
         // ERR-14 and ERR-15: the generic child can look nonnullable
         // before placement. A nullable child compares its own payload
         // with null and still fails if the endpoint is unset.
@@ -732,6 +769,14 @@ impl Program {
             };
         }
         let (at, placed_type) = (expression.at, expression.ty.clone());
+        // GEN-39g.2–3: a deferred branch may first expose a callback here.
+        // Preserve its origin before replacing the parameter in either form.
+        if matches!(
+            crate::instance_set::called_or_referenced(expression),
+            Some(Callee::Parameter { .. })
+        ) {
+            instance.parameter_sites.borrow_mut().push(at);
+        }
         match &mut expression.kind {
             // GEN-13: a generic value parameter read as a value is the
             // constant the call gives it.
@@ -1019,12 +1064,42 @@ impl Program {
         ty: &Type,
         at: Location,
     ) -> Option<ExprKind> {
-        // TYPE-14: "`T?` denotes an ordinary value that is either a T or
-        // null": a value of it other than null is a T.
-        let of = match ty {
-            Type::Nullable(inner) if !matches!(value, ConstantValue::Null) => inner.as_ref(),
-            other => other,
+        // UNIT-13: retain the declaration's type when reading a name,
+        // field or entry. TYPE-14, GEN-8: a payload becomes a nullable
+        // value at the generic parameter's type.
+        let read = match value {
+            ConstantValue::Named { .. }
+            | ConstantValue::Field(..)
+            | ConstantValue::Entry(..)
+            | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            _ => None,
         };
+        if let Type::Nullable(payload) = ty {
+            let inner = match read {
+                Some(read) if read.ty == *ty => return Some(read.kind),
+                Some(read) if read.ty == **payload => read,
+                Some(_) => return None,
+                None if matches!(value, ConstantValue::Null) => Expr {
+                    kind: ExprKind::Literal(Value::Null),
+                    ty: ty.clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+                None => Expr {
+                    kind: self.constant(value, payload, at)?,
+                    ty: (**payload).clone(),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                },
+            };
+            return Some(ExprKind::NullableValue(Box::new(inner)));
+        }
+        if let Some(read) = read {
+            return (read.ty == *ty).then_some(read.kind);
+        }
+        let of = ty;
         // A constant under `any`, an element of a `list<any>`, says its
         // own type: a member its enum, and a list's or a tuple's
         // elements are each an `any` in turn.
@@ -1116,16 +1191,6 @@ impl Program {
                     .map(|(value, of)| element(value, of))
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Tuple)
-            }
-            // UNIT-13: one held by its name is read from its declaration,
-            // and a field or an entry of one from what declares it. The read is of the
-            // declared type, so a `T` is no reading of a `T?` (TYPE-14).
-            ConstantValue::Named { .. }
-            | ConstantValue::Field(..)
-            | ConstantValue::Entry(..)
-            | ConstantValue::Octets { .. } => {
-                let read = self.declared_constant(value, at)?;
-                (read.ty == *ty).then_some(read.kind)
             }
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
@@ -1232,6 +1297,83 @@ impl Program {
             widened: false,
         };
         Some((key, entry))
+    }
+}
+
+/// TYPE-14: only the instance may know that an input's `?` marks omission.
+/// The walk visits a use before its operands, so adjust the enclosing read
+/// while its operand still has the generic body's projected type.
+fn place_hook_read(program: &Program, locals: &[Local], expression: &mut Expr) {
+    use crate::hir::BinaryOperator::{Equal, NotEqual};
+
+    let omitted = |value: &Expr| {
+        let local = value.local_read()?;
+        let declared = &locals[local].ty;
+        let published = declared.omission_removed();
+        (published != declared && (value.ty == *declared || value.ty == *published))
+            .then_some((local, published))
+    };
+    match &mut expression.kind {
+        // ERR-12: the implicit read of V? as V has no nullable layer
+        // to take. A nullable payload inside an atomic belongs to V.
+        ExprKind::NullRead { value, .. } => {
+            if let Some((local, published)) = omitted(value)
+                && expression.ty == *published
+            {
+                expression.kind = ExprKind::Local(local);
+                expression.ty = crate::values::held_type(program, published);
+            }
+        }
+        ExprKind::Binary {
+            operator: Equal | NotEqual,
+            left,
+            right,
+            ..
+        } => {
+            let tested = if matches!(left.kind, ExprKind::Literal(Value::Null)) {
+                right
+            } else if matches!(right.kind, ExprKind::Literal(Value::Null)) {
+                left
+            } else {
+                return;
+            };
+            let Some((_, published)) = omitted(tested) else {
+                return;
+            };
+            // ERR-14, ERR-15: as in compared_with_null, an incomplete
+            // window or collection gives null instead of raising.
+            let kind = match published {
+                Type::RollingWindow { .. } => ExprKind::CheckedWindow(tested.clone()),
+                Type::Dict { .. } | Type::List { size: None, .. } => {
+                    ExprKind::CheckedWhole(tested.clone())
+                }
+                _ => return,
+            };
+            let held = crate::values::held_type(program, published);
+            let result = Expr {
+                kind,
+                ty: Type::Result {
+                    value: Box::new(held.clone()),
+                    error: Box::new(Type::Error),
+                },
+                at: tested.at,
+                category: tested.category,
+                widened: false,
+            };
+            tested.kind = ExprKind::OrNull {
+                result: Box::new(result),
+                reader: false,
+            };
+            tested.ty = Type::Nullable(Box::new(held));
+        }
+        // TYPE-9, TYPE-11: keep the declaration for endpoint questions
+        // and wiring, but read the value held in the hook.
+        ExprKind::Local(_) => {
+            if let Some((_, published)) = omitted(expression) {
+                expression.ty = crate::values::held_type(program, published);
+            }
+        }
+        _ => {}
     }
 }
 

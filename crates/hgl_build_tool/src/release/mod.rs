@@ -2,8 +2,6 @@
 
 use std::fs;
 
-use serde::Deserialize;
-
 use crate::Result;
 
 mod audit;
@@ -20,19 +18,5 @@ const NATIVE_LIBRARIES: [&str; 3] = ["fmt", "spdlog", "simdjson"];
 
 /// Read the version of the workspace whose release is being built.
 pub(crate) fn version() -> Result<String> {
-    #[derive(Deserialize)]
-    struct Manifest {
-        workspace: Workspace,
-    }
-    #[derive(Deserialize)]
-    struct Workspace {
-        package: Package,
-    }
-    #[derive(Deserialize)]
-    struct Package {
-        version: String,
-    }
-
-    let manifest: Manifest = toml::from_str(&fs::read_to_string("Cargo.toml")?)?;
-    Ok(manifest.workspace.package.version)
+    hgl_release_notes::workspace_version(&fs::read_to_string("Cargo.toml")?)
 }

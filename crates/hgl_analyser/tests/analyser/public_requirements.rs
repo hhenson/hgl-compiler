@@ -153,6 +153,30 @@ fn an_operators_requires_spells_its_variadic_pack() {
     admitted(&text("str, i64, bool"));
 }
 
+/// GEN-3, GEN-10, GEN-16: a pack that a later tuple splits from another is
+/// told to the requirement in either order of the parameters (#1888).
+#[test]
+fn an_operators_requires_reads_a_pack_a_later_tuple_splits() {
+    for (parameters, call) in [
+        ("t: tuple<...Us, ...Vs>, u: tuple<...Us>", "t, u"),
+        ("u: tuple<...Us>, t: tuple<...Us, ...Vs>", "u, t"),
+    ] {
+        let text = |marked: &str| {
+            format!(
+                "struct Grade {{ label: str }}\n\
+                 operator marked<X, Y>(x: X, y: Y) -> bool\n\
+                 impl const fn marked(x: Grade, y: tuple<{marked}>) -> bool => true\n\
+                 operator describe<...Us, ...Vs>({parameters}) -> i64\n    \
+                 requires marked(Grade, tuple<...Vs>)\n\
+                 impl const fn describe<...Us, ...Vs>({parameters}) -> i64 => 31\n\
+                 const fn use_it(t: tuple<i64, bool>, u: tuple<i64>) -> i64 => describe({call})\n"
+            )
+        };
+        refused(&text("str"), NO_CANDIDATE);
+        admitted(&text("bool"));
+    }
+}
+
 /// GEN-3: each pack entry is of the type the candidate takes it as, as a
 /// fixed parameter's generic is.
 #[test]
@@ -270,11 +294,18 @@ fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
     for requires in [
         format!("K == f64 && {f64s}"),
         format!("{f64s} && K == f64"),
+        // GEN-5j: negation preserves a decisive type check (#2527).
+        "!(K == i64 || each T in types(Ts) { T == i64 })".to_string(),
+        format!("!!(K == f64 && {f64s})"),
         "marked(tuple<K, ...Ts>)".to_string(),
     ] {
         admitted(&beside(&requires));
     }
-    for requires in [format!("K != str && {f64s}"), format!("K == f64 || {f64s}")] {
+    for requires in [
+        format!("K != str && {f64s}"),
+        format!("K == f64 || {f64s}"),
+        "!(K == i64 && each T in types(Ts) { T == i64 })".to_string(),
+    ] {
         refused(&beside(&requires), NO_CANDIDATE);
     }
 }

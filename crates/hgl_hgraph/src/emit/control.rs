@@ -316,11 +316,7 @@ impl Emitter<'_> {
                     inside: Vec::new(),
                 }),
             };
-            let declared = Statement {
-                at: scope.body.locals[local].at,
-                steps: vec![step],
-                ends: false,
-            };
+            let declared = Statement::reserve_binding(scope.body.locals[local].at, step);
             self.lowered(scope, &declared, depth, text);
         }
         let otherwise = match choice.arms.last() {

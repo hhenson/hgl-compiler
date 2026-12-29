@@ -47,6 +47,7 @@ pub use site::{CaseSite, Place};
 
 use std::collections::{HashMap, HashSet};
 
+use hgl_analyser::denied::{self, Denied};
 use hgl_analyser::{ParsedFile, Program, analyse_for_rejections};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_parser::SyntaxNode;
@@ -316,7 +317,7 @@ pub fn run(
     let PreparedRun {
         mut report,
         program,
-    } = prepare(sources, files, front_end, selection);
+    } = prepare(sources, files, front_end, selection, &[]);
     if let (Some(executor), Some(program)) = (executor, program) {
         let chosen: Vec<_> = report
             .cases
@@ -345,14 +346,16 @@ pub struct PreparedRun {
 }
 
 /// Checks the surviving program and its selected rejections, and lists
-/// executable cases before running a target.
+/// executable cases before running a target. What the checks of `denied`
+/// report rejects the surviving source.
 pub fn prepare(
     sources: &SourceMap,
     files: &[ParsedFile],
     front_end: &Diagnostics,
     selection: &Selection,
+    denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, selection, false)
+    prepare_cases(sources, files, front_end, selection, denied, false)
 }
 
 /// Validates the requested names and prepares the complete test inventory
@@ -362,8 +365,9 @@ pub fn prepare_all(
     files: &[ParsedFile],
     front_end: &Diagnostics,
     selection: &Selection,
+    denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, selection, true)
+    prepare_cases(sources, files, front_end, selection, denied, true)
 }
 
 fn prepare_cases(
@@ -371,6 +375,7 @@ fn prepare_cases(
     files: &[ParsedFile],
     front_end: &Diagnostics,
     selection: &Selection,
+    denied: &[Denied],
     complete: bool,
 ) -> PreparedRun {
     // 1. The annotations, diagnostic match regions, and 2. what can own them.
@@ -387,6 +392,8 @@ fn prepare_cases(
     let mut surviving = Diagnostics::new();
     let surviving_files = discovery.without(files, None);
     let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
+    // Asked whatever else is wrong, so that every call is reported.
+    denied::check(&program, denied, &mut surviving);
     for diagnostic in errors(&surviving) {
         report.surviving.emit(diagnostic.clone());
     }

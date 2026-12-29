@@ -123,6 +123,7 @@ impl Emitter<'_> {
     }
 
     /// `invalidate` of `place`, a part of the node's `out` (END-11).
+    /// Nullable composite places need the child-bearing representation in #1605.
     pub(super) fn invalidated_part(&mut self, scope: &mut Scope, place: &Expr) -> String {
         let Some(path) = self.part_path(scope, place) else {
             return self.missing(place.at, "`invalidate` of a dictionary's entry");
@@ -399,8 +400,9 @@ impl Family for Endpoints {
                         read
                     })
                 }
-                // TIME-7: scalar writes update the output view used by the hook.
-                Role::Out if matches!(locals[*local].ty, Type::Scalar(_)) => {
+                // TIME-7, TYPE-9: scalar and atomic writes update the
+                // whole value of the output view used by the hook.
+                Role::Out if matches!(locals[*local].ty, Type::Scalar(_) | Type::Atomic(_)) => {
                     scope.read = true;
                     scope.acted = true;
                     Some(format!("::{lib}::checked_whole({OUT})"))

@@ -111,6 +111,23 @@ test repeats {
     bind desk
     assert eval asked(value: [4, 4]) == [_, _, "8", "8"]
 }
+# TST-5, SVC-7: a direct eval records the request and its reply together.
+test a_direct_reply {
+    bind desk
+    assert eval doubled(value: [4]) == [_, _, response<i64, i64>(request: 4, outcome: ok(8))]
+}
+# TST-5, SVC-7, CSVC-25: the omitted timeout takes the declared 1s default.
+test a_direct_timeout {
+    bind silent
+    # ERR-16: core supplies this code at runtime. Use a named value for the expected error.
+    let timeout_code = "request.timeout"
+    assert eval{length: 2s} doubled(value: [0s: 4]) == [
+        1s1us: response<i64, i64>(request: 4, outcome: err(error(
+            message: "the request had no reply within its `timeout`",
+            code: timeout_code,
+        ))),
+    ]
+}
 # CSVC-16, CSVC-25: the time-out is due from when the request was sent.
 test timed_out {
     bind silent
@@ -142,4 +159,4 @@ test removed {
     bind slow{after: 2us}
     assert eval guarded(open: [true, _, _, false, _, _, true], value: [4]) == [_, _, _, "-", _, _, _, _, _, _, "8"]
 }
-# eval-run: compiler, 9 tests: Replies, time-outs and responses that wait of an emitted `request` (SVC-7, SVC-8, #1999)
+# eval-run: compiler, 11 tests: Replies, time-outs and responses that wait, including direct request evals (SVC-7, SVC-8, #1999, #3919)

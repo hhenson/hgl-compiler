@@ -227,6 +227,78 @@ fn a_test_of_modified_guards_the_read_of_its_input() {
     );
 }
 
+/// TIME-4, TIME-1: each path must admit the same read. A parent's
+/// all_valid and a guard of the child can admit that child together.
+#[test]
+fn guards_on_every_path_admit_the_read() {
+    let read = |before: &str, given: &str| {
+        let result = if given == "quote" { "Quote" } else { "i64" };
+        module(&format!(
+            "struct Quote {{\nbid: i64\nask: i64\n}}\n\
+             enum Side {{ buy, sell, hold }}\n\
+             fn price(value: i64, parts: list<i64, 2>, quote: Quote, retail: bool, side: Side, xs: list<i64>) -> {result} {{\n\
+             when valid(retail) && valid(side) && valid(xs) {{\n{before}\nreturn {given}\n}}\n}}\n"
+        ))
+    };
+    let both = |first: &str, second: &str| {
+        format!("if retail {{ if !{first} {{ return }} }} else {{ if !{second} {{ return }} }}")
+    };
+    for (before, given) in [
+        (both("valid(value)", "modified(value)"), "value"),
+        (both("valid(parts[1])", "valid(parts[1])"), "parts[1]"),
+        (both("valid(parts[1])", "all_valid(parts)"), "parts[1]"),
+        (both("all_valid(parts)", "modified(parts[1])"), "parts[1]"),
+        (both("valid(quote.bid)", "valid(quote.bid)"), "quote.bid"),
+        (both("all_valid(quote)", "all_valid(quote)"), "quote"),
+        ("{ if !valid(value) { return } }".to_string(), "value"),
+        ("while !valid(value) { return }".to_string(), "value"),
+        (
+            "switch side { case .buy: if !valid(value) { return }\n default: if !valid(value) { return } }"
+                .to_string(),
+            "value",
+        ),
+    ] {
+        let checked = read(&before, given);
+        assert!(checked.summary().is_empty(), "{before}: {}", checked.report);
+    }
+    for (before, given, rule) in [
+        (
+            "if retail { if !valid(value) { return } }".to_string(),
+            "value",
+            "TIME-4",
+        ),
+        (both("valid(value)", "modified(value, xs)"), "value", "TIME-4"),
+        (both("valid(parts[1])", "valid(parts[0])"), "parts[1]", "TIME-1"),
+        (both("valid(parts[1])", "valid(parts)"), "parts[1]", "TIME-1"),
+        (both("all_valid(quote)", "valid(quote)"), "quote", "TIME-1"),
+        (
+            "for x in xs { if !valid(value) { return } }".to_string(),
+            "value",
+            "TIME-4",
+        ),
+        (
+            "let both = retail && { if !valid(value) { return }\n true }".to_string(),
+            "value",
+            "TIME-4",
+        ),
+        (
+            "switch side { case .buy: if !valid(value) { return }\n case .sell: if !valid(value) { return } }"
+                .to_string(),
+            "value",
+            "TIME-4",
+        ),
+    ] {
+        let checked = read(&before, given);
+        let summary = checked.summary();
+        assert!(
+            summary.len() == 1
+                && summary[0].ends_with(&format!("phase/payload.unguarded {rule}")),
+            "{before}: {}",
+            checked.report
+        );
+    }
+}
+
 /// TIME-4: "A child's guard is a test of `all_valid` of its input, or of
 /// `valid` or `modified` of the child as the read names it,
 /// `valid(parts[1])` for `parts[1]` (TIME-1). The guard of a whole read

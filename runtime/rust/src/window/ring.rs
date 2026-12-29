@@ -15,6 +15,7 @@ fn transfer<T>(from: &mut Blocks<T>, to: &mut Blocks<T>) {
     *from = rest;
 }
 
+#[derive(Clone)]
 pub(super) struct Ring<T> {
     capacity: usize,
     active: Blocks<T>,

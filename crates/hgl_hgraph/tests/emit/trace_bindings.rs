@@ -122,7 +122,7 @@ fn hoisted_traces_are_refused_once_at_the_origin() {
     for initializer in ["eval maker([1])", CONDITIONAL] {
         refused_once(
             &format!(
-                "fn maker(x: i64) -> rolling_window<i64?, 3> {{ when {{ return x }} }}
+                "fn maker(x: i64) -> rolling_window<list<i64>?, 3> {{ when {{ return [x] }} }}
 test switched {{
     switch true {{
         default:

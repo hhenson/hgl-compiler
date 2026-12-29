@@ -26,7 +26,7 @@ use crate::values::fit::{is_or_inherits, known_same, parents_above, whole};
 use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::pack_lengths::keyed_by_name;
+use crate::values::pack_lengths::{keyed_by_name, normalize_pack_members, pack_lengths};
 use crate::values::read_flow::StatedOf;
 use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
@@ -43,6 +43,64 @@ struct Given<'g> {
     generics: &'g [Argument],
     type_packs: &'g [TypePackArgument],
     names: Vec<(Location, Argument)>,
+}
+
+/// GEN-7c, GEN-39b.7: match the Boolean structure and relations of two
+/// requirements. The caller supplies the scope of calls and operands.
+pub(in crate::values) fn matching_condition(
+    left: &SourceUse,
+    right: &SourceUse,
+    leaf: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let (left, right) = (&left.condition_term(), &right.condition_term());
+    if left.quantifier().is_some() || right.quantifier().is_some() {
+        return left.quantifier() == right.quantifier() && leaf(left, right);
+    }
+    if left.predicate() != right.predicate() {
+        return false;
+    }
+    let sides = |side| {
+        left.operand(side)
+            .zip(right.operand(side))
+            .is_some_and(|(a, b)| matching_condition(&a, &b, leaf, term))
+    };
+    match left.predicate() {
+        Some(Predicate::Not) => sides(Operand::Sole),
+        Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
+        None | Some(Predicate::Call) => leaf(left, right),
+        Some(relation) => {
+            let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair())
+            else {
+                return false;
+            };
+            let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
+            same(&a, &c) && same(&b, &d)
+                || matches!(relation, Predicate::Equal | Predicate::NotEqual)
+                    && same(&a, &d)
+                    && same(&b, &c)
+        }
+    }
+}
+
+/// Sets match member by member. Categories do not depend on bindings.
+fn matching_term(
+    callee: &SourceUse,
+    own: &SourceUse,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    if callee.constraint_set() && own.constraint_set() {
+        let (members, own): (Vec<_>, Vec<_>) = (callee.parts().collect(), own.parts().collect());
+        return members.len() == own.len()
+            && members
+                .iter()
+                .zip(&own)
+                .all(|(member, own)| matching_term(member, own, term));
+    }
+    if callee.category_operand() && own.category_operand() {
+        return super::Categories::written(callee) == super::Categories::written(own);
+    }
+    term(callee, own)
 }
 
 impl Given<'_> {
@@ -126,6 +184,7 @@ impl Given<'_> {
                     value: key.value.substituted(&constant_at),
                 }),
                 by_position: false,
+                sequence: None,
             })
         };
         let mut placed = substitute_with_members(ty, &map, &member, 1);
@@ -263,44 +322,21 @@ impl Typer<'_> {
     /// body's, by what the names, types and constants in them stand for.
     /// A named operator requirement is answered by the body's own (GEN-16).
     fn same_condition(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
-        let (callee, own) = (&callee.condition_term(), &own.condition_term());
-        if callee.quantifier().is_some() || own.quantifier().is_some() {
-            return callee.quantifier() == own.quantifier()
-                && (self.same_field_test(callee, own, given))
+        let same_leaf = |callee: &SourceUse, own: &SourceUse| {
+            if callee.quantifier().is_some() {
+                return self
+                    .same_field_test(callee, own, given)
                     .or_else(|| self.same_pack_test(callee, own, given))
                     .unwrap_or(false);
-        }
-        if callee.predicate() != own.predicate() {
-            return false;
-        }
-        let sides = |slot| {
-            callee
-                .operand(slot)
-                .zip(own.operand(slot))
-                .is_some_and(|(callee, own)| self.same_condition(&callee, &own, given))
-        };
-        match callee.predicate() {
-            Some(Predicate::Not) => sides(Operand::Sole),
-            Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
+            }
             // The pass of a quantifier over a pack has no answer to record:
             // an instance answers it for the types it has (GEN-7e).
-            Some(Predicate::Call) => {
-                !given.names.is_empty() && self.same_requirement(callee, own, given)
+            if callee.predicate() == Some(Predicate::Call) {
+                return !given.names.is_empty() && self.same_requirement(callee, own, given);
             }
-            Some(relation) => {
-                let (Some((left, right)), Some((own_left, own_right))) =
-                    (callee.predicate_pair(), own.predicate_pair())
-                else {
-                    return false;
-                };
-                let same = |callee: &SourceUse, own: &SourceUse| self.same_term(callee, own, given);
-                same(&left, &own_left) && same(&right, &own_right)
-                    || matches!(relation, Predicate::Equal | Predicate::NotEqual)
-                        && same(&left, &own_right)
-                        && same(&right, &own_left)
-            }
-            None => self.same_value(callee, own, given).unwrap_or(false),
-        }
+            self.same_value(callee, own, given).unwrap_or(false)
+        };
+        matching_condition(callee, own, &same_leaf, &|a, b| self.same_term(a, b, given))
     }
 
     /// GEN-10: two quantifiers over the fields of one type whose bodies are
@@ -425,21 +461,8 @@ impl Typer<'_> {
         })
     }
 
-    /// Whether two operands of a relation are one: sets member by member as
-    /// written, categories, types and constants.
+    /// Compare the types and constants in the two scopes of a relation.
     fn same_term(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
-        if callee.constraint_set() && own.constraint_set() {
-            let (members, own): (Vec<_>, Vec<_>) =
-                (callee.parts().collect(), own.parts().collect());
-            return members.len() == own.len()
-                && members
-                    .iter()
-                    .zip(&own)
-                    .all(|(member, own)| self.same_term(member, own, given));
-        }
-        if callee.category_operand() && own.category_operand() {
-            return super::Categories::written(callee) == super::Categories::written(own);
-        }
         // GEN-13: `type(N)` of one value is one type.
         if let (Some(callee), Some(own)) = (callee.queried_name(), own.queried_name()) {
             return self.same_value(&callee, &own, given).unwrap_or(false);
@@ -576,6 +599,24 @@ impl Typer<'_> {
         for ty in &own {
             subjects.push((StatedOf::Type(ty.clone()), ty, None));
         }
+        // One subject represents the universal fact for a pack. Its
+        // minimum may be large, so retain the fact once for all indices.
+        for generic in generics {
+            let Some((minimum, _)) = pack_lengths(program, generic.at) else {
+                continue;
+            };
+            if minimum > 0 {
+                subjects.push((
+                    StatedOf::PackElements {
+                        pack: generic.at,
+                        minimum,
+                        positional: !keyed_by_name(program, generic.at),
+                    },
+                    &field,
+                    None,
+                ));
+            }
+        }
         let questions = Questions::new(program);
         for (of, ty, fields_of) in subjects {
             for parent in &named {
@@ -589,6 +630,10 @@ impl Typer<'_> {
                     asked: Question::Inherits,
                     questions: &questions,
                     fields_of,
+                    all_elements_of: match of {
+                        StatedOf::PackElements { pack, .. } => Some(pack),
+                        _ => None,
+                    },
                     condition: &condition,
                 };
                 let holds = !found.iter().any(known)
@@ -622,9 +667,13 @@ impl Typer<'_> {
         let members = |ty: &Type| {
             ty.any_part(
                 &|part| {
-                    let mut found = found.borrow_mut();
-                    if matches!(part, Type::PackMember { .. }) && !found.contains(part) {
-                        found.push(part.clone());
+                    if matches!(part, Type::PackMember { .. }) {
+                        let mut member = part.clone();
+                        normalize_pack_members(self.env.program, &mut member);
+                        let mut found = found.borrow_mut();
+                        if !found.contains(&member) {
+                            found.push(member);
+                        }
                     }
                     false
                 },
@@ -634,10 +683,13 @@ impl Typer<'_> {
         let parameters = signature.parameters.iter().map(|parameter| &parameter.ty);
         parameters.chain(&signature.result).for_each(members);
         for relation in condition.operations().filter(SourceUse::relation) {
-            if let Some((left, _)) = relation.predicate_pair()
-                && let Some(read) = self.env.program.written_of(left.owner, left.used)
-            {
-                members(&read.ty);
+            if let Some((left, right)) = relation.predicate_pair() {
+                for operand in [left, right] {
+                    let operand = operand.ungrouped();
+                    if let Some(read) = self.env.program.written_of(operand.owner, operand.used) {
+                        members(&read.ty);
+                    }
+                }
             }
         }
         found.into_inner()
@@ -908,6 +960,7 @@ impl<'a> Questions<'a> {
                         asked,
                         questions: self,
                         fields_of: None,
+                        all_elements_of: None,
                         condition: &condition,
                     };
                     return subject.said_by(&condition, true);
@@ -952,6 +1005,9 @@ struct Subject<'a> {
     /// The struct parameter that `ty` is the type of a field of, in a loop
     /// over them.
     fields_of: Option<Location>,
+    /// A universal pack subject is established by an `each`, which
+    /// binds the subject to a single element for checking its body.
+    all_elements_of: Option<Location>,
     /// The whole `requires` that states it.
     condition: &'a SourceUse,
 }
@@ -1056,7 +1112,17 @@ impl Subject<'_> {
 
     /// Whether `ty`, as a `requires` writes it, is the type asked about.
     fn is_subject(&self, ty: &Type) -> bool {
-        names_parameter(ty) && same_type(ty, self.ty) == Some(true)
+        self.all_elements_of.is_none()
+            && names_parameter(ty)
+            && (same_type(ty, self.ty) == Some(true)
+                || matches!(
+                    (ty, self.ty),
+                    (Type::PackMember { .. }, Type::PackMember { .. })
+                ) && {
+                    let mut written = ty.clone();
+                    normalize_pack_members(self.program, &mut written);
+                    same_type(&written, self.ty) == Some(true)
+                })
     }
 
     /// The answer of a type that is `ty`.
@@ -1159,23 +1225,32 @@ impl Subject<'_> {
         else {
             return None;
         };
-        let Type::PackMember {
-            pack: of,
-            key,
-            name,
-            by_position,
-        } = self.ty
-        else {
-            return None;
+        let name = if let Some(of) = self.all_elements_of {
+            if of != *pack {
+                return None;
+            }
+            name.bare_name()?.to_string()
+        } else {
+            let Type::PackMember {
+                pack: of,
+                key,
+                name,
+                by_position,
+                sequence: None,
+            } = self.ty
+            else {
+                return None;
+            };
+            // An `each` says nothing of a member the pack may not have.
+            if of != pack || !self.present(*pack, key, *by_position) {
+                return None;
+            }
+            name.clone()
         };
-        // An `each` says nothing of a member the pack may not have.
-        if of != pack || !self.present(*pack, key, *by_position) {
-            return None;
-        }
         let ty = if view.bare_name() == Some("arg_keys") {
             Type::PackMember {
                 pack: *pack,
-                name: name.clone(),
+                name,
                 key: Constant {
                     text: bound.text.to_string(),
                     value: ConstantValue::Parameter {
@@ -1184,11 +1259,17 @@ impl Subject<'_> {
                     },
                 },
                 by_position: false,
+                sequence: None,
             }
         } else {
             one
         };
-        Subject { ty: &ty, ..*self }.said_by(&body, true)
+        Subject {
+            ty: &ty,
+            all_elements_of: None,
+            ..*self
+        }
+        .said_by(&body, true)
     }
 }
 

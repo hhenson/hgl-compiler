@@ -48,9 +48,9 @@ designation(const In& input) {
     return input.valid() ? input.value() : ::hgraph::TimeSeriesReference::empty();
 }
 
-/// FN-16, END-4, END-10: mirror a followed reference, including its
-/// withdrawal. The node retains the selected path so that its next
-/// binding reaches readers even if no handler runs (MAP-8, TIME-10).
+/// MAP-2, END-4, END-10: relay a map whole input, preserving whether it
+/// holds a reference. An executed designation write uses designation()
+/// to publish an empty reference when its source holds none (TIME-7).
 template <class In, class Out>
 void follow_designation(const In& input, const Out& out) {
     if (input.valid()) {

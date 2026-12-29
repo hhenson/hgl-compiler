@@ -594,6 +594,9 @@ impl Checker {
                 Parts::Replaced { place, part } => {
                     if let Ok(replacement) = place {
                         for position in replacement.positions() {
+                            if let Position::Indexed { key, .. } = position {
+                                self.result(space, key);
+                            }
                             if let Position::At(index) = position {
                                 self.value(space, index);
                             }
@@ -617,7 +620,9 @@ impl Checker {
                 self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
-            Wired::Alias { of } | Wired::View { of, .. } => self.result(space, of),
+            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
+                self.result(space, of)
+            }
             Wired::Call { call } => self.call(space, call),
             Wired::Constant { value, .. } => self.operand(space, value),
             Wired::Silent { .. } => {}
@@ -1287,13 +1292,7 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            let null = matches!(of.kind, K::Literal(Constant::Written(Literal::Null)));
-            if value.ty != boolean
-                || *test
-                    != code::tested_as(of.local(), &of.ty, null, |id| {
-                        matches!(code.locals[id].ty, Type::Nullable(_))
-                    })
-            {
+            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
                 return Err("invalid null test");
             }
         }

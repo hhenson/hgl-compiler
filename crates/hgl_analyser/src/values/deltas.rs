@@ -524,7 +524,7 @@ impl Typer<'_> {
         }
     }
 
-    /// TYPE-16i.4: a constant position in the `removed` of a tuple's delta
+    /// TYPE-16i.5: a constant position in the `removed` of a tuple's delta
     /// `ty` that the tuple does not have rejects (`delta.index_bounds`).
     /// TYPE-16h.2: so does one of a position that `updated`, written out,
     /// gives a value that cannot be null (`delta.overlap`). `written` are

@@ -700,6 +700,97 @@ fn an_inherited_field_takes_its_type_from_a_pack_passed_on() {
     );
 }
 
+/// TYPE-4, GEN-10, GEN-17 and GEN-30: inherited positions refer to the
+/// expanded sequence, including patterns and positions from either end.
+#[test]
+fn inherited_indexed_fields_follow_the_expanded_pack() {
+    let definitions = concat!(
+        "const SECOND: i64 = 1\n",
+        "const PENULTIMATE: i64 = -2\n",
+        "abstract struct First<...Ts> { value: Ts[SECOND] }\n",
+        "abstract struct Last<...Ts> { value: Ts[PENULTIMATE] }\n",
+        "struct Child<...Us> : First<...Us, str> {}\n",
+        "struct Pattern<...Us> : Last<i64, ...list<Us>, str> {}\n",
+    );
+    let accepted = module(&format!(
+        "{definitions}\
+         const fn long() -> Child<i64, bool> => Child<i64, bool>(value: true)\n\
+         const fn short() -> Child<i64> => Child<i64>(value: \"tail\")\n\
+         const fn pattern(p: Pattern<i64, bool>) -> list<bool> => p.value\n\
+         const fn empty(p: Pattern) -> i64 => p.value\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{definitions}const fn wrong() -> Child<i64, bool> => Child<i64, bool>(value: \"tail\")\n"
+    ));
+    assert_eq!(
+        rejected
+            .judging()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/type.mismatch"],
+        "{}",
+        rejected.report
+    );
+}
+
+/// TYPE-4 and GEN-17: the shared member slot must agree with both
+/// parents after the child's forwarded pack has been expanded.
+#[test]
+fn inherited_indexed_fields_must_agree_at_the_application() {
+    let definitions = concat!(
+        "const SECOND: i64 = 1\n",
+        "abstract struct Base<...Ts> { value: Ts[SECOND] }\n",
+        "abstract struct Other { value: bool }\n",
+        "struct Child<...Us> : Base<...Us, str>, Other {}\n",
+    );
+    let accepted = module(&format!(
+        "{definitions}const fn make() -> Child<i64, bool> => Child<i64, bool>(value: true)\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+    for (use_site, code) in [
+        (
+            "const fn broken() -> Child<i64, i64> => Child<i64, i64>(value: true)\n",
+            "type/field.conflict",
+        ),
+        (
+            "const fn broken(c: Child<i64, i64>) -> bool => c.value\n",
+            "type/field.conflict",
+        ),
+        (
+            "const fn broken() -> Child => Child(value: true)\n",
+            "type/pack.name",
+        ),
+    ] {
+        let rejected = module(&format!("{definitions}{use_site}"));
+        assert!(
+            rejected.judging().any(|finding| finding.code == code),
+            "{}",
+            rejected.report
+        );
+    }
+}
+
+/// GEN-7, GEN-10 and GEN-17: a generic result fit depending on an indexed
+/// field is checked at each making call with the expanded struct arguments.
+#[test]
+fn a_forwarded_indexed_field_is_checked_again_at_the_call() {
+    let definitions = concat!(
+        "struct Pick<const k: i64, ...Ts> { value: Ts[k] }\n",
+        "const fn read_forwarded_pick<...Us>(p: Pick<1, ...Us, str>) -> str => p.value\n",
+    );
+    let accepted = module(&format!(
+        "{definitions}export const fn okay() -> str => read_forwarded_pick<i64>(Pick<1, i64, str>(value: \"tail\"))\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{definitions}export const fn wrong() -> str => read_forwarded_pick<i64, bool>(Pick<1, i64, bool, str>(value: true))\n"
+    ));
+    assert!(rejected.rejected, "{}", rejected.report);
+}
+
 /// TYPE-4: a field is compared with each parent's field of its name. One
 /// whose type is not known hides no conflict with another.
 #[test]
@@ -1379,7 +1470,146 @@ fn an_enums_numbers_are_integers_no_two_alike() {
     );
 }
 
+/// TYPE-7, ERR-9: report a failed evaluation once at the written
+/// number. Only a new explicit number can restart numbering.
+#[test]
+fn an_enum_number_whose_evaluation_fails_rejects() {
+    let of = |number: &str| {
+        module(&format!(
+            "const BIG: i64 = 9223372036854775807\n\
+             const Z: i64 = 0\n\
+             enum E {{ a = {number}, b, c }}\n"
+        ))
+    };
+    for number in [
+        "(9223372036854775807 + 1)",
+        "9223372036854775807 + 1",
+        "BIG + 1",
+        "1 // 0",
+        "1 // Z",
+        // NUM-1, NUM-12: the explicit default still fails at zero.
+        "6 //{zero: .fail} 0",
+        "6 //{zero: ZeroPolicy.fail} 0",
+        "6 %{zero: .fail} Z",
+        // ERR-9: the outer policy cannot recover a failed operand.
+        "(1 // 0) //{zero: .error} 2",
+        "6 //{zero: ZeroPolicy.error} (1 // Z)",
+        "-9223372036854775807 - 2",
+    ] {
+        let checked = of(number);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:14 type/constant.failure TYPE-7"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?", "c=?"]);
+    }
+    for (number, numbers) in [
+        ("(2 + 1)", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: .fail} 2", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: ZeroPolicy.fail} 2", ["a=3", "b=4", "c=5"]),
+        ("6 //{zero: (.fail)} 2", ["a=3", "b=4", "c=5"]),
+        ("(7 %{zero: .fail} 3) + 1", ["a=2", "b=3", "c=4"]),
+        ("Z", ["a=0", "b=1", "c=2"]),
+        (
+            "-9223372036854775808",
+            [
+                "a=-9223372036854775808",
+                "b=-9223372036854775807",
+                "c=-9223372036854775806",
+            ],
+        ),
+    ] {
+        let checked = of(number);
+        assert_eq!(checked.summary(), NONE, "{number}: {}", checked.report);
+        assert_eq!(numbering(&checked, "E"), numbers, "{number}");
+    }
+    assert_eq!(
+        of("BIG").summary(),
+        ["m.hgl:4:19 type/enum.overflow TYPE-7"]
+    );
+    // UNIT-13: a failed constant is reported only where declared.
+    let checked = module("const DIV: i64 = 1 // 0\nenum E { a = DIV, b, c }\n");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:18 type/constant.failure UNIT-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// NUM-12, OPS-1: these policies require a floating result. Report
+/// the symbol once, with no follow-on error for implicit numbering.
+#[test]
+fn an_enum_integer_division_rejects_floating_zero_policies() {
+    for number in [
+        "6 //{zero: .nan} 2",
+        "6 //{zero: .ieee} 0",
+        "6 %{zero: ZeroPolicy.nan} 2",
+        "6 //{zero: ZeroPolicy.ieee} 2",
+    ] {
+        let checked = module(&format!("enum E {{ a = {number}, b }}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:16 operator/operator.no_candidate OPS-1"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?"]);
+    }
+}
+
+/// TYPE-7, ERR-9: a bare member, null and an ill-typed operation
+/// cannot give an integer to an enum member. EXPR-6 requires a bool
+/// operand for `!`, even where an integer is expected.
+#[test]
+fn an_invalid_enum_number_rejects_at_the_expression() {
+    for number in [
+        "null",
+        "null + 1",
+        ".x",
+        "{1, 2}",
+        "1 + \"x\"",
+        "!1",
+        "(!1) + 2",
+        // NUM-12: a tagged result is not an integer, even at zero.
+        "6 //{zero: .error} 0",
+    ] {
+        let checked = module(&format!("enum E {{ a = {number}, b, c = 3, d }}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:14 type/enum.value TYPE-7"],
+            "{number}: {}",
+            checked.report
+        );
+        assert_eq!(numbering(&checked, "E"), ["a=?", "b=?", "c=3", "d=4"]);
+    }
+}
+
 // ---- Integer literals ----
+
+/// LEX-7: neither endpoint of a cardinality can use the magnitude of
+/// the signed minimum.
+#[test]
+fn pack_cardinalities_use_the_i64_literal_range() {
+    let checked = module(concat!(
+        "fn exact(xs: ...i64{9223372036854775808}) -> i64 => 1\n",
+        "fn bounded(xs: ...i64{0:9223372036854775808}) -> i64 => 1\n",
+        "fn generic<...Ts{9223372036854775808:*}>() -> i64 => 1\n",
+        "fn within(xs: ...i64{9223372036854775807}) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:21 parse/number.integer_range LEX-7",
+            "m.hgl:3:25 parse/number.integer_range LEX-7",
+            "m.hgl:4:18 parse/number.integer_range LEX-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
 
 /// LEX-7: each of many least integers in one list is under its own minus,
 /// and those that are not reject in source order.

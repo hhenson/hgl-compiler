@@ -1338,7 +1338,7 @@ impl<'a> Parser<'a> {
             }
             if self.input.line_break_before(self.position)
                 && (is_list_recovery_keyword(kind)
-                    || close == SyntaxKind::RParen && self.at_interface_word(0))
+                    || close == SyntaxKind::RParen && self.at_interface_word(0, false))
             {
                 break;
             }

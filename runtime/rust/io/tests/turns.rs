@@ -722,3 +722,52 @@ fn a_panicking_report_sink_still_stops_the_graph() {
     assert_eq!(turns.turn().unwrap(), Next::End);
     assert_eq!(s.events(), [Wait(Now, 1), Stop]);
 }
+
+/// #3859. A link timer shares the wait. It cannot create an arrival,
+/// postpone a graph timer or keep the loop from admitting a socket.
+#[test]
+fn owner_timer_shares_one_wait() {
+    let s = Script::default();
+    s.state().now = 100;
+    let (mut run, node, inbox) = graph(&s, [120], 160);
+    let mut turns = s.drive(&mut run, node, inbox, 1);
+    let delay = Duration::from_nanos(10_001);
+    assert_eq!(turns.turn_for(delay).unwrap(), Next::Wait(120));
+    assert_eq!(s.events(), [Wait(At(111), 1)]);
+    assert_eq!(turns.turn_for(delay).unwrap(), Next::Cycle(120));
+    assert_eq!(s.events(), [Wait(At(120), 1), Run(120, vec![])]);
+    s.state().arrivals.push_back((123, 7));
+    assert_eq!(turns.turn_for(delay).unwrap(), Next::Cycle(123));
+    assert_eq!(s.events(), [Wait(At(131), 1), Run(123, vec![7])]);
+    drop(turns);
+    run.end().unwrap();
+}
+
+/// CSVC-1. The shared source publishes only what the walk admits.
+#[test]
+fn shared_source_collects_both_completions_after_the_walk() {
+    let s = Script::default();
+    s.state().now = 100;
+    s.state().arrivals.extend([(110, 1), (110, 2)]);
+    let mut wiring = Wiring::new();
+    let (node, inbox, seen) = hgl_io::Admitted::wire(&mut wiring);
+    let mut run = Run::start_with(
+        &Arc::new(wiring.plan()),
+        Bounds {
+            start: 100,
+            end: 160,
+        },
+        Given::real_time().clock(s.clone()),
+    )
+    .unwrap();
+    let mut turns = s.drive(&mut run, node, inbox, 2);
+    assert!(seen.take().is_empty());
+    assert_eq!(turns.turn().unwrap(), Next::Cycle(110));
+    assert_eq!(
+        seen.take().iter().map(|c| c.tag).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(seen.take().is_empty());
+    drop(turns);
+    run.end().unwrap();
+}

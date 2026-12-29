@@ -112,6 +112,7 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         }
         ExprKind::Unary { operand: inner, .. }
         | ExprKind::Widen(inner)
+        | ExprKind::NullableValue(inner)
         | ExprKind::ParentList(inner)
         | ExprKind::EnumFrom { value: inner, .. }
         | ExprKind::DeferredEnumFrom(inner)
@@ -120,6 +121,8 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::Tagged { payload: inner, .. }
         | ExprKind::TagTest { value: inner, .. }
         | ExprKind::StructTest { value: inner, .. }
+        | ExprKind::StructCast { value: inner, .. }
+        | ExprKind::CastPresence { value: inner, .. }
         | ExprKind::Payload { result: inner, .. }
         | ExprKind::ErrorPart { base: inner, .. }
         | ExprKind::Raised { result: inner, .. }

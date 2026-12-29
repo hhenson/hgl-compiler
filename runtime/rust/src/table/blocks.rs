@@ -5,6 +5,7 @@ use std::ops::{Index, IndexMut};
 
 use crate::stored::registered;
 
+#[derive(Clone)]
 pub(super) struct Blocks<T> {
     first: Vec<T>,
     rest: Vec<Vec<T>>,

@@ -402,9 +402,30 @@ items! {
 }
 
 impl FnDecl {
-    /// The function's name: the identifier after `fn`.
+    /// GEN-39a, LEX-10: `dispatch` replaces `fn` before the name.
+    pub fn is_dispatch(&self) -> bool {
+        tokens(&self.syntax)
+            .find(|token| token.kind() != SyntaxKind::KwExport)
+            .is_some_and(|token| token.text() == "dispatch")
+    }
+
+    /// MESH-1, LEX-10: `mesh` introduces a named computation by key.
+    pub fn is_mesh(&self) -> bool {
+        tokens(&self.syntax)
+            .find(|token| token.kind() != SyntaxKind::KwExport)
+            .is_some_and(|token| token.text() == "mesh")
+    }
+
+    /// The function's name after `fn`, `dispatch` or `mesh`.
     pub fn name(&self) -> Option<SyntaxToken> {
-        name_after(&self.syntax, SyntaxKind::KwFn)
+        name_after(
+            &self.syntax,
+            if self.is_dispatch() || self.is_mesh() {
+                SyntaxKind::Ident
+            } else {
+                SyntaxKind::KwFn
+            },
+        )
     }
 
     /// The `export` before the function, when it has one.

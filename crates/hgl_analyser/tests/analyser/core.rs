@@ -640,7 +640,7 @@ fn formatting_checks_const_patterns_forwarded_beside_packs() {
     for instance in [
         "both<[f64], []>",
         "both<[i64], []>",
-        "named<[i64]>",
+        "named<[a: i64]>",
         "positional<[i64, i64]>",
         "positional<[i64]>",
         "both<[], []>",
@@ -711,7 +711,7 @@ fn formatting_checks_const_patterns_forwarded_twice() {
     for instance in [
         "outer<[f64], []>",
         "inner<[f64], []>",
-        "inner<[i64], [str]>",
+        "inner<[i64], [name: str]>",
         "fixed<[f64]>",
         "by_name<[f64]>",
         "typed<f64>",

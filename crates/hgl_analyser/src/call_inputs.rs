@@ -18,7 +18,7 @@ use crate::hir::{
 };
 use crate::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, LocalKind,
-    Parameter, Program, Role, Type,
+    Parameter, Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -32,6 +32,54 @@ pub fn runtime_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize,
         .iter()
         .enumerate()
         .filter(|(_, argument)| !matches!(argument.value.kind, ExprKind::StaticCallable(_)))
+}
+
+/// Find the checked static callback of a native core map or reduce (CTRL-7).
+pub(crate) fn native_collection_callback<'p, 'a>(
+    program: &'p Program,
+    callee: &Callee,
+    arguments: &'a [Argument],
+    name: &str,
+) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
+    let (module, declaration) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[declaration].kind,
+        DeclarationKind::NativeCandidate(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    collection_callback(program, (module, declaration), arguments, name)
+}
+
+fn collection_callback<'p, 'a>(
+    program: &'p Program,
+    (module, declaration): (usize, usize),
+    arguments: &'a [Argument],
+    name: &str,
+) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
+    if Some(module) != program.core() {
+        return None;
+    }
+    let owner = &program.modules[module];
+    let declared = &owner.declarations[declaration];
+    if declared.name != name {
+        return None;
+    }
+    let Detail::Callable(signature) = &owner.details[declaration] else {
+        return None;
+    };
+    let slot = signature
+        .parameters
+        .iter()
+        .position(|item| item.name == "f")?;
+    let callback = &arguments
+        .iter()
+        .find(|arg| arg.parameter == Some(slot))?
+        .value;
+    let ExprKind::StaticCallable(target) = &callback.kind else {
+        return None;
+    };
+    Some((signature, callback, target))
 }
 
 /// The selected growing-list ordered reduction and the call of its RED-5 combiner.
@@ -53,23 +101,8 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     else {
         return None;
     };
-    let (module, declaration) = callee.declaration()?;
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != "reduce"
-        || !matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(Role::Temporal, _)
-        )
-    {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
+    let (signature, callback, target) =
+        native_collection_callback(program, callee, arguments, "reduce")?;
     let [_, items, zero] = signature.parameters.as_slice() else {
         return None;
     };
@@ -81,17 +114,14 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
             .iter()
             .position(|argument| argument.parameter == Some(slot))
     };
-    let callback = &arguments[argument(0)?].value;
-    let (ExprKind::StaticCallable(target), Type::Function(function)) =
-        (&callback.kind, &callback.ty)
-    else {
+    let Type::Function(function) = &callback.ty else {
         return None;
     };
     let [accumulator, member] = function.parameters.as_slice() else {
         return None;
     };
     let inputs = [argument(1)?, argument(2)?];
-    let lifted = match target.as_ref() {
+    let lifted = match target {
         Callee::Anonymous(function) => function.template.value,
         _ => {
             let (module, declaration) = target.declaration()?;
@@ -118,7 +148,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
         .collect();
     let combiner = Expr {
         kind: ExprKind::Call {
-            callee: (**target).clone(),
+            callee: target.clone(),
             arguments: parameters,
             form: Form::Named,
             text: None,
@@ -180,6 +210,8 @@ pub enum KeyedMapInput {
 
 /// A checked keyed map form whose callback cannot be bound by this adapter.
 pub enum KeyedMapProblem {
+    /// MESH-1.5: each member asks the mesh named at this reference.
+    MeshAsk(Location),
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
     /// A dependent argument supplies the child with a static callable.
@@ -213,6 +245,77 @@ fn deferred_map_splits_dictionary(
 fn takes(ty: &Type, given: &Type) -> bool {
     let (ty, given) = (ty.omission_removed(), given.omission_removed());
     ty == given || matches!(ty, Type::Nullable(payload) if payload.as_ref() == given)
+}
+
+// MAP-2: the same dependent pack keys select fixed and dynamic children.
+fn map_parameters(
+    parameters: &[crate::FunctionParameter],
+) -> impl Iterator<Item = (usize, &crate::FunctionParameter, PackKey)> {
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            item.declared()
+                .is_none_or(|declared| !declared.configuration)
+        })
+        .enumerate()
+        .map(|(ordinal, (parameter, item))| {
+            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
+                PackKey::Name(name.to_string())
+            });
+            (parameter, item, arg_key)
+        })
+}
+
+/// MAP-2, MAP-7: the split inputs of an anonymous fixed-position callback.
+pub(crate) struct FixedSplits<'a> {
+    /// The anonymous function supplied to core's map.
+    pub function: &'a crate::hir::AnonymousFunction,
+    /// Each child parameter and the list supplying its position.
+    pub inputs: Vec<(usize, &'a Expr)>,
+}
+
+/// GEN-39g.1: fixed-size map is written in HGL. Follow the choice made by
+/// core's at_position, leaving whole arguments and the position key alone.
+pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<FixedSplits<'a>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &expr.kind
+    else {
+        return None;
+    };
+    let (module, index) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[index].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    let (signature, _, Callee::Anonymous(function)) =
+        collection_callback(program, (module, index), arguments, "map")?
+    else {
+        return None;
+    };
+    let pack = signature
+        .parameters
+        .iter()
+        .position(|parameter| parameter.name == "args")?;
+    let mut inputs = Vec::new();
+    for (slot, item, key) in map_parameters(&function.template.parameters) {
+        if let Some(arg) = arguments
+            .iter()
+            .find(|arg| arg.parameter == Some(pack) && arg.pack.as_ref() == Some(&key))
+            && let Type::List {
+                element,
+                size: Some(_),
+            } = &arg.value.ty
+            && !takes(item.ty(), &arg.value.ty)
+            && takes(item.ty(), element)
+        {
+            inputs.push((slot, &arg.value));
+        }
+    }
+    Some(FixedSplits { function, inputs })
 }
 
 /// Bind the checked dependent pack to the selected callback's own slots.
@@ -252,23 +355,15 @@ pub fn keyed_map_call<'e>(
         // native candidate and its dependent pack slots are recorded.
         return Some(Err(KeyedMapProblem::FunctionArgument(callback.value.at)));
     }
-    let (module, declaration) = callee.declaration()?;
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != "map"
-        || !matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(Role::Temporal, _)
-        )
+    let (signature, callback, target) =
+        native_collection_callback(program, callee, arguments, "map")?;
+    // MESH-1.5: a mapped ask needs a mesh member. Keep its site
+    // before binding the hidden arguments of an ordinary child call.
+    if let Some((module, declaration)) = target.declaration()
+        && program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
     {
-        return None;
+        return Some(Err(KeyedMapProblem::MeshAsk(callback.at)));
     }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
     let position = |name: &str| {
         signature
             .parameters
@@ -278,7 +373,6 @@ pub fn keyed_map_call<'e>(
     // MAP-1: only the keyed candidate has `keys`.
     let keys_parameter = position("keys");
     let join_parameter = position("join")?;
-    let callback_parameter = position("f")?;
     let pack_parameter = position("args")?;
     let selected = signature
         .generics
@@ -290,16 +384,10 @@ pub fn keyed_map_call<'e>(
     let ConstantValue::Str(key_name) = &selected.value else {
         return None;
     };
-    let callback = &arguments
-        .iter()
-        .find(|arg| arg.parameter == Some(callback_parameter))?
-        .value;
-    let (ExprKind::StaticCallable(target), Type::Function(function)) =
-        (&callback.kind, &callback.ty)
-    else {
+    let Type::Function(function) = &callback.ty else {
         return None;
     };
-    let lifted = match target.as_ref() {
+    let lifted = match target {
         Callee::Anonymous(function) => function.template.value,
         _ => {
             let (module, declaration) = target.declaration()?;
@@ -328,23 +416,7 @@ pub fn keyed_map_call<'e>(
     {
         return Some(Err(KeyedMapProblem::FunctionArgument(argument.value.at)));
     }
-    // Each parameter the pack can supply, with its key there.
-    let parameters: Vec<_> = function
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            item.declared()
-                .is_none_or(|declared| !declared.configuration)
-        })
-        .enumerate()
-        .map(|(ordinal, (parameter, item))| {
-            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                PackKey::Name(name.to_string())
-            });
-            (parameter, item, arg_key)
-        })
-        .collect();
+    let parameters: Vec<_> = map_parameters(&function.parameters).collect();
     let given = |arg_key: &PackKey| {
         supplied
             .iter()
@@ -462,7 +534,7 @@ pub fn keyed_map_call<'e>(
     // SVC-3a items 2 and 3: each child's call is a client, with the
     // options the service was given with. The `timeout` is evaluated where
     // the service is given, as an argument of its own of the map's call.
-    let mut callee = (**target).clone();
+    let mut callee = target.clone();
     if let Some((module, declaration)) = target.declaration()
         && let Detail::Callable(own) = &program.modules[module].details[declaration]
     {

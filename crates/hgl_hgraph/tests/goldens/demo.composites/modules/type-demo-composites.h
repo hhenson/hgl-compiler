@@ -442,6 +442,7 @@ class Base_hgl
   public:
     struct of_ : ::hglrt::held_value
     {
+        [[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;
         [[nodiscard]] virtual const ::hgraph::Int& id_hgl() const = 0;
         [[nodiscard]] virtual ::hgraph::Int& id_hgl_place_() = 0;
     };
@@ -449,6 +450,7 @@ class Base_hgl
     struct as_ final : ::hglrt::held_as<of_, S_>
     {
         using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] ::hgraph::Value bundle_() const override { return ::hglrt::detail::leaf_bundle(this->held_); }
         [[nodiscard]] const ::hgraph::Int& id_hgl() const override { return this->held_.id_hgl; }
         [[nodiscard]] ::hgraph::Int& id_hgl_place_() override { return this->held_.id_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
@@ -459,6 +461,7 @@ class Base_hgl
         requires ::hglrt::inherits<S_, Base_hgl>
     Base_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
+        ::hglrt::detail::register_leaf<S_>();
     }
 
     [[nodiscard]] const ::hgraph::Int& id_hgl() const { return held_->id_hgl(); }
@@ -486,6 +489,7 @@ class Shape_hgl
   public:
     struct of_ : ::hglrt::held_value
     {
+        [[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;
         [[nodiscard]] virtual const ::hgraph::Int& id_hgl() const = 0;
         [[nodiscard]] virtual ::hgraph::Int& id_hgl_place_() = 0;
         [[nodiscard]] virtual const ::hgraph::Str& name_hgl() const = 0;
@@ -496,6 +500,7 @@ class Shape_hgl
     struct as_ final : ::hglrt::held_as<of_, S_>
     {
         using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] ::hgraph::Value bundle_() const override { return ::hglrt::detail::leaf_bundle(this->held_); }
         [[nodiscard]] const ::hgraph::Int& id_hgl() const override { return this->held_.id_hgl; }
         [[nodiscard]] ::hgraph::Int& id_hgl_place_() override { return this->held_.id_hgl; }
         [[nodiscard]] const ::hgraph::Str& name_hgl() const override { return this->held_.name_hgl; }
@@ -509,6 +514,7 @@ class Shape_hgl
         requires ::hglrt::inherits<S_, Shape_hgl>
     Shape_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
+        ::hglrt::detail::register_leaf<S_>();
     }
 
     [[nodiscard]] const ::hgraph::Int& id_hgl() const { return held_->id_hgl(); }
@@ -590,6 +596,7 @@ class Noted_hgl
   public:
     struct of_ : ::hglrt::held_value
     {
+        [[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;
         [[nodiscard]] virtual const ::std::optional<::hgraph::Str>& note_hgl() const = 0;
         [[nodiscard]] virtual ::std::optional<::hgraph::Str>& note_hgl_place_() = 0;
     };
@@ -597,6 +604,7 @@ class Noted_hgl
     struct as_ final : ::hglrt::held_as<of_, S_>
     {
         using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] ::hgraph::Value bundle_() const override { return ::hglrt::detail::leaf_bundle(this->held_); }
         [[nodiscard]] const ::std::optional<::hgraph::Str>& note_hgl() const override { return this->held_.note_hgl; }
         [[nodiscard]] ::std::optional<::hgraph::Str>& note_hgl_place_() override { return this->held_.note_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
@@ -607,6 +615,7 @@ class Noted_hgl
         requires ::hglrt::inherits<S_, Noted_hgl>
     Noted_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
+        ::hglrt::detail::register_leaf<S_>();
     }
 
     [[nodiscard]] const ::std::optional<::hgraph::Str>& note_hgl() const { return held_->note_hgl(); }
@@ -655,6 +664,7 @@ class Holder_hgl
   public:
     struct of_ : ::hglrt::held_value
     {
+        [[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;
         [[nodiscard]] virtual const T_p_& value_hgl() const = 0;
         [[nodiscard]] virtual T_p_& value_hgl_place_() = 0;
     };
@@ -662,6 +672,7 @@ class Holder_hgl
     struct as_ final : ::hglrt::held_as<of_, S_>
     {
         using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] ::hgraph::Value bundle_() const override { return ::hglrt::detail::leaf_bundle(this->held_); }
         [[nodiscard]] const T_p_& value_hgl() const override { return this->held_.value_hgl; }
         [[nodiscard]] T_p_& value_hgl_place_() override { return this->held_.value_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
@@ -672,6 +683,7 @@ class Holder_hgl
         requires ::hglrt::inherits<S_, Holder_hgl>
     Holder_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
+        ::hglrt::detail::register_leaf<S_>();
     }
 
     [[nodiscard]] const T_p_& value_hgl() const { return held_->value_hgl(); }
@@ -701,6 +713,7 @@ class Sized_hgl
   public:
     struct of_ : ::hglrt::held_value
     {
+        [[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;
         [[nodiscard]] virtual const ::std::array<::hgraph::Int, n_p_>& value_hgl() const = 0;
         [[nodiscard]] virtual ::std::array<::hgraph::Int, n_p_>& value_hgl_place_() = 0;
         [[nodiscard]] virtual ::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>> as_0_() const = 0;
@@ -709,6 +722,7 @@ class Sized_hgl
     struct as_ final : ::hglrt::held_as<of_, S_>
     {
         using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] ::hgraph::Value bundle_() const override { return ::hglrt::detail::leaf_bundle(this->held_); }
         [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value_hgl() const override { return this->held_.value_hgl; }
         [[nodiscard]] ::std::array<::hgraph::Int, n_p_>& value_hgl_place_() override { return this->held_.value_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
@@ -720,6 +734,7 @@ class Sized_hgl
         requires ::hglrt::inherits<S_, Sized_hgl>
     Sized_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
+        ::hglrt::detail::register_leaf<S_>();
     }
 
     [[nodiscard]] const ::std::array<::hgraph::Int, n_p_>& value_hgl() const { return held_->value_hgl(); }
@@ -838,6 +853,7 @@ class Slot_hgl
   public:
     struct of_ : ::hglrt::held_value
     {
+        [[nodiscard]] virtual ::hgraph::Value bundle_() const = 0;
         [[nodiscard]] virtual const ::std::optional<T_p_>& held_hgl() const = 0;
         [[nodiscard]] virtual ::std::optional<T_p_>& held_hgl_place_() = 0;
     };
@@ -845,6 +861,7 @@ class Slot_hgl
     struct as_ final : ::hglrt::held_as<of_, S_>
     {
         using ::hglrt::held_as<of_, S_>::held_as;
+        [[nodiscard]] ::hgraph::Value bundle_() const override { return ::hglrt::detail::leaf_bundle(this->held_); }
         [[nodiscard]] const ::std::optional<T_p_>& held_hgl() const override { return this->held_.held_hgl; }
         [[nodiscard]] ::std::optional<T_p_>& held_hgl_place_() override { return this->held_.held_hgl; }
         [[nodiscard]] ::std::shared_ptr<::hglrt::held_value> copy_() const override { return ::std::make_shared<as_>(this->held_); }
@@ -855,6 +872,7 @@ class Slot_hgl
         requires ::hglrt::inherits<S_, Slot_hgl>
     Slot_hgl(S_ value_) : held_{::std::make_shared<as_<S_>>(::std::move(value_))}
     {
+        ::hglrt::detail::register_leaf<S_>();
     }
 
     [[nodiscard]] const ::std::optional<T_p_>& held_hgl() const { return held_->held_hgl(); }
@@ -1312,6 +1330,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
+struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Base", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>>> {};
+template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Base";
@@ -1346,6 +1367,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+template <>
+struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Shape", true, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>, ::hgraph::Field<"name", ::hgraph::Str>>> {};
 template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
 {
@@ -1384,7 +1408,7 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Round_hgl>
 template <>
 struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>
 {
-    using schema = ::hgraph::NominalBundle<"demo.composites", "Round", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>, ::hgraph::Field<"name", ::hgraph::Str>, ::hgraph::Field<"radius", ::hgraph::Float>>;
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Round", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>, ::hgraph::Field<"name", ::hgraph::Str>, ::hgraph::Field<"radius", ::hgraph::Float>>;
     static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>::members;
 };
 template <>
@@ -1425,7 +1449,7 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>>
 template <class T_p_>
 struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
-    using schema = ::hgraph::NominalBundle<"demo.composites", "Tagged", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"id", ::hglrt::bundle_value<::hgraph::Int>>, ::hgraph::Field<"name", ::hglrt::bundle_value<::hgraph::Str>>, ::hgraph::Field<"tag", ::hglrt::bundle_value<T_p_>>>;
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Tagged", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"id", ::hglrt::bundle_value<::hgraph::Int>>, ::hgraph::Field<"name", ::hglrt::bundle_value<::hgraph::Str>>, ::hgraph::Field<"tag", ::hglrt::bundle_value<T_p_>>>;
     static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>::members;
 };
 template <class T_p_>
@@ -1466,6 +1490,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <>
+struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Noted", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>> {};
+template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
 {
     static constexpr ::std::string_view name = "demo.composites::Noted";
@@ -1503,7 +1530,7 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl>
 template <>
 struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>
 {
-    using schema = ::hgraph::NominalBundle<"demo.composites", "Memo", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>;
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Memo", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>;
     static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>::members;
 };
 template <>
@@ -1542,6 +1569,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
+struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Holder", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"value", ::hglrt::bundle_value<T_p_>>>> {};
+template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
 {
     using type_arguments = ::std::tuple<T_p_>;
@@ -1578,6 +1608,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
+template <::hgraph::Int n_p_>
+struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", ::hglrt::nominal_struct_name<"Sized", ::hglrt::value_arg<n_p_>>, true, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"value", ::hglrt::bundle_value<::std::array<::hgraph::Int, n_p_>>>>> {};
 template <::hgraph::Int n_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
 {
@@ -1616,7 +1649,7 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Pair_hgl>
 template <>
 struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>
 {
-    using schema = ::hgraph::NominalBundle<"demo.composites", "Pair", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"value", ::hglrt::list_value<::hgraph::Int, 2>>>;
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Pair", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<2>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"value", ::hglrt::list_value<::hgraph::Int, 2>>>;
     static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>::members;
 };
 template <>
@@ -1779,6 +1812,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
 };
 template <class T_p_>
+struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Slot", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"held", ::hglrt::bundle_value<::std::optional<T_p_>>>>> {};
+template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
 {
     using type_arguments = ::std::tuple<T_p_>;
@@ -1814,11 +1850,12 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Filled_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+// TYPE-9: `Filled` as hgraph's nominal bundle, its fields as `fields` names them.
 template <>
-struct hgraph::scalar_descriptor<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
 {
-    static constexpr bool is_concrete() noexcept { return true; }
-    static const ::hgraph::ValueTypeMetaData* value_meta() { return ::hglrt::detail::named_scalar_meta<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>(); }
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Filled", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<::hglrt::list<::hgraph::Int>>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"held", ::hglrt::bundle_value<::std::optional<::hglrt::list<::hgraph::Int>>>>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>::members;
 };
 template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>
@@ -1875,3 +1912,12 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Reading_hgl>
     static constexpr ::std::array<::std::string_view, 1> fields{"level"};
     static constexpr bool delta = true;
 };
+
+namespace hgl::demo_hgl::composites_hgl::m_
+{
+inline const auto* const leaf_12_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>::value_meta();
+inline const auto* const leaf_15_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Memo_hgl>::value_meta();
+inline const auto* const leaf_18_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Pair_hgl>::value_meta();
+inline const auto* const leaf_24_ = ::hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Filled_hgl>::value_meta();
+
+}  // namespace hgl::demo_hgl::composites_hgl::m_

@@ -1,0 +1,213 @@
+module demo.abstract_boundaries
+
+# TYPE-3, TYPE-4, TYPE-18: ordinary widening must also work when a generic
+# argument has no temporal form, or a field is specialized to a collection.
+abstract struct Slot<T> { held: T? }
+struct Filled : Slot<list<i64>> { held = [] }
+const fn present(slot: Slot<list<i64>>) -> bool => slot.held != null
+struct PairSlot : Slot<tuple<i64, str>> {}
+const fn has_pair(slot: Slot<tuple<i64, str>>) -> bool => slot.held != null
+
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+struct TaggedShape<T> : Shape { tag: T }
+struct PairedShape<T> : Shape { tag: tuple<i64, T> }
+struct Schema { item: Type }
+const fn label_of(shape: Shape) -> str => shape.name
+
+test ordinary_widening {
+    assert present(Filled())
+    assert has_pair(PairSlot(held: (1, "a")))
+    assert label_of(TaggedShape<Schema>(name: "ok", tag: Schema(item: type(1)))) == "ok"
+    let items = [Schema(item: type(1))]
+    assert label_of(TaggedShape<list<Schema>>(name: "nested", tag: items)) == "nested"
+    assert label_of(PairedShape<list<Schema>>(name: "pair", tag: (1, items))) == "pair"
+}
+
+# GEN-3, TYPE-10: inferring a candidate from Size<0> must not instantiate
+# a negative list extent or a specialization whose requires fails.
+abstract struct Size<const N: i64> {}
+struct Zero : Size<0> {}
+struct Tail<const N: i64> : Size<N> { rest: list<i64, N - 1> }
+struct Nonzero<const N: i64> : Size<N> requires N != 0 {}
+const fn zero(s: Size<0>) -> bool => true
+test only_zero {
+    assert zero(Zero())
+}
+
+# TYPE-3, TYPE-6, TYPE-9, TYPE-18: whole leaves need no delta.
+abstract struct Base { id: i64 }
+struct Link : Base { next: Link? = null }
+abstract struct Typed : Base { item: Type }
+struct Stamp : Typed { value: i64 }
+abstract struct HasType { kind: Type }
+struct Both : Base, HasType {}
+struct Chain<T> : Base {
+    value: T
+    next: Chain<T>? = null
+}
+const fn kind_of(value: HasType) -> Type => value.kind
+
+fn leaf(x: i64) -> atomic<Base> {
+    when {
+        if x == 1 { return Link(id: x, next: Link(id: 0)) }
+        return Stamp(id: x, item: type(x), value: 7)
+    }
+}
+
+test whole_without_delta {
+    assert eval leaf(x: [1, 2]) == [
+        Link(id: 1, next: Link(id: 0)), Stamp(id: 2, item: type(2), value: 7)]
+}
+
+# TYPE-3, TYPE-6, TYPE-18: only Base has a temporal schema. Each leaf
+# still has its complete value, including the ordinary-only fields.
+fn mixed(x: i64) -> atomic<Base> {
+    when {
+        if x == 1 { return Both(id: x, kind: type(x)) }
+        return Chain<i64>(id: x, value: x, next: Chain<i64>(id: 0, value: 8))
+    }
+}
+
+test multiple_parents_and_indirect_fields {
+    let b = Both(id: 1, kind: type(1))
+    assert kind_of(b) == type(1)
+    assert eval mixed(x: [1, 2]) == [
+        b, Chain<i64>(id: 2, value: 2, next: Chain<i64>(id: 0, value: 8))]
+}
+
+# GEN-10, TYPE-9: a value parameter beside a pack has no nominal schema.
+abstract struct Packed<const N: i64, ...Ts> {
+    cells: tuple<...Ts>
+    sizes: list<i64, N>
+}
+struct Child : Packed<2, i64, str> {}
+fn child(x: i64) -> atomic<Child> {
+    when { return Child(cells: (x, "a"), sizes: [1, 2]) }
+}
+test concrete_below_a_pack {
+    assert eval child(x: [3]) == [Child(cells: (3, "a"), sizes: [1, 2])]
+}
+
+# TYPE-3, TYPE-9, TYPE-14: no conversion or construction of Unused anywhere.
+abstract struct Parent { id: i64 }
+struct Unused : Parent {}
+struct EmptyBox { shape: Parent? = null }
+fn empty_box(x: i64) -> atomic<EmptyBox> {
+    when { return EmptyBox() }
+}
+test only_null {
+    assert eval empty_box(x: [1]) == [EmptyBox()]
+}
+
+# TYPE-3, TYPE-9, TYPE-14: the field alone determines the specialization.
+abstract struct GenericParent<T> { id: T }
+struct Absent<T> : GenericParent<T> {}
+struct GenericBox { shape: GenericParent<i64>? = null }
+fn empty_generic(x: i64) -> atomic<GenericBox> {
+    when { return GenericBox() }
+}
+test only_null_generic {
+    assert eval empty_generic(x: [1]) == [GenericBox()]
+}
+
+# TYPE-3, TYPE-6, TYPE-9: a recursive leaf forwards its type parameter.
+abstract struct Root<T> { id: T }
+struct Branch<T> : Root<T> { next: Branch<T>? = null }
+fn branch(x: i64) -> atomic<Root<i64>> {
+    when { return Branch<i64>(id: x, next: Branch<i64>(id: 0)) }
+}
+test recursive_generic_leaf {
+    assert eval branch(x: [1]) == [Branch<i64>(id: 1, next: Branch<i64>(id: 0))]
+}
+
+# TYPE-4, TYPE-14, GEN-10: no constructors mention either specialization.
+struct Inner<T> { shape: GenericParent<T>? = null }
+abstract struct Variadic<...Ts> { cells: tuple<...Ts> }
+struct Missing<...Us> : Variadic<...Us> {}
+struct One<...Us{1}> : Variadic<...Us> {}
+struct NestedBox {
+    inner: Inner<str>? = null
+    packed: Variadic<i64, str>? = null
+}
+fn empty_nested(x: i64) -> atomic<NestedBox> {
+    when { return NestedBox() }
+}
+test only_null_nested_and_pack {
+    assert eval empty_nested(x: [1]) == [NestedBox()]
+}
+
+# GEN-10c.4, GEN-10d.3, TYPE-9: One fits only the single argument.
+# Twice is the only possible leaf here and neither value is constructed.
+abstract struct Repeated<...Ts> { cells: tuple<...Ts> }
+struct Twice<...Us> : Repeated<...Us, ...Us> {}
+struct PackBox {
+    single: Variadic<i64>? = null
+    repeated: Repeated<i64, str, i64, str>? = null
+}
+fn empty_packs(x: i64) -> atomic<PackBox> {
+    when { return PackBox() }
+}
+test only_null_constrained_and_repeated_packs {
+    assert eval empty_packs(x: [1]) == [PackBox()]
+}
+
+# TYPE-3, TYPE-9, TYPE-16: both whole and delta dictionary writes.
+struct Box { shape: Shape }
+fn boxes(x: i64) -> dict<str, atomic<Box>> {
+    when {
+        let b = Box(shape: Round(name: "r", radius: x))
+        if x == 1 { return ["r": b] }
+        return delta<dict<str, atomic<Box>>>(updated: ["r": b])
+    }
+}
+test dictionary_of_boxes {
+    assert eval boxes(x: [1, 2]) == [
+        ["r": Box(shape: Round(name: "r", radius: 1))],
+        ["r": Box(shape: Round(name: "r", radius: 2))]]
+}
+
+# TYPE-3, TYPE-9: a polymorphic element at each whole-value boundary.
+struct Batch {
+    items: list<Shape>
+    by_name: dict<str, Shape>
+}
+fn batch(x: i64) -> atomic<Batch> {
+    when {
+        let r = Round(name: "r", radius: x)
+        return Batch(items: [r], by_name: ["r": r])
+    }
+}
+fn pair(x: i64) -> atomic<tuple<i64, Shape>> {
+    when { return (x, Round(name: "r", radius: x)) }
+}
+test nested_collections {
+    let r = Round(name: "r", radius: 7)
+    assert eval batch(x: [7]) == [Batch(items: [r], by_name: ["r": r])]
+    assert eval pair(x: [7]) == [(7, r)]
+}
+
+# TYPE-9, TYPE-10, TYPE-14, TYPE-16: the destination of each nested
+# collection or optional must hold the whole concrete leaf.
+fn row(x: i64) -> atomic<tuple<i64, list<Shape, 1>>> {
+    when {
+        let r: Shape = Round(name: "row", radius: x)
+        return (x, [r])
+    }
+}
+fn rows(x: i64) -> dict<str, atomic<tuple<i64, Shape>?>> {
+    when {
+        if x == 0 {
+            return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: ["r": delta<atomic<tuple<i64, Shape>?>>()])
+        }
+        let r: Shape = Round(name: "row", radius: x)
+        return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: ["r": (x, r)])
+    }
+}
+test fixed_and_nullable_positions {
+    let r: Shape = Round(name: "row", radius: 1)
+    assert eval row(x: [1]) == [(1, [r])]
+    assert eval rows(x: [1, 0, 1]) == [["r": (1, r)], ["r": null], ["r": (1, r)]]
+}
+
+# eval-run: compiler, 13 tests: nominal bundle boundaries on hgraph (#3854)

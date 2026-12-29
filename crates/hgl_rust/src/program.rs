@@ -246,6 +246,10 @@ fn declared(
     let unit = &lowered.program.modules[module];
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
+    // MESH-1: the ask, if any, reports the unsupported operation.
+    if written.kind == DeclarationKind::Mesh {
+        return Piece::default();
+    }
     let phase = match (written.kind, unit.phases[declaration]) {
         (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
             phase

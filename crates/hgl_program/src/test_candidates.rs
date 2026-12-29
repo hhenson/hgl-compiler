@@ -110,9 +110,18 @@ impl TestCandidateScope {
 
     /// The part of an instance's key and name that tells the view apart.
     pub fn text(self) -> String {
+        self.describe(self.module)
+    }
+
+    /// Names the view without depending on the order of the program's modules.
+    pub(crate) fn source_text(self, program: &Program) -> String {
+        self.describe(&program.modules[self.module].path)
+    }
+
+    fn describe(self, module: impl std::fmt::Display) -> String {
         match self.view {
-            View::Tests => format!("test candidates[{}]", self.module),
-            View::Application => format!("application candidates[{}]", self.module),
+            View::Tests => format!("test candidates[{module}]"),
+            View::Application => format!("application candidates[{module}]"),
         }
     }
 }
@@ -140,6 +149,9 @@ fn declares_candidates(module: &Module) -> bool {
 /// A production command still diagnoses all written bodies. When a module's
 /// tests have a view of their own, only its production roots reach the target.
 pub fn omit_test_artifacts(program: &mut Program) {
+    program
+        .dispatch_tables
+        .retain(|table| table.program.1.is_none());
     let viewed: Vec<bool> = program
         .modules
         .iter()

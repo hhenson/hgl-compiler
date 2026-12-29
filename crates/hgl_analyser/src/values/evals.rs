@@ -28,9 +28,7 @@ use crate::RUN_CONFIG;
 use crate::hir::{
     self, Body, Expr, ExprKind, Hook, LocalId, Publication, Run, Stmt, Value, ValueCategory,
 };
-use crate::program::{
-    Declaration, DeclarationKind, Injectable, InterfaceKind, LocalKind, Role, StoreStatement,
-};
+use crate::program::{Declaration, Injectable, InterfaceKind, LocalKind, Role, StoreStatement};
 use crate::signatures::report_run_position;
 use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
@@ -709,13 +707,10 @@ impl<'a> Typer<'a> {
         let kind_of =
             |declaration: usize| self.env.program.modules[module].declarations[declaration].kind;
         let of_role = |role: Role| {
-            declarations.iter().copied().find(|&declaration| {
-                matches!(
-                    kind_of(declaration),
-                    DeclarationKind::Function(found) | DeclarationKind::NativeFunction(found)
-                        if found == role
-                ) || (role == Role::Temporal && kind_of(declaration).interface().is_some())
-            })
+            declarations
+                .iter()
+                .copied()
+                .find(|&declaration| kind_of(declaration).binding_role() == Some(role))
         };
         of_role(Role::Temporal)
             .or_else(|| of_role(Role::Value))

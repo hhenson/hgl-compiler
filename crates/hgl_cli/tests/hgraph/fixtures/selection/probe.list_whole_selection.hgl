@@ -1,7 +1,9 @@
 module probe.list_whole_selection
 
-# eval-run: compiler, 75 tests: routing replacement and incremental list deltas
+# eval-run: compiler, 81 tests: routing replacement and incremental list deltas
 # TIME-10, TYPE-16, END-3, END-10, TYPE-16e.1, TIME-7
+
+errors { "probe.list_wake" }
 
 fn pick(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2> {
     when modified(go) {
@@ -897,4 +899,134 @@ test a_switch_with_a_simultaneous_tick_wakes_once {
 test a_passivated_reader_is_not_woken_by_a_switch {
     assert eval quiet_toggled([false, _, _], [false, true, _], [8, _, _], [_, _, _], [_, _, _])
         == [true, _, _]
+}
+
+# TIME-3, TIME-10, TIME-11: a designation switch can wake a list reader
+# without a child tick, even in a timed node or a designation follower.
+fn idle_scheduler_reader(q: list<i64, 2>) -> i64 {
+    inject scheduler
+    when modified(q) {
+        let held: dict<i64, i64> = {0: 8}
+        return if delta_value(q).updated == held { 8 } else { -1 }
+    }
+}
+
+fn alarm_reader(q: list<i64, 2>) -> i64 {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() && modified([]) { return -2 }
+    when modified(q) {
+        let held: dict<i64, i64> = {0: 8}
+        return if delta_value(q).updated == held { 8 } else { -1 }
+    }
+}
+
+fn following_reader(q: list<i64, 2>, first: i64, next: i64) -> ref i64 {
+    state seen: bool = false
+    when modified(q) {
+        let held: dict<i64, i64> = {0: 8}
+        if delta_value(q).updated == held {
+            if seen { return next }
+            seen = true
+            return first
+        }
+    }
+}
+
+fn quiet_list(go: bool, x: i64, vacant: i64, ask: i64) -> list<i64, 2> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return pick(go, left, right)
+}
+
+fn quiet_scheduler(go: bool, x: i64, vacant: i64, ask: i64) -> i64 =>
+    idle_scheduler_reader(quiet_list(go, x, vacant, ask))
+
+fn quiet_alarm(go: bool, x: i64, vacant: i64, ask: i64) -> i64 =>
+    alarm_reader(quiet_list(go, x, vacant, ask))
+
+fn quiet_follower(go: bool, x: i64, vacant: i64, ask: i64, first: i64, next: i64) -> i64 =>
+    following_reader(quiet_list(go, x, vacant, ask), first, next)
+
+test a_quiet_switch_wakes_an_idle_scheduler_reader {
+    assert eval quiet_scheduler([false, true], [8, _], [_, _], [_, _]) == [8, 8]
+}
+
+test a_quiet_switch_takes_precedence_over_a_due_alarm {
+    assert eval quiet_alarm([false, true], [8, _], [_, _], [_, _]) == [8, 8]
+    assert eval quiet_alarm([false, false], [8, _], [_, _], [_, _]) == [8, -2]
+}
+
+test a_quiet_switch_can_change_a_followed_designation {
+    assert eval quiet_follower([false, true], [8, _], [_, _], [_, _], [10, _], [20, _]) == [10, 20]
+}
+
+# TIME-3, TIME-10, END-5: an empty switch need not wake the list reader,
+# but it must not mask a publication on a dynamically activated input.
+fn activated_beside_list(enable: bool, q: list<i64, 2>, sample: i64) -> bool
+    expect sample > 0 raises "probe.list_wake"
+{
+    when modified(enable) && valid([]) {
+        if enable { activate(sample) }
+        return enable
+    }
+    when modified(q) && valid([]) {
+        if valid(q) {
+            let change = delta_value(q)
+        }
+    }
+}
+
+fn empty_switch(enable: bool, go: bool, x: i64, vacant: i64, ask: i64, sample: i64) -> bool =>
+    activated_beside_list(enable, quiet_list(go, x, vacant, ask), sample)
+
+test an_empty_switch_keeps_a_publication_on_an_activated_input {
+    assert raises("probe.list_wake") {
+        eval empty_switch([true, _], [false, true], [_, _], [_, _], [_, _], [_, -1])
+    }
+    assert eval empty_switch([false, _], [false, true], [_, _], [_, _], [_, _], [_, -1]) == [false, _]
+}
+
+# TIME-3, TIME-10, END-5, FN-20: only the control input subscribes by header.
+# The expectation detects the evaluation caused by the list observer alone.
+fn switched_observer(enable: bool, q: list<i64, 2>, sample: i64) -> bool
+    expect sample > 0 raises "probe.list_wake"
+{
+    when modified(enable) && valid([]) {
+        if enable { activate(q) } else { passivate(q) }
+        if modified(q) {
+            let change = delta_value(q)
+        }
+        return enable
+    }
+}
+
+fn quiet_switched_observer(enable: bool, go: bool, x: i64, vacant: i64, ask: i64, sample: i64) -> bool =>
+    switched_observer(enable, quiet_list(go, x, vacant, ask), sample)
+
+test an_activated_list_observer_wakes_on_a_quiet_switch {
+    assert raises("probe.list_wake") {
+        eval quiet_switched_observer([true, _], [false, true], [8, _], [_, _], [_, _], [_, -1])
+    }
+    assert eval quiet_switched_observer([false, _], [false, true], [8, _], [_, _], [_, _], [_, -1])
+        == [false, _]
+    assert eval quiet_switched_observer([true, false, _], [false, _, true], [8, _, _],
+        [_, _, _], [_, _, _], [_, _, -1]) == [true, false, _]
+}
+
+# TIME-3, TIME-10: a list's initial sample can admit the startup evaluation
+# even while another subscribed reference holds no designation.
+fn list_and_ref(q: list<i64, 2>, ref other: i64) -> i64 {
+    when modified(other) && valid([]) {}
+    when modified(q) {
+        let held: dict<i64, i64> = {0: 8}
+        return if delta_value(q).updated == held { 8 } else { -1 }
+    }
+}
+
+fn startup_list(go: bool, x: i64, vacant: i64, ask: i64, choose: bool) -> i64 =>
+    list_and_ref(quiet_list(go, x, vacant, ask), pick_bid(choose, 1, 2))
+
+test an_observed_list_wakes_at_start_beside_an_undesignated_ref {
+    assert eval startup_list([false, true], [8, _], [_, _], [_, _], [_, _]) == [8, 8]
 }

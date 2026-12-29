@@ -322,7 +322,7 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
                 .copied()
                 .find(|&other| {
                     let declaration = &module.declarations[other];
-                    declaration.kind == DeclarationKind::Operator && declaration.is_public()
+                    declaration.kind.takes_candidate(implementation.kind) && declaration.is_public()
                 })
         };
 
@@ -331,11 +331,11 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
             .test_owner
             .and_then(|test| module.tests[test].scope.get(name))
             .or_else(|| module.scope.get(name));
-        if let Some(declaration) =
-            local.into_iter().flatten().copied().find(|&declaration| {
-                module.declarations[declaration].kind == DeclarationKind::Operator
-            })
-        {
+        if let Some(declaration) = local.into_iter().flatten().copied().find(|&declaration| {
+            module.declarations[declaration]
+                .kind
+                .takes_candidate(implementation.kind)
+        }) {
             found.push((
                 position,
                 OperatorRef {

@@ -1,10 +1,6 @@
-//! Values in blocks of memory, and the views of them.
-//!
-//! An instance of a graph keeps the values of its nodes in one piece of memory,
-//! its frame. A `Layout`, shared by the instances of the graph, says where each
-//! value lies: every node after its inputs. To run a node, the engine splits the
-//! frame there. All below is shared (`Lower`), the node's own struct is
-//! exclusive: what a node reads and what it writes never overlap.
+//! Each graph instance stores node values in a frame. A shared `Layout` places
+//! each node after its inputs. Splitting the frame at that node gives it shared
+//! access to earlier values (`Lower`) and exclusive access to its own.
 //!
 //! ```text
 //! | time of the start | due words | node | node | ...
@@ -41,7 +37,7 @@ mod slab;
 #[cfg(test)]
 mod tests;
 
-pub use crate::views::{In, NEVER, Out, Stamped, Time};
+pub use crate::views::{In, NEVER, Out, Stamped, Time, Write};
 pub(crate) use link::{Link, Node};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
@@ -56,8 +52,7 @@ const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of anoth
 
 /// A type whose values may lie in the block of a graph's instance.
 ///
-/// The engine registers its own types beside their definitions. Generated code
-/// has it from [`stored!`](crate::stored!). Both macros check each field.
+/// Engine registrations and generated [`stored!`](crate::stored!) check each field.
 ///
 /// # Safety
 ///
@@ -67,11 +62,18 @@ const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of anoth
 /// - A type that needs no `drop` owns nothing: no `ManuallyDrop<Box<_>>`. Its
 ///   values are copied by their bytes for each member of a `map`.
 ///
-/// The bounds hold the rest: `'static` refuses a reference that could outlive
-/// what it names, `Send` and `Sync` let another thread read a frame.
+/// The bounds exclude short-lived borrows and allow reads on other threads.
 pub unsafe trait Stored: 'static + Send + Sync {
-    /// When the keys of a dictionary last came or went, also in one of its
-    /// entries. `NEVER` for all else.
+    /// TIME-7, TIME-9. Carry child history into a whole write and report validity.
+    #[doc(hidden)]
+    fn prepare_write(&mut self, _previous: Option<&Self>, _now: Time, _write: Write) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+
+    /// Last key change here or in an entry, otherwise `NEVER`.
     #[doc(hidden)]
     fn keys_at(&self) -> Time {
         NEVER
@@ -99,9 +101,7 @@ macro_rules! copied {
 }
 copied!(Off<T>, Link<T>);
 
-/// Where a `T` lies in the frames of one layout.
-///
-/// `fn(T) -> T` makes the type invariant: no coercion changes `T`.
+/// Offset in one layout. The invariant marker `fn(T) -> T` prevents coercions.
 pub(crate) struct Off<T> {
     layout: LayoutId,
     at: u32,

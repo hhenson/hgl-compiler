@@ -16,6 +16,11 @@ use crate::sched::InstanceId;
 pub(crate) struct Counts {
     /// Words of the due sets that were looked at.
     pub(crate) words: usize,
+    /// Nonzero due words at entry to teardown and words changed by it.
+    pub(crate) pending_words: usize,
+    pub(crate) cleared_words: usize,
+    /// Individual due word accesses during teardown, excluding gathering.
+    pub(crate) end_accesses: usize,
     /// Members that were walked.
     pub(crate) members: usize,
     /// Nodes that were evaluated.
@@ -31,15 +36,21 @@ pub(crate) struct Counts {
     pub(crate) resolved: usize,
     /// Entries that the schedulers read of their pending wakes.
     pub(crate) wakes: usize,
+    /// Peak number of member hints retained at a host's finish.
+    pub(crate) member_hints: usize,
+    /// Member hint lookups at a host's finish.
+    pub(crate) hint_lookups: usize,
     /// Entries of the tables' lists of touched slots that were visited.
     pub(crate) touches: usize,
 }
 
 thread_local! {
+    static WATCH_END: Cell<bool> = const { Cell::new(false) };
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
-            touches: 0,
+            member_hints: 0, hint_lookups: 0, touches: 0,
+            pending_words: 0, cleared_words: 0, end_accesses: 0,
         })
     };
     /// See [`wants`].
@@ -116,6 +127,26 @@ impl<T: Copy> Drop for Restore<T> {
     fn drop(&mut self) {
         self.key.set(self.previous);
     }
+}
+
+/// Compare the actual words across teardown. A slice fill bypasses
+/// due::word, so its writes must also be visible to the count gate.
+pub(crate) fn watch_end() -> Restore<bool> {
+    Restore::set(&WATCH_END, true)
+}
+
+pub(crate) fn before_end(words: &[u64]) -> Option<(usize, Vec<u64>)> {
+    WATCH_END
+        .get()
+        .then(|| (COUNTS.get().words, words.to_vec()))
+}
+
+pub(crate) fn after_end((accesses, before): (usize, Vec<u64>), words: &[u64]) {
+    count(|counts| {
+        counts.end_accesses += counts.words - accesses;
+        counts.pending_words += before.iter().filter(|&&word| word != 0).count();
+        counts.cleared_words += before.iter().zip(words).filter(|(a, b)| a != b).count();
+    });
 }
 
 /// For this trial, one node in so many waits before it is evaluated, or none.

@@ -91,6 +91,9 @@ impl<'a> Typer<'a> {
             condition,
             &Proofs {
                 refinable: &refinable,
+                lifted_test: &|local| {
+                    self.modes.graph() && self.flow.locals()[local].category != ValueCategory::Value
+                },
                 tagged: &tagged,
                 inputs: &|| self.temporal_inputs(),
                 child_guard: &|operation, child| self.child_guard_facts(operation, child),
@@ -115,6 +118,8 @@ impl<'a> Typer<'a> {
 struct Proofs<'p> {
     /// Which bindings a null test proves anything of.
     refinable: &'p dyn Fn(LocalId) -> bool,
+    /// EXPR-34.8: a lifted test gives no non-null fact.
+    lifted_test: &'p dyn Fn(LocalId) -> bool,
     /// Which bindings a tag test proves anything of, given what is
     /// known.
     tagged: &'p dyn Fn(LocalId, &[Fact]) -> bool,
@@ -142,6 +147,7 @@ struct Proofs<'p> {
 fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>, Vec<Fact>) {
     let Proofs {
         refinable,
+        lifted_test,
         tagged,
         inputs,
         child_guard,
@@ -236,6 +242,18 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
                 (failure_where, success_where)
             }
         }
+        // EXPR-34.9: the cast connection is present on just one path.
+        ExprKind::CastPresence { value, present } => {
+            let facts = proof_binding(value)
+                .map(Fact::Present)
+                .into_iter()
+                .collect();
+            if *present {
+                (facts, Vec::new())
+            } else {
+                (Vec::new(), facts)
+            }
+        }
         // EXPR-34, condition 4: a binding "tested by its name, is an S where
         // the test holds", and "whatever S is, a test that holds proves a
         // nullable binding not null". "Where the test does not hold it
@@ -244,7 +262,7 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
             let Some(local) = proof_binding(value) else {
                 return (Vec::new(), Vec::new());
             };
-            let present = refinable(local).then_some(Fact::Present(local));
+            let present = (refinable(local) && !lifted_test(local)).then_some(Fact::Present(local));
             let proved = proves.then(|| Fact::Struct(local, of.clone()));
             (present.into_iter().chain(proved).collect(), Vec::new())
         }

@@ -2597,3 +2597,93 @@ fn a_function_after_a_forwarded_tuple_is_held_to_the_function_that_binds_the_pac
         &[tuple, ("type/type.mismatch", "second")],
     );
 }
+
+/// GEN-17a/c: a whole spread supplies the caller's named keys.
+#[test]
+fn a_whole_named_spread_preserves_a_required_key() {
+    let source = r#"module m
+const fn need<...Ts>(rest: tuple<...Ts>, EXTRA named: ...{Ts}) -> i64
+    requires "a" in arg_keys(Ts) => 1
+const fn relay<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
+    requires "a" in arg_keys(Us) => need(rest, ...named)
+test t { assert relay((10,), a: 20) == 1 }
+"#;
+    for extra in ["", "extra: i64 = 0, ", "extra: i64 = 0, ignored: ...i64, "] {
+        accepts(&source.replace("EXTRA ", extra));
+    }
+}
+
+/// FN-19, GEN-17c: excluding the keys that other slots could consume
+/// proves whole forwarding even if the caller leaves a name unspecified.
+#[test]
+fn a_whole_named_spread_uses_absent_key_facts() {
+    accepts(
+        r#"module m
+const fn need<...Ts>(rest: tuple<...Ts>, extra: i64 = 0, named: ...{Ts}) -> i64
+    requires "a" in arg_keys(Ts) => 1
+const fn relay<...Us{2}>(rest: tuple<...Us>, named: ...{Us}) -> i64
+    requires "a" in arg_keys(Us) && !("extra" in arg_keys(Us))
+        && !(0 in arg_keys(Us)) && !(1 in arg_keys(Us))
+=> need(rest, ...named)
+test t { assert relay((10, 20), a: 30, b: 40) == 1 }
+"#,
+    );
+}
+
+/// GEN-10, GEN-17c, GEN-32: positional arguments can give a named
+/// pack its complete key list before the tuple splice is expanded.
+#[test]
+fn positional_arguments_supply_keys_to_a_named_pack() {
+    accepts(
+        r#"module m
+const fn named<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires 0 in arg_keys(Ks) && !("side" in arg_keys(Ks)) => true
+const fn relay<...Us{1}>(xs: tuple<...Us>) -> bool => named(xs, xs[0])
+test t { assert relay((1,)) }
+"#,
+    );
+}
+
+/// FN-8, GEN-32: a tuple left to its default does not give the call
+/// a positional route into the ordinary named pack.
+#[test]
+fn a_defaulted_tuple_does_not_enable_unnamed_entries() {
+    rejects(
+        r#"module m
+const fn named<...Ks>{defaults: tuple<...Ks> = (0,)}(kwargs: ...{Ks}) -> bool => true
+const fn relay() -> bool => named<i64>(1)
+"#,
+        "type/argument.unexpected",
+    );
+}
+
+/// GEN-17a/c: a callback that names the pack takes precedence over
+/// the name of a value argument supplied beside it.
+#[test]
+fn named_arguments_do_not_replace_a_callbacks_keys() {
+    let source = r#"module m
+const fn need<...Ks>(defaults: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwargs: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks) => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
+    CONDITION => need(xs, f, side: xs[0])
+"#;
+    accepts(&source.replace("CONDITION", "requires \"side\" in arg_keys(Us)"));
+    assert_eq!(
+        sole_finding(&source.replace("CONDITION", "")).0,
+        "constraint/requires.unmet"
+    );
+}
+
+/// GEN-10a, GEN-17c: a false `each` implies that the positional pack
+/// has an entry.
+#[test]
+fn a_negated_each_proves_the_first_positional_key() {
+    accepts(
+        r#"module m
+const fn need<...Ts>(rest: tuple<...Ts>) -> i64 requires 0 in arg_keys(Ts) => 1
+const fn relay<...Us>(rest: tuple<...Us>) -> i64
+    requires !(each T in types(Us) { T == i64 }) => need(rest)
+test t { assert relay(("entry",)) == 1 }
+"#,
+    );
+}

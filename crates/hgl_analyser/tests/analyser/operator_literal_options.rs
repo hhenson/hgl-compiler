@@ -441,8 +441,9 @@ test observed { assert same2<bool>(true, 1) == 1.5 }
 }
 
 /// GEN-5, EXPR-9 and WRITE-7: report exactly the ambiguous literal in
-/// a successful call. A typed input, sole viable reading or acknowledged
-/// warning needs no report.
+/// a successful call. A typed input or sole viable reading needs no report.
+/// ERR-10: the warning is the compiler's own (#4062), so it is not
+/// catalogued and naming it to `@suppress_warning` is `warning.unknown`.
 #[test]
 fn a_viable_alternate_set_warns_at_the_selected_literal() {
     let checked = common::module(concat!(
@@ -462,8 +463,10 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:8:33 warning/operator.sequence_reading GEN-5",
-            "m.hgl:8:50 warning/operator.sequence_reading GEN-5",
+            "m.hgl:8:33 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:8:50 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:11:19 name/warning.unknown ERR-10",
+            "m.hgl:12:38 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -496,8 +499,8 @@ fn exact_integer_fits_count_within_the_selected_sequence_reading() {
             [
                 "m.hgl:6:27 operator/operator.no_candidate GEN-5",
                 "m.hgl:7:39 operator/operator.no_candidate GEN-5",
-                "m.hgl:8:43 warning/operator.sequence_reading GEN-5",
-                "m.hgl:9:42 warning/operator.sequence_reading GEN-5",
+                "m.hgl:8:43 local:warning/operator.sequence_reading GEN-5",
+                "m.hgl:9:42 local:warning/operator.sequence_reading GEN-5",
             ],
             "{}",
             checked.report
@@ -517,7 +520,7 @@ fn a_disabled_set_type_fit_does_not_set_the_lists_precision() {
     let both = common::module(&[operator, exact, set, list, call].concat());
     assert_eq!(
         both.summary(),
-        ["m.hgl:6:42 warning/operator.sequence_reading GEN-5"],
+        ["m.hgl:6:42 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         both.report
     );
@@ -591,8 +594,8 @@ fn all_list_readings_dominate_crossed_ones_as_a_group() {
         assert_eq!(
             checked.summary(),
             [
-                "m.hgl:6:32 warning/operator.sequence_reading GEN-5",
-                "m.hgl:6:36 warning/operator.sequence_reading GEN-5",
+                "m.hgl:6:32 local:warning/operator.sequence_reading GEN-5",
+                "m.hgl:6:36 local:warning/operator.sequence_reading GEN-5",
             ],
             "{}",
             checked.report
@@ -631,8 +634,8 @@ fn dictionary_keys_and_values_warn_at_the_inner_literal() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:8:37 warning/operator.sequence_reading GEN-5",
-            "m.hgl:9:31 warning/operator.sequence_reading GEN-5",
+            "m.hgl:8:37 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:31 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -651,7 +654,7 @@ fn public_input_context_only_fixes_the_literals_it_types() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:65 warning/operator.sequence_reading GEN-5"],
+        ["m.hgl:5:65 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         checked.report
     );
@@ -682,10 +685,10 @@ fn brackets_given_to_an_any_are_a_list_reading() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:14:29 warning/operator.sequence_reading GEN-5",
-            "m.hgl:15:33 warning/operator.sequence_reading GEN-5",
-            "m.hgl:16:32 warning/operator.sequence_reading GEN-5",
-            "m.hgl:17:35 warning/operator.sequence_reading GEN-5",
+            "m.hgl:14:29 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:15:33 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:16:32 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:17:35 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -694,6 +697,52 @@ fn brackets_given_to_an_any_are_a_list_reading() {
         checked
             .report
             .contains("read as a list (`list<i64>`) and a set reading also fits"),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, GEN-5g: an any payload and a block tail that names a local
+/// keep the default list ahead of the competing set (#2526).
+#[test]
+fn a_default_list_survives_a_tag_or_a_local_binding() {
+    let checked = module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:any)->i64=>1\n",
+        "impl const fn pick(x:set<i64>)->i64=>2\n",
+        "operator tagged<T>(x:T)->i64\n",
+        "impl const fn tagged(x:result<any,error>)->i64=>1\n",
+        "impl const fn tagged(x:result<set<i64>,error>)->i64=>2\n",
+        "const fn payload()->i64=>tagged(ok([1]))\n",
+        "const fn local()->i64=>pick({ let n = 1\n",
+        "    [n,2] })\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:36 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:10:5 local:warning/operator.sequence_reading GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(common::selected(&checked, "local"), ["pick(any)"]);
+}
+
+/// GEN-5g, CTRL-10: the explicit tuple fixes the first list only. The
+/// second list needs the local binding from the block where it was read.
+#[test]
+fn an_explicit_tuple_keeps_the_block_default_in_its_any_slot() {
+    let checked = module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:tuple<list<i64>,any>)->i64=>1\n",
+        "impl const fn pick(x:tuple<list<i64>,set<i64>>)->i64=>2\n",
+        "const fn local()->i64=>pick<tuple<list<i64>,any>>(([1], { let j = 3\n",
+        "    [j] }))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:5 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         checked.report
     );
@@ -736,8 +785,8 @@ fn any_readings_that_cross_stay_ambiguous() {
     );
 }
 
-/// ERR-2 supplies the success or failure payload's type from the
-/// candidate. Compare the literals of both tagged arguments together.
+/// ERR-2 supplies the payload type from the candidate. GEN-5g compares
+/// both literals together through EXPR-1 grouping around ERR-13 tags.
 #[test]
 fn tagged_payload_choices_follow_the_candidate_result_type() {
     let checked = common::module(concat!(
@@ -745,11 +794,17 @@ fn tagged_payload_choices_follow_the_candidate_result_type() {
         "impl const fn pick(x:result<list<i64>,error>,y:result<bool,set<i64>>)->i64=>1\n",
         "impl const fn pick(x:result<set<i64>,error>,y:result<bool,list<i64>>)->i64=>2\n",
         "const fn crossed()->i64=>pick(ok([1]),err([2]))\n",
+        "const fn ok_call()->i64=>pick((ok)([1]),err([2]))\n",
+        "const fn err_tag()->i64=>pick(ok([1]),(err)([2]))\n",
         "const fn selected()->i64=>pick<result<set<i64>,error>>(ok([1]),err([2]))\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:26 operator/operator.ambiguous GEN-5"],
+        [
+            "m.hgl:5:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:6:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:7:26 operator/operator.ambiguous GEN-5",
+        ],
         "{}",
         checked.report
     );
@@ -763,8 +818,8 @@ fn tagged_payload_choices_follow_the_candidate_result_type() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:31 warning/operator.sequence_reading GEN-5",
-            "m.hgl:6:40 warning/operator.sequence_reading GEN-5",
+            "m.hgl:6:31 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:6:40 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -789,7 +844,7 @@ fn brace_collections_compare_only_their_nested_bracketed_literals() {
         checked.summary(),
         [
             "m.hgl:5:26 operator/operator.ambiguous GEN-5",
-            "m.hgl:9:30 warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:30 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -807,7 +862,7 @@ fn a_comprehension_compares_its_entry_and_leaves_the_iterable_alone() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:52 warning/operator.sequence_reading GEN-5"],
+        ["m.hgl:5:52 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         checked.report
     );
@@ -910,6 +965,7 @@ fn generic_body_concrete_calls_with_literals_do_not_fix_public_output() {
         let checked = module(&format!("{declared}{text}\n"));
         assert_eq!(checked.summary(), expected, "{text}: {}", checked.report);
     };
+    // GEN-5h, RED-3: both integer literals take the list's element type.
     for (callback, reduce_opts) in [
         ("add_", ""),
         ("plus", "{associative: true}"),
@@ -1255,6 +1311,64 @@ fn callback_context_keeps_independent_tuple_parameters() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-2b, GEN-5, EXPR-5, EXPR-9, FN-17: an integer literal for public U
+/// cannot undo the peer's T when checking a partly literal tuple.
+/// The candidates take the earlier integer separately, so the tuple
+/// decides their own U in declared parameter order.
+#[test]
+fn callback_context_keeps_the_peer_despite_a_provisional_sibling_type() {
+    let checked = module(concat!(
+        "operator pick<T, U>(f: const fn(T) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn pick<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
+        "const fn picked() -> bool => pick(fn(a) => true, 1, (1, 2.5), 2.5)\n",
+        "operator pick_pack<T, U, ...Ps>(f: const fn(T, ...{Ps}) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool => f(y)\n",
+        "const fn reflected() -> bool => pick_pack(fn(a) => a == 2.5, 1, (1, 2.5), 2.5)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b, GEN-8, TYPE-5, EXPR-9, FN-17: the written Row gives the
+/// shorthand its schema beside a list that takes the peer's type.
+#[test]
+fn callback_context_keeps_a_written_sibling_schema() {
+    let checked = module(concat!(
+        "struct Row { value: i64 }\n",
+        "operator pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool requires T == list<f64, 2> => f(y)\n",
+        "const fn run_it(items: list<f64, 2>) -> bool => pick<Row>(fn(a) => true, ([1, 2], {value: 1}), items)\n",
+        "operator seeded<U, T>(f: const fn(T) -> bool, seed: T, x: tuple<T, U>, y: T) -> bool\n",
+        "impl const fn seeded<U, T>(f: const fn(T) -> bool, seed: i64, x: tuple<i64, U>, y: T) -> bool requires T == f64 => f(y)\n",
+        "const fn run_seeded() -> bool => seeded<Row>(fn(a) => true, 1, (1, {value: 1}), 2.5)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b, TYPE-5, EXPR-9, FN-17: a collection trial keeps a shorthand
+/// schema inferred from another operand, even when masking a tuple literal.
+#[test]
+fn callback_context_keeps_an_inferred_sibling_schema() {
+    let checked = module(concat!(
+        "struct Row { value: i64 }\n",
+        "operator pick<T, U>(f: const fn(T) -> bool, seed: T, x: tuple<T, U, i64>, y: T, row: U) -> bool\n",
+        "impl const fn pick<T>(f: const fn(T) -> bool, seed: any, x: tuple<T, Row, i64>, y: T, row: Row) -> bool requires T == list<f64, 2> => f(y)\n",
+        "const fn run_it(items: list<f64, 2>, row: Row) -> bool => pick(fn(a) => true, [1, 2], (items, {value: 1}, 1), items, row)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b, GEN-5, EXPR-9, FN-17: a candidate can type the empty
+/// sibling and take the separate integer argument as any.
+#[test]
+fn callback_context_keeps_the_sized_list_beside_an_empty_sibling() {
+    let checked = module(concat!(
+        "operator mix_pick<T, U>(f: const fn(T) -> bool, x: tuple<T, U>, y: T, z: U) -> bool\n",
+        "impl const fn mix_pick<T>(f: const fn(T) -> bool, x: tuple<T, list<str>>, y: T, z: any) -> bool requires T == list<f64, 2> => f(y)\n",
+        "const fn run_it(items: list<f64, 2>) -> bool => mix_pick(fn(a) => true, ([1, 2], []), items, 99)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-2b, GEN-5, GEN-6b, EXPR-5, EXPR-9, TYPE-10: even when the first
 /// literal fits the peer, the next can have a typed member or a different
 /// length. The candidate can still take the peer as any.
@@ -1355,5 +1469,62 @@ fn callback_context_rejects_incompatible_inputs_without_a_fallback() {
             "{arguments}: {}",
             checked.report
         );
+    }
+}
+
+/// RED-3, GEN-5h, GEN-5j: isolate the two growing-list candidates from
+/// hgl_core#911 without depending on the Core pin. In the tree candidate
+/// the seed can suggest V = i64, but C is never list<i64> here (#3745).
+#[test]
+fn nullable_reduction_candidates_allow_integer_seeds_to_widen() {
+    let base = "
+operator identity_of<A, B>(value: A) -> B
+impl const fn identity_of<T>(value: T) -> T => value
+operator fold<L, R, C, const associative: bool = associative(f)>(
+    f: fn(L, R) -> L, items: C, zero: L? = null) -> L
+impl const fn fold<V, const associative: bool = associative(f)>(
+    f: const fn(V, V) -> V, items: list<V>, zero: V? = null) -> V
+    requires associative => items[0]
+impl const fn fold<V, N, const associative: bool = associative(f)>(
+    f: const fn(V, V) -> V, items: list<V, N>, zero: V? = null) -> V
+    requires associative => items[0]
+";
+    let ordered = "
+impl const fn fold<L, R, C, const associative: bool = associative(f)>(
+    f: const fn(L, R?) -> L, items: C, zero: L) -> L
+    requires !associative && C == list<R> && identity_of(C) -> list<R> => zero
+";
+    let tree = "
+impl const fn fold<V, C, const associative: bool = associative(f)>(
+    f: const fn(V?, V?) -> V?, items: C, zero: V? = null) -> V?
+    requires associative && C == list<V> && identity_of(C) -> list<V> => zero
+";
+    let calls = "
+fn plain_let(items: list<f64, 2>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, 1)
+    return r
+}
+fn generic_let<T>(unused: T, items: list<f64, 2>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, -1)
+    return r
+}
+const fn growing(items: list<f64>) -> f64 {
+    let r = reduce{associative: true}(fn(a, b) => a + b, items, 1)
+    let s = reduce{associative: true}(fn(a, b) => a + b, items, -1)
+    return r + s
+}
+fn controls(items: list<f64, 2>) -> f64 {
+    let x = reduce{associative: true}(fn(a: f64, b: f64) => a + b, items, 1)
+    let y = reduce{associative: true}(fn(a, b) => a + b, items, 1.0)
+    return reduce{associative: true}(fn(a, b) => a + b, items, 1)
+}
+";
+    let checked = module(calls);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let calls = calls.replace("reduce{", "fold{");
+    for extra in [ordered, tree] {
+        let checked = module(&format!("{base}{extra}{calls}"));
+        assert_eq!(checked.summary(), NONE, "{extra}: {}", checked.report);
     }
 }

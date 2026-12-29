@@ -120,7 +120,9 @@ fn may_call_a_service(program: &Program, declaration: Id) -> bool {
         }
         search.in_core = program.core() == Some(module);
         if let Some(Some(body)) = program.modules[module].bodies.get(declaration) {
-            search.nodes(&body.statements, None);
+            let mut selected = body.clone();
+            super::ordinary::select(program, &mut selected);
+            search.nodes(&selected.statements, None);
         }
     }
     search.found

@@ -196,15 +196,15 @@ namespace n_::seeded_hgl
 // seeded(x: i64) -> i64 (graph), module demo.store, line 69
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store::seeded"};
-        return body_(wiring_, x_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store::seeded", call_site_};
+        return body_(wiring_, x_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"q"}; const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl argument_02_ = ::hgl::demo_hgl::store_hgl::m_::Quote_hgl{5, 6}; return ::hglrt::put_GlobalState_str_V<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
         [[maybe_unused]] const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl q_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"q"})), ::std::source_location::current());
@@ -215,9 +215,9 @@ struct impl_
 namespace w_
 {
 // seeded(x: i64) -> i64 (graph), module demo.store, line 69
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> seeded_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::m_::n_::seeded_hgl::impl_::compose(wiring_, x_hgl);
+    return ::hgl::demo_hgl::store_hgl::m_::n_::seeded_hgl::impl_::compose(wiring_, x_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -226,15 +226,15 @@ namespace n_::read_at_build_hgl
 // read_at_build(const values: list<i64>) -> i64 (graph), module demo.store, line 78
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store::read_at_build"};
-        return body_(wiring_, values_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store::read_at_build", call_site_};
+        return body_(wiring_, values_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         [[maybe_unused]] const ::hgraph::Int by_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"by"})), ::std::source_location::current());
         const auto port_00_ = ::hgl::demo_hgl::store_hgl::m_::w_::ticks_hgl(wiring_, values_hgl);
@@ -245,9 +245,9 @@ struct impl_
 namespace w_
 {
 // read_at_build(const values: list<i64>) -> i64 (graph), module demo.store, line 78
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> read_at_build_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> read_at_build_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::m_::n_::read_at_build_hgl::impl_::compose(wiring_, values_hgl);
+    return ::hgl::demo_hgl::store_hgl::m_::n_::read_at_build_hgl::impl_::compose(wiring_, values_hgl, call_site_);
 }
 }  // namespace w_
 
@@ -382,15 +382,15 @@ namespace n_::quotes_hgl
 // quotes(const values: list<i64>) -> Quote (graph), module demo.store, line 99
 struct impl_
 {
-    static ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    static ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
-        const ::hglrt::ComposedGraph composed_{"demo.store::quotes"};
-        return body_(wiring_, values_hgl);
+        const ::hglrt::ComposedGraph composed_{"demo.store::quotes", call_site_};
+        return body_(wiring_, values_hgl, call_site_);
     }
 
-    [[gnu::noinline]] static ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
-        ::hglrt::check_graph_body();
+        ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::store_hgl::m_::w_::ticks_hgl(wiring_, values_hgl);
         return ::hgl::demo_hgl::store_hgl::m_::w_::based_hgl(wiring_, port_00_);
     }
@@ -399,9 +399,9 @@ struct impl_
 namespace w_
 {
 // quotes(const values: list<i64>) -> Quote (graph), module demo.store, line 99
-::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> quotes_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
+::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>> quotes_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::m_::n_::quotes_hgl::impl_::compose(wiring_, values_hgl);
+    return ::hgl::demo_hgl::store_hgl::m_::n_::quotes_hgl::impl_::compose(wiring_, values_hgl, call_site_);
 }
 }  // namespace w_
 

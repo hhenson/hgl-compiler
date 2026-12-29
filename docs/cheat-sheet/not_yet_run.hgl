@@ -28,6 +28,20 @@ test a_window_given_whole {
     let seen = eval relayed(price: [1, 2])
 }
 
+# TYPE-9, TYPE-11: the window is written alone, and not as a struct's field.
+struct Asks { prices: rolling_window<f64?, 3, 1> }
+fn asked(price: f64?) -> Asks {
+    when { return delta<Asks>(prices: delta_value(price)) }
+}
+fn count_asked(asks: Asks) -> i64 {
+    when modified(asks) && valid(asks.prices) { return len(asks.prices) }
+}
+fn asked_count(price: f64?) -> i64 => count_asked(asked(price))
+
+test a_nullable_window_in_a_struct {
+    assert eval asked_count(price: [1.0, null]) == [1, 2]
+}
+
 fn first_price(prices: list<f64>) -> f64 => prices[0]
 fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
 
@@ -40,7 +54,11 @@ struct Round : Shape { radius: f64 }
 
 const fn radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else { 0.0 }
 
+# EXPR-34: a successful cast still has a nullable result.
+const fn as_round(shape: Shape) -> Round? => shape as Round
+
 test the_struct_a_value_holds {
+    assert as_round(Round(name: "disc", radius: 2.0)) != null
     assert radius(Round(name: "disc", radius: 2.0)) == 2.0
 }
 
@@ -53,25 +71,4 @@ fn selected(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
 
 test a_comprehension_reads_a_temporal_case_binding {
     assert eval selected([[2, 4], [6, 8]], [true, false], route: [0, 0]) == [[3, 5], [6, 8]]
-}
-
-# ERR-12, TYPE-9: on the non-null path the leg is still atomic.
-struct Leg { id: str }
-
-struct Held {
-    leg: Leg? = null
-    qty: f64
-}
-
-fn worth(leg: atomic<Leg>, spot: f64) -> f64 => spot
-
-fn tested(what: atomic<Held>, spot: f64) -> f64 {
-    let leg = what.leg
-    if leg != null { return worth(leg, spot) }
-    return 0.0
-}
-
-test an_atomic_leg {
-    assert eval tested(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)],
-                       spot: [2.0, 3.0]) == [2.0, 0.0]
 }
