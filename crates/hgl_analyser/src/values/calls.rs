@@ -1593,10 +1593,15 @@ impl<'a> Typer<'a> {
                         })
                 };
                 if !value
-                    && (signature.parameters.iter().any(|parameter| {
-                        parameter.reference && invalid_ref(&parameter.ty, true)
-                    }) || signature.reference
-                        && signature.result.iter().any(|result| invalid_ref(result, false)))
+                    && (signature
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.reference && invalid_ref(&parameter.ty, true))
+                        || signature.reference
+                            && signature
+                                .result
+                                .iter()
+                                .any(|result| invalid_ref(result, false)))
                 {
                     self.results.diagnostics.emit(error(
                         Category::FunctionKind,
@@ -1631,7 +1636,9 @@ impl<'a> Typer<'a> {
                     ),
                     "FN-1",
                 )
-                .with_note("this occurrence of the generic parameter requires an ordinary value type"),
+                .with_note(
+                    "this occurrence of the generic parameter requires an ordinary value type",
+                ),
             );
         }
     }
