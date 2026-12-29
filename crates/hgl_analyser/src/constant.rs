@@ -372,7 +372,7 @@ pub(crate) fn duplicate_set_member(first: Location, again: Location) -> Diagnost
         "this member of the set is the same constant as an earlier member".to_string(),
         "EXPR-9",
     )
-    .with_related(first, "the first member")
+    .with_related(first, "first written here")
 }
 
 /// What a constant read as `read` is, for a message: `an \`i64\``,
