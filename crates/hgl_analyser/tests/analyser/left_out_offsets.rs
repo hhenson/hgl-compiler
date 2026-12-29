@@ -1007,43 +1007,98 @@ fn a_skipped_operation_has_the_type_that_its_candidate_gives() {
 
 #[test]
 fn an_operation_that_a_call_skips_is_of_types_its_operator_takes() {
-    // GEN-2d.7, EXPR-6: the call decides whether the side is evaluated, and
-    // its types are checked whichever it gives.
-    let function = |declared: &str, side: &str| {
+    // GEN-2d.7, EXPR-6: the call decides whether the side is evaluated. It
+    // decides no type in it, so those are checked where the side is written.
+    let function = |declared: &str, side: &str, flag: bool| {
         format!(
             "{declared}const fn n<const flag: bool, const on: bool = flag || ({side})>() -> bool => on\n\
-             const fn called() -> bool => n<true>()\n"
+             const fn called() -> bool => n<{flag}>()\n"
         )
     };
-    let candidate = |declared: &str, side: &str| {
+    let candidate = |declared: &str, side: &str, flag: bool| {
         format!(
             "{declared}operator pick<const flag: bool>(v: i64) -> bool\n\
              impl const fn pick<const flag: bool, const on: bool = flag || ({side})>(v: i64) -> bool => on\n\
-             const fn called() -> bool => pick<true>(1)\n"
+             const fn called() -> bool => pick<{flag}>(1)\n"
         )
     };
     for (declared, side) in [
         (ONLY_TEXT, format!("{AT} == 9")),
         (TEXT_SUM, format!("{AT} + \"a\" == 9")),
     ] {
-        assert_eq!(
-            checked(&function(declared, &side)).summary(),
-            ["m.hgl:4:30 type/generic.argument_constant GEN-8"],
-            "{side}"
-        );
-        assert_eq!(
-            checked(&candidate(declared, &side)).summary(),
-            ["m.hgl:5:30 operator/operator.no_candidate GEN-5"],
-            "{side}"
-        );
+        says_no_candidate_takes_it(&function(declared, &side, true), 3);
+        says_no_candidate_takes_it(&candidate(declared, &side, true), 4);
+        // No call is needed to find it.
+        let uncalled = function(declared, &side, true);
+        let uncalled = uncalled.split_once("const fn called").unwrap().0;
+        says_no_candidate_takes_it(uncalled, 3);
     }
-    let sum = format!("{AT} + \"a\" == \"a\"");
-    for source in [
-        function(TEXT_SUM, &sum),
-        candidate(TEXT_SUM, &sum),
-        candidate(ONLY_TEXT, &format!("{AT} == \"a\"")),
+    // One that a candidate takes, by its `requires` too.
+    let any = "impl const fn eq_<T>(lhs: zoned_datetime, rhs: T) -> bool => false\n";
+    for (declared, side) in [
+        (TEXT_SUM, format!("{AT} + \"a\" == \"a\"")),
+        (ONLY_TEXT, format!("{AT} == \"a\"")),
+        (any, format!("{AT} == 9")),
     ] {
-        let checked = checked(&source);
-        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+        for source in [
+            function(declared, &side, true),
+            candidate(declared, &side, true),
+        ] {
+            let checked = checked(&source);
+            assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+        }
+        says_to_write_the_offset(
+            &function(declared, &side, false),
+            "m.hgl:4:30 type/generic.argument_constant GEN-8",
+        );
+        says_to_write_the_offset(
+            &candidate(declared, &side, false),
+            "m.hgl:5:30 type/generic.argument_constant GEN-8",
+        );
     }
+}
+
+#[test]
+fn a_default_is_checked_where_no_call_decides_a_type_in_it() {
+    // GEN-2d.7, EXPR-6: a struct's and an operator's own, with more than one
+    // value parameter, and with a side that names one.
+    let text = format!("{AT} == \"a\"");
+    for (parameters, value) in [
+        (
+            "const flag: bool, const n: i64",
+            format!("flag || n == 1 || {text}"),
+        ),
+        (
+            "const flag: bool, const n: str",
+            format!("flag || {AT} == n"),
+        ),
+    ] {
+        let given = if parameters.ends_with("str") {
+            "\"a\""
+        } else {
+            "1"
+        };
+        let source = |value: &str| {
+            format!(
+                "{ONLY_TEXT}struct Held<{parameters}, const on: bool = {value}> {{ v: i64 }}\n\
+                 operator pick<{parameters}, const on: bool = {value}>(v: i64) -> bool\n\
+                 impl const fn pick<{parameters}, const on: bool>(v: i64) -> bool => on\n\
+                 const fn picked() -> bool => pick<true, {given}>(1)\n"
+            )
+        };
+        let valid = checked(&source(&value));
+        assert_eq!(valid.summary(), NONE, "{value}: {}", valid.report);
+        let mistyped = value.replace("== \"a\"", "== 9").replace("== n", "== [n]");
+        let found = checked(&source(&mistyped));
+        let lines: Vec<_> = (found.summary().iter())
+            .map(|found| found.split(':').nth(1).unwrap().to_string())
+            .collect();
+        assert_eq!(lines, ["3", "4"], "{mistyped}: {}", found.report);
+    }
+    // One that a call gives a type is judged there.
+    let generic = checked(&format!(
+        "{ONLY_TEXT}const fn n<T, const x: T, const on: bool = true || {AT} == x>() -> bool => on\n\
+         const fn called() -> bool => n<str, \"a\">()\n"
+    ));
+    assert_eq!(generic.summary(), NONE, "{}", generic.report);
 }

@@ -19,12 +19,14 @@ use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
 use super::operands::{written_default_at, written_generic_default};
 use super::{PackInputs, PackTypes, Reports, Tables, Typer, tables};
+use crate::TestCandidateScope;
 use crate::body::{
     Slot, Term, TermKey,
     terms::{Head, Match, Role as InputRole},
     walk,
 };
-use crate::constant_terms::checked_where_written;
+use crate::constant::Constants;
+use crate::constant_terms::{checked_where_written, names_generic_parameter};
 use crate::declared::names_parameter;
 use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program, Role};
@@ -36,9 +38,10 @@ use crate::{codes, error};
 
 /// UNIT-8, TYPE-7: keep the selected calls in generic defaults and enum
 /// numbers for UNIT-13. CORE-11 can also observe these and law identities.
-/// `published` gets what is wrong with a generic default that depends on no
-/// call, unless something in it is reported already (ERR-9). What is wrong
-/// with another is reported by its own reading, or at the call.
+/// `published` gets what is wrong with a generic default in which no call
+/// decides a type ([`checked_where_written`]), unless something in it is
+/// reported already (ERR-9). What is wrong with another is reported by its own
+/// reading, or at the call.
 pub(super) fn header_constants<'a>(
     (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
     signature: &'a Signature,
@@ -98,7 +101,19 @@ pub(super) fn header_constants<'a>(
                 && span.start >= at.span.start
                 && span.end <= at.span.end
         });
-        if !reported && checked_where_written(program, (written.owner, written.used)) {
+        let used = (written.owner, written.used);
+        // LEX-12: the constant reader folds a skipped side that reads a zoned
+        // datetime with no offset, so a call no longer finds what is wrong.
+        let judged_here = || {
+            checked_where_written(program, used)
+                && (!names_generic_parameter(program, used) || {
+                    let constants = Constants::default();
+                    let view = TestCandidateScope::of(program, module, declaration.test_only);
+                    constants.see(view);
+                    constants.reads_left_out(program, used)
+                })
+        };
+        if !reported && !found.is_empty() && judged_here() {
             for diagnostic in found.as_slice() {
                 published.emit(diagnostic.clone());
             }

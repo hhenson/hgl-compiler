@@ -77,7 +77,7 @@ impl<'a> Typer<'a> {
     /// that a `result<U?, error>` given where a U is taken first takes the
     /// result's value and then reads the nullable success.
     pub(super) fn taken(&self, expected: &Type, ty: &Type) -> Option<Taken> {
-        if self.admits(expected, ty) || open(expected) || !whole(ty) {
+        if self.admits(expected, ty) || !whole(ty) {
             return None;
         }
         match ty {

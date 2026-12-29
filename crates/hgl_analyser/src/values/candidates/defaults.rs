@@ -198,10 +198,12 @@ impl Typer<'_> {
             // LEX-12, GEN-2d.7: one that reads a zoned datetime with no
             // offset has the call rejected for it where its value is
             // required, whatever a `requires` reads. EXPR-6: the types of a
-            // side that the call skips are checked all the same.
-            if unvalued && (self.constants).reads_left_out(program, (default.owner, default.used)) {
+            // side that the call skips are checked all the same, and what is
+            // wrong is reported once where no call decides them (ERR-9).
+            let used = (default.owner, default.used);
+            if unvalued && self.constants.reads_left_out(program, used) {
                 return (!self.default_expression_fits(trial, written, &default, resolved))
-                    .then_some(false);
+                    .then(|| crate::constant_terms::checked_where_written(program, used));
             }
             match read {
                 Ok(_) => None,
