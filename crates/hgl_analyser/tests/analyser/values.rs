@@ -1982,6 +1982,16 @@ fn a_null_is_no_value_of_an_any_in_a_block_or_an_if() {
     else {
         panic!("a `let`")
     };
+    assert_eq!(value.ty, Type::Scalar(Scalar::Any));
+    let ExprKind::NullRead { value, raise, code } = &value.kind else {
+        panic!("expected a checked read of the nullable conditional")
+    };
+    assert_eq!(*raise, hgl_analyser::hir::Raise::Execution);
+    assert_eq!(*code, hgl_analyser::hir::NULL_READ_CODE);
+    let ExprKind::If { otherwise, .. } = &value.kind else {
+        panic!("expected the conditional inside the read")
+    };
+    assert!(otherwise.is_none());
     assert_eq!(
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::Any)))
@@ -2273,6 +2283,21 @@ fn a_null_branch_beside_an_any_is_no_any() {
         "{}",
         checked.report
     );
+}
+
+/// TYPE-8, EXPR-5: the box itself supplies no concrete payload type.
+#[test]
+fn boxed_values_do_not_implicitly_narrow() {
+    for (source, target) in [
+        ("any", "i64"),
+        ("any?", "i64"),
+        ("any", "i64?"),
+        ("any?", "i64?"),
+    ] {
+        let checked = module(&format!("const fn f(x: {source}) -> {target} => x\n"));
+        assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+        assert!(checked.summary()[0].ends_with("type/type.mismatch EXPR-5"));
+    }
 }
 
 /// CTRL-11: "a `var` declared with no value is assigned after an `if`
@@ -3780,6 +3805,11 @@ fn an_unproved_nullable_payload_records_a_checked_read() {
     let checked = module(concat!(
         // The errors chapter's example of an unguarded read.
         "const fn unchecked(value: f64?) -> f64 => value\n",
+        // TYPE-8, CTRL-10: an omitted arm makes an optional box.
+        "const fn boxed(value: any?) -> any => value\n",
+        "const fn no_else(c: bool, value: any) -> any => if c { value }\n",
+        "const fn keep(value: any?) -> any? => value\n",
+        "const fn whole(value: i64?) -> any => value\n",
         "const fn uses(value: f64?, other: f64?) -> f64 {\n",
         // An operand that may be null.
         "    let sum = value + 1.0\n",
@@ -3820,6 +3850,10 @@ fn an_unproved_nullable_payload_records_a_checked_read() {
     assert_eq!(checked.summary(), NONE);
     for (name, expected) in [
         ("unchecked", 1),
+        ("boxed", 1),
+        ("no_else", 1),
+        ("keep", 0),
+        ("whole", 0),
         ("uses", 6),
         ("looped", 1),
         ("switched", 2),

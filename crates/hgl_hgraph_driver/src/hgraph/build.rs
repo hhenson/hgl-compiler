@@ -68,10 +68,19 @@ pub(super) const LOCK: &str = ".hgl-lock";
 /// The optional compilation database written by the driver.
 pub(super) const COMPILE_COMMANDS: &str = "compile_commands.json";
 
-// Compile a wrapper so that #pragma once stays in an included header.
-// Only this wrapper has a precompiled neighbour. Plain builds can still
-// include mod-core.h without picking up a previous build's PCH.
-const CORE_WRAPPER: &str = "modules/mod-core.pch.h";
+/// Only this wrapper has a precompiled neighbour. Plain builds can still
+/// include mod-core.h without picking up a previous build's PCH.
+pub(super) const CORE_WRAPPER: &str = "modules/mod-core.pch.h";
+
+/// Keep #pragma once in an included header. The fixed contents also
+/// identify the wrapper in a previous build's export inventory.
+pub(super) fn core_wrapper_text() -> String {
+    format!(
+        "{}\n#include \"mod-core.h\"\n",
+        hgl_hgraph::GENERATED_HEADER
+    )
+}
+
 /// A compiler may leave dumps beside the wrapper and its precompiled file.
 pub(super) const CORE_PRODUCT_PREFIX: &str = "mod-core.pch.";
 
@@ -597,13 +606,7 @@ impl Workspace {
         recorded?;
         providers.write_inputs(&self.directory, files)?;
         if let Some(wrapper) = plan.core_wrapper() {
-            write_if_changed(
-                &self.directory.join(wrapper),
-                &format!(
-                    "{}\n#include \"mod-core.h\"\n",
-                    hgl_hgraph::GENERATED_HEADER
-                ),
-            )?;
+            write_if_changed(&self.directory.join(wrapper), &core_wrapper_text())?;
         }
         write_if_changed(
             &self.manifest(),
@@ -1640,7 +1643,12 @@ mod tests {
             header: Some("with space/hgl_pch.h".into()),
             libraries: vec![],
         };
-        let default = super::ninja_file(&output, &description, true, None);
+        // UNIT-11: a single node without Core keeps only the toolchain PCH.
+        let plan = super::BuildPlan::program(&output, true)
+            .with_core_pch(&output, Some(description.family));
+        assert!(plan.core_pch.is_none());
+        let default = super::ninja_file(&output, &description, true, plan.core_pch.as_deref());
+        assert!(!default.contains("mod-core"));
         let variable = "pch = 'with space/hgl_pch.h'\n";
         let flags = " -Winvalid-pch -include $pch";
         assert!(default.contains(variable));

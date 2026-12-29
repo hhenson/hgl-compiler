@@ -946,6 +946,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             kind,
             Some(
                 DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::Interface(_)
                     | DeclarationKind::Mesh
             )

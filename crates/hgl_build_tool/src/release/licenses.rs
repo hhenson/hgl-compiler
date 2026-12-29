@@ -29,7 +29,7 @@ struct Package {
 /// Match the prefixes used by notices in crates and native dependencies.
 pub(super) fn is_notice(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_lowercase();
-    ["copying", "license", "notice", "unlicense"]
+    ["copying", "copyright", "license", "notice", "unlicense"]
         .into_iter()
         .any(|prefix| name.starts_with(prefix))
 }
@@ -95,27 +95,50 @@ pub(crate) fn licenses(destination: &Path, target: Target) -> Result<()> {
             .join(format!("{}-{}", package.name, package.version));
         fs::create_dir_all(target_dir.parent().expect("crates directory"))?;
         fs::create_dir(&target_dir)?;
-        let mut notices = BTreeSet::new();
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            if is_notice(&entry.file_name()) && entry.path().is_file() {
-                notices.insert(entry.path());
-            }
-        }
-        if let Some(license) = &package.license_file {
-            notices.insert(source.join(license));
-        }
-        if notices.is_empty() {
+        if !copy_package_notices(source, &target_dir, package.license_file.as_deref())? {
             upstream_notice(&package, source, &target_dir)?;
-        }
-        for notice in notices {
-            let name = notice
-                .file_name()
-                .ok_or("a license notice has no file name")?;
-            copy_file(&notice, &target_dir.join(name))?;
         }
     }
     Ok(())
+}
+
+fn copy_package_notices(
+    source: &Path,
+    destination: &Path,
+    declared: Option<&Path>,
+) -> Result<bool> {
+    let mut notices = BTreeSet::new();
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        if is_notice(&entry.file_name()) && entry.path().is_file() {
+            notices.insert(PathBuf::from(entry.file_name()));
+        }
+    }
+    if let Some(declared) = declared {
+        let declared = declared.strip_prefix(source).unwrap_or(declared);
+        // Retain the path within the crate so equal basenames stay distinct.
+        let mut path = PathBuf::new();
+        for part in declared.components() {
+            match part {
+                std::path::Component::Normal(name) => path.push(name),
+                std::path::Component::CurDir => {}
+                _ => {
+                    return Err(format!(
+                        "license path is outside the crate: {}",
+                        declared.display()
+                    )
+                    .into());
+                }
+            }
+        }
+        notices.insert(path);
+    }
+    for notice in &notices {
+        let to = destination.join(notice);
+        fs::create_dir_all(to.parent().ok_or("a license notice has no parent")?)?;
+        copy_file(&source.join(notice), &to)?;
+    }
+    Ok(!notices.is_empty())
 }
 
 fn upstream_notice(package: &Package, source: &Path, destination: &Path) -> Result<()> {
@@ -151,5 +174,39 @@ fn upstream_notice(package: &Package, source: &Path, destination: &Path) -> Resu
         &url,
     ]))?;
     fs::write(destination.join("LICENSE.md"), notice.stdout)?;
+    Ok(())
+}
+
+#[test]
+fn root_and_declared_notices_keep_their_contents() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    fs::create_dir_all(source.join("legal"))?;
+    for (file, text) in [
+        ("LICENSE", "root"),
+        ("COPYRIGHT", "copyright"),
+        ("legal/LICENSE", "declared"),
+    ] {
+        fs::write(source.join(file), text)?;
+    }
+
+    let nested = temp.path().join("nested");
+    assert!(copy_package_notices(
+        &source,
+        &nested,
+        Some(Path::new("legal/LICENSE"))
+    )?);
+    assert_eq!(fs::read(nested.join("LICENSE"))?, b"root");
+    assert_eq!(fs::read(nested.join("COPYRIGHT"))?, b"copyright");
+    assert_eq!(fs::read(nested.join("legal/LICENSE"))?, b"declared");
+
+    let root = temp.path().join("root");
+    assert!(copy_package_notices(
+        &source,
+        &root,
+        Some(&source.join("LICENSE"))
+    )?);
+    assert_eq!(fs::read(root.join("LICENSE"))?, b"root");
+    assert_eq!(fs::read_dir(&root)?.count(), 2);
     Ok(())
 }
