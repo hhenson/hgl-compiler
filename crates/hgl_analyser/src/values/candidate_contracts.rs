@@ -280,15 +280,7 @@ fn in_scope<T>(
 /// condition 6; GEN-19d, condition 1). `None` for any other type, a type
 /// parameter alone among them, and for any other operator.
 fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str, String)> {
-    let mut read = owner_shape(first);
-    if name == "slice" {
-        // A slice reads an atomic only directly around its row, which
-        // `is_row` sees through.
-        read = first;
-        while let Type::Nullable(inner) | Type::Result { value: inner, .. } = read {
-            read = inner;
-        }
-    }
+    let read = owner_shape(first);
     match name {
         "getattr_" | "setattr_" if language_members(read) => Some((
             codes::IMPL_MEMBER,

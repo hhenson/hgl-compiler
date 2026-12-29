@@ -415,6 +415,42 @@ const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:]
     );
 }
 
+/// GEN-38: a wrapper's list owns the brackets and slices.
+#[test]
+fn candidates_for_a_wrapped_list_are_rejected() {
+    // The pinned core has no setitem_ identity. Supply it in its own core part.
+    let identity = "module core part test_index_write\n\
+                    export operator setitem_<C, K, V>(container: C, key: K, value: V)\n";
+    // FN-1: atomic parameters are admitted in temporal candidates.
+    for ty in [
+        "list<i64>?",
+        "atomic<list<i64>>",
+        "atomic<list<i64>?>",
+        "atomic<result<list<i64>, error>>",
+    ] {
+        let source = format!(
+            r#"module m
+impl fn slice{{closed: ClosedEnds = .begin}}(sequence: {ty}, begin: i64? = null, end: i64? = null, step: i64 = 1) -> list<i64> {{ when {{ return [] }} }} #! operator/impl.index GEN-38
+impl fn getitem_(container: {ty}, key: i64?) -> i64 {{ when {{ return 0 }} }} #! operator/impl.index GEN-38
+impl fn setitem_(container: {ty}, key: i64?, value: i64?) {{ when {{}} }} #! operator/impl.index GEN-38
+"#,
+        );
+        let mut files = vec![
+            ("m.hgl", source.as_str()),
+            ("test_index_write.hgl", identity),
+        ];
+        files.extend(hgl_analyser::CORE_FILES);
+        let checked = marked(&files);
+        assert!(
+            checked
+                .report
+                .contains("the slices of `list<i64>` are core's own"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// EXPR-35, UNIT-2: in the step `a::b` is a name of the module `a`, and an
 /// alias that no import declares is reported as anywhere (#3212).
 #[test]
@@ -1507,6 +1543,34 @@ fn in_a_hook(whole: atomic<list<i64>>?, row: atomic<tuple<i64, str>>?, window: r
     );
     for name in ["outer", "inner"] {
         assert_eq!(taken(&checked, name), [1], "{name}");
+    }
+}
+
+/// GEN-19f, GEN-21h: an atomic row still has core's slices. A hook reads
+/// the payload before slicing it, including a nullable or a result.
+#[test]
+fn an_atomic_wrapped_row_has_the_slices_of_core() {
+    let checked = sliced(
+        r#"module m
+impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: T, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
+fn nullable(xs: atomic<list<i64>?>) -> tuple<list<i64>, list<i64>> {
+    when valid(xs) { return (xs[1:], slice(xs, 1)) }
+}
+fn fallible(xs: atomic<result<list<i64>, error>>) -> tuple<list<i64>, list<i64>> {
+    when valid(xs) { return (xs[1:], slice(xs, 1)) }
+}
+fn nullable_graph(xs: atomic<list<i64>?>) -> list<i64> => xs[1:]
+fn nullable_named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
+fn fallible_graph(xs: atomic<result<list<i64>, error>>) -> list<i64> => xs[1:] #! type/type.mismatch GEN-21
+fn fallible_named(xs: atomic<result<list<i64>, error>>) -> list<i64> => slice(xs, 1) #! type/type.mismatch GEN-21
+"#,
+    );
+    for name in ["nullable_graph", "nullable_named"] {
+        let calls = super::common::selected(&checked, name);
+        assert!(
+            calls.iter().any(|call| call.starts_with("lifted slice(")),
+            "{name}: {calls:?}"
+        );
     }
 }
 

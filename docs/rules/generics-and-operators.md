@@ -615,6 +615,7 @@ lowering: partial
 - A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset (`Follow::Offset`), whose sign the runtime reads (EXPR-7). An ordinary index into a fixed list is selected directly.
 - A lifted call that brackets are (`Form::Slice`) has no fallback for a begin, an end or a step whose type has no `?`, so it waits for each. An invalid begin or end of `i64?` gives null (GEN-21h, condition 4). Tests: `graph_bodies::omitted`.
 - A structural slice of a nullable tuple forwards the selected children. A null leaves those children invalid (GEN-21h, condition 3, TIME-9, #3771). Tests: `demo.graph_slices`.
+- In either spelling, a lifted slice of an atomic nullable list reads the list in the slice node (GEN-21h, FN-12, #4350). A result is its own atomic (TYPE-13), so `atomic<result<T, E>>` has the same connection restriction as `result<T, E>`. Tests: `slices`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -750,7 +751,7 @@ analyser: done
 
 analyser: done
 
-- Rejects a `getitem_`, `setitem_` or `slice` candidate outside core declared for a list, a tuple, a `str`, a `bytes`, a window, or their `T?`, `result` or `atomic`, and a `getitem_` or `setitem_` one for a dictionary, which has no slice, with `impl.index` (#1610, #1620, #2935, #2936, #3212). Tests: `operator_symbols`, `element_reads`, `slices`.
+- Rejects a `getitem_`, `setitem_` or `slice` candidate outside core declared for a list, tuple, `str`, `bytes` or window, and a `getitem_` or `setitem_` candidate for a dictionary, with `impl.index`. The check looks through nested `T?`, `result` and `atomic` wrappers and names the underlying type (#1610, #1620, #2935, #2936, #3212, #4350). Tests: `operator_symbols`, `element_reads`, `slices`.
 
 ## GEN-39
 

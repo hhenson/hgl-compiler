@@ -135,8 +135,20 @@ impl<'a> Typer<'a> {
             let success = self.take_with(value, Taken::Value, context);
             return self.take_with(success, Taken::Read, context);
         }
+        let ty = value.ty.clone();
+        self.take_form(value, ty, taken, context)
+    }
+
+    /// Record the read of a value's ordinary form, preserving its input type.
+    fn take_form(
+        &mut self,
+        value: Expr,
+        ty: Type,
+        taken: Taken,
+        context: Option<&ConfigurationRead>,
+    ) -> Expr {
         let at = value.at;
-        let (kind, ty) = match (taken, value.ty.clone()) {
+        let (kind, ty) = match (taken, ty) {
             (Taken::Value, Type::Result { value: success, .. }) => {
                 let raise = context.map_or_else(|| self.raise_here(), |context| context.raise);
                 self.raisable(&value, raise, context);
@@ -438,6 +450,12 @@ pub(super) fn is_row(ty: &Type) -> bool {
     index_collection(ty) && !matches!(ty, Type::Dict { .. })
 }
 
+/// GEN-19f: wrappers do not change who owns a slice. The read itself
+/// still depends on whether the wrapped value is available in this phase.
+pub(super) fn owns_slice(ty: &Type) -> bool {
+    is_row(super::places::owner_shape(ty))
+}
+
 /// EXPR-7: an element of a `str` is a `str` of one character.
 const CHARACTER: &Type = &Type::Scalar(Scalar::Str);
 /// EXPR-7: an element of a `bytes` is its octet, an `i64` from 0 to 255.
@@ -466,6 +484,21 @@ pub(super) fn indexed_payload(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// GEN-21h and FN-12: the lifted slice receives an atomic's whole
+    /// value, and reads a nullable inside it in the same node. A result
+    /// is its own atomic (TYPE-13) and has no separate atomic boundary.
+    pub(super) fn slice_payload(&mut self, base: Expr) -> Expr {
+        if let Type::Atomic(payload) = base.ty.omission_removed()
+            && let Some((Taken::Read, row)) = index_read(payload)
+            && is_row(indexed_payload(row))
+        {
+            let payload = (**payload).clone();
+            let base = self.take_form(base, payload, Taken::Read, None);
+            return self.index_receiver(base);
+        }
+        base
+    }
+
     /// Read a bracket base through the same wrappers as indexed_payload.
     pub(super) fn index_receiver(&mut self, mut base: Expr) -> Expr {
         while let Some((read, inner)) = index_read(&base.ty) {
