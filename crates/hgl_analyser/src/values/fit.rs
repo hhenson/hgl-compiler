@@ -1614,6 +1614,36 @@ pub(super) fn null_alone(value: &Expr) -> Option<Location> {
     null_site(value, true)
 }
 
+/// FN-17c, TYPE-14: the null returns of one callback. The walk visits
+/// an outer return before its branches, so compare literal positions
+/// within the body and use an implicit null only as a fallback.
+#[derive(Default)]
+pub(super) struct NullReturns {
+    literal: Option<Location>,
+    fallback: Option<Location>,
+}
+
+impl NullReturns {
+    /// Record a return that gives only null and say whether it did.
+    pub(super) fn record(&mut self, value: &Expr) -> bool {
+        let Some(at) = null_alone(value) else {
+            return false;
+        };
+        self.fallback.get_or_insert(at);
+        if let Some(literal) = null_site(value, false)
+            && self.literal.is_none_or(|first| literal.span < first.span)
+        {
+            self.literal = Some(literal);
+        }
+        true
+    }
+
+    /// The site to report if these returns supply no payload type.
+    pub(super) fn site(&self) -> Option<Location> {
+        self.literal.or(self.fallback)
+    }
+}
+
 /// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.
 pub(super) fn null_context(at: Location) -> Diagnostic {
     error(

@@ -16,7 +16,7 @@ use crate::types::{
     Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Type,
 };
 use crate::values::dependent_packs::PackTypes;
-use crate::values::fit::{display_sized_type, not_null, placed, whole};
+use crate::values::fit::{NullReturns, display_sized_type, not_null, placed, whole};
 use crate::values::held::{publications, takes_ticks, trace_input_type};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
 use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
@@ -36,17 +36,16 @@ fn null_result_at(value: &Expr, at: Location) -> bool {
     let hir::Callee::Anonymous(function) = callee.as_ref() else {
         return false;
     };
-    let mut found = false;
+    let mut nulls = NullReturns::default();
     hir::walk_statement_nodes(&function.body.statements, &mut |node| {
         if let hir::Node::Statement(hir::Stmt::Return {
             value: Some(value), ..
         }) = node
-            && crate::values::fit::null_alone(value) == Some(at)
         {
-            found = true;
+            nulls.record(value);
         }
     });
-    found
+    nulls.site() == Some(at)
 }
 
 impl<'a> Typer<'a> {

@@ -16,8 +16,8 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::Typer;
 use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
+use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
-use super::fit::{may_be_float, null_alone, null_site, widen_tail};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{held_type, ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output, fill_type};
@@ -299,8 +299,7 @@ impl<'a> Typer<'a> {
         fill_returned_tuples(body);
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
-        let mut null = None;
-        let mut literal = None;
+        let mut nulls = NullReturns::default();
         walk_statement_nodes(body, &mut |node| {
             let Node::Statement(Stmt::Return { value, at }) = node else {
                 return;
@@ -309,14 +308,7 @@ impl<'a> Typer<'a> {
                 bare.push(*at);
                 return;
             };
-            if let Some(at) = null_alone(value) {
-                null.get_or_insert(at);
-                // FN-17c, TYPE-14: the walk sees an outer return before
-                // the return inside its branch. Prefer a written literal
-                // to the implicit null of the outer conditional.
-                if literal.is_none() {
-                    literal = null_site(value, false);
-                }
+            if nulls.record(value) {
                 return;
             }
             let mut value = value.clone();
@@ -338,6 +330,7 @@ impl<'a> Typer<'a> {
                 *earlier = value;
             }
         });
+        let null = nulls.site();
         if let Some(null) = null {
             match &mut given {
                 Some(given) => {
@@ -347,9 +340,7 @@ impl<'a> Typer<'a> {
                     }
                 }
                 None => {
-                    self.results
-                        .diagnostics
-                        .emit(null_context(literal.unwrap_or(null)));
+                    self.results.diagnostics.emit(null_context(null));
                 }
             }
         }
