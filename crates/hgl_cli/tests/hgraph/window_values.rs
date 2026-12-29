@@ -1,5 +1,6 @@
 //! Compiler integration for reads of a window's held value on the hgraph SDK.
 
+use super::graph_control::run_two_sdk_cases;
 use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// TYPE-11 and FN-12: a value candidate of a graph-level operator takes
@@ -46,6 +47,36 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
          passed   executable  audit.window::read_via_call\n\
          rejection cases: 0 passed, 0 failed\n\
          executable cases: 3 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// GEN-5c, GEN-2b: a generic candidate that the written type of an untyped
+/// binding selects makes the window of that size, in a generic caller too:
+/// the mean waits for three prices, and a fourth evicts the first.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_window_converted_in_an_untyped_binding_holds_its_prices_on_the_sdk() {
+    let _ = run_two_sdk_cases(
+        "window_conversion",
+        "src/audit/conversion.hgl",
+        concat!(
+            "module audit.conversion\n",
+            "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+            "    when { return value }\n",
+            "}\n",
+            "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
+            "fn bound(price: f64) -> f64 {\n",
+            "    let window = convert<rolling_window<f64, 3>>(price)\n",
+            "    return mean(window)\n",
+            "}\n",
+            "fn counted<T>(price: T) -> i64 {\n",
+            "    let window = convert<rolling_window<T, 3>>(price)\n",
+            "    return len(window)\n",
+            "}\n",
+            "fn count(price: f64) -> i64 => counted(price)\n",
+            "test read_bound { assert eval bound([1.0, 2.0, 3.0, 7.0]) == [_, _, 2.0, 4.0] }\n",
+            "test read_count { assert eval count([1.0, 2.0, 3.0, 7.0]) == [_, _, 3, 3] }\n",
+        ),
     );
 }
 

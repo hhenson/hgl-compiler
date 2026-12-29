@@ -14,7 +14,13 @@ use hgl_source::SourceMap;
 fn a_test_of_a_value_proves_its_struct() {
     as_annotated(
         "is_values.proved.hgl",
-        include_str!("fixtures/is_values.proved.hgl"),
+        include_str!(
+            "../../../hgl_cli/tests/hgraph/fixtures/struct_connections/is_values.proved.hgl"
+        ),
+    );
+    as_annotated(
+        "is_values.functions.hgl",
+        include_str!("fixtures/is_values.functions.hgl"),
     );
 }
 

@@ -310,16 +310,16 @@ build_native() (
     compress_debug "$debug/hgraph-sdk/lib" "$debug/hgraph-deps/lib"
 )
 
-# A CMake toolchain can read arbitrary other files, including nested
-# includes. Its entry file alone cannot justify either a hit or a save.
 # A flat prebuilt tree is read-only. All new publications are siblings,
 # even if the first default and staged builds start with an empty root.
 native_cache=
-if [[ -n $cache_root && -z ${CMAKE_TOOLCHAIN_FILE:-} ]]; then
-    if [[ -z $staged_dependencies && -d $cache_root/libexec && -d $cache_root/debug/libexec ]]; then
-        native_cache=$cache_root
-    elif native_key=$("${build_tool[@]}" native-key --target "$target"); then
-        native_cache=$cache_root/by-key/$native_key
+if [[ -n $cache_root ]]; then
+    if native_key=$("${build_tool[@]}" native-key --target "$target"); then
+        if [[ $(umask) == 0022 && -z $staged_dependencies && -d $cache_root/libexec && -d $cache_root/debug/libexec ]]; then
+            native_cache=$cache_root
+        else
+            native_cache=$cache_root/by-key/$native_key
+        fi
     else
         echo "Cannot fingerprint native inputs, building without the native cache" >&2
     fi

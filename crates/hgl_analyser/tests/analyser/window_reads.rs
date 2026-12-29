@@ -320,6 +320,17 @@ fn removed_value_is_read_where_a_result_is_taken() {
         locals(&checked, "pushed_out")[1],
         "left: result<f64, error>"
     );
+
+    // ERR-14, ERR-15 (#2294): a nullable result still takes the whole read.
+    let nullable = module(concat!(
+        "fn departure(readings: rolling_window<i64, 3>) -> result<i64, error>? {\n",
+        "    when { return removed_value(readings) }\n",
+        "}\n",
+    ));
+    assert!(nullable.summary().is_empty(), "{}", nullable.report);
+    let nullable_value = returned(&nullable, "departure");
+    assert!(matches!(nullable_value.kind, ExprKind::CheckedDelta(_)));
+    assert_eq!(nullable_value.ty.to_string(), "result<i64, error>");
 }
 
 /// TST-5: "Each cell is one cycle's publication": of a window, the `V`

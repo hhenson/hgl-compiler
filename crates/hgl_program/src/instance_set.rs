@@ -651,13 +651,16 @@ impl AnswerKey {
 /// as they tell one instance from another. Two paths are two instances
 /// of the service (SVC-3), so they are two functions. A `timeout` is a
 /// value the function is handed, so only that there is one counts: the
-/// instance has a parameter for it.
+/// instance has a parameter for it. MESH-9 and FN-18: each written mesh
+/// option has a parameter too, and its name tells which default it replaces.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OptionsKey {
     /// The path; `None` for the default instance.
     pub path: Option<String>,
     /// Whether a `timeout` is given.
     pub timeout: bool,
+    /// Names of the supplied mesh options, in hidden parameter order.
+    pub mesh: Vec<String>,
 }
 
 /// The function given at a parameter of function type (FN-17).
@@ -747,8 +750,16 @@ impl FunctionKey {
                     key.push(':');
                     key.push_str(&scope);
                 }
-                if let Some(OptionsKey { path, timeout }) = options {
+                if let Some(OptionsKey {
+                    path,
+                    timeout,
+                    mesh,
+                }) = options
+                {
                     key.push_str(&format!(":options:{path:?}:{timeout}"));
+                    if !mesh.is_empty() {
+                        key.push_str(&format!(":mesh:{mesh:?}"));
+                    }
                 }
                 Some((key, false))
             }
@@ -785,9 +796,18 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
                 // an instance, which writes it out.
                 Some(_) => return FunctionKey::Open(format!("{target:?}")),
             };
+            // A generic value is supplied by the enclosing instance.
+            for (_, value) in &given.mesh {
+                let mut open = false;
+                value.walk(&mut |part| open |= matches!(part.kind, ExprKind::GenericValue { .. }));
+                if open {
+                    return FunctionKey::Open(format!("{target:?}"));
+                }
+            }
             Some(OptionsKey {
                 path,
                 timeout: given.timeout.is_some(),
+                mesh: given.mesh.iter().map(|(name, _)| name.clone()).collect(),
             })
         }
     };
