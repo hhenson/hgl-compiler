@@ -457,7 +457,8 @@ impl Typer<'_> {
                 }
             }
         }
-        resolve_nested_shapes(generics, &mut shapes);
+        let locations: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        resolve_nested_shapes(&locations, &mut shapes);
         shapes
     }
 
@@ -477,7 +478,21 @@ impl Typer<'_> {
     /// when a field loop introduces a new type for the current field.
     pub(in crate::values) fn refresh_conversion_bounds(&mut self) {
         let domains = self.conversion_domains();
-        let symbolic = domains.symbolic_types(&self.env.signature.generics);
+        let slots: Vec<_> = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Type | GenericKind::Plain))
+            .map(|generic| (generic.at, generic.name.as_str()))
+            .chain(
+                self.flow
+                    .fields()
+                    .iter()
+                    .map(|field| (field.at, field.label.as_str())),
+            )
+            .collect();
+        let symbolic = domains.symbolic_types(&slots);
         let trials = self.trials_stated(&domains, &symbolic);
         self.flow.state_trials(trials);
         self.flow.state_conversion_types(symbolic);
@@ -589,10 +604,7 @@ fn itself(generic: &GenericParameter) -> ConstantValue {
 /// GEN-3c: substitute inner shapes before their enclosing patterns.
 /// Only a slot with no remaining dependencies enters the queue. A cycle
 /// thus keeps its written outer shapes without expanding recursively.
-pub(super) fn resolve_nested_shapes(
-    generics: &[GenericParameter],
-    shapes: &mut [Option<Argument>],
-) {
+pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option<Argument>]) {
     let mut dependents = vec![Vec::new(); shapes.len()];
     let mut needs = vec![Vec::new(); shapes.len()];
     let mut ready = Vec::new();
@@ -601,8 +613,8 @@ pub(super) fn resolve_nested_shapes(
             continue;
         };
         if mentions_any(ty) {
-            for (inner, generic) in generics.iter().enumerate() {
-                if shapes[inner].is_some() && mentions(ty, &[generic.at]) {
+            for (inner, at) in locations.iter().enumerate() {
+                if shapes[inner].is_some() && mentions(ty, std::slice::from_ref(at)) {
                     needs[slot].push(inner);
                     dependents[inner].push(slot);
                 }
@@ -621,7 +633,7 @@ pub(super) fn resolve_nested_shapes(
             {
                 let map: Vec<_> = needs[slot]
                     .iter()
-                    .filter_map(|&i| Some((generics[i].at, shapes[i].as_ref()?)))
+                    .filter_map(|&i| Some((locations[i], shapes[i].as_ref()?)))
                     .collect();
                 let resolved = strip_null_where_resolved(substitute_within(ty, &map));
                 shapes[slot] = Some(Argument::Type(resolved));
