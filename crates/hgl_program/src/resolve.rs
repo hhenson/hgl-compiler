@@ -239,34 +239,35 @@ pub fn warn_hidden_callables(
                 *typed.entry(at).or_default() |= function;
             }
         }
-        let mut report =
-            |owner: Option<OwnerId>, name: &str, at: Location, ty: &Type, suppressed: bool| {
-                let Some(function) = function_binding(ty).or_else(|| typed.get(&at).copied()) else {
-                    return;
-                };
-                *typed.entry(at).or_default() |= function;
-                let Some(remaining) = remaining.as_mut().filter(|_| function && !suppressed) else {
-                    return;
-                };
-                let hidden = match owner {
-                    Some(owner) => remaining.take(owner, name, at.span),
-                    None => remaining.take_store(name, at),
-                };
-                if let Some(hidden) = hidden {
-                    diagnostics.emit(
-                        warning(
-                            Category::Name,
-                            code,
-                            at,
-                            format!(
-                                "the function-typed binding `{name}` hides a function or operator"
-                            ),
-                            "UNIT-12",
-                        )
-                        .with_related(hidden, "the hidden declaration is here"),
-                    );
-                }
+        let mut report = |owner: Option<OwnerId>,
+                          name: &str,
+                          at: Location,
+                          ty: &Type,
+                          suppressed: bool| {
+            let Some(function) = function_binding(ty).or_else(|| typed.get(&at).copied()) else {
+                return;
             };
+            *typed.entry(at).or_default() |= function;
+            let Some(remaining) = remaining.as_mut().filter(|_| function && !suppressed) else {
+                return;
+            };
+            let hidden = match owner {
+                Some(owner) => remaining.take(owner, name, at.span),
+                None => remaining.take_store(name, at),
+            };
+            if let Some(hidden) = hidden {
+                diagnostics.emit(
+                    warning(
+                        Category::Name,
+                        code,
+                        at,
+                        format!("the function-typed binding `{name}` hides a function or operator"),
+                        "UNIT-12",
+                    )
+                    .with_related(hidden, "the hidden declaration is here"),
+                );
+            }
+        };
         for (index, declaration) in module.declarations.iter().enumerate() {
             let Some(owner) = declaration.owner else {
                 continue;
