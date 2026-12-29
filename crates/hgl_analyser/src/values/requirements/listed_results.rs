@@ -45,6 +45,55 @@ pub(in crate::values) fn projected_results(
     Ok(intersect_results(projected.into_iter()))
 }
 
+/// GEN-7, GEN-10d, TYPE-9: the same flat arguments can put either i64 or
+/// an atomic list in V. Only the latter creates a nested atomic field.
+#[test]
+fn replay_checks_each_inferred_split_of_a_listed_struct() {
+    use crate::types::{Detail, NamedKind, Scalar, StructWidths};
+
+    let program = crate::tests::analyse_callback(
+        "module m\nstruct S<...As, V, ...Ps> {\n\
+         left: tuple<...As>\nitem: atomic<V>\nright: tuple<...Ps>\n}\n",
+    );
+    let Detail::Struct(read) = &program.modules[0].details[0] else {
+        panic!("expected S")
+    };
+    let at = read.generics[1].at;
+    let parameter = Type::Parameter {
+        name: "V".into(),
+        at,
+    };
+    let split = |left, right| Type::Named {
+        module: 0,
+        declaration: 0,
+        name: "S".into(),
+        kind: NamedKind::Struct,
+        widths: Some(StructWidths::inferred(0, Box::new([left, 1, right]))),
+        arguments: vec![
+            Argument::Type(Type::Scalar(Scalar::Bool)),
+            Argument::Type(Type::Scalar(Scalar::I64)),
+            Argument::Type(Type::atomic(Type::list(Type::Scalar(Scalar::I64), None))),
+            Argument::Type(Type::Scalar(Scalar::Str)),
+        ],
+    };
+    let valid = split(1, 2);
+    let invalid = split(2, 1);
+    let replay = |ty| {
+        let argument = Argument::Type(ty);
+        projected_results(&program, &[vec![parameter.clone()]], &|part| {
+            substitute_within(part, &[(at, &argument)])
+        })
+        .unwrap()
+    };
+    assert_eq!(replay(valid.clone()), Some(vec![valid.clone()]));
+    for pair in [[&valid, &invalid], [&invalid, &valid]] {
+        assert_eq!(
+            replay(Type::Tuple(pair.into_iter().cloned().collect())),
+            Some(vec![])
+        );
+    }
+}
+
 impl Typer<'_> {
     /// The written and substituted result. An unknown member leaves the
     /// set incomplete. A known non-type leaves only the written type

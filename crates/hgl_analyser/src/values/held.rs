@@ -8,7 +8,9 @@ use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
 use crate::key_types::UnstableFloats;
 use crate::layout_queries::LayoutChecks;
-use crate::types::{Argument, Detail, NamedKind, Scalar, Signature, StructType, Type};
+use crate::types::{
+    Argument, Detail, NamedKind, Scalar, Signature, StructType, StructWidths, Type,
+};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -152,12 +154,22 @@ fn nested_atomic(written: &Type, project: &impl Fn(&Type) -> Type) -> bool {
     written.any_part(&nested, &|_| false)
 }
 
+/// GEN-10d: the inferred split determines which parameter owns each
+/// argument, both for projection and for recognizing a repeated visit.
+struct StructKey<'a> {
+    id: Id,
+    key: String,
+    arguments: &'a [Argument],
+    widths: &'a Option<StructWidths>,
+}
+
 /// GEN-13: the two field walks share the bound on a struct's identity.
-fn struct_key(ty: &Type) -> Option<(Id, String, &[Argument])> {
+fn struct_key(ty: &Type) -> Option<StructKey<'_>> {
     let Type::Named {
         module,
         declaration,
         arguments,
+        widths,
         ..
     } = ty
     else {
@@ -165,15 +177,22 @@ fn struct_key(ty: &Type) -> Option<(Id, String, &[Argument])> {
     };
     let id = (*module, *declaration);
     let key = bounded_instance_key(id, arguments, &[], &[])?;
-    Some((id, key, arguments))
+    Some(StructKey {
+        id,
+        key,
+        arguments,
+        widths,
+    })
 }
 
+type AppliedKey = (String, Option<StructWidths>);
+
 #[derive(Default)]
-struct ListedInstances(HashMap<Id, HashSet<String>>);
+struct ListedInstances(HashMap<Id, HashSet<AppliedKey>>);
 
 impl ListedInstances {
     /// GEN-13d: only distinct applications of one declaration count together.
-    fn enter(&mut self, id: Id, key: String) -> Result<bool, TypeStorageLimit> {
+    fn enter(&mut self, id: Id, key: AppliedKey) -> Result<bool, TypeStorageLimit> {
         let instances = self.0.entry(id).or_default();
         let fresh = instances.insert(key);
         if instances.len() > crate::INSTANCES {
@@ -207,14 +226,19 @@ fn invalid_listed_part(
         let Some(application) = pending.borrow_mut().pop() else {
             return Ok(false);
         };
-        let (id, key, arguments) = struct_key(&application).ok_or(TypeStorageLimit)?;
-        if !seen.enter(id, key)? {
+        let StructKey {
+            id,
+            key,
+            arguments,
+            widths,
+        } = struct_key(&application).ok_or(TypeStorageLimit)?;
+        if !seen.enter(id, (key, widths.clone()))? {
             continue;
         }
         if let Some(read) = structure(program, id) {
             let project = |inner: &Type| {
                 program
-                    .checked_struct_type(read, arguments, inner)
+                    .checked_struct_type_in(read, arguments, widths.as_deref(), inner)
                     .unwrap_or(Type::Unknown)
             };
             if read.members.iter().any(|m| nested_atomic(&m.ty, &project)) {
@@ -662,12 +686,15 @@ pub(super) fn trace_pack_type(trace: &Type) -> Option<&Type> {
 fn listed_fields_count_instances_per_declaration() {
     let mut seen = ListedInstances::default();
     for index in 0..=crate::INSTANCES {
-        assert_eq!(seen.enter((0, index), String::new()), Ok(true));
+        assert_eq!(seen.enter((0, index), (String::new(), None)), Ok(true));
     }
     let id = (1, 0);
     for index in 0..crate::INSTANCES {
-        assert_eq!(seen.enter(id, index.to_string()), Ok(true));
+        assert_eq!(seen.enter(id, (index.to_string(), None)), Ok(true));
     }
-    assert_eq!(seen.enter(id, "0".to_owned()), Ok(false));
-    assert_eq!(seen.enter(id, "extra".to_owned()), Err(TypeStorageLimit));
+    assert_eq!(seen.enter(id, ("0".to_owned(), None)), Ok(false));
+    assert_eq!(
+        seen.enter(id, ("extra".to_owned(), None)),
+        Err(TypeStorageLimit)
+    );
 }
