@@ -4887,6 +4887,24 @@ fn infer_option_bindings(
     }
 }
 
+/// GEN-2, TYPE-10: a fixed-list candidate can infer its extent
+/// from the number of entries in the written sequence.
+fn counted_input(pattern: &Type, given: &Given, actual: &Type) -> Option<Type> {
+    if given.by_place {
+        // EXPR-9, GEN-2: a candidate supplies the collection
+        // reading before its element parameters are known.
+        let collection = super::fit::collected(pattern, &given.value, actual.clone());
+        Some(super::inference::counted(pattern, &given.value, collection))
+    } else if given.retried
+        && given.explicit.is_some()
+        && super::fit::unsized_at_sized_pattern(pattern, actual)
+    {
+        Some(super::inference::counted(pattern, &given.value, actual.clone()))
+    } else {
+        None
+    }
+}
+
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -5123,24 +5141,8 @@ fn candidate_bindings(
                 tuple_inputs.push((&parameter.ty, actual));
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            // GEN-2, TYPE-10: a fixed-list candidate can infer its extent
-            // from the number of entries in the written sequence.
-            let fixed;
-            let input = if given.by_place {
-                // EXPR-9, GEN-2: a candidate supplies the collection
-                // reading before its element parameters are known.
-                let collection = super::fit::collected(&parameter.ty, &given.value, actual.clone());
-                fixed = super::inference::counted(&parameter.ty, &given.value, collection);
-                &fixed
-            } else if given.retried
-                && given.explicit.is_some()
-                && super::fit::unsized_at_sized_pattern(&parameter.ty, actual)
-            {
-                fixed = super::inference::counted(&parameter.ty, &given.value, actual.clone());
-                &fixed
-            } else {
-                actual
-            };
+            let fixed = counted_input(&parameter.ty, given, actual);
+            let input = fixed.as_ref().unwrap_or(actual);
             // FN-3, TYPE-9: an ordinary value wired into a temporal
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
