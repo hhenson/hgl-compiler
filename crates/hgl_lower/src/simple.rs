@@ -184,7 +184,9 @@ pub fn literal(value: &Expr) -> Option<Simple> {
 
 /// A written literal, including an integer literal fitted to f64 (EXPR-5).
 pub(crate) fn fitted_literal(value: &Expr) -> Option<Simple> {
-    if let ExprKind::Widen(inner) = &value.kind {
+    if let ExprKind::Widen(inner) = &value.kind
+        && value.ty == Type::Scalar(hgl_analyser::Scalar::F64)
+    {
         let Simple::Int(value) = literal(inner)? else {
             return None;
         };

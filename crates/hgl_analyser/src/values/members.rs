@@ -383,11 +383,16 @@ impl Typer<'_> {
     }
 
     /// TIME-1: check the child when the projection ends.
-    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
+    pub(super) fn child_read(
+        &mut self,
+        node: Written<'_>,
+        value: Expr,
+        fit: ExpressionFit,
+    ) -> Expr {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
-        self.read_child_leaf(node, value, Self::requires_whole_admission)
+        self.read_child_leaf(node, value, fit, Self::requires_whole_admission)
     }
 
     /// FN-1: only a reread with substituted inputs can need the original

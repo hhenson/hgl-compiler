@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::expressions::ExpressionFit;
-use super::fit::{not_null, nullable, open, widen_tail};
+use super::fit::{not_null, nullable, open, open_slot, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
@@ -400,7 +400,7 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(&BOOL, &value.ty) {
             return self.take(value, taken);
         }
-        if !open(&value.ty) && value.ty != BOOL {
+        if value.ty != Type::Unknown && value.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -477,6 +477,58 @@ impl<'a> Typer<'a> {
                     || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
             }),
             _ => false,
+        }
+    }
+
+    /// Join branch proofs, assignments and return coverage before fitting
+    /// the branch values (CTRL-11, CTRL-14, ERR-12).
+    fn join_conditional(
+        &mut self,
+        at: Location,
+        then: &Branch,
+        other: Option<&Branch>,
+        before: &[bool],
+        before_returned: bool,
+        when_false: &[Fact],
+    ) {
+        // ERR-3, ERR-12, TIME-4, EXPR-34: each arm carries its condition
+        // and its body's proofs. An omitted else carries just the false side.
+        let (of_else, assigned, else_returned) = match other {
+            Some(arm) => (arm.proved.as_slice(), arm.assigned.as_slice(), arm.returned),
+            None => (when_false, before, before_returned),
+        };
+        match (then.returned, else_returned) {
+            (true, false) => self.flow.prove(of_else.iter().cloned()),
+            (false, true) => self.flow.prove(then.proved.iter().cloned()),
+            (false, false) => {
+                let met = self.facts_met(&[&then.proved, of_else]);
+                self.flow.prove(met);
+            }
+            (true, true) => {}
+        }
+
+        // What is assigned after: by every branch that does not return.
+        self.flow
+            .join((&then.assigned, then.returned), (assigned, else_returned));
+
+        // CTRL-14, FN-7: a final conditional can supply a continuation
+        // only through both arms. Reuse each arm's ordinary flow result;
+        // any arm still waiting for a switch must prove its coverage.
+        self.flow.record_returning_tail(at, None);
+        if !self.flow.returned()
+            && let Some(other) = other
+        {
+            let covered = |branch: &Branch| {
+                if branch.returned {
+                    Some(&[][..])
+                } else {
+                    self.returning_expression(&branch.value)
+                }
+            };
+            if let (Some(then), Some(other)) = (covered(then), covered(other)) {
+                let switches = then.iter().chain(other).copied().collect();
+                self.flow.record_returning_tail(at, Some(switches));
+            }
         }
     }
 
@@ -753,52 +805,17 @@ impl<'a> Typer<'a> {
             }
         };
         self.flow.leave_runtime_branch(outer);
-        // ERR-3, ERR-12, TIME-4, EXPR-34: each arm carries its condition
-        // and its body's proofs. An omitted else carries just the false side.
-        let (of_else, else_returned) = other
-            .as_ref()
-            .map_or((when_false.as_slice(), before_returned), |other| {
-                (other.proved.as_slice(), other.returned)
-            });
-        match (then.returned, else_returned) {
-            (true, false) => self.flow.prove(of_else.iter().cloned()),
-            (false, true) => self.flow.prove(then.proved.iter().cloned()),
-            (false, false) => {
-                let met = self.facts_met(&[&then.proved, of_else]);
-                self.flow.prove(met);
-            }
-            (true, true) => {}
-        }
+        self.join_conditional(
+            at,
+            &then,
+            other.as_ref(),
+            &before,
+            before_returned,
+            &when_false,
+        );
 
-        // What is assigned after: by every branch that does not return.
-        let otherwise = other
-            .as_ref()
-            .map_or((before.as_slice(), before_returned), |other| {
-                (&other.assigned, other.returned)
-            });
-        self.flow.join((&then.assigned, then.returned), otherwise);
-
-        // CTRL-14, FN-7: a final conditional can supply a continuation
-        // only through both arms. Reuse each arm's ordinary flow result;
-        // any arm still waiting for a switch must prove its coverage.
-        self.flow.record_returning_tail(at, None);
-        if !self.flow.returned()
-            && let Some(other) = &other
-        {
-            let covered = |branch: &Branch| {
-                if branch.returned {
-                    Some(&[][..])
-                } else {
-                    self.returning_expression(&branch.value)
-                }
-            };
-            if let (Some(then), Some(other)) = (covered(&then), covered(other)) {
-                let switches = then.iter().chain(other).copied().collect();
-                self.flow.record_returning_tail(at, Some(switches));
-            }
-        }
-
-        let fixed_place = told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
+        let fixed_place = any && value_use.is_used()
+            || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -807,6 +824,21 @@ impl<'a> Typer<'a> {
             (Outcome::Returns, Some(outcome)) | (outcome, Some(Outcome::Returns)) => outcome,
             (Outcome::Value(_), Some(Outcome::Value(_))) => {
                 let ty = match (expected, &mut other) {
+                    // CTRL-10, TYPE-8: an any place supplies no literal
+                    // context but each selected arm still has to fit it.
+                    (Some(expected), Some(other)) if any && value_use.is_used() => {
+                        for arm in [&mut then, other] {
+                            let ty = &arm.value.ty;
+                            if matches!(ty, Type::Nullable(_)) || open_slot(ty) {
+                                arm.value = self.fit_input(
+                                    arm.value.clone(),
+                                    expected,
+                                    "the conditional's result",
+                                );
+                            }
+                        }
+                        expected.clone()
+                    }
                     (Some(expected), _) if fixed_place => expected.clone(),
                     // CTRL-10 gives the one type to "an `if` whose value
                     // is used". One whose value is dropped has branches
@@ -1952,6 +1984,14 @@ impl<'a> Typer<'a> {
         enum_members(self.env.program, ty)
     }
 
+    /// CTRL-12, CTRL-15: read an ordinary selector in the form the switch takes.
+    pub(super) fn switch_selector(&mut self, selector: Expr) -> Expr {
+        self.ordinary_payload(selector, |typer, ty| {
+            typer.enum_members(ty).is_some()
+                || matches!(ty, Type::Scalar(Scalar::Bool | Scalar::I64 | Scalar::Str))
+        })
+    }
+
     /// CTRL-12 and CTRL-15: the selector chooses the type of every label.
     pub(super) fn switch_type(&mut self, selector: &Expr) -> (Type, Option<usize>) {
         let members = self.enum_members(&selector.ty);
@@ -1964,14 +2004,9 @@ impl<'a> Typer<'a> {
         {
             return (selector.ty.clone(), members);
         }
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
+        self.results.diagnostics.emit(selector_type_error(
+            &selector.ty,
             selector.at,
-            format!(
-                "this is `{}`, and a `switch` selects on a `bool`, `i64`, `str` or enum value",
-                selector.ty
-            ),
             self.loop_rule(),
         ));
         (Type::Unknown, None)
@@ -2000,6 +2035,7 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let selector = self.expression(&selector, None);
+        let selector = self.switch_selector(selector);
         // CTRL-15: "a `switch` over an ordinary value composes the one
         // case selected, and over a connection each case is a child
         // graph selected at runtime ... a case's assignments and returns
@@ -2811,4 +2847,15 @@ fn holds_type_query(node: &SourceUse) -> bool {
     let mut queries = Vec::new();
     super::type_queries::outermost_type_queries(node, &mut queries);
     !queries.is_empty()
+}
+
+/// CTRL-12, CTRL-15: the switch cannot select on this type.
+pub(super) fn selector_type_error(ty: &Type, at: Location, rule: &'static str) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!("this is `{ty}`, and a `switch` selects on a `bool`, `i64`, `str` or enum value"),
+        rule,
+    )
 }

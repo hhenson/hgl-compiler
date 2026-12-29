@@ -4,8 +4,10 @@
 //! ([`super`]).
 
 mod call_packs;
+mod packs;
 mod placing;
 
+use self::packs::pack_bindings;
 use super::unification::{
     bare_parameter, expanded_pack, infer, infer_callback_parts, infer_whole_packs,
     tuple_pack_cardinality, type_pack, value_position,
@@ -15,9 +17,8 @@ pub(super) use super::unification::{
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
-use crate::body::terms::{Aggregate, CollectionMode, Predicate, Term};
+use crate::body::terms::Aggregate;
 use crate::substitution::Specialization;
-use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use crate::values::{SourceUse, operands::ungrouped};
@@ -2229,13 +2230,7 @@ impl<'a> Typer<'a> {
             self.learn_from(places, contexts, reading, value, learned, takes);
             return None;
         }
-        let sequence = node.ungrouped().sequence();
-        let read_as = first_place(
-            (pattern, sequence),
-            unfound,
-            places.generics,
-            &learned.found,
-        );
+        let read_as = first_place((pattern, node), unfound, places.generics, &learned.found);
         // TYPE-9, TST-5: known parts of a provisional constructor field
         // shape an ordinary trace value while the other parts are inferred.
         let read_as = if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
@@ -3023,8 +3018,7 @@ impl Typer<'_> {
     ) -> Expr {
         let found = vec![None; generics.len()];
         let own = unfound(generics, &found);
-        let sequence = node.ungrouped().sequence();
-        let first = first_place((pattern, sequence), &own, generics, &found);
+        let first = first_place((pattern, node), &own, generics, &found);
         let selected = matches!(*first, Type::Dict { .. }).then_some(&*first);
         let mut value = self.read_source(node, selected.or(expected));
         if typed_by_place(node) {
@@ -3126,102 +3120,6 @@ fn supplies_pack(slots: &[Slot], assigned: &[Assigned], index: usize) -> bool {
             .is_some_and(|slot| slots[slot].type_pack == Some(index))
             && !needs_argument_place(&entry.value)
     })
-}
-
-/// GEN-3, GEN-10b: follow only positive bindings from a pack with
-/// evidence. Each equality can supply a single missing parameter.
-/// The actual witness is still chosen by `quantifiers::bind`.
-fn pack_bindings(
-    program: &Program,
-    declaration: &Declaration,
-    unfound: &[Location],
-    evidence: &[Location],
-) -> Vec<Location> {
-    if evidence.is_empty() {
-        return Vec::new();
-    }
-    let Some(condition) = declaration.written_condition(program) else {
-        return evidence.to_vec();
-    };
-    let mut conjuncts = Vec::new();
-    super::quantifiers::positive(&condition, &mut conjuncts);
-    let mut reachable = evidence.to_vec();
-    loop {
-        let before = reachable.len();
-        for term in &conjuncts {
-            let any = term.quantifier() == Some(CollectionMode::Any);
-            let relation = if any {
-                let Some((callee, pack)) = term
-                    .iteration_domain()
-                    .and_then(super::requirements::pack_view)
-                else {
-                    continue;
-                };
-                if program.binding_of(callee.owner, callee.used).is_some()
-                    || !matches!(program.binding_of(pack.owner, pack.used),
-                    Some(Binding::Local { at, .. }) if evidence.contains(at))
-                {
-                    continue;
-                }
-                let Some(body) = term.iteration_body() else {
-                    continue;
-                };
-                body.condition_term()
-            } else {
-                term.condition_term()
-            };
-            let Some((left, right)) = relation.predicate_pair() else {
-                continue;
-            };
-            // GEN-3c.3: bare value operands have no written type. A
-            // value equality can connect two existential patterns.
-            let reads_operand = |operand: &SourceUse, locations: &[Location]| {
-                if let Some(written) = program.written_of(operand.owner, operand.used) {
-                    mentions(&written.ty, locations)
-                } else {
-                    !any && matches!(operand.term(), Term::Ref(_))
-                        && operand
-                            .generic_reads(program)
-                            .any(|at| locations.contains(&at))
-                }
-            };
-            let alternatives = match relation.predicate() {
-                Some(Predicate::Equal) => vec![right],
-                // GEN-10b: only the alternatives can bind. The subject
-                // has to be known before membership can be tested.
-                Some(Predicate::Membership)
-                    if any
-                        && right.constraint_set()
-                        && !unfound
-                            .iter()
-                            .any(|at| !reachable.contains(at) && reads_operand(&left, &[*at])) =>
-                {
-                    right.parts().collect()
-                }
-                _ => continue,
-            };
-            for right in alternatives {
-                let reads = |locations: &[Location]| {
-                    reads_operand(&left, locations) || reads_operand(&right, locations)
-                };
-                if !any && !reads(&reachable) {
-                    continue;
-                }
-                let mut missing = unfound
-                    .iter()
-                    .copied()
-                    .filter(|at| !reachable.contains(at) && reads(&[*at]));
-                if let Some(at) = missing.next()
-                    && missing.next().is_none()
-                {
-                    reachable.push(at);
-                }
-            }
-        }
-        if reachable.len() == before {
-            return reachable;
-        }
-    }
 }
 
 /// GEN-2, EXPR-5, EXPR-9: whether the type `node` has turns on its place,
@@ -3910,11 +3808,11 @@ fn source_contexts<'s>(
 /// In an eval the place is a trace (TST-5): a sequence there
 /// is one written out, and its cells say what it is of.
 ///
-/// EXPR-9: brackets, where `sequence` is true, are a dictionary in the
+/// EXPR-9: bracket sequences and keyed braces are dictionaries in the
 /// place of a `dict<K, V>`, "whether or not its element types are bound",
 /// and "the entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 fn first_place<'r>(
-    (pattern, sequence): (&'r Type, bool),
+    (pattern, node): (&'r Type, &SourceUse),
     unfound: &[Location],
     generics: &[GenericParameter],
     found: &[Option<Argument>],
@@ -3928,7 +3826,17 @@ fn first_place<'r>(
             .collect();
         substitute_within(ty, &map)
     };
+    let literal = node.ungrouped();
     match pattern {
+        // ERR-9: the application checks the inferred set key. The
+        // brace reader still learns its type from the entries.
+        _ if literal.view().aggregate() == Some(Aggregate::Braces)
+            && !literal.view().keyed()
+            && matches!(not_null(Some(pattern)), Some(Type::Set(_)))
+            && mentions(pattern, unfound) =>
+        {
+            Cow::Owned(Type::Set(Box::new(Type::Unknown)))
+        }
         Type::Endpoint(_) => Cow::Borrowed(pattern),
         // TST-5: a trace's cells take the declared shape of their
         // place even while a generic parameter in it is unknown: a
@@ -3947,7 +3855,8 @@ fn first_place<'r>(
             cell: Box::new(Type::Unknown),
             style: None,
         }),
-        _ if sequence
+        _ if (literal.sequence()
+            || literal.view().aggregate() == Some(Aggregate::Braces) && literal.view().keyed())
             && mentions(pattern, unfound)
             && let Some(Type::Dict { key, value }) = not_null(Some(pattern)) =>
         {

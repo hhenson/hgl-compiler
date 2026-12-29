@@ -137,6 +137,36 @@ const fn boxed_type_eq() -> bool {
     return t == type(1) && t != type(1.0)
 }
 
+# GEN-5k, GEN-7, TYPE-8, TYPE-16, CTRL-10, ERR-12. The instance decides
+# whether to box a whole nullable or read an optional box.
+const fn box_it<T>(x: T) -> any => x
+const fn box_optional<T>(x: T?) -> any => x
+const fn box_first<...Ts{1:*}>(xs: ...Ts) -> any => xs[0]
+const fn pick_box<T>(c: bool, x: T) -> any => if c { x } else { 1 }
+const fn selected_box<T>(c: bool, x: T) -> any => if c { x }
+const fn publish_box<T>(x: T) -> delta<any?> => x
+
+test generic_boxes {
+    let absent: i64? = null
+    let number: i64? = 7
+    let missing: any? = null
+    let present: any? = 7
+    assert box_it<i64>(7) == 7
+    assert box_it<i64?>(number) != 7
+    assert box_it<i64?>(absent) == box_optional<i64>(absent)
+    assert box_it<any?>(present) == 7
+    assert box_first(absent) == box_it<i64?>(absent)
+    assert pick_box<i64?>(true, absent) == box_it<i64?>(absent)
+    assert pick_box<any?>(false, missing) == 1
+    assert publish_box<i64?>(absent) == publish_any(box_it<i64?>(absent))
+    assert raises("value.null") { box_it<any?>(missing) }
+    assert raises("value.null") { box_optional<any>(missing) }
+    assert raises("value.null") { box_first(missing) }
+    assert raises("value.null") { pick_box<any?>(true, missing) }
+    assert raises("value.null") { selected_box<any>(false, 7) }
+    assert raises("value.null") { publish_box<any?>(missing) }
+}
+
 test issue_1296_programs {
     assert same(1) == true
     assert same(Box<Holder>(value: Holder(v: 7))) == true
