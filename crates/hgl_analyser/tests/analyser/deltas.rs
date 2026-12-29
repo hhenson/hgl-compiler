@@ -73,7 +73,10 @@ fn bare_delta_constructors_in_nodes_and_defaults() {
     let summary = checked.summary();
     assert_eq!(summary.len(), 2, "{}", checked.report);
     for report in summary {
-        assert!(report.ends_with("name/delta.argument_name TYPE-16"), "{report}");
+        assert!(
+            report.ends_with("name/delta.argument_name TYPE-16"),
+            "{report}"
+        );
     }
 }
 
@@ -116,7 +119,11 @@ fn ordinary_payload_does_not_infer_the_operand_of_a_delta() {
     let summary = checked.summary();
     assert_eq!(summary.len(), 1, "{}", checked.report);
     assert!(summary[0].starts_with("m.hgl:4:"), "{}", checked.report);
-    assert!(summary[0].contains("type/generic.unresolved"), "{}", checked.report);
+    assert!(
+        summary[0].contains("type/generic.unresolved"),
+        "{}",
+        checked.report
+    );
 }
 
 /// TYPE-16: "`delta<T>` is the ordinary value type of what a temporal

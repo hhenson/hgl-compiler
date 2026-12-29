@@ -64,7 +64,8 @@ pub(super) fn entry(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Enum | NamedKind::Native,
             ..
-        } | Type::Delta(_) | Type::Error
+        } | Type::Delta(_)
+            | Type::Error
             | Type::Result { .. }
     )
 }
@@ -173,7 +174,8 @@ fn nullable_struct_field(
         Type::Named { .. } => structs_enumeration(program, ty) || is_native_value(program, ty),
         Type::Nullable(inner) => {
             matches!(**inner, Type::Scalar(scalar) if !matches!(scalar, Scalar::Any))
-                || matches!(**inner, Type::Delta(_)) && super::types::cpp_type(program, inner).is_some()
+                || matches!(**inner, Type::Delta(_))
+                    && super::types::cpp_type(program, inner).is_some()
                 || structs_enumeration(program, inner)
                 || is_native_value(program, inner)
         }

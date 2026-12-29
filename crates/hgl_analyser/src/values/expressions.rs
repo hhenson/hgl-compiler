@@ -2546,10 +2546,9 @@ impl<'a> Typer<'a> {
             return None;
         };
         if matches!(&ty, Type::Delta(of) if matches!(of.as_ref(), Type::Tuple(positions)
-            if positions.iter().all(|position| {
-                matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
-            })))
-        {
+        if positions.iter().all(|position| {
+            matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
+        }))) {
             // TYPE-16d, GEN-10: a pack can leave the tuple with no positions.
             self.leave_to_instances(node, node.at());
         }
