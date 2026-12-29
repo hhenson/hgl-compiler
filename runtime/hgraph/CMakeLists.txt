@@ -313,6 +313,9 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}"
                 "-DRUNTIME_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DSDK_STAMP=${HGL_HGRAPH_SDK}/hgl-sdk.txt"
+                "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                "-DSDK_TAG=${HGL_HGRAPH_TAG}"
+                "-DSDK_COMMIT=${HGL_HGRAPH_COMMIT}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_linker_stubs.cmake")
     endif()
     # doctest, the unit-test framework: a package where one is installed,

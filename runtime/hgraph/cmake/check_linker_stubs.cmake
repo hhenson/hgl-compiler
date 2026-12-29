@@ -8,6 +8,12 @@ set(sdk "${root}/sdk")
 set(deps "${root}/deps")
 set(package "${sdk}/lib/cmake/hgraph")
 file(MAKE_DIRECTORY "${package}" "${root}/foreign")
+# The release pack ships the runtime sources without the stamp checker
+# and source-tree pins. Its parent build already validated the SDK stamp.
+set(sdk_pins)
+if(EXISTS "${RUNTIME_SOURCE}/../../crates/hgl_build_tool/check-sdk-stamp")
+    set(sdk_pins "-DHGL_HGRAPH_TAG=${SDK_TAG}" "-DHGL_HGRAPH_COMMIT=${SDK_COMMIT}")
+endif()
 if(EXISTS "${SDK_STAMP}")
     file(COPY "${SDK_STAMP}" DESTINATION "${sdk}")
 endif()
@@ -17,11 +23,9 @@ endforeach()
 
 file(WRITE "${root}/marker.cpp" "extern \"C\" int marker() { return MARKER; }\n")
 file(WRITE "${root}/consumer.cpp" "extern \"C\" int marker();\nint main() { return marker() != 11; }\n")
-execute_process(COMMAND xcrun --find clang++ OUTPUT_VARIABLE compiler
-    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 function(make_stub directory name marker)
     set(dylib "${directory}/${name}.dylib")
-    execute_process(COMMAND "${compiler}" "-DMARKER=${marker}" -dynamiclib
+    execute_process(COMMAND "${CXX_COMPILER}" "-DMARKER=${marker}" -dynamiclib
         -install_name "${dylib}" "${root}/marker.cpp" -o "${dylib}"
         COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND xcrun tapi stubify "${dylib}" -o "${directory}/${name}.tbd"
@@ -55,9 +59,9 @@ add_library(fmt::fmt SHARED IMPORTED)
 set_property(TARGET fmt::fmt PROPERTY IMPORTED_LOCATION \"${deps}/lib/libfmt.dylib\")
 ")
     execute_process(COMMAND "${CMAKE_COMMAND}" -S "${RUNTIME_SOURCE}" -B "${root}/${name}"
-        -G "Unix Makefiles" "-DCMAKE_CXX_COMPILER=${compiler}" -DCMAKE_BUILD_TYPE=
+        -G "Unix Makefiles" "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}" -DCMAKE_BUILD_TYPE=
         -DBUILD_TESTING=OFF "-DHGL_HGRAPH_SDK=${sdk}" "-DHGL_HGRAPH_DEPS=${deps}"
-        "-DCMAKE_PROJECT_INCLUDE=${root}/consumer.cmake"
+        ${sdk_pins} "-DCMAKE_PROJECT_INCLUDE=${root}/consumer.cmake"
         RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(name STREQUAL "recorded")
         if(NOT result STREQUAL "0")
