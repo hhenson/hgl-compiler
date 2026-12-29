@@ -55,6 +55,35 @@ fn a_stated_requirement_keeps_the_candidate_justified_by_a_fallback() {
     }
 }
 
+/// GEN-7e, GEN-13, GEN-16d: each list step swaps operands and strips
+/// one layer. After 126 steps the specific candidate and its fallback
+/// share instance 127. The fallback's changed inputs need instance 128.
+#[test]
+fn a_fallback_keeps_its_evidence_at_the_instance_limit() {
+    on_requirement_stack(|| {
+        let nested = |ty: &str| format!("{}{ty}{}", "list<".repeat(63), ">".repeat(63));
+        let left = nested("i64");
+        let right = nested("Wrap<str>");
+        let checked = module(&format!(
+            "struct Wrap<T> {{ x: T }}\n\
+             operator p<A, B>(a: A, b: B) -> i64\n\
+             impl const fn p<A, B>(a: list<A>, b: B) -> i64 requires p(B, A) -> i64 => 0\n\
+             impl const fn p<T>(a: i64, b: Wrap<T>) -> i64 requires p(i64, Wrap<T>) -> i64 => 1\n\
+             impl const fn p<A, T>(a: A, b: Wrap<T>) -> i64 requires p(bool, T) -> i64 => 2\n\
+             impl const fn p(a: bool, b: str) -> i64 => 3\n\
+             const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n\
+             const fn value(a: {left}, b: {right}) -> i64 => via(a, b)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let expected = format!(
+            "{}p(i64, Wrap<T>) [p(A, Wrap<T>) [p(bool, str)]]{}",
+            "p(list<A>, B) [".repeat(126),
+            "]".repeat(126)
+        );
+        assert_eq!(answers(&checked, "value"), [expected]);
+    });
+}
+
 /// GEN-16d: a candidate's guard can itself need recursive evidence.
 #[test]
 fn another_operators_guard_keeps_the_more_specific_answer() {
@@ -5887,23 +5916,27 @@ fn a_condition_settled_otherwise_reports_no_candidate() {
     }
 }
 
-fn check_nested_list_text_depths(depths: &[usize]) {
-    let depths = depths.to_vec();
+fn on_requirement_stack(work: impl FnOnce() + Send + 'static) {
     let deep = std::thread::Builder::new()
         .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
-        .spawn(move || {
-            for depth in depths {
-                let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
-                let checked = module(&format!(
-                    "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
-                ));
-                assert_eq!(checked.summary(), NONE, "{depth}\n{}", checked.report);
-            }
-        })
+        .spawn(work)
         .expect("a thread starts");
     // `join` waits; a panic in the thread carries on here.
     deep.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn check_nested_list_text_depths(depths: &[usize]) {
+    let depths = depths.to_vec();
+    on_requirement_stack(move || {
+        for depth in depths {
+            let list = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+            let checked = module(&format!(
+                "test nested {{ assert format(\"{{}}\", {list}) == \"{list}\" }}\n"
+            ));
+            assert_eq!(checked.summary(), NONE, "{depth}\n{}", checked.report);
+        }
+    });
 }
 
 /// FMT-5 and GEN-13: a list's text requires its element's, one

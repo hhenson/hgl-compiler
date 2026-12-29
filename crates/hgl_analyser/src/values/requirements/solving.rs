@@ -595,9 +595,9 @@ impl<'a> Typer<'a> {
     /// where it is called in turn.
     ///
     /// The candidate that answers may state requirements of its own,
-    /// which are answered with it. That ends: a candidate is selected
-    /// only where each of its requirements was told to hold, which is
-    /// tested no deeper than [`REQUIRING`].
+    /// which are answered with it. GEN-16d excludes active candidates
+    /// on a repeat, and GEN-13 bounds the active requirement instances
+    /// of one operator at [`REQUIRING`].
     pub(in crate::values) fn answers(
         &mut self,
         module: usize,
@@ -919,10 +919,8 @@ impl<'a> Typer<'a> {
                 // The candidate's own requirements are answered
                 // with this one under test, as they were tested
                 // when it was selected (GEN-7e, GEN-16d).
-                let pushed = tested.is_some();
-                if let Some(key) = tested {
-                    self.solver.push_selected(*key, (module, declaration));
-                }
+                let selected = (module, declaration);
+                let pushed = tested.is_some_and(|key| self.solver.push_selected(*key, selected));
                 let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
                     self.answers_at(module, declaration, &generics, &[], site)
                 });

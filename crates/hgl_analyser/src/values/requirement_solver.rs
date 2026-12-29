@@ -152,7 +152,8 @@ impl Asking {
 /// with, and the output asked of it.
 pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>, Asking);
 
-/// How many times one operator's requirement may be under test at once.
+/// How many requirement instances of one operator may be active at once.
+/// Consecutive exclusions of the same instance share one charge (GEN-16d).
 /// Testing `requires add_(T, T)` tries the candidates of `add_`, one of
 /// which may state a requirement of its own, and so on. A test that comes
 /// back to the same requirement leaves out candidates already under
@@ -1039,9 +1040,14 @@ impl Solver {
 
     /// Keep the selected candidate active while constructing its nested
     /// GEN-7e evidence. Admission may have tried another candidate last.
-    pub(super) fn push_selected(&mut self, key: Tested, candidate: (usize, usize)) {
+    /// Return whether the caller must pop a new GEN-13 instance.
+    pub(super) fn push_selected(&mut self, key: Tested, candidate: (usize, usize)) -> bool {
         self.testing_candidate(self.admission_frame(), candidate);
+        if self.repeats_instance(&key) {
+            return false;
+        }
         self.push_key(key);
+        true
     }
 
     /// Associates the candidate with the active test owned by its admission (GEN-16).
@@ -1843,8 +1849,8 @@ impl Solver {
             return Some(Some(answer.answer.clone()));
         }
         // GEN-13: types that differ at each step, a list in a list,
-        // are not a return. One operator's requirement is under test
-        // no more than [`REQUIRING`] times at once; a chain through
+        // are not a return. One operator has at most [`REQUIRING`]
+        // active requirement instances at once; a chain through
         // as many distinct operators as the program declares is not
         // bounded here, and ends.
         let instances = self
