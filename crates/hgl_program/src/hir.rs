@@ -1195,7 +1195,8 @@ pub enum ExprKind {
         right: Box<Expr>,
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
-    /// is wanted (EXPR-5, NUM-1). The source writes nothing for it.
+    /// is wanted (EXPR-5, NUM-1), or a whole nullable boxed as `any`
+    /// (TYPE-8, GEN-5k). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
