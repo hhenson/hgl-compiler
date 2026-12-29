@@ -371,6 +371,68 @@ test a_field_lost_as_the_source_moves {
         ]) == [(true, false), (true, false)]
 }
 
+# The source left behind publishes the field in the cycle of the move. Only
+# what it held before counts: nothing, a value, and a value lost before.
+fn right_then_left(x: i64) -> list<Pair> {
+    inject out
+    when {
+        if x < 5 {
+            out = delta<list<Pair>>(updated: {0: delta<Pair>(right: x)})
+        } else {
+            out[0].left = x
+            if x == 9 { invalidate(out[0].left) }
+        }
+    }
+}
+
+fn from_assigned(side: bool, x: i64, b: list<Pair>) -> tuple<bool, bool> {
+    let a = right_then_left(x)
+    return live_row_removed(if side { a } else { b })
+}
+
+test a_field_published_as_the_source_moves {
+    # Given and taken back in the cycle.
+    assert eval from_assigned(side: [true, false], x: [1, 9], b: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (true, false)]
+    assert eval from_assigned(side: [true, false], x: [1, 5], b: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (true, false)]
+    assert eval from_assigned(side: [true, _, false], x: [1, 5, 6], b: [
+        [Pair(left: 1, right: 7)],
+        _,
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (true, false), (false, true)]
+    assert eval other_rows(side: [true, false],
+        a: [
+            delta<list<Pair>>(updated: {0: delta<Pair>(right: 8)}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})
+        ],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+    assert eval other_rows(side: [true, false],
+        a: [[Pair(left: 2, right: 8)], delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true)]
+    assert eval other_rows(side: [true, _, false],
+        a: [
+            [Pair(left: 2, right: 8)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})
+        ],
+        b: [
+            [Pair(left: 1, right: 7)],
+            _,
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true), (true, false)]
+}
+
 # FN-9, ERR-5: a branch composed as it is selected.
 fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
     when modified(v) && valid(v[1]) { return v[1] * by }
@@ -488,4 +550,4 @@ test a_part_read_in_a_map_in_the_branch {
     assert eval mapped_in_branch([true], [Pair(left: 7, right: 99)], [_, 5, _, 6],
         [[1], [2], [3], [4]]) == [[1], [5], [5], [6]]
 }
-# eval-run: compiler, 25 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049
+# eval-run: compiler, 26 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049

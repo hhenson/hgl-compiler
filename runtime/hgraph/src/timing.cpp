@@ -11,6 +11,7 @@
 #include <hgraph/types/time_series/ts_data/indexed_view.h>
 #include <hgraph/types/time_series/ts_input/detail.h>
 #include <hgraph/types/time_series/ts_input/target_link.h>
+#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -108,6 +109,7 @@ void detail::ListGrowth::begin_cycle(hgraph::DateTime now) {
     if (time_ != now) {
         lists_.clear();
         positions_.clear();
+        vacant_.clear();
         time_ = now;
     }
 }
@@ -145,6 +147,25 @@ std::optional<bool> detail::ListGrowth::was_valid(const hgraph::TSDataView& list
     return found == list_growth->lists_.end() ? std::nullopt : std::optional{found->second};
 }
 
+void detail::ListGrowth::record_vacant(const hgraph::TSDataView& part, hgraph::DateTime now) {
+    if (list_growth == nullptr || part.tracking().cleared_at(now)) {
+        return;
+    }
+    list_growth->begin_cycle(now);
+    list_growth->vacant_.insert(part.data());
+}
+
+bool detail::ListGrowth::was_vacant(const hgraph::TSDataView& part, hgraph::DateTime now) {
+    return list_growth != nullptr && list_growth->time_ == now && list_growth->vacant_.contains(part.data());
+}
+
+void detail::remember_vacant(const hgraph::TSOutputView& part) {
+    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        ListGrowth::record_vacant(owner.data_view(), part.evaluation_time());
+    }
+}
+
 bool detail::newly_given(const hgraph::TSInputView& parent, std::size_t index) {
     const auto now = parent.evaluation_time();
     if (!parent.is_bindable()) {
@@ -161,9 +182,11 @@ bool detail::newly_given(const hgraph::TSInputView& parent, std::size_t index) {
     if (!parent.delta_is_sampled_rebind()) {
         return false;
     }
-    // The reader moved from a source that has the child too (CTRL-13.2).
+    // The reader moved from a source that has the child too (CTRL-13.2). What
+    // counts is what the child held there before the cycle.
     if (const auto before = parent.indexed_child_at(index).sampled_move().prior; before.valid()) {
-        return !holds_value(before) && had_value(before, now, false) == false;
+        return ListGrowth::was_vacant(before, now) ||
+               (!holds_value(before) && had_value(before, now, false) == false);
     }
     // CTRL-13: a selection also samples the source that a continuing reader
     // has already, of which hgraph records no move, as it records none of a

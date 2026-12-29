@@ -645,6 +645,11 @@ bool has_update(const E& child) {
 /// the source that the reader had already is none of these.
 [[nodiscard]] bool newly_given(const hgraph::TSInputView& parent, std::size_t index);
 
+/// Keeps, for the cycle, that `part` of the output of a struct or a tuple, which
+/// holds no value now and was not cleared in the cycle, held none before it. A
+/// reader that moves asks it once the part is written (END-3, CTRL-13.2).
+void remember_vacant(const hgraph::TSOutputView& part);
+
 /// [`newly_given`] of the child `index` of the endpoint `parent`, a view or a
 /// `Child` (TIME-9: a struct in a list, read by itself). An output is given
 /// nothing.

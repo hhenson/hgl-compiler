@@ -1,9 +1,9 @@
 module demo.unread_null_input
 
-# ERR-12 and CONF-4: even a passive input fails its consumer when it
-# publishes null. Core asserts only the code `value.null`; the message is
-# this compiler runtime's wording, so one case keeps that wording here
-# (hgl_core#511 ruling, comment 59448).
+# CONF-4: the message is this compiler runtime's wording, so one case
+# keeps it here (hgl_core#511 ruling, comment 59448). The capture gives a
+# connection of `i64?` to a parameter of `i64`. ERR-12 rejects that; until
+# the compiler does (#2157), a null fails the node, though it reads no value.
 
 fn unread(main: i64, other: i64) -> i64 {
     when modified(main) { return main }
@@ -12,9 +12,18 @@ fn unread(main: i64, other: i64) -> i64 {
 fn node_error(main: i64, other: i64?) -> error =>
     capture(unread, main, other).error
 
+# ERR-8.3, CTRL-2: `main` starts a new part at 2us. It samples the null
+# that `other` still holds, so it fails again in that cycle.
 test unpublished_and_retained {
     let failure = error(message: "a null value was read", code: "value.null")
     assert eval node_error(main: [_, _, 3, 4, 5], other: [1, null, _, null, 2]) ==
-        [_, failure, _, failure, _]
+        [_, failure, failure, failure, _]
 }
-# eval-run: compiler, 1 test: CONF-4 wording case from hgl_core#511 ruling, comment 59448
+
+# The control: `other` holds a value when the new part starts at 2us.
+test a_value_at_the_restart_is_no_failure {
+    let failure = error(message: "a null value was read", code: "value.null")
+    assert eval node_error(main: [_, _, 3, 4], other: [1, null, 2, _]) ==
+        [_, failure, _, _]
+}
+# eval-run: compiler, 2 tests: CONF-4 wording case from hgl_core#511 ruling, comment 59448

@@ -97,10 +97,12 @@ hgraph: partial
   a branch at each position, at any depth, in a branch with no result and in one
   composed as it is selected too (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
   One given to a `signal` keeps its positions (TYPE-12). Tests: `review.split_inputs`.
-- A struct or a tuple names in `removed` no part that its reader never held, at a
-  first binding. A continuing reader keeps the removal, also in a cycle in which a
-  selection samples its source again (`newly_given` in `timing.cpp`, #2049;
-  CTRL-13.2, END-3). Tests: `review.split_inputs`.
+- `removed` of a struct or a tuple in a growing list or a dictionary names a
+  part only where the reader held it before the cycle: not as a branch is entered or at
+  a first selection, nor after a move from a source that did not hold it, one that
+  publishes it in that cycle included. A selection that samples the source its reader
+  has already keeps the removal (`newly_given` in `timing.cpp`, #2049; CTRL-13.2,
+  END-3). Tests: `review.split_inputs`. For what is left see CTRL-13.
 - Left: several split growing lists (#370).
 
 hgl-rust: partial
@@ -420,6 +422,10 @@ hgraph: partial
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
+- Left (#4161; CTRL-13.2, END-3): in the cycle that clears a field, a selected struct
+  names it in `removed` at a first selection, and a selected struct or fixed list after
+  a move from a source without the field, though the reader never held it. A move to a
+  list's row that lost a field in an earlier cycle does not name it.
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
