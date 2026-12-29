@@ -1284,6 +1284,7 @@ impl<'a> Typer<'a> {
             self.conjuncts_of_field_names(callee, (generics, type_packs))
                 .iter()
                 .chain(&conjuncts_of_spreads(program, callee, generics))
+                .chain(&self.conjuncts_of_selected_types(callee, (generics, type_packs)))
                 .map(SourceUse::site),
         );
         stated.extend(&self.left_to_instance);
@@ -1511,6 +1512,7 @@ impl<'a> Typer<'a> {
             .iter()
             .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
             .chain(&conjuncts_of_spreads(program, callee, generics))
+            .chain(&self.conjuncts_of_selected_types(callee, (generics, packs)))
             .map(SourceUse::site)
             .chain(self.left_to_instance.iter().copied())
             .collect();
@@ -2078,35 +2080,42 @@ impl<'a> Typer<'a> {
     /// Reports a `requires` that does not hold, or is not told for a
     /// constant this compiler does not work out, for an instance a call
     /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`instances_hold`]).
+    /// body of what `at` calls ([`instances_hold`]). `path` gives the calls
+    /// from that body's instance out to `at`, which the report names from
+    /// the outside in (GEN-7p). True where the application is rejected: it
+    /// makes no instance, and what its fields apply is not judged (ERR-9).
     fn instance_met(
         &mut self,
         (at, made): (Location, Location),
         callee: (usize, usize),
         generics: &[Argument],
-    ) {
+        path: &dyn Fn() -> Vec<MakingCall>,
+    ) -> bool {
         let past_requiring = self.solver.past_requiring();
         let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
-            return;
+            return false;
         };
-        if unmet_reported(self.results.diagnostics, at) {
-            return;
-        }
         // GEN-16: a cycle found under the test of this `requires` is
         // its rejection, already reported where the test began.
         if self.solver.cycles() > cycles_before {
-            return;
+            return false;
         }
         let program = self.env.program;
         let report = match held {
             Some(false) => unmet(program, callee, at, &condition),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
-            // is not told, at the application that makes the instance.
+            // is not told, at the application that makes the instance. A
+            // call rejected already is not told of the bound too (ERR-9).
             None => match self.past_requiring_since(past_requiring, at) {
-                Some(report) if !limit_reported(self.results.diagnostics, at) => report,
-                Some(_) => return,
+                Some(report)
+                    if !limit_reported(self.results.diagnostics, at)
+                        && !unmet_reported(self.results.diagnostics, at) =>
+                {
+                    report
+                }
+                Some(_) => return false,
                 None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
                 None if judgeable(program, callee, generics)
                     && self.solver.misdeclared() == misdeclared
@@ -2114,18 +2123,18 @@ impl<'a> Typer<'a> {
                 {
                     unjudged(program, callee, at, &condition)
                 }
-                None => return,
+                None => return false,
             },
-            Some(true) => return,
+            Some(true) => return false,
         };
+        let rejected = report.code == Code::Catalogued(codes::REQUIRES_UNMET);
         let name = &program.modules[callee.0].declarations[callee.1].name;
-        self.results.diagnostics.emit(report.with_related(
-            made,
-            format!(
-                "`{name}` is called here, with the generic arguments this call gives the \
-                 function it calls"
-            ),
-        ));
+        let applied = format!(
+            "`{name}` is called here, with the generic arguments this call gives the \
+             function it calls"
+        );
+        line_reports::tell_application(report, (made, applied), path(), self.results.diagnostics);
+        rejected
     }
 
     /// Whether the `requires` of `callee` holds with `generics` for its
@@ -4108,7 +4117,8 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
         // TYPE-9: formed again with what its payload now is, so that
         // `atomic<strip_null(bool?)>` is a `bool`, as `atomic<bool>` is.
         Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
-        Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),
+        // TYPE-16a: a resolved scalar is its own delta.
+        Type::Delta(inner) => Some(Type::delta(*part(*inner)?)),
         Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
         Type::Dict { key, value } => Some(Type::Dict {
             key: part(*key)?,

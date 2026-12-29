@@ -54,6 +54,9 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- An `observations` candidate counts a Boolean flag. Its requirement
+  `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
+  non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
 - A generic loop over a struct's fields, `for name, value in before`, that
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
@@ -403,13 +406,15 @@ const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
 list written in the first call selects the `list<f64>` candidate.
 The `list<f64>?` candidate would widen it ([GEN-5][generics]).
 The second call supplies an optional batch, so the nullable candidate
-handles the missing value ([TYPE-14][types]).
+handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
+`observations` counts as one reading.
 
 ```hgl
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert observations(true) + observations(false) == 2
 }
 ```
 
@@ -830,7 +835,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:277 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:285 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
