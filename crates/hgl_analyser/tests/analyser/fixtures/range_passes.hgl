@@ -214,3 +214,15 @@ fn rows_of<const N: i64>(price: f64) -> f64 {
 fn rows_of_two(price: f64) -> f64 => rows_of<2>(price)
 # expect-error(constraint, "requires.unmet")
 fn rows_of_three(price: f64) -> f64 => rows_of<3>(price)
+
+# TYPE-10: entries read in passes are counted as written ones are, also
+# against a size that is a parameter.
+fn fits<const N: i64>(price: f64) -> list<f64, N> requires N == 2 =>
+    [for i in 0..<2: price + label<i>()]
+fn fits_two(price: f64) -> list<f64, 2> => fits<2>(price)
+# expect-error(type, "type.mismatch")
+fn unproved<const N: i64>(price: f64) -> list<f64, N> => [for i in 0..<2: price + label<i>()]
+fn counted<const N: i64>(price: f64) -> list<f64, N> => [for i in 0..<N: price + label<i>()]
+fn counted_two(price: f64) -> list<f64, 2> => counted<2>(price)
+# expect-error(constraint, "requires.unmet")
+fn counted_three(price: f64) -> list<f64, 3> => counted<3>(price)

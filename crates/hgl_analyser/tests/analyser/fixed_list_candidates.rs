@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::{call_generics, module, selected};
+use common::{body, call_generics, module, selected};
 
 /// TYPE-10: "an unsized parameter pattern can accept a fixed size". An
 /// operator's candidate over `list<T>`, written, spelled `unbounded`,
@@ -845,4 +845,115 @@ fn to_spread(p: list<f64, 2>) -> i64 => spread(count<list<f64, 3>>, p)"
         "{}",
         sized.report,
     );
+}
+
+/// EXPR-17, GEN-5d: a constant trip count binds the size at a function
+/// or operator input. A bound read at runtime supplies no size (#2466).
+#[test]
+fn a_loop_gives_its_constant_pass_count_to_a_sized_input() {
+    let declarations = concat!(
+        "const fn width<const N: i64>(xs: list<i64, N>) -> i64 => N\n",
+        "operator picked<const N: i64>(xs: list<i64, N>) -> i64\n",
+        "impl const fn picked<const N: i64>(xs: list<i64, N>) -> i64 => N\n",
+    );
+    let checked = module(&format!(
+        "{declarations}const fn given() -> i64 => width<3>([for i in 0..<3: i])
+const fn inferred() -> i64 => width([for i in 0..<3: i])
+const fn chosen() -> i64 => picked([for i in 2..<5: i])
+test lengths {{ assert inferred() == 3 && chosen() == given() }}
+"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(call_generics(&checked, "chosen", "picked").concat(), ["3"]);
+    for name in ["width", "picked"] {
+        let checked = module(&format!(
+            "{declarations}const fn variable(n: i64) -> i64 => {name}([for i in 0..<n: i])\n"
+        ));
+        assert_eq!(checked.summary().len(), 1, "{name}: {}", checked.report);
+    }
+}
+
+/// EXPR-9, TYPE-10: the inferred length survives a binding in composition.
+/// An ordinary list without a contextual size remains unsized (#2087).
+#[test]
+fn an_inferred_connection_list_keeps_its_length() {
+    let sized = "fn sized(v: list<i64, 2>) -> i64 => v[0] + v[1]\n";
+    let checked = module(&format!(
+        "{sized}fn direct(a: i64, b: i64) -> i64 => sized([a, b])
+fn couple(a: i64, b: i64) -> i64 {{
+    let v = [a, b]
+    sized(v)
+}}
+fn mixed(a: i64) -> i64 {{
+    let v = [a, 4]
+    sized(v)
+}}
+const fn ordinary(a: i64) -> i64 {{
+    let v = [a, 4]
+    return v[0]
+}}
+"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for (name, expected) in [
+        ("couple", "list<i64, 2>"),
+        ("mixed", "list<i64, 2>"),
+        ("ordinary", "list<i64>"),
+    ] {
+        let local = body(&checked, name)
+            .locals
+            .iter()
+            .find(|local| local.name == "v")
+            .unwrap();
+        assert_eq!(local.ty.to_string(), expected, "{name}");
+    }
+    for list in ["[a]", "[a, 4, a]"] {
+        let checked = module(&format!(
+            "{sized}fn wrong(a: i64) -> i64 {{\n    let v = {list}\n    sized(v)\n}}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:11 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-9, EXPR-17, GEN-2: an outer count already known in composition
+/// does not hide a written inner count. A loop's entry likewise supplies
+/// its own sizes independently of the count of passes (#2087, #2466).
+#[test]
+fn written_entries_give_sizes_inside_connected_lists_and_loops() {
+    let checked = module(
+        "fn nested<const N: i64>(items: list<tuple<i64, list<i64, N>>, 1>) -> i64 => items[0][0]
+fn graph(x: i64) -> i64 => nested([(x, [1, 2])])
+const fn deep<T, const N: i64, const M: i64>(items: list<list<T, N>, M>) -> i64 => N * 10 + M
+const fn inner<const N: i64>(items: list<list<i64, N>>) -> i64 => N
+const fn both() -> i64 => deep([for i in 0..<3: [i, i]])
+const fn rows(n: i64) -> i64 => inner([for i in 0..<n: [i, i]])
+",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(call_generics(&checked, "graph", "nested").concat(), ["2"]);
+    assert_eq!(
+        call_generics(&checked, "both", "deep").concat(),
+        ["i64", "2", "3"]
+    );
+    assert_eq!(call_generics(&checked, "rows", "inner").concat(), ["2"]);
+}
+
+/// EXPR-17, GEN-2: a fixed iterable carries the caller's generic
+/// size into the callee without needing a concrete integer yet (#2466).
+#[test]
+fn a_loop_forwards_the_fixed_size_of_its_iterable() {
+    let checked = module(
+        "const fn width<const N: i64>(items: list<i64, N>) -> i64 => N
+const fn forward<const M: i64>(xs: list<i64, M>) -> i64 => width([for x in xs: x])
+const fn used() -> i64 => forward([1, 2, 3])
+",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(call_generics(&checked, "forward", "width").concat(), ["M"]);
+    assert_eq!(call_generics(&checked, "used", "forward").concat(), ["3"]);
 }

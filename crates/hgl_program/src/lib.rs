@@ -645,6 +645,11 @@ pub mod codes {
     /// Codes local to this compiler for implementation limits and
     /// rejections without a corresponding catalogue row.
     pub mod local {
+        /// One type pack captures both positional and named parameters.
+        pub const PACK_SHARED_CAPTURE: &str = "pack.shared_capture";
+        /// A native graph requests a capability that belongs to a node.
+        pub const NATIVE_INJECT_WITHOUT_WHEN: &str = "native.inject_without_when";
+
         /// Brackets admit a list and a set or a dictionary at an operator
         /// call. The compiler's own warning until brackets are always a list
         /// (EXPR-9, GEN-5g, #4062, #4064).
@@ -755,7 +760,9 @@ pub mod codes {
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 27] = [
+        pub const ALL: [&str; 29] = [
+            PACK_SHARED_CAPTURE,
+            NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
