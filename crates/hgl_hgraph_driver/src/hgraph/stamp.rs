@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path};
 
 use hgl_analyser::denied::Denied;
-use hgl_driver::cases::{Action, TestCase};
+use hgl_driver::cases::Action;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
