@@ -95,6 +95,7 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             module,
             declaration,
             arguments,
+            widths,
             ..
         } => {
             let unit = &program.modules[*module];
@@ -112,6 +113,11 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
                     write_canonical_argument(program, argument, out)?;
                 }
                 out.push('>');
+            }
+            // GEN-10d: equal flat lists can describe different field types.
+            if let Some(widths) = widths {
+                use std::fmt::Write;
+                write!(out, "{widths:?}").ok()?;
             }
         }
         Type::Tuple(elements) => {

@@ -293,11 +293,61 @@ pub(crate) fn find_split<K: Key, V: Stored>(link: Link<Dict<K, V>>) -> Find<K> {
     Box::new(move |lower, now| Some(lower.input(link, now).place()?))
 }
 
+/// Finds in a dictionary around who wants a key of it that changed. The members
+/// may read several by key, each with keys of its own type.
+pub(crate) trait Wanted: Send + Sync {
+    /// Calls `wake` with each member and its node that wants a key with news.
+    /// `nth` is the number of the dictionary among those that are read by key.
+    fn gather(
+        &self,
+        host: &Lower<'_>,
+        now: Time,
+        seen: &mut Seen,
+        wants: &mut Wants,
+        nth: usize,
+        wake: &mut dyn FnMut(u32, u32),
+    );
+}
+
+impl<K: Key, V: Stored> Wanted for Link<Dict<K, V>> {
+    /// It goes through the keys that changed or those that are wanted, whichever
+    /// are fewer.
+    fn gather(
+        &self,
+        host: &Lower<'_>,
+        now: Time,
+        seen: &mut Seen,
+        wants: &mut Wants,
+        nth: usize,
+        wake: &mut dyn FnMut(u32, u32),
+    ) {
+        let dict = host.input(*self, now).place();
+        let keys = dict.map(|dict| dict.inside().slots());
+        let same = wants.there(nth, keys.is_some());
+        let (replaced, touched) = keys.map_or((false, &[][..]), |keys| seen.gather(keys, now));
+        let wants = &*wants;
+        let mut wake = |key: &K| wants.of(nth, key).for_each(|(slot, node)| wake(slot, node));
+        match keys {
+            // The old entries expire on replacement too (END-10).
+            _ if !same || replaced => wants.each_key(nth, wake),
+            None => {}
+            Some(keys) if touched.len() <= wants.keys(nth) => {
+                let news = touched.iter().filter(|at| keys.is_news(**at, now));
+                news.for_each(|at| wake(keys.look(*at).key));
+            }
+            Some(keys) => wants.each_key(nth, |key| {
+                // Also a key that has left has a slot, until the next cycle.
+                if keys.indexed(key).is_some_and(|at| keys.is_news(at, now)) {
+                    wake(key);
+                }
+            }),
+        }
+    }
+}
+
 /// A dictionary around that the members read by key.
 pub(crate) struct ByKey {
-    /// How to find it, as with one that is split. What references name by key
-    /// has keys of `i64` yet (#3724).
-    pub(crate) find: Find<i64>,
+    pub(crate) dict: Box<dyn Wanted>,
     /// Its number among those of the host around this one, where that wakes this
     /// host by key too. Otherwise each tick of the dictionary does.
     pub(crate) up: Option<u32>,
@@ -623,8 +673,7 @@ impl<K: Key> Template<K> {
         }
     }
 
-    /// The keys that the members select from a dictionary around. It goes through
-    /// those that changed or those that are wanted, whichever are fewer.
+    /// The keys that the members select from the dictionaries around.
     fn gather_wants(&self, turn: &mut Turn<'_, K>) {
         let Turn {
             now,
@@ -640,38 +689,18 @@ impl<K: Key> Template<K> {
             ..
         } = &mut **own;
         for (nth, by_key) in self.by_key.iter().enumerate() {
-            let keys = (by_key.find)(host, *now).map(|dict| dict.keys());
-            let same = wants.there(nth, keys.is_some());
-            let (replaced, touched) =
-                keys.map_or((false, &[][..]), |keys| seen[nth].gather(keys, *now));
-            let wants = &*wants;
-            let mut wake = |key| self.wake_wanting(slab, due, wants, nth, key);
-            match keys {
-                // The old entries expire on replacement too (END-10).
-                _ if !same || replaced => wants.each_key(nth, wake),
-                None => {}
-                Some(keys) if touched.len() <= wants.keys(nth) => {
-                    let news = touched.iter().filter(|at| keys.is_news(**at, *now));
-                    news.for_each(|at| wake(*keys.look(*at).key));
-                }
-                Some(keys) => wants.each_key(nth, |key| {
-                    // Also a key that has left has a slot, until the next cycle.
-                    if keys.indexed(&key).is_some_and(|at| keys.is_news(at, *now)) {
-                        wake(key);
-                    }
-                }),
-            }
+            let mut wake = |slot, node| self.wake_wanting(slab, due, slot, node);
+            let dict = &by_key.dict;
+            dict.gather(host, *now, &mut seen[nth], wants, nth, &mut wake);
         }
     }
 
-    /// Makes whoever wants a key of a dictionary due, and its member. It needs
+    /// Makes a node due that [wants](Wants::of) a key, and its member. It needs
     /// nothing of the other steps: the entry of the key may have changed between
     /// two members (#3022).
-    fn wake_wanting(&self, slab: &mut Slab, due: &mut Due, wants: &Wants, dict: usize, key: i64) {
-        for (slot, node) in wants.of(dict, key) {
-            self.plan.levels.add(slab.one(slot).0.due(), node);
-            due.add(slot);
-        }
+    fn wake_wanting(&self, slab: &mut Slab, due: &mut Due, slot: u32, node: u32) {
+        self.plan.levels.add(slab.one(slot).0.due(), node);
+        due.add(slot);
     }
 
     /// The wakes of the members that have come.
@@ -968,7 +997,9 @@ impl<K: Key> Template<K> {
         }
         for key in crate::trial::keys_to_wake() {
             let State { wants, due, .. } = &mut *turn.own;
-            self.wake_wanting(turn.slab, due, wants, 0, key);
+            for (slot, node) in wants.of(0, &key) {
+                self.wake_wanting(turn.slab, due, slot, node);
+            }
         }
     }
 
