@@ -128,7 +128,6 @@ use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
 use crate::type_facts::plain_value_type;
-use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Signature, Type,
 };
@@ -489,89 +488,6 @@ impl<'a> Typer<'a> {
         let condition = self.env.declaration.written_condition(self.env.program)?;
         let own: Vec<Location> = self.env.generic_locations();
         self.type_bound(&condition, parameter, &own)
-    }
-
-    /// The written and substituted result. An unknown member leaves the
-    /// set incomplete. A known non-type leaves only the written type
-    /// and is skipped (GEN-1a.3).
-    pub(super) fn listed_type(
-        &self,
-        member: &SourceUse,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-    ) -> Result<Option<(&Type, Option<Type>)>, TypeStorageLimit> {
-        if !member.source_type() {
-            return Ok(None);
-        }
-        let Some(source) = self.env.program.written_of(member.owner, member.used) else {
-            return Ok(None);
-        };
-        let written = &source.ty;
-        let ty = super::held::listed_output(self.env.program, written, &|part| {
-            placed(substitute_within(part, map), own)
-        })?;
-        if ty.as_ref().is_some_and(|ty| !whole(ty)) {
-            return Ok(None);
-        }
-        Ok(Some((written, ty)))
-    }
-
-    /// The types an operator's requirement admits for its result, with
-    /// the call's generic arguments `map` in place: for `operator
-    /// convert<T, V, O>(value: V) -> O requires O in {T, result<T,
-    /// error>}` called as `convert<f64>(count)`, an `f64` and a
-    /// `result<f64, error>`. `None` when the operator states none, or
-    /// one of them still names a generic parameter.
-    ///
-    /// The requirement is read where it is `O in {types}` for the bare
-    /// parameter `O` the result is, alone or joined to others by `&&`:
-    /// where several are so joined, the result is in every set.
-    pub(super) fn result_intersection(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-        origins: Option<&mut super::reports::ResultOrigins>,
-    ) -> Result<Option<Vec<Type>>, TypeStorageLimit> {
-        let sets = self.listed_sets(operator, public, map, own, origins)?;
-        Ok(intersect_results(sets.into_iter()))
-    }
-
-    /// GEN-7: retain separate memberships for replay. Two alternatives
-    /// that differ here can become equal once a caller's types are known.
-    pub(super) fn listed_sets(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-        mut origins: Option<&mut super::reports::ResultOrigins>,
-    ) -> Result<Vec<Vec<Type>>, TypeStorageLimit> {
-        let sets = self
-            .result_memberships(operator, public)
-            .unwrap_or_default();
-        // An incomplete set contributes neither types nor origins.
-        let mut complete = Vec::new();
-        'sets: for set in &sets {
-            let mut types = Vec::new();
-            let mut slots = Vec::new();
-            for member in set.parts() {
-                let Some((written, ty)) = self.listed_type(&member, map, own)? else {
-                    continue 'sets;
-                };
-                let Some(ty) = ty else { continue };
-                if origins.is_some() {
-                    slots.push(super::requests::output_parameter(public, written));
-                }
-                types.push(ty);
-            }
-            if let Some(origins) = origins.as_deref_mut() {
-                origins.record(&types, slots);
-            }
-            complete.push(types);
-        }
-        Ok(complete)
     }
 
     /// Reports a `requires` that does not hold where a function is

@@ -2,6 +2,7 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::type_values::TypeStorageLimit;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::{Chosen, GivenOperands};
