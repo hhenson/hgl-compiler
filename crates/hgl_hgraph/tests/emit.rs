@@ -62,6 +62,8 @@ mod expectations;
 mod file_order;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/formatting.rs"]
+mod formatting;
 #[path = "emit/input.rs"]
 mod input;
 #[path = "emit/keyed_fields.rs"]
