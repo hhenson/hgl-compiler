@@ -944,8 +944,18 @@ impl Handler<'_> {
             // Null leaves the place as it was, but where it is its value.
             (ExprKind::Literal(Value::Null), _) if !matches!(place, Type::Nullable(_)) => held,
             (ExprKind::Delta { arguments }, Type::Delta(of)) => {
-                let grows = matches!(of.as_ref(), Type::List { size: None, .. });
-                self.delta_leaves(arguments, of, held).after_delta(grows)
+                let left = self.delta_leaves(arguments, of, held);
+                match of.as_ref() {
+                    Type::List { size: None, .. } => {
+                        let size = left.size();
+                        left.after_list_delta(size)
+                    }
+                    Type::List { size: Some(size), .. } => {
+                        let size = self.list_size_after_delta(arguments, Some(size), &left);
+                        left.after_list_delta(size)
+                    }
+                    _ => left.after_other_delta(),
+                }
             }
             _ => Extent::unknown(),
         }

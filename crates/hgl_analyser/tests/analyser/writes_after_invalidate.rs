@@ -321,6 +321,28 @@ fn removing_an_unset_list_keeps_its_slots() {
     ));
 }
 
+/// TIME-9, TYPE-16h.6, TIME-7: a fixed list whose only child has unset
+/// slots is itself unset, so removing it preserves the child's slots.
+#[test]
+fn removing_an_unset_fixed_list_keeps_its_child_slots() {
+    let fixed = "list<list<i64>, 1>";
+    let result = format!("list<{fixed}>");
+    for removed in ["", "(removed: [0])"] {
+        let mut before = format!(
+            "out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
+             [0: delta<list<i64>>(size_modified: 2)])])"
+        );
+        if !removed.is_empty() {
+            before.push_str(&format!("\nout = delta<{result}>{removed}"));
+        }
+        let write = format!(
+            "delta<{result}>(updated: [0: delta<{fixed}>(updated: \
+             [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])])"
+        );
+        assert!(after("x: i64", &result, &before, &write), "{removed}");
+    }
+}
+
 /// TIME-7: a write through a dictionary key leaves its siblings alone.
 #[test]
 fn a_dictionary_write_keeps_sibling_list_sizes() {

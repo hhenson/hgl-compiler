@@ -196,13 +196,18 @@ impl Extent {
         }
     }
 
-    /// A growing list can remain unset after a delta if it still has
-    /// positions and none may hold a value (TYPE-16e).
-    pub(super) fn after_delta(mut self, grows: bool) -> Extent {
-        self.may_hold_value |= !grows
-            || self.size.is_none_or(|size| size == 0)
+    /// A nonempty list can remain unset after a delta if none of its
+    /// positions may hold a value (TYPE-16e, TIME-9).
+    pub(super) fn after_list_delta(mut self, size: Option<i64>) -> Extent {
+        self.may_hold_value |= size.is_none_or(|size| size == 0)
             || self.open
             || self.parts.values().any(|part| part.may_hold_value);
+        self
+    }
+
+    /// Conservatively records that a delta of another type may give a value.
+    pub(super) fn after_other_delta(mut self) -> Extent {
+        self.may_hold_value = true;
         self
     }
 
