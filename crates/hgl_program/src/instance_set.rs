@@ -22,6 +22,7 @@
 use crate::{Program, TestCandidateScope, hir};
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
 use std::sync::Arc;
 
 use hgl_diagnostics::{Diagnostics, Location, Severity};
@@ -604,6 +605,20 @@ impl AnswerKey {
         }
     }
 
+    fn is_whole(&self) -> bool {
+        match self {
+            Self::Candidate {
+                generics,
+                requirements,
+                ..
+            } => {
+                generics.iter().all(GenericArg::is_whole) && requirements.iter().all(Self::is_whole)
+            }
+            Self::Unread => true,
+            Self::Stated(_) => false,
+        }
+    }
+
     /// The written-out form a target names an instance with. `None`
     /// where it is not whole.
     pub fn text(&self) -> Option<String> {
@@ -611,6 +626,14 @@ impl AnswerKey {
     }
 
     fn text_with(&self, program: Option<&Program>) -> Option<String> {
+        let mut text = String::new();
+        self.write_text(program, &mut text)?;
+        Some(text)
+    }
+
+    // GEN-13, GEN-16: write each answer once. Quoting the entire child
+    // text at every level doubles its escapes at every forwarding step.
+    fn write_text(&self, program: Option<&Program>, text: &mut String) -> Option<()> {
         match self {
             AnswerKey::Candidate {
                 operator,
@@ -622,10 +645,6 @@ impl AnswerKey {
                     .iter()
                     .map(GenericArg::text)
                     .collect::<Option<Vec<_>>>()?;
-                let requirements = requirements
-                    .iter()
-                    .map(|answer| answer.text_with(program))
-                    .collect::<Option<Vec<_>>>()?;
                 let (operator, declaration) = match program {
                     Some(program) => (
                         stable_declaration(program, *operator)?,
@@ -636,11 +655,24 @@ impl AnswerKey {
                         format!("{}:{}", declaration.0, declaration.1),
                     ),
                 };
-                Some(format!(
-                    "{operator}:{declaration}:{generics:?}:{requirements:?}"
-                ))
+                // Frame nested headers by byte length. Even a source file
+                // name containing brackets cannot change the tree shape.
+                let header = format!("{operator}:{declaration}:{generics:?}");
+                if !text.is_empty() {
+                    write!(text, "{}:", header.len()).ok()?;
+                }
+                text.push_str(&header);
+                text.push_str(":[");
+                for answer in requirements {
+                    answer.write_text(program, text)?;
+                }
+                text.push(']');
+                Some(())
             }
-            AnswerKey::Unread => Some("unread".to_string()),
+            AnswerKey::Unread => {
+                text.push_str("unread");
+                Some(())
+            }
             AnswerKey::Stated(_) => None,
         }
     }
@@ -705,8 +737,7 @@ impl FunctionKey {
             FunctionKey::Declared {
                 generics, answers, ..
             } => {
-                generics.iter().all(GenericArg::is_whole)
-                    && answers.iter().all(|answer| answer.text().is_some())
+                generics.iter().all(GenericArg::is_whole) && answers.iter().all(AnswerKey::is_whole)
             }
             FunctionKey::Anonymous { .. } => true,
             FunctionKey::Open(_) => false,
@@ -1045,6 +1076,18 @@ fn generic_args(
         .and_then(|module| module.details.get(declaration.1))
     {
         Some(Detail::Callable(signature)) => &signature.generics[..],
+        // GEN-10d: a struct keeps its flat arguments. Its inferred packs
+        // are keyed separately by Request::key, so replacing an argument
+        // at a pack's declaration index could hide an ordinary argument.
+        Some(Detail::Struct(read)) if !type_packs.is_empty() => {
+            return (
+                generics
+                    .iter()
+                    .map(|arg| GenericArg::of(program, arg))
+                    .collect(),
+                generics.len() == read.generics.len(),
+            );
+        }
         Some(Detail::Struct(read)) => &read.generics[..],
         _ => &[],
     };
@@ -1192,7 +1235,7 @@ impl Request<'_> {
             && generics.iter().all(GenericArg::is_whole)
             && functions_given
             && entries_whole
-            && answers.iter().all(|answer| answer.text().is_some());
+            && answers.iter().all(AnswerKey::is_whole);
         InstanceKey {
             declaration: self.declaration,
             generics,
@@ -1472,12 +1515,14 @@ pub(crate) fn by_value(ty: &Type) -> Type {
     let part = |inner: &Type| Box::new(by_value(inner));
     match ty {
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,
@@ -1560,5 +1605,46 @@ impl CheckedInstance {
         if let Some(lines) = &self.expectations {
             walk_body_calls(&lines.as_body(), visit);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnswerKey, GenericArg, TypeKey};
+
+    fn candidate(requirements: Vec<AnswerKey>) -> AnswerKey {
+        AnswerKey::Candidate {
+            operator: (1, 2),
+            declaration: (1, 3),
+            generics: vec![GenericArg::Type(TypeKey::Whole("i64".into()))],
+            requirements,
+        }
+    }
+
+    // GEN-13, GEN-16 (#1931). Check each step so a regression fails
+    // before a deep chain can exhaust memory.
+    #[test]
+    fn forwarding_adds_a_constant_amount_of_answer_text() {
+        let mut answer = candidate(vec![]);
+        let leaf = answer.text().unwrap().len();
+        answer = candidate(vec![answer]);
+        let step = answer.text().unwrap().len() - leaf;
+        for depth in 2..=30 {
+            answer = candidate(vec![answer]);
+            assert_eq!(answer.text().unwrap().len(), leaf + depth * step);
+            assert!(answer.is_whole());
+        }
+    }
+
+    // GEN-16: sibling answers and a candidate's own answers are distinct.
+    #[test]
+    fn nested_answers_keep_their_shape_and_require_whole_inputs() {
+        let siblings = candidate(vec![candidate(vec![]), AnswerKey::Unread]);
+        let nested = candidate(vec![candidate(vec![AnswerKey::Unread])]);
+        assert_ne!(siblings.text(), nested.text());
+        assert!(nested.is_whole());
+        let open = candidate(vec![candidate(vec![AnswerKey::Stated(0)])]);
+        assert!(!open.is_whole());
+        assert_eq!(open.text(), None);
     }
 }

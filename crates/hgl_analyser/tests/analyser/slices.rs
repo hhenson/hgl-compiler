@@ -416,6 +416,18 @@ const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:]
     );
 }
 
+/// EXPR-35, UNIT-2: in the step `a::b` is a name of the module `a`, and an
+/// alias that no import declares is reported as anywhere (#3212).
+#[test]
+fn an_unknown_alias_in_a_step_is_reported() {
+    sliced(
+        r#"module m
+const fn f(xs: list<i64>) -> list<i64> => xs[::nothing::step] #! name/alias.unknown UNIT-2
+const fn g(xs: list<i64>) -> list<i64> => xs[0:1:nothing::step] #! name/alias.unknown UNIT-2
+"#,
+    );
+}
+
 /// EXPR-35, conditions 7 and 8: a slice is no place, and one of an input is a
 /// value that reads it whole, and no endpoint.
 #[test]

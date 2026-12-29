@@ -20,21 +20,41 @@
 namespace hglrt::keyed_detail {
 namespace {
 
+/// Give the empty `target` the samples that `source` held before this cycle's
+/// arrival, with no tick, after the one that left in the cycle if `departed`.
+void restore_prior(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source, bool departed) {
+    const auto data = source.data_view();
+    const auto now = target.evaluation_time();
+    hgraph::ListBuilder values{target.as_window().data_view().layout().element_binding};
+    std::vector<hgraph::DateTime> times;
+    if (departed) {
+        values.push_back(data.removed_value(now));
+        times.push_back(*data.removed_value_times(now).begin());
+    }
+    const std::size_t arrived = detail::window_has_arrival(source) ? 1 : 0;
+    for (std::size_t i = 0; i + arrived < source.size(); ++i) {
+        values.push_back(source.at(i));
+        times.push_back(source.time_at(i));
+    }
+    if (!times.empty()) {
+        restore_history(target, values.build(), std::move(times));
+    }
+}
+
+/// END-9: whether a value left `source` in the cycle, by displacement or by age,
+/// for a reader that follows it. A sample has no departure (CTRL-2, TYPE-11),
+/// and what a clear discarded is not brought back (END-4).
+bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
+    const auto data = source.data_view();
+    return !detail::window_sampled(source) && !data.cleared(now) && data.has_removed_value(now);
+}
+
 /// A returning child can still hold earlier samples. Import that history
 /// quietly into the fresh slot before publishing the one arrival. Replaying
 /// the source delta alone would assume the dictionary still had its history.
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
-    const auto output = target.as_window();
-    if (source.size() > 1) {
-        hgraph::ListBuilder values{output.data_view().layout().element_binding};
-        std::vector<hgraph::DateTime> times;
-        for (std::size_t i = 0; i + 1 < source.size(); ++i) {
-            values.push_back(source.at(i));
-            times.push_back(source.time_at(i));
-        }
-        restore_history(target, values.build(), std::move(times));
-    }
-    output.begin_mutation(target.evaluation_time()).push(source.delta_value());
+    restore_prior(target, source, false);
+    target.as_window().begin_mutation(target.evaluation_time()).push(source.delta_value());
 }
 
 /// The storage that `target` writes. A child's result can be a link to its
@@ -497,6 +517,13 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
     const auto now = target.evaluation_time();
     if (schema->kind == hgraph::TSTypeKind::TSW) {
         const auto window = source.as_window();
+        if (window.modified() && has_departure(window, now)) {
+            // END-9: the fresh slot has to hold what leaves, or neither the
+            // arrival nor the expiry takes anything out of it.
+            restore_prior(target, window, true);
+            hgraph::forward_delta(target, source);
+            return;
+        }
         if (window.modified() && detail::window_has_arrival(window)) {
             publish_arrival(target, window);
             return;
