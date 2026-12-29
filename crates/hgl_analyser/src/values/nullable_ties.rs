@@ -1973,6 +1973,7 @@ impl Typer<'_> {
             place: place.as_ref(),
             among: among.clone(),
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         let program = self.env.program;

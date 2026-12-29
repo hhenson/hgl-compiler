@@ -4,36 +4,7 @@
 
 use crate::common;
 
-use common::{Checked, body, module, selected};
-use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, walk_statement_nodes};
-
-/// The resolved generic arguments of each call of `candidate` in `function`.
-fn resolved_generics(checked: &Checked, function: &str, candidate: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
-        let Node::Expression(Expr {
-            kind:
-                ExprKind::Call {
-                    callee:
-                        Callee::Candidate {
-                            module,
-                            declaration,
-                            generics,
-                            ..
-                        },
-                    ..
-                },
-            ..
-        }) = node
-        else {
-            return;
-        };
-        if checked.program.modules[*module].declarations[*declaration].name == candidate {
-            found.extend(generics.iter().map(ToString::to_string));
-        }
-    });
-    found
-}
+use common::{call_generics, module, selected};
 
 /// TYPE-10: "an unsized parameter pattern can accept a fixed size". An
 /// operator's candidate over `list<T>`, written, spelled `unbounded`,
@@ -105,12 +76,15 @@ fn value_fixed(const v: list<i64, 2>) -> i64 => value(v)",
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
     assert_eq!(selected(&checked, "fixed"), ["choose(list<T>)"]);
-    assert_eq!(resolved_generics(&checked, "fixed", "choose"), ["i64"]);
-    assert_eq!(resolved_generics(&checked, "arithmetic", "choose"), ["i64"]);
+    assert_eq!(call_generics(&checked, "fixed", "choose").concat(), ["i64"]);
+    assert_eq!(
+        call_generics(&checked, "arithmetic", "choose").concat(),
+        ["i64"]
+    );
     assert_eq!(selected(&checked, "unsized"), ["choose(list<T>)"]);
     assert_eq!(selected(&checked, "fixed_sized"), ["sized(list<T, N>)"]);
     assert_eq!(
-        resolved_generics(&checked, "fixed_sized", "sized"),
+        call_generics(&checked, "fixed_sized", "sized").concat(),
         ["i64", "2"]
     );
     assert_eq!(selected(&checked, "value_fixed"), ["value(list<T>)"]);
@@ -160,12 +134,12 @@ fn constant_control(const v: list<i64, 2>) -> i64 => constant(v)",
     );
     assert_eq!(selected(&checked, "value_control"), ["value(T)"]);
     assert_eq!(
-        resolved_generics(&checked, "value_control", "value"),
+        call_generics(&checked, "value_control", "value").concat(),
         ["list<i64, 2>"]
     );
     assert_eq!(selected(&checked, "constant_control"), ["constant(T)"]);
     assert_eq!(
-        resolved_generics(&checked, "constant_control", "constant"),
+        call_generics(&checked, "constant_control", "constant").concat(),
         ["list<i64, 2>"]
     );
 }
@@ -497,25 +471,8 @@ fn a_sized_pattern_rejects_an_unsized_list_and_sentinel() {
         checked.report
     );
     assert_eq!(selected(&checked, "ook"), ["osz(list<T, N>)"]);
-    let function_generics = |function: &str| -> Vec<String> {
-        let mut found = Vec::new();
-        walk_statement_nodes(&body(&checked, function).statements, &mut |node| {
-            if let Node::Expression(Expr {
-                kind:
-                    ExprKind::Call {
-                        callee: Callee::Function { generics, .. },
-                        ..
-                    },
-                ..
-            }) = node
-            {
-                found.extend(generics.iter().map(ToString::to_string));
-            }
-        });
-        found
-    };
-    assert_eq!(function_generics("vok"), ["i64", "2"]);
-    assert_eq!(function_generics("tok"), ["i64", "2"]);
+    assert_eq!(call_generics(&checked, "vok", "vsz").concat(), ["i64", "2"]);
+    assert_eq!(call_generics(&checked, "tok", "tsz").concat(), ["i64", "2"]);
 }
 
 /// TYPE-10, LEX-10, GEN-14, UNIT-10, UNIT-13: `unbounded` is contextual.

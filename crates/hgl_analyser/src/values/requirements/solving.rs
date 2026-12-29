@@ -302,6 +302,8 @@ impl<'a> Typer<'a> {
 
     /// The same requirement at a call of a candidate, with the values
     /// the call gives its options, a default included (GEN-6).
+    /// A tied finalist is checked again with only its repeat withheld
+    /// (GEN-15b, GEN-16f).
     pub(in crate::values) fn requires_told_with_options(
         &mut self,
         (module, declaration): (usize, usize),
@@ -309,6 +311,7 @@ impl<'a> Typer<'a> {
         (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
+        without: Option<&Testing>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         // GEN-3d, TYPE-9: an argument is read as the types written in the
         // condition are, so that a relation compares its two sides alike:
@@ -319,6 +322,7 @@ impl<'a> Typer<'a> {
             (&generics, type_packs),
             member_fault,
             TrialFacts {
+                without,
                 laws,
                 options,
                 stated,
@@ -1126,22 +1130,16 @@ impl<'a> Typer<'a> {
             return Some(site);
         }
         let guard = chosen.guard.as_ref()?;
-        let generics = resolved_arguments(&chosen.generics);
         let mark = self.mark();
         // Ranking may have tested another candidate last.
         self.solver.testing_candidate(frame, owner);
-        let probe = self.requires_for_trial(
+        let probe = self.requires_told_with_options(
             owner,
-            (&generics, &chosen.type_packs),
+            (&chosen.generics, &chosen.type_packs),
+            (&guard.laws, &guard.stated),
+            &guard.options,
             None,
-            TrialFacts {
-                without: Some(test),
-                laws: &guard.laws,
-                options: &guard.options,
-                stated: &guard.stated,
-                supplied_packs: true,
-                ..TrialFacts::default()
-            },
+            Some(test),
         );
         self.take_back(mark, false);
         (!matches!(probe, Some((_, Some(true), _)))).then_some(site)
@@ -1796,6 +1794,7 @@ impl<'a> Typer<'a> {
             place: asked.as_ref(),
             among,
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         // FMT-5's conversion is a call, as a named one is: its own test
