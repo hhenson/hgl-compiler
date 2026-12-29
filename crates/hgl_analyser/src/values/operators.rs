@@ -1001,12 +1001,7 @@ impl<'a> Typer<'a> {
         explicit: &[Option<Argument>],
         given: &mut [Given],
     ) {
-        let public_bindings: Vec<_> = public
-            .generics
-            .iter()
-            .zip(explicit)
-            .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
-            .collect();
+        let public_bindings = written_bindings(public, explicit);
         let places: Vec<_> = public_bindings.iter().map(|(at, _)| *at).collect();
         for argument in given {
             let Some(parameter) = written_input_parameter(public, &argument.key) else {
@@ -1037,24 +1032,12 @@ impl<'a> Typer<'a> {
             if !tagged && !tuple && !contains_sequence(argument.source().view()) {
                 continue;
             }
-            if matches!(
-                super::fit::not_null(Some(&pattern)),
-                Some(
-                    Type::List { .. }
-                        | Type::Set(_)
-                        | Type::Tuple(_)
-                        | Type::Dict { .. }
-                        | Type::Result { .. }
-                )
-            ) && whole(&pattern)
-                && !names_parameter(&pattern)
-            {
+            if known_collection(&pattern) {
                 // GEN-5g: an `any` slot leaves its literals to the candidate.
                 // Keep the public pattern for checking the other slots.
                 // GEN-5h: a fully fixed input keeps its written element types
                 // even when a wider candidate takes the whole value.
-                let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
-                if fixed && !tagged && !pattern.any_part(&any, &|_| false) {
+                if fixed && !tagged && !has_any_slot(&pattern) {
                     argument.by_place = false;
                 }
                 argument.explicit =
@@ -2277,11 +2260,11 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    let mut given = self.give_in(key, node.clone(), Some(schema));
-                    if probing_callback {
-                        // TYPE-5, FN-17: a schema makes the shorthand readable.
-                        // It does not make neighboring literals explicit evidence.
-                        given.explicit = None;
+                    let mut given = self.give_in(key, node, Some(schema));
+                    // TYPE-5, FN-17: during a callback probe the schema makes
+                    // shorthand readable without fixing neighboring literals.
+                    if !probing_callback {
+                        given.explicit = Some(schema.clone());
                     }
                     given
                 } else if dependent_positions.contains(&position)
@@ -2305,7 +2288,8 @@ impl<'a> Typer<'a> {
                         spelled: None,
                     }
                 } else {
-                    self.give(key, node.clone())
+                    let hint = written_branch_collection(public, said, &key, &node);
+                    self.give_in(key, node, hint.as_ref())
                 }
             })
             .collect()
@@ -2563,18 +2547,20 @@ impl<'a> Typer<'a> {
             })
     }
 
-    fn give_in(&mut self, key: Key, node: SourceUse, schema: Option<&Type>) -> Given {
-        if schema.is_none()
+    /// A first reading with an optional hint. The caller decides which
+    /// parts of that hint constrain candidate selection.
+    fn give_in(&mut self, key: Key, node: SourceUse, hint: Option<&Type>) -> Given {
+        if hint.is_none()
             && let Some(given) = self.sliced_operand(&key, &node)
         {
             return given;
         }
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
-        let value = match schema {
-            Some(schema) => self.read_source_with_fit(
+        let value = match hint {
+            Some(ty) => self.read_source_with_fit(
                 &node,
-                Some(schema),
+                Some(ty),
                 super::expressions::ExpressionFit::InputPattern,
             ),
             None => self.read_source(&node, Some(&Type::Unknown)),
@@ -2583,7 +2569,7 @@ impl<'a> Typer<'a> {
         // says, and which reported nothing, is read as the type the
         // candidate's input fixes, as a literal is.
         if !by_place
-            && schema.is_none()
+            && hint.is_none()
             && self.results.diagnostics.len() == mark.results.diagnostics
             && matches!(value.ty, Type::Unknown)
             && matches!(value.kind, ExprKind::Call { .. })
@@ -2610,7 +2596,7 @@ impl<'a> Typer<'a> {
             gives_on: None,
             dependent_callback: None,
             value,
-            explicit: schema.cloned(),
+            explicit: None,
             spelled: None,
             retried,
             node: Some(node.clone()),
@@ -3435,6 +3421,65 @@ fn with_operator_packs(
         *operator_type_packs = packs;
     }
     (kind, ty)
+}
+
+/// GEN-8: only the arguments written at the call fix literal readings.
+fn written_bindings<'a>(
+    public: &Signature,
+    said: &'a [Option<Argument>],
+) -> Vec<(Location, &'a Argument)> {
+    public
+        .generics
+        .iter()
+        .zip(said)
+        .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
+        .collect()
+}
+
+/// EXPR-9, GEN-8: a collection pattern ready to guide its literal entries.
+fn known_collection(pattern: &Type) -> bool {
+    matches!(
+        super::fit::not_null(Some(pattern)),
+        Some(
+            Type::List { .. }
+                | Type::Set(_)
+                | Type::Tuple(_)
+                | Type::Dict { .. }
+                | Type::Result { .. }
+        )
+    ) && whole(pattern)
+        && !names_parameter(pattern)
+}
+
+fn has_any_slot(pattern: &Type) -> bool {
+    let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
+    pattern.any_part(&any, &|_| false)
+}
+
+/// CTRL-10, GEN-8: the first read joins the arms before candidate selection.
+/// Give their literals the written element types already, or a mismatch
+/// such as `[7]` beside a `list<f64>?` prevents the contextual reread.
+fn written_branch_collection(
+    public: &Signature,
+    said: &[Option<Argument>],
+    key: &Key,
+    node: &SourceUse,
+) -> Option<Type> {
+    if !said.iter().any(Option::is_some) {
+        return None;
+    }
+    let node = node.ungrouped();
+    if !(node.conditional() || node.block()) || !contains_sequence(node.view()) {
+        return None;
+    }
+    let parameter = written_input_parameter(public, key)?;
+    let bindings = written_bindings(public, said);
+    let places: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
+    if !mentions(&parameter.ty, &places) {
+        return None;
+    }
+    let pattern = substitute_within(&parameter.ty, &bindings);
+    (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)
 }
 
 /// The public place fixed by a written generic, including each entry of a

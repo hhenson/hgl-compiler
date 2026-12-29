@@ -256,9 +256,11 @@ operator pair<T>(x: T, y: list<f64>) -> i64
 impl const fn pair<U>(x: U, y: list<U>) -> i64 => 2
 const fn number(q: bool, v: f64?) -> i64 => held<f64?>(if q { v } else { 7 })
 const fn items(q: bool, v: list<f64>?) -> i64 => lists<list<f64>?>(if q { v } else { [7] })
+const fn reversed(q: bool, v: list<f64>?) -> i64 =>
+    lists<list<f64>?>({ if q { [7] } else { v } })
 const fn repeated(q: bool, v: f64?) -> i64 => pair<f64?>(if q { v } else { 7 }, [1.0])",
     );
-    for name in ["number", "items", "repeated"] {
+    for name in ["number", "items", "reversed", "repeated"] {
         let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
             panic!("expected a call in {name}");
         };
@@ -312,10 +314,10 @@ const fn probe() -> i64 => sized<f64>([1, 2])",
     assert_eq!(selected(&checked, "probe"), ["sized(list<U, 2>)"]);
 
     let checked = module(
-        "operator sized<T>(xs: list<T>, y: i64) -> i64
-impl const fn sized(xs: list<f64, 2>, y: any) -> i64 => 1
-impl const fn sized(xs: list<f64>?, y: i64) -> i64 => 2
-const fn probe() -> i64 => sized<f64>([1, 2], 1)",
+        "operator sized<T>(y: i64, xs: list<T>) -> i64
+impl const fn sized(y: any, xs: list<f64, 2>) -> i64 => 1
+impl const fn sized(y: i64, xs: list<f64>?) -> i64 => 2
+const fn probe() -> i64 => sized<f64>(1, [1, 2])",
     );
     let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
     assert_eq!(codes, ["operator/operator.ambiguous"], "{}", checked.report);
