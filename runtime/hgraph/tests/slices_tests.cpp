@@ -373,6 +373,30 @@ TEST_CASE("a slice of a bytes shares its blocks, but for a short end of one (hgl
     }
 }
 
+TEST_CASE("a bytes slice uses the capacity of a partially filled flat block (hgl-compiler#2823)") {
+    constexpr std::size_t live = 128;
+    // Appending to an empty value requests twice the live length. Abseil rounds
+    // this small allocation up by fewer than eight octets, so its eighth is 32.
+    constexpr std::size_t cutoff = (2 * live) / 8;
+    const std::string octets(live, 'x');
+    bytes data;
+    data += bytes{std::string_view{octets}};
+    const auto whole = blocks_of(data);
+    REQUIRE(whole.size() == 1);
+    REQUIRE(whole[0].size() == live);
+
+    const bytes eighth = data.slice(0, cutoff);
+    const bytes more = data.slice(0, cutoff + 1);
+    const auto copied = blocks_of(eighth);
+    const auto shared = blocks_of(more);
+    REQUIRE(copied.size() == 1);
+    REQUIRE(shared.size() == 1);
+    CHECK(copied[0] == whole[0].substr(0, cutoff));
+    CHECK(shared[0] == whole[0].substr(0, cutoff + 1));
+    CHECK(copied[0].data() != whole[0].data());
+    CHECK(shared[0].data() == whole[0].data());
+}
+
 TEST_CASE("ClosedEnds has core's members in core's order (TYPE-7)") {
     constexpr auto names = hgl_enum(ClosedEnds::begin);
     CHECK(names.type == "core::ClosedEnds");
