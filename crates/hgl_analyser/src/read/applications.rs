@@ -576,8 +576,7 @@ impl Reader<'_> {
         // TYPE-12: a struct's generic argument counts where its fields
         // use it. In particular, a use only inside delta is ordinary.
         let struct_target = target.is_some_and(|(module, declaration)| {
-            self.program.modules[module].declarations[declaration].kind
-                == DeclarationKind::Struct
+            self.program.modules[module].declarations[declaration].kind == DeclarationKind::Struct
         });
         let mut tries = Tries::default();
         let arguments = list.as_ref().map_or(Vec::new(), |list| {
