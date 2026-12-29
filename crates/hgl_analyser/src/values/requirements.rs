@@ -5470,83 +5470,10 @@ fn each_holds(
         _ => None,
     };
     let pack = (scope.pack)(&view, &pack)?;
-    let mut held = Some(!existential);
     if view.bare_name() == Some("arg_keys") {
-        let at = Location::new(scope.file, bound.span);
-        let exact = pack_keys::exact(pack);
-        // GEN-10a: an empty pack has no passes. For a mixed capture, keep
-        // the representative keys aligned with the types used by projection.
-        if !exact
-            && !pack.keys_from_arguments
-            && pack.types.iter().all(|ty| {
-                pack.element_source(ty)
-                    .0
-                    .is_some_and(|source| (scope.caller_pack)(source).is_empty())
-            })
-        {
-            return held;
-        }
-        if let Some((operand, present)) = pack_keys::quantified_operand(node) {
-            let bound = constraint_key(&operand, keys);
-            // GEN-17: a representative key cannot witness membership.
-            if bound.is_some_and(|key| !key.exact) {
-                return None;
-            }
-            if !exact
-                && let Some(value @ (ConstantValue::Int(_) | ConstantValue::Str(_))) =
-                    constraint_constant(&operand, bound, of, Some(scope))
-            {
-                let names = (scope.takes_names)(pack);
-                return pack_keys::has_key(pack, &value, names, scope.caller_pack)
-                    .map(|has| has == present);
-            }
-        }
-        let mut nested = keys.to_vec();
-        for (position, key) in pack.keys.iter().enumerate() {
-            let value = match key {
-                hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
-                hir::PackKey::Position(position) => {
-                    ConstantValue::Int(i64::try_from(*position).ok()?)
-                }
-            };
-            nested.push(ConstraintKey {
-                name: bound.text.as_ref(),
-                at,
-                argument: Argument::Constant(Constant {
-                    text: bound.text.as_ref().to_string(),
-                    value,
-                }),
-                // GEN-17: the pass's key names an entry of the pack, which
-                // the nullable-tie replay reads as it reads the pack.
-                entry: pack_at.map(|pack| PackEntry {
-                    name: at,
-                    pack,
-                    position,
-                    key: Some(key.clone()),
-                }),
-                exact,
-            });
-            // GEN-17: written operands such as Field<key> take this
-            // pass's key before falling back to an enclosing type binding.
-            let written = |operand: &SourceUse| {
-                (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
-            };
-            let here = Condition {
-                annotation: &written,
-                ..*of
-            };
-            let checked = after_unresolved(Some(scope), held.is_none(), || {
-                holds_with_packs(&body, &here, Some(scope), &nested)
-            });
-            nested.pop();
-            match checked {
-                Some(value) if value == existential => return Some(value),
-                Some(_) => {}
-                None => held = None,
-            }
-        }
-        return held;
+        return pack_keys::keys_hold(node, of, scope, keys, pack_at, pack);
     }
+    let mut held = Some(!existential);
     for (position, ty) in pack.types.iter().enumerate() {
         let (source, ty) = pack.element_source(ty);
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));

@@ -1,19 +1,23 @@
-//! Whether a type pack has a key, `1 in arg_keys(Ts)` (GEN-17c). Part of
+//! Key membership and quantifiers over `arg_keys(Ts)` (GEN-17c, GEN-10a). Part of
 //! the `requires` checks ([`super`]): what is known of the keys of a pack
 //! that holds a pack of the caller's, by its bounds and by what the
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
-use super::{conjoined_terms, guaranteed_member, pack_view};
+use super::{
+    Condition, ConstraintKey, PackScope, after_unresolved, conjoined_terms, constraint_constant,
+    constraint_key, guaranteed_member, holds_with_packs, pack_view,
+};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::declared::same_type;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
-use crate::types::{ConstantValue, Pack, Signature, Type};
+use crate::types::{Argument, Constant, ConstantValue, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
+use crate::values::read_state::PackEntry;
 use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -61,7 +65,7 @@ pub(super) fn takes_names(signature: &Signature, pack: Location) -> bool {
 }
 
 /// Whether no entry of `pack` stands for a pack of the caller's.
-pub(super) fn exact(pack: &TypePackArgument) -> bool {
+fn exact(pack: &TypePackArgument) -> bool {
     pack.types
         .iter()
         .all(|ty| pack.element_source(ty).0.is_none())
@@ -373,9 +377,97 @@ impl Typer<'_> {
     }
 }
 
+/// GEN-10a, GEN-17c: judge a quantifier over `arg_keys` using the
+/// supplied keys and the enclosing bindings. A later pass may still
+/// settle the verdict when a previous pass left it open (EXPR-6).
+pub(super) fn keys_hold(
+    node: &SourceUse,
+    of: &Condition,
+    scope: &PackScope<'_>,
+    keys: &[ConstraintKey<'_>],
+    pack_at: Option<Location>,
+    pack: &TypePackArgument,
+) -> Option<bool> {
+    let existential = node.quantifier() == Some(CollectionMode::Any);
+    let bound = node.quantifier_name()?;
+    let body = node.iteration_body()?;
+    let mut held = Some(!existential);
+    let at = Location::new(scope.file, bound.span);
+    let exact = exact(pack);
+    // GEN-10a: an empty pack has no passes. For a mixed capture, keep
+    // the representative keys aligned with the types used by projection.
+    if !exact
+        && !pack.keys_from_arguments
+        && pack.types.iter().all(|ty| {
+            pack.element_source(ty)
+                .0
+                .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+        })
+    {
+        return held;
+    }
+    if let Some((operand, present)) = quantified_operand(node) {
+        let bound = constraint_key(&operand, keys);
+        // GEN-17: a representative key cannot witness membership.
+        if bound.is_some_and(|key| !key.exact) {
+            return None;
+        }
+        if !exact
+            && let Some(value @ (ConstantValue::Int(_) | ConstantValue::Str(_))) =
+                constraint_constant(&operand, bound, of, Some(scope))
+        {
+            let names = (scope.takes_names)(pack);
+            return has_key(pack, &value, names, scope.caller_pack).map(|has| has == present);
+        }
+    }
+    let mut nested = keys.to_vec();
+    for (position, key) in pack.keys.iter().enumerate() {
+        let value = match key {
+            PackKey::Name(name) => ConstantValue::Str(name.clone()),
+            PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
+        };
+        nested.push(ConstraintKey {
+            name: bound.text.as_ref(),
+            at,
+            argument: Argument::Constant(Constant {
+                text: bound.text.as_ref().to_string(),
+                value,
+            }),
+            // GEN-17: the pass's key names an entry of the pack, which
+            // the nullable-tie replay reads as it reads the pack.
+            entry: pack_at.map(|pack| PackEntry {
+                name: at,
+                pack,
+                position,
+                key: Some(key.clone()),
+            }),
+            exact,
+        });
+        // GEN-17: written operands such as Field<key> take this
+        // pass's key before falling back to an enclosing type binding.
+        let written = |operand: &SourceUse| {
+            (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
+        };
+        let here = Condition {
+            annotation: &written,
+            ..*of
+        };
+        let checked = after_unresolved(Some(scope), held.is_none(), || {
+            holds_with_packs(&body, &here, Some(scope), &nested)
+        });
+        nested.pop();
+        match checked {
+            Some(value) if value == existential => return Some(value),
+            Some(_) => {}
+            None => held = None,
+        }
+    }
+    held
+}
+
 /// GEN-10a, GEN-17c: `any k { k == x }` asks for membership and
 /// `each k { k != x }` asks for absence, including over an empty pack.
-pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> {
+fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> {
     let present = match node.quantifier()? {
         CollectionMode::Any => true,
         CollectionMode::All => false,
