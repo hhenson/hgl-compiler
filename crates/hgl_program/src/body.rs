@@ -46,7 +46,7 @@ pub mod operators;
 pub mod origin;
 pub mod owner;
 mod selected;
-pub use selected::select;
+pub use selected::{select, select_after};
 mod sites;
 pub mod terms;
 #[cfg(test)]

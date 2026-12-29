@@ -181,6 +181,7 @@ fn command(root: &Path) -> Command {
         .env("HGL_PROGRESS", "off")
         .env("HGL_NATIVE_CACHE", root.join("cache"))
         .env("HOST_SCRIPT", root.join("tools/host"))
+        .env_remove("HGL_NATIVE_LIBRARIES")
         .env_remove("EXPECT_REUSE");
     driver
 }
