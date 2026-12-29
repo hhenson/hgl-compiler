@@ -308,6 +308,69 @@ test a_field_of_a_child_lost_at_entry_and_while_selected {
     ]) == [_, (true, false), (true, false), (false, true)]
 }
 
+# CTRL-13.2, END-3: a selection samples what it gives also where the branches
+# give one connection. A continuing reader held the field that is cleared in
+# that cycle. A reader whose first selection it is did not.
+fn live_row_removed(rows: list<Pair>) -> tuple<bool, bool> {
+    when modified(rows) && valid(rows[0].right) && modified(rows[0]) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(rows[0])
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn same_rows(side: bool, rows: list<Pair>) -> tuple<bool, bool> =>
+    live_row_removed(if side { rows } else { rows })
+
+fn other_rows(side: bool, a: list<Pair>, b: list<Pair>) -> tuple<bool, bool> =>
+    live_row_removed(if side { a } else { b })
+
+fn same_rows_in_a_branch(open: bool, side: bool, rows: list<Pair>) -> tuple<bool, bool> {
+    let given = if side { rows } else { rows }
+    if open { live_row_removed(given) }
+}
+
+test a_field_lost_as_a_continuing_reader_is_sampled {
+    assert eval same_rows(side: [true, false], rows: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (false, true)]
+    # The loss is of its own cycle: a later sample does not repeat it.
+    assert eval same_rows(side: [true, _, false], rows: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (false, true), (true, false)]
+}
+
+test a_field_lost_at_the_first_selection {
+    assert eval same_rows(side: [_, true], rows: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [_, (true, false)]
+    assert eval same_rows_in_a_branch(open: [false, true, _, _], side: [true, false, true, false],
+        rows: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(left: 3)}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [_, (true, false), (true, false), (false, true)]
+}
+
+test a_field_lost_as_the_source_moves {
+    assert eval other_rows(side: [true, false], a: [[Pair(left: 2, right: 8)]], b: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (false, true)]
+    # The source left behind held no such field.
+    assert eval other_rows(side: [true, false],
+        a: [delta<list<Pair>>(updated: {0: delta<Pair>(right: 8)})],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+}
+
 # FN-9, ERR-5: a branch composed as it is selected.
 fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
     when modified(v) && valid(v[1]) { return v[1] * by }
@@ -425,4 +488,4 @@ test a_part_read_in_a_map_in_the_branch {
     assert eval mapped_in_branch([true], [Pair(left: 7, right: 99)], [_, 5, _, 6],
         [[1], [2], [3], [4]]) == [[1], [5], [5], [6]]
 }
-# eval-run: compiler, 22 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049
+# eval-run: compiler, 25 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049

@@ -638,10 +638,11 @@ bool has_update(const E& child) {
 }
 
 /// Whether the reader of the input `parent` holds nothing to lose in this cycle
-/// of its child `index` (END-3): the child was given what it is bound to now,
-/// as a branch is entered or its source moves (CTRL-2, TIME-10), or it has shown
-/// the reader no value yet, as where a branch is entered in the cycle in which
-/// the source is cleared.
+/// of its child `index` (END-3): the reader was given its first source in the
+/// cycle, as a branch is entered (CTRL-2), or moved from one that had no value
+/// there (TIME-10, CTRL-13), or the child has shown it no value yet, as where a
+/// branch is entered in the cycle in which the source is cleared. A sample of
+/// the source that the reader had already is none of these.
 [[nodiscard]] bool newly_given(const hgraph::TSInputView& parent, std::size_t index);
 
 /// [`newly_given`] of the child `index` of the endpoint `parent`, a view or a

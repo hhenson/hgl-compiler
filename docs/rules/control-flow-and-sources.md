@@ -97,6 +97,10 @@ hgraph: partial
   a branch at each position, at any depth, in a branch with no result and in one
   composed as it is selected too (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
   One given to a `signal` keeps its positions (TYPE-12). Tests: `review.split_inputs`.
+- A struct or a tuple names in `removed` no part that its reader never held, at a
+  first binding. A continuing reader keeps the removal, also in a cycle in which a
+  selection samples its source again (`newly_given` in `timing.cpp`, #2049;
+  CTRL-13.2, END-3). Tests: `review.split_inputs`.
 - Left: several split growing lists (#370).
 
 hgl-rust: partial
@@ -525,7 +529,10 @@ analyser: partial
   concrete outer field pass. Pack membership guards validate their key
   before selection. A selected arm reports its own source name and pack
   member faults. A nested field-name guard selects its arm before reporting
-  those faults. A runtime guard checks both arms (#3458).
+  those faults. A runtime guard checks both arms (#3458). A direct pack
+  guard around a loop over a generic struct's fields has its arms checked
+  where the body is declared, as one inside the loop has (GEN-7b, GEN-7c,
+  #3581).
 - An `if` in any body on a constant condition that holds a test of a type,
   `if T is Round`, `if !(T is Shape) && N == 3`, checks only the branch it
   selects (#2779). Where the condition names a generic parameter each

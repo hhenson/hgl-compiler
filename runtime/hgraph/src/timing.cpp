@@ -146,18 +146,38 @@ std::optional<bool> detail::ListGrowth::was_valid(const hgraph::TSDataView& list
 }
 
 bool detail::newly_given(const hgraph::TSInputView& parent, std::size_t index) {
-    // One source for the whole: a child is sampled with it.
-    if (parent.is_bindable()) {
-        return parent.delta_is_sampled_rebind();
+    const auto now = parent.evaluation_time();
+    if (!parent.is_bindable()) {
+        // A child with a binding of its own. hgraph records a sample only of a
+        // source that has a value, and the child's `delta_is_sampled_rebind`
+        // takes a clear for one. The binding was never modified until its
+        // source first had a value.
+        const auto projection = hgraph::detail::input_child_projection(parent.data_view(), index);
+        const auto* link = hgraph::detail::target_link_storage(projection.target_link);
+        return link != nullptr &&
+               (link->tracking.last_modified_time == hgraph::MIN_DT || link->last_sample_time == now);
     }
-    // A child with a binding of its own. hgraph records a sample only of a
-    // source that has a value, and the child's `delta_is_sampled_rebind` takes
-    // a clear for one. The binding was never modified until its source first
-    // had a value.
-    const auto projection = hgraph::detail::input_child_projection(parent.data_view(), index);
-    const auto* link = hgraph::detail::target_link_storage(projection.target_link);
-    return link != nullptr && (link->tracking.last_modified_time == hgraph::MIN_DT ||
-                               link->last_sample_time == parent.evaluation_time());
+    // One source for the whole: a child is sampled with it.
+    if (!parent.delta_is_sampled_rebind()) {
+        return false;
+    }
+    // The reader moved from a source that has the child too (CTRL-13.2).
+    if (const auto before = parent.indexed_child_at(index).sampled_move().prior; before.valid()) {
+        return !holds_value(before) && had_value(before, now, false) == false;
+    }
+    // CTRL-13: a selection also samples the source that a continuing reader
+    // has already, of which hgraph records no move, as it records none of a
+    // first source. A binding older than the cycle was told of the change that
+    // its source made in it. One made in the cycle came after that change.
+    for (auto at = parent.borrowed_ref();; at = at.parent_input()) {
+        const auto* link = hgraph::detail::target_link_storage(at.input_data_view());
+        if (link != nullptr && link->last_sample_time == now) {
+            return link->previous_target_output().bound() || !link->state()->producer_notified;
+        }
+        if (!at.has_parent_input() || !at.parent_input().is_bindable()) {
+            return true;
+        }
+    }
 }
 
 std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
