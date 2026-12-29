@@ -44,7 +44,8 @@ fn native_build_ignores_inherited_header_search_paths() {
     let output = hgl_in(
         &["test", &source, "--target", "hgraph"],
         &[("CPATH", &shadow), ("HGL_NATIVE_CACHE", &cache)],
-        &[],
+        // The library itself is made here, and not taken ready-made.
+        &["HGL_NATIVE_LIBRARIES"],
     );
     let stdout = text(&output.stdout);
     assert_eq!(
@@ -1096,6 +1097,7 @@ exec "$HGL_TEST_REAL_CXX" "$@"
             .env("HGL_TEST_CXX_TRACE", &trace)
             .env("HGL_TEST_REAL_CXX", &real)
             .env("HGL_NATIVE_CACHE", &cache)
+            .env_remove("HGL_NATIVE_LIBRARIES")
             .output()
             .unwrap();
         serde_json::from_str(&success(output)).unwrap()
