@@ -8,7 +8,7 @@ use super::Written;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use crate::types::{ConstantValue, Type};
+use crate::types::{ConstantValue, Scalar, Type};
 use crate::{codes, error};
 
 impl Typer<'_> {
@@ -31,9 +31,20 @@ impl Typer<'_> {
             _ => return,
         };
         let mut known = HashMap::new();
-        let mut symbolic: Vec<(ConstantValue, Location)> = Vec::new();
+        let mut symbolic: Vec<(Option<String>, ConstantValue, Location)> = Vec::new();
         for node in nodes {
-            let Ok(value) = self.read_value(node, Some(ty)) else {
+            // TYPE-8: fit erases the source type. Keep it alongside
+            // the key so that, for example, i64? and str? nulls differ.
+            let expected = super::fit::whole(ty).then_some(ty);
+            let Ok(read) = self.typed_value(node, expected) else {
+                continue;
+            };
+            let contained = if *ty == Type::Scalar(Scalar::Any) {
+                read.contained_type()
+            } else {
+                None
+            };
+            let Ok(value) = crate::constant::fit(read, expected, self.env.program) else {
                 continue;
             };
             // EXPR-9, GEN-7l: a key or a member that a generic argument
@@ -41,21 +52,21 @@ impl Typer<'_> {
             self.defer_value_check(&value, node);
             let at = node.at();
             let first = if let Some(key) = value.key() {
-                match known.entry(key) {
+                match known.entry((contained, key)) {
                     Entry::Occupied(entry) => Some(*entry.get()),
                     Entry::Vacant(entry) => {
                         entry.insert(at);
                         None
                     }
                 }
-            } else if let Some((_, first)) = symbolic
+            } else if let Some((_, _, first)) = symbolic
                 .iter()
-                .find(|(old, _)| old.same(&value) == Some(true))
+                .find(|(ty, old, _)| *ty == contained && old.same(&value) == Some(true))
             {
                 Some(*first)
             } else {
                 if value.same(&value) == Some(true) {
-                    symbolic.push((value, at));
+                    symbolic.push((contained, value, at));
                 }
                 None
             };

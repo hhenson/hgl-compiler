@@ -230,6 +230,11 @@ analyser: partial
   `any` reads `any?` with `NullRead`, including the result of an `if` with
   no `else` (CTRL-10, ERR-12). A different nullable such as `i64?` widens
   whole to `any` (GEN-5k). A written `null` needs a nullable place (TYPE-14).
+- A box has a known type for iteration, result tests and error propagation
+  (CTRL-12, ERR-3, ERR-5). Constant arguments cannot narrow a box. Reading
+  an absent `any?` into a constant box fails at its declaration (UNIT-13).
+  Duplicate constant keys compare the contained types too (EXPR-9).
+  Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting
   `any == null` and non-callable operations), and empty-box syntax and
@@ -253,6 +258,9 @@ hgraph: partial
   `any?` place a nullable widens its payload and preserves absence, including
   a recursive field. A value can publish as `delta<any?>` or
   `delta<any?>?` in one conversion (TYPE-14, TYPE-16g.3).
+- A recursive nullable has the same representation in a box and in an
+  atomic delta's `value` (TYPE-6, TYPE-16). A boxed inherited null keeps
+  the operator's declared type (GEN-6g). Tests include `audit.boxed_places`.
 - `key_hash` rejects an `any` holding `f64` (statically, including through
   cyclic `recursive` payloads, or dynamically) as a set element or dictionary
   key with `key.unstable` (TYPE-1). Missing equality or hash capabilities

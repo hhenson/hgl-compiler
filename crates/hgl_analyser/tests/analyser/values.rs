@@ -2300,6 +2300,66 @@ fn boxed_values_do_not_implicitly_narrow() {
     }
 }
 
+/// TYPE-8, EXPR-5, ERR-3, ERR-5, CTRL-10, CTRL-12, GEN-8, UNIT-13.
+/// Each program must fail in analysis, even when no call evaluates it.
+#[test]
+fn a_box_is_a_known_type_in_operations_and_constants() {
+    for (source, code) in [
+        (
+            "const fn bogus_ok(p: any) -> bool => is_ok(p)",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn bogus_err(p: any) -> bool => is_err(p)",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn uncaught(r: result<i64, str>) -> result<i64, any> => ok(r + 1)",
+            "type/result.propagation_type",
+        ),
+        (
+            "const A: any = true\nconst fn pick<const N: i64>() -> i64 => N\n\
+             const fn crash() -> i64 => pick<A>()",
+            "type/type.mismatch",
+        ),
+        (
+            "const MISSING: any? = null\nconst BAD: any = MISSING",
+            "type/constant.failure",
+        ),
+        (
+            "const fn choose(c: bool, a: any) -> i64 {\n\
+                 let x = if c { a } else { 1 }\n return x\n}",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn each_box(p: any) {\n    for x in p { }\n}",
+            "type/type.mismatch",
+        ),
+    ] {
+        let checked = module(&format!("{source}\n"));
+        assert!(
+            checked.findings.iter().any(|finding| finding.code == code),
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-8, EXPR-9: duplicates compare both the value and its contained type.
+#[test]
+fn boxed_constant_keys_keep_their_nullable_types() {
+    let checked = module(concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const ALIAS: any = NONE_I\n",
+        "const fn distinct() -> set<any> => {NONE_I, NONE_S}\n",
+        "const fn duplicate() -> set<any> => {NONE_I, ALIAS}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/set.duplicate_member");
+    assert!(checked.summary()[0].starts_with("m.hgl:6:"));
+}
+
 /// CTRL-11: "a `var` declared with no value is assigned after an `if`
 /// when every branch that does not return assigns it, so not by an `if`
 /// with no `else`; after a `switch` when every case that does not return

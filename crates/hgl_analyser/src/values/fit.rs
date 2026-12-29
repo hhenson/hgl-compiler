@@ -262,7 +262,7 @@ impl<'a> Typer<'a> {
         let boxes = *expected == any || matches!(expected, Type::Delta(of) if optional_box(of));
         // GEN-7, ERR-12: only the instance can distinguish a direct box,
         // a whole nullable box and a checked read of an `any?`.
-        if boxes && open_slot(&value.ty) {
+        if boxes && pending_box(&value.ty) {
             self.results.defer_type_fit();
             return value;
         }
@@ -1768,9 +1768,13 @@ pub(super) fn whole(ty: &Type) -> bool {
     !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
 }
 
-/// An unknown type or a box that gives no contextual payload type.
-/// Use `admits` for directional value conformance (TYPE-8).
+/// ERR-9: only a missing type suppresses further checking.
 pub(super) fn open(ty: &Type) -> bool {
+    matches!(ty, Type::Unknown)
+}
+
+/// TYPE-8, EXPR-5: a box gives a literal or call no payload type to infer.
+pub(super) fn no_context(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
 }
 
@@ -2063,8 +2067,7 @@ impl<'a> Typer<'a> {
     /// the second branch.
     pub(super) fn one_type(&mut self, then: &mut Expr, other: &mut Expr) -> Type {
         let (first, second) = (then.ty.clone(), other.ty.clone());
-        // TYPE-14: `any?` is the wider of `any` and `any?`, though what
-        // else an `any` is beside is open (TYPE-8).
+        // TYPE-14: keep the wider `any?` before considering boxing (TYPE-8).
         let any = Type::Scalar(Scalar::Any);
         if first == any && second == any {
             return any;
@@ -2079,6 +2082,16 @@ impl<'a> Typer<'a> {
         }
         if open(&first) || open(&second) {
             return Type::Unknown;
+        }
+        // CTRL-10, TYPE-8: an inferred box needs the same conversion
+        // as a declared one, including a whole nullable on the other arm.
+        if first == Type::Scalar(Scalar::Any) {
+            *other = self.fit_input(other.clone(), &first, "the conditional's result");
+            return first;
+        }
+        if second == Type::Scalar(Scalar::Any) {
+            *then = self.fit_input(then.clone(), &second, "the conditional's result");
+            return second;
         }
         if agree(&first, &second) || self.admits(&first, &second) {
             widen_tail(other, &first);
@@ -2315,6 +2328,15 @@ pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) 
     Some(module) == program.core()
         && target.kind == DeclarationKind::NativeFunction(Role::Value)
         && target.name == "removed_value"
+}
+
+/// TYPE-8, TYPE-9, TYPE-16: specialization can erase atomic and delta
+/// wrappers. Wait until the outer form and any nullable payload settle.
+pub(super) fn pending_box(mut ty: &Type) -> bool {
+    while let Type::Nullable(inner) | Type::Atomic(inner) | Type::Delta(inner) = ty {
+        ty = inner;
+    }
+    open_slot(ty) || matches!(ty, Type::StripNull(_))
 }
 
 /// TYPE-14, GEN-7: a nullable wrapper still leaves its payload open.

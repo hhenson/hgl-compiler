@@ -1,0 +1,59 @@
+module audit.boxed_places
+
+# CTRL-10, TYPE-8, ERR-12. The last arm supplies a value to the box.
+const fn chain(c: bool, d: bool, p: any) -> any =>
+    if c { p } else if d { 7 }
+
+test chained {
+    assert chain(true, false, "a") == "a"
+    assert chain(false, true, "a") == 7
+    assert raises("value.null") { chain(false, false, "a") }
+}
+
+# EXPR-9, TYPE-8, UNIT-13. Both boxes hold values of nullable types.
+const NONE_I: i64? = null
+const NONE_S: str? = null
+
+test distinct_nulls {
+    let members: set<any> = {NONE_I, NONE_S}
+    assert len(members) == 2
+}
+
+# TYPE-6, TYPE-8, TYPE-16. The two ways to get Link? agree.
+struct Link { tail: Link? = null }
+const fn from_link(p: Link?) -> any => p
+const fn from_delta(d: delta<atomic<Link?>>) -> any => d.value
+
+test recursive_payload {
+    let p: Link? = Link()
+    let d = delta<atomic<Link?>>(value: p)
+    assert from_delta(d) == from_link(p)
+    assert from_delta(delta<atomic<Link?>>()) == from_link(null)
+    let keys: set<any> = {from_delta(d), from_link(p)}
+    assert len(keys) == 1
+}
+
+# GEN-7, TYPE-9, TYPE-16, ERR-12. Normalization can expose an any?.
+const fn box_delta<T>(d: delta<T?>) -> any => d.value
+const fn box_atomic<T>(x: atomic<T>) -> any => x
+const fn box_number(x: i64?) -> any => x
+
+test specialized_boxes {
+    let present: any? = 7
+    let absent: any? = null
+    assert box_delta<any>(delta<any?>(value: 7)) == 7
+    assert raises("value.null") { box_delta<any>(delta<any?>()) }
+    assert box_delta<i64>(delta<i64?>()) == box_number(null)
+    assert box_atomic<any?>(present) == 7
+    assert raises("value.null") { box_atomic<any?>(absent) }
+    assert box_atomic<i64?>(NONE_I) == box_number(null)
+}
+
+# GEN-6g, TYPE-8. The operator supplies the type of the inherited null.
+operator show(x: i64? = null) -> any
+impl const fn show(x: any) -> any => x
+const fn inherited() -> any => show()
+
+test inherited_null {
+    assert inherited() == box_number(null)
+}

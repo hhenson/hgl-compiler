@@ -224,6 +224,8 @@ pub(crate) struct Typed {
     pub(crate) value: ConstantValue,
     /// Its type; `None` where that is not known.
     ty: Option<Type>,
+    /// TYPE-8: retain the contained type across names of boxed constants.
+    boxed: Option<String>,
     /// How its place may still give it a type.
     open: Open,
     /// Of a list or a tuple read with no type expected of its elements:
@@ -257,6 +259,11 @@ impl Typed {
         self.ty.as_ref()
     }
 
+    /// TYPE-8: the type that participates in equality at a boxed place.
+    pub(crate) fn contained_type(&self) -> Option<String> {
+        self.boxed.clone().or_else(|| self.ty()?.identity())
+    }
+
     /// True for a known evaluation failure (ERR-9).
     pub(crate) fn evaluation_failed(&self) -> bool {
         self.failed
@@ -284,6 +291,7 @@ impl Typed {
             ty,
             open: Open::No,
             parts: Vec::new(),
+            boxed: None,
             failed: false,
             invalid_operands: false,
         }
@@ -551,6 +559,26 @@ pub(crate) fn fit(
     let Some(expected) = expected.filter(|expected| !unknown(expected)) else {
         return Ok(read.value);
     };
+    // TYPE-8, ERR-12: a typed nullable is itself a value to box.
+    // Only an optional box needs a payload read at this destination.
+    if *expected == Type::Scalar(Scalar::Any) {
+        if matches!(read.value, ConstantValue::Null) && read.boxed.is_none() {
+            match &read.ty {
+                Some(Type::Nullable(inner)) if **inner == *expected => return Err(Fault::Failed),
+                None => return Err(Fault::Mismatch(None)),
+                _ => {}
+            }
+        }
+        return Ok(read.value);
+    }
+    // EXPR-5: even a box containing a null cannot narrow to a
+    // concrete nullable. Check the declared type before the value.
+    if let Some(ty) = &read.ty
+        && non_null(ty) == &Type::Scalar(Scalar::Any)
+        && !fits(ty, expected)
+    {
+        return Err(Fault::Mismatch(Some(Box::new(ty.clone()))));
+    }
     // TYPE-14: "`T?` denotes an ordinary value that is either a T or
     // null."
     if let Type::Nullable(inner) = expected {
@@ -668,6 +696,7 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
 fn fits(ty: &Type, expected: &Type) -> bool {
     match (ty, expected) {
         _ if unknown(ty) || unknown(expected) => true,
+        (_, Type::Scalar(Scalar::Any)) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits(left, right),
         (_, Type::Nullable(inner)) => fits(ty, inner),
         // TYPE-10: "Size participates in identity": a size known to be
@@ -715,14 +744,11 @@ fn fits(ty: &Type, expected: &Type) -> bool {
 }
 
 /// True for a type that says nothing of what a constant of it is: one
-/// not known, `any`, or a generic parameter's not yet given.
+/// not known or a generic parameter's not yet given (GEN-7).
 pub(crate) fn unknown(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Unknown
-            | Type::Scalar(Scalar::Any)
-            | Type::Parameter { .. }
-            | Type::PackMember { .. }
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
     )
 }
 
@@ -1746,7 +1772,19 @@ fn constant_expression(
         return Ok(read);
     }
     // Its own expression is read from its top.
-    match value(expression, ty.as_ref(), &inner) {
+    let read = value(expression, ty.as_ref(), &inner);
+    // TYPE-8: keep a box's contents through aliases, including a box
+    // that holds a typed null and is itself lifted into an optional.
+    let boxed = read.as_ref().ok().and_then(|read| match ty.as_ref()? {
+        Type::Scalar(Scalar::Any) => read.contained_type(),
+        Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any) => match read.ty()? {
+            Type::Nullable(_) if matches!(read.value, ConstantValue::Null) => read.boxed.clone(),
+            Type::Nullable(payload) => read.boxed.clone().or_else(|| payload.identity()),
+            _ => read.contained_type(),
+        },
+        _ => None,
+    });
+    match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
@@ -1765,7 +1803,11 @@ fn constant_expression(
                 read.value = parts::with_octets(read.value, octets);
                 Ok(read)
             }
-            Ok(value) => Ok(Typed::of(value, ty)),
+            Ok(value) => Ok(Typed {
+                boxed,
+                ..Typed::of(value, ty)
+            }),
+            Err(Fault::Failed) => Err(Fault::Failed),
             Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
@@ -2477,6 +2519,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             _ => Open::No,
         },
         parts: Vec::new(),
+        boxed: None,
         failed: read.failed || fails,
         invalid_operands,
     })
@@ -2734,6 +2777,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         ty,
         open,
         parts: Vec::new(),
+        boxed: None,
         failed,
         invalid_operands,
     }
@@ -2770,6 +2814,17 @@ fn equated(
         (true, false) => left = implied(left, &right, scope.program).ok_or_else(untyped)?,
         (false, true) => right = implied(right, &left, scope.program).ok_or_else(untyped)?,
         (false, false) => {}
+    }
+    // TYPE-8: comparing the unboxed constants alone would equate
+    // distinct nullable types and apply mixed numeric comparison.
+    if (left.ty == Some(Type::Scalar(Scalar::Any)) || right.ty == Some(Type::Scalar(Scalar::Any)))
+        && let (Some(a), Some(b)) = (left.contained_type(), right.contained_type())
+        && a != b
+    {
+        return Err(Box::new(Typed::scalar(
+            ConstantValue::Bool(operator == BinaryOperator::NotEqual),
+            Scalar::Bool,
+        )));
     }
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's
@@ -2860,8 +2915,7 @@ fn one_scalar_type(left: &Type, right: &Type) -> bool {
     let numeric = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
     match (&left, &right) {
         (Type::Scalar(_) | Type::Named { .. }, Type::Scalar(_) | Type::Named { .. }) => {
-            unknown(&left)
-                || unknown(&right)
+            left == Type::Scalar(Scalar::Any)
                 || (numeric(&left) && numeric(&right))
                 || fits(&left, &right)
         }
