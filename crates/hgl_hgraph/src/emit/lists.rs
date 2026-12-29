@@ -66,7 +66,14 @@ fn check_extent(items: &str, count: i64) -> String {
 
 /// The fixed list's structural port, made from its wired children. It
 /// names its type so a held `const auto` declaration can take it.
-fn structural_list_port(schema: &str, children: &str) -> String {
+/// `given` where an element keeps what it was given (TIME-9a.1).
+fn structural_list_port(schema: &str, children: &str, given: bool) -> String {
+    if given {
+        return format!(
+            "::{}::detail::structural<{schema}>({WIRING}, ::std::move({children}))",
+            runtime::NAMESPACE
+        );
+    }
     format!(
         "::hgraph::Port<{schema}>{{&{WIRING}, ::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), ::std::move({children}))}}"
     )
@@ -330,7 +337,7 @@ impl Emitter<'_> {
             let before_entry = std::mem::replace(&mut scope.before, saved).join("\n");
             (
                 before_entry,
-                format!("{children}.push_back(({entry}).erased());"),
+                format!("{children}.push_back({});", self.element_source(ty, &entry)),
             )
         };
         scope.conditional -= 1;
@@ -340,6 +347,7 @@ impl Emitter<'_> {
             format!("{children}.reserve({count});\n")
         });
         let check = count.map_or_else(String::new, |count| check_extent(&children, count));
+        let (source, given) = self.element_sources(ty);
         let port = if count.is_none() {
             self.growing_list_port(ty, &children)
                 .unwrap_or_else(|| "0".into())
@@ -352,10 +360,10 @@ impl Emitter<'_> {
                 runtime::NAMESPACE
             )
         } else {
-            structural_list_port(&schema, &children)
+            structural_list_port(&schema, &children, given)
         };
         format!(
-            "[&]() -> ::hgraph::Port<{schema}> {{\n{begin}\n::std::vector<::hgraph::WiringPortRef> {children};\n{reserve}{header}\n{before_entry}\n{pushed}\n}}\n{check}return {port};\n}}()"
+            "[&]() -> ::hgraph::Port<{schema}> {{\n{begin}\n::std::vector<{source}> {children};\n{reserve}{header}\n{before_entry}\n{pushed}\n}}\n{check}return {port};\n}}()"
         )
     }
 
@@ -385,22 +393,59 @@ impl Emitter<'_> {
             );
         }
         let children = names::temporary("list_children", self.temporary());
-        scope.before.push(format!(
-            "::std::vector<::hgraph::WiringPortRef> {children};"
-        ));
+        let (source, given) = self.element_sources(ty);
+        scope
+            .before
+            .push(format!("::std::vector<{source}> {children};"));
         scope.before.push(format!("{children}.reserve({count});"));
         for entry in entries {
             let port = printer.supply(self, scope, entry);
+            let source = self.element_source(ty, &port);
             scope
                 .before
-                .push(format!("{children}.push_back(({port}).erased());"));
+                .push(format!("{children}.push_back({source});"));
         }
         if growing {
             return self
                 .growing_list_port(ty, &children)
                 .unwrap_or_else(|| "0".into());
         }
-        structural_list_port(&schema, &children)
+        structural_list_port(&schema, &children, given)
+    }
+
+    /// The C++ type of the source of an element of a list of `ty` made of
+    /// connections, and whether it says what the element was given.
+    fn element_sources(&self, ty: &Type) -> (String, bool) {
+        let given = matches!(ty, Type::List { element, .. } if self.keeps_given(element));
+        let source = if given {
+            format!("::{}::GivenSource", runtime::NAMESPACE)
+        } else {
+            "::hgraph::WiringPortRef".to_string()
+        };
+        (source, given)
+    }
+
+    /// The source of `port`, an element of a list of `ty` made of connections.
+    fn element_source(&mut self, ty: &Type, port: &str) -> String {
+        let Type::List { element, .. } = ty else {
+            return format!("({port}).erased()");
+        };
+        let schema = self.temporal_schema_of(element).unwrap_or_default();
+        self.child_source(element, &schema, port)
+    }
+
+    /// The source of `port` as the child of the type `ty` and the form `schema`
+    /// of a connection made in a graph. TIME-9a.1: a part has the struct "of the
+    /// connection given for the part".
+    pub(super) fn child_source(&self, ty: &Type, schema: &str, port: &str) -> String {
+        if self.keeps_given(ty) {
+            format!(
+                "::{}::own_source(::hgraph::Port<{schema}>{{{port}}})",
+                runtime::NAMESPACE
+            )
+        } else {
+            format!("({port}).erased()")
+        }
     }
 
     /// EXPR-9, EXPR-17: the connection of the unsized list `ty` whose

@@ -85,6 +85,7 @@ suite!(map_children, "map_children");
 suite!(outputs, "outputs");
 suite!(selection, "selection");
 suite!(services, "services");
+suite!(struct_connections, "struct_connections");
 suite!(validity, "validity");
 
 suite!(full_branches, "full/branches");

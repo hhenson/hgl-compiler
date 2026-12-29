@@ -24,13 +24,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use hgl_analyser::hir::{
-    Answer, Argument, Body, Callee, Expectations, ExprKind, Local, PackKey, ValueCategory,
-};
-use hgl_analyser::monomorphise::Monomorphised;
+use hgl_analyser::hir::{Answer, Argument, Body, Callee, Expectations, ExprKind, PackKey};
+use hgl_analyser::monomorphise::{Chosen, Monomorphised};
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, Detail, InstanceId, InstanceKey, LocalKind,
-    Program, Role, Signature, Type,
+    Argument as GenericArgument, DeclarationKind, Detail, InstanceId, InstanceKey, Program, Role,
+    Signature, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -38,7 +36,7 @@ pub use hgl_analyser::monomorphise::{
     CallableLimit, CallableLimits, Wiring, core_function, run_result, run_wiring, trace_payload,
 };
 
-use crate::packs::{Captures, Slot};
+use crate::packs::{Captures, Slot, expanded};
 
 /// A declaration specialized for one set of generic and function
 /// arguments (GEN-2, FN-17).
@@ -97,6 +95,14 @@ impl Instance {
         }
     }
 
+    /// The concrete parameter that `slot` of the declaration became.
+    pub(crate) fn slot(&self, slot: &Slot) -> Option<usize> {
+        match &self.slots {
+            Some(slots) => slots.iter().position(|own| own == slot),
+            None => slot.is_fixed().then_some(slot.parameter),
+        }
+    }
+
     /// Maps a runtime parameter index back to the declaration's
     /// parameter, which owns its default (UNIT-8).
     pub fn original_parameter(&self, index: usize) -> usize {
@@ -138,22 +144,7 @@ impl NativePack {
         }
 
         let captures = Captures::of(program, callee, signature, arguments);
-        let mut signature = signature.clone();
-        let mut body = Body {
-            locals: signature
-                .parameters
-                .iter()
-                .map(|parameter| Local {
-                    at: parameter.at,
-                    name: parameter.name.clone(),
-                    kind: LocalKind::Parameter,
-                    ty: parameter.ty.clone(),
-                    category: ValueCategory::Value,
-                })
-                .collect(),
-            statements: Vec::new(),
-        };
-        let (slots, _) = captures.expand(&mut signature, &mut body);
+        let (signature, slots) = expanded(signature.clone(), captures);
         Some(Self {
             signature,
             slots: slots?,
@@ -340,6 +331,17 @@ impl Instances {
         arguments: &[Argument],
     ) -> Option<usize> {
         self.made.find_call(program, callee, arguments)
+    }
+
+    /// What each table chooses from for this call of a dispatch or a mesh
+    /// (GEN-39c, GEN-40).
+    pub(crate) fn chosen(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Vec<Chosen> {
+        self.made.chosen(program, callee, arguments)
     }
 
     /// The reason this missing instance exceeded the target's limits.

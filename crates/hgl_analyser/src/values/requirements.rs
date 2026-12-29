@@ -497,7 +497,13 @@ impl<'a> Typer<'a> {
                 if origins.is_some() {
                     slots.push(super::requests::output_parameter(public, written));
                 }
-                types.push(ty?);
+                let ty = ty?;
+                // GEN-1a: an alternative that is no type asks nothing.
+                if super::held::result_of_a_connection(self.env.program, &ty) {
+                    slots.pop();
+                    continue;
+                }
+                types.push(ty);
             }
             if let Some(origins) = origins.as_deref_mut() {
                 origins.record(&types, slots);
@@ -4851,8 +4857,7 @@ struct ConstraintKey<'a> {
     argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     entry: Option<PackEntry>,
-    /// Whether the pack of the pass has no entry that stands for a pack of
-    /// the caller's, so that its keys are known.
+    /// Whether this pass uses a concrete pack key.
     exact: bool,
 }
 
@@ -4863,6 +4868,29 @@ impl ConstraintKey<'_> {
             Argument::Type(_) | Argument::NoResult => None,
         }
     }
+}
+
+/// GEN-17: the innermost quantifier binding of an operand.
+fn constraint_key<'a, 'b>(
+    operand: &SourceUse,
+    keys: &'a [ConstraintKey<'b>],
+) -> Option<&'a ConstraintKey<'b>> {
+    let name = operand.bare_name()?;
+    keys.iter().rev().find(|key| key.name == name)
+}
+
+/// GEN-17: read a quantifier key, a generic value, or a written constant.
+fn constraint_constant(
+    operand: &SourceUse,
+    bound: Option<&ConstraintKey<'_>>,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+) -> Option<ConstantValue> {
+    bound
+        .and_then(ConstraintKey::value)
+        .cloned()
+        .or_else(|| operand.bare_name().and_then(|name| (of.value_of)(name)))
+        .or_else(|| (scope?.constant)(operand, None))
 }
 
 type PackView<'a> = dyn Fn(&SourceUse, &SourceUse) -> Option<&'a hir::TypePackArgument> + 'a;
@@ -5078,20 +5106,10 @@ fn holds_subtree(
             if within && right.category_operand() {
                 return category_membership(left, Categories::written(right), of, scope, keys);
             }
-            let key = |operand: &SourceUse| {
-                let name = option(operand)?;
-                keys.iter()
-                    .rev()
-                    .find(|key| key.name == name)
-                    .and_then(ConstraintKey::value)
-            };
-            // GEN-17: a name a quantifier binds, a value parameter, or the
-            // constant written, as a value of its own type.
+            let key =
+                |operand: &SourceUse| constraint_key(operand, keys).and_then(ConstraintKey::value);
             let constant = |operand: &SourceUse| {
-                key(operand)
-                    .cloned()
-                    .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
-                    .or_else(|| (scope?.constant)(operand, None))
+                constraint_constant(operand, constraint_key(operand, keys), of, scope)
             };
             if within
                 && let Some((view, pack)) = pack_view(right.clone())
@@ -5103,10 +5121,9 @@ fn holds_subtree(
                     return None;
                 }
                 let pack = (scope.pack)(&view, &pack)?;
-                // The key of a pass over a pack that holds the caller's is
-                // not known to be the entry's (#2989).
-                let bound =
-                    option(left).and_then(|name| keys.iter().rev().find(|key| key.name == name));
+                // The general quantifier reader uses a representative key
+                // to compare forwarded pack members.
+                let bound = constraint_key(left, keys);
                 if bound.is_some_and(|key| !key.exact) {
                     return Some(pack.member(&left_key).is_some());
                 }
@@ -5399,6 +5416,33 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let exact = pack_keys::exact(pack);
+        // GEN-10a: an empty pack has no passes. For a mixed capture, keep
+        // the representative keys aligned with the types used by projection.
+        if !exact
+            && !pack.keys_from_arguments
+            && pack.types.iter().all(|ty| {
+                pack.element_source(ty)
+                    .0
+                    .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+            })
+        {
+            return held;
+        }
+        if let Some((operand, present)) = pack_keys::quantified_operand(node) {
+            let bound = constraint_key(&operand, keys);
+            // GEN-17: a representative key cannot witness membership.
+            if bound.is_some_and(|key| !key.exact) {
+                return None;
+            }
+            if !exact
+                && let Some(value @ (ConstantValue::Int(_) | ConstantValue::Str(_))) =
+                    constraint_constant(&operand, bound, of, Some(scope))
+            {
+                let names = (scope.takes_names)(pack);
+                return pack_keys::has_key(pack, &value, names, scope.caller_pack)
+                    .map(|has| has == present);
+            }
+        }
         let mut nested = keys.to_vec();
         for (position, key) in pack.keys.iter().enumerate() {
             let value = match key {

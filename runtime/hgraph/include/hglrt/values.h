@@ -52,6 +52,8 @@
 
 namespace hglrt {
 
+class any;
+
 /// `i64` (TYPE-1): a signed 64-bit integer.
 using i64 = hgraph::Int;
 /// `f64` (TYPE-1): an IEEE 754 binary64 number.
@@ -379,6 +381,13 @@ struct nullable_delta {
     constexpr nullable_delta(D published) : value(std::move(published)) {}
     constexpr explicit nullable_delta(std::nullopt_t) {}
 
+    /// TYPE-8, TYPE-16g.3: box and publish in one conversion. Leave
+    /// optionals to the outer optional's null-preserving conversion.
+    template <class U>
+        requires(std::same_as<D, any> && !std::same_as<std::remove_cvref_t<U>, nullable_delta> &&
+                 !std::same_as<std::remove_cvref_t<U>, D> && std::is_convertible_v<U, D>)
+    nullable_delta(U&& published) : value(std::in_place, std::forward<U>(published)) {}
+
     /// `delta<T?>(value: published)`, which publishes a null where
     /// `published` holds nothing. No constructor takes the optional: a
     /// `delta<T?>?` given a `D?` that holds nothing is itself null, and
@@ -488,7 +497,7 @@ class recursive {
     recursive& operator=(recursive&&) noexcept = default;
 
     template <class A>
-        requires detail::widens_to<const T&, A>
+        requires(detail::widens_to<const T&, A> || std::same_as<A, any>)
     operator std::optional<A>() const {
         return value_ ? std::optional<A>(A(*value_)) : std::nullopt;
     }

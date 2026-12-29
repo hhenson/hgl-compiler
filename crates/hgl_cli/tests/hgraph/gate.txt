@@ -5,6 +5,7 @@ fixtures::map_children
 fixtures::outputs
 fixtures::selection
 fixtures::services
+fixtures::struct_connections
 fixtures::validity
 fixtures::calls
 fixtures::collections

@@ -404,6 +404,7 @@ impl Builder<'_, '_> {
             path: None,
             received: None,
             graph: None,
+            dispatch: None,
         };
         let lifted = Box::new(Lifted {
             at: operation,

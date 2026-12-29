@@ -623,11 +623,7 @@ impl Emitter<'_> {
                 GenericArgument::Type(ty) => self.named_type(ty),
                 GenericArgument::NoResult => None,
                 GenericArgument::Constant(constant) => {
-                    if let ConstantValue::Member(member) = &constant.value
-                        && let Some(of) = &member.of
-                    {
-                        self.note_enum(of.declared.0, of.declared.1);
-                    }
+                    self.note_constant_enum(&constant.value);
                     constant_value(self.program, &constant.value)
                 }
             };

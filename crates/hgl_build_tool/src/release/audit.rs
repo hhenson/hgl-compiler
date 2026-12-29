@@ -89,23 +89,55 @@ fn libraries(sdk: &Path, deps: &Path, macos: bool) -> Result<(Vec<PathBuf>, BTre
     Ok((libraries, names))
 }
 
-fn require_paths(root: &Path, paths: &[PathBuf]) -> Result<()> {
+fn require_files(root: &Path, paths: &[PathBuf]) -> Result<()> {
     for path in paths {
-        if !path.exists() {
-            return Err(format!("missing {}", path.strip_prefix(root)?.display()).into());
+        if !nonempty_file(path) {
+            return Err(format!("missing or empty {}", path.strip_prefix(root)?.display()).into());
         }
     }
     Ok(())
 }
 
-fn sdk_paths(sdk: &Path, deps: &Path) -> Vec<PathBuf> {
-    vec![
-        sdk.join("hgl-sdk.txt"),
-        sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"),
-        deps.join("include/fmt"),
-        deps.join("include/spdlog"),
-        deps.join("include/simdjson.h"),
-    ]
+fn nonempty_file(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
+fn require_headers(root: &Path, directory: &Path) -> Result<()> {
+    let has_header = walkdir::WalkDir::new(directory)
+        .follow_links(true)
+        .min_depth(1)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+        .any(|entry| {
+            let path = entry.path();
+            path.extension()
+                .is_some_and(|ext| ext == "h" || ext == "hpp")
+                && nonempty_file(path)
+        });
+    if !has_header {
+        return Err(format!(
+            "missing or empty headers in {}",
+            directory.strip_prefix(root)?.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn require_sdk(root: &Path, sdk: &Path, deps: &Path) -> Result<()> {
+    require_files(
+        root,
+        &[
+            sdk.join("hgl-sdk.txt"),
+            sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"),
+            deps.join("include/simdjson.h"),
+        ],
+    )?;
+    for directory in ["include/fmt", "include/spdlog"] {
+        require_headers(root, &deps.join(directory))?;
+    }
+    Ok(())
 }
 
 fn notices(licenses: &Path, description: &str) -> Result<()> {
@@ -113,9 +145,11 @@ fn notices(licenses: &Path, description: &str) -> Result<()> {
         let files = entries_if_present(&licenses.join(library))?;
         if !files
             .iter()
-            .any(|path| path.is_file() && is_notice(path.file_name().unwrap_or_default()))
+            .any(|path| nonempty_file(path) && is_notice(path.file_name().unwrap_or_default()))
         {
-            return Err(format!("missing license notice for {description}{library}").into());
+            return Err(
+                format!("missing or empty license notice for {description}{library}").into(),
+            );
         }
     }
     Ok(())
@@ -142,7 +176,7 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
     let deps = bundle.join(DEPS);
     let licenses = bundle.join("licenses");
     let mut required = vec![hgl.clone()];
-    required.extend(sdk_paths(&sdk, &deps));
+    require_sdk(&bundle, &sdk, &deps)?;
     required.extend(
         [
             "hgl-compiler.txt",
@@ -154,7 +188,7 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
         .into_iter()
         .map(|file| licenses.join(file)),
     );
-    require_paths(&bundle, &required)?;
+    require_files(&bundle, &required)?;
     pinned_stamp(&sdk, "Release")?;
     notices(&licenses, "")?;
 
@@ -213,6 +247,46 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
     Ok(())
 }
 
+fn release_inputs(release: &Path, macos: bool) -> Result<Vec<(&'static str, Vec<PathBuf>)>> {
+    let mut inputs = Vec::new();
+    let mut failures = Vec::new();
+    for (directory, required) in [
+        (
+            "libexec/hgraph-sdk/lib",
+            &["libhgraph_runtime", "libhgraph_wiring"][..],
+        ),
+        (
+            "libexec/hgraph-deps/lib",
+            &["libfmt", "libspdlog", "libsimdjson"][..],
+        ),
+    ] {
+        let libraries: Vec<_> = entries_if_present(&release.join(directory))?
+            .into_iter()
+            .filter(|path| {
+                let file = name(path);
+                !path.is_symlink()
+                    && path.is_file()
+                    && if macos {
+                        file.ends_with(".dylib")
+                    } else {
+                        LINUX_SPLIT_LIBRARY.is_match(&file)
+                    }
+            })
+            .collect();
+        let names = libraries.iter().map(|path| name(path)).collect();
+        if let Err(error) =
+            require_libraries(&names, required, &format!("Release input in {directory}: "))
+        {
+            failures.push(error.to_string());
+        }
+        inputs.push((directory, libraries));
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("\n").into());
+    }
+    Ok(inputs)
+}
+
 /// Check debug builds and match the released optimised binary's symbol files.
 pub(crate) fn verify_debug(
     tree: &Path,
@@ -222,17 +296,21 @@ pub(crate) fn verify_debug(
 ) -> Result<()> {
     let tree = tree.canonicalize()?;
     let release = release.canonicalize()?;
+    let macos = matches!(target, Target::Macos);
+    let release_libraries = release_inputs(&release, macos)?;
     let debug = tree.join(DEBUG);
     let sdk = debug.join("hgraph-sdk");
     let deps = debug.join("hgraph-deps");
     let sources = tree.join(DEBUG_SOURCES);
-    let mut required = sdk_paths(&sdk, &deps);
-    required.extend([
-        sdk.join("share/licenses/hgraph/LICENSE"),
-        sources.join("src/hgraph/runtime/node.cpp"),
-        sources.join("include/hgraph"),
-    ]);
-    require_paths(&tree, &required)?;
+    require_sdk(&tree, &sdk, &deps)?;
+    require_files(
+        &tree,
+        &[
+            sdk.join("share/licenses/hgraph/LICENSE"),
+            sources.join("src/hgraph/runtime/node.cpp"),
+        ],
+    )?;
+    require_headers(&tree, &sources.join("include/hgraph"))?;
     pinned_stamp(&sdk, "Debug")?;
     notices(&debug.join("licenses"), "the debug ")?;
     if entries(&deps)?
@@ -243,7 +321,6 @@ pub(crate) fn verify_debug(
         return Err("unexpected debug dependency prefix contents".into());
     }
 
-    let macos = matches!(target, Target::Macos);
     let (libraries, names) = libraries(&sdk, &deps, macos)?;
     require_libraries(
         &names,
@@ -278,19 +355,8 @@ pub(crate) fn verify_debug(
             failures.extend(binary::elf_debug_problems(&library, relative)?);
         }
     }
-    for directory in ["libexec/hgraph-sdk/lib", "libexec/hgraph-deps/lib"] {
-        for library in entries(&release.join(directory))? {
-            let file = name(&library);
-            if library.is_symlink()
-                || !library.is_file()
-                || !(if macos {
-                    file.ends_with(".dylib")
-                } else {
-                    LINUX_SPLIT_LIBRARY.is_match(&file)
-                })
-            {
-                continue;
-            }
+    for (directory, libraries) in release_libraries {
+        for library in libraries {
             let relative = library.strip_prefix(&release)?.display();
             if macos {
                 if let Some(dsym) = binary::dsym_of(&library, &tree.join(directory))? {
@@ -353,4 +419,112 @@ fn sdk_fields_are_single_literal_lines() {
     assert!(check(debug, "Debug"));
     assert!(!check(&format!("{debug} "), "Debug"));
     assert!(!check(&format!("{debug}\nbuild-type="), "Debug"));
+}
+
+#[test]
+fn release_library_sets_are_required_independently() -> Result<()> {
+    let release = tempfile::tempdir()?;
+    let root = release.path();
+    let sdk = root.join(SDK).join("lib");
+    let deps = root.join(DEPS).join("lib");
+    for (directory, libraries) in [
+        (&sdk, &["libhgraph_runtime", "libhgraph_wiring"][..]),
+        (&deps, &["libfmt", "libspdlog", "libsimdjson"][..]),
+    ] {
+        fs::create_dir_all(directory)?;
+        for library in libraries {
+            fs::write(directory.join(format!("{library}.so.1")), "fixture")?;
+        }
+    }
+    assert_eq!(release_inputs(root, false)?.len(), 2);
+    for (index, directory) in [&sdk, &deps].into_iter().enumerate() {
+        let moved = root.join(format!("saved-{index}"));
+        fs::rename(directory, &moved)?;
+        fs::create_dir(directory)?;
+        let error = release_inputs(root, false).unwrap_err().to_string();
+        assert!(
+            error.contains(&*directory.strip_prefix(root)?.to_string_lossy()),
+            "{error}"
+        );
+        fs::remove_dir(directory)?;
+        fs::rename(moved, directory)?;
+    }
+    for directory in [&sdk, &deps] {
+        fs::remove_dir_all(directory)?;
+        fs::create_dir(directory)?;
+    }
+    assert!(
+        release_inputs(root, false)
+            .unwrap_err()
+            .to_string()
+            .contains("Release input")
+    );
+    Ok(())
+}
+
+#[test]
+fn sdk_sources_and_notices_must_have_contents() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let sdk = root.join(SDK);
+    let deps = root.join(DEPS);
+    let sdk_files = [
+        sdk.join("hgl-sdk.txt"),
+        sdk.join("lib/cmake/hgraph/hgraphConfig.cmake"),
+        deps.join("include/simdjson.h"),
+        deps.join("include/fmt/base.h"),
+        deps.join("include/spdlog/spdlog.h"),
+    ];
+    for path in &sdk_files {
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, "fixture")?;
+    }
+    for path in &sdk_files {
+        require_sdk(root, &sdk, &deps)?;
+        fs::write(path, "")?;
+        let expected = if path.ends_with("base.h") || path.ends_with("spdlog.h") {
+            path.parent().unwrap()
+        } else {
+            path
+        };
+        let error = require_sdk(root, &sdk, &deps).unwrap_err().to_string();
+        assert!(
+            error.contains(&*expected.strip_prefix(root)?.to_string_lossy()),
+            "{error}"
+        );
+        fs::write(path, "fixture")?;
+    }
+    require_sdk(root, &sdk, &deps)?;
+    for relative in [
+        "licenses/mermaid-third-party.txt",
+        "libexec/hgraph-debug/hgraph-source/src/hgraph/runtime/node.cpp",
+    ] {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, "")?;
+        let error = require_files(root, std::slice::from_ref(&path))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(relative), "{error}");
+        fs::write(&path, "fixture")?;
+        require_files(root, &[path])?;
+    }
+    for prefix in [root.join("licenses"), root.join(DEBUG).join("licenses")] {
+        for library in NATIVE_LIBRARIES {
+            let path = prefix.join(library);
+            fs::create_dir_all(&path)?;
+            fs::write(path.join("LICENSE"), "fixture")?;
+        }
+        let fmt = prefix.join("fmt/LICENSE");
+        fs::write(&fmt, "")?;
+        assert!(
+            notices(&prefix, "")
+                .unwrap_err()
+                .to_string()
+                .contains("fmt")
+        );
+        fs::write(fmt, "fixture")?;
+        notices(&prefix, "")?;
+    }
+    Ok(())
 }

@@ -1,7 +1,9 @@
 //! ERR-7: lower the ordinary and temporal inputs outside a capture,
 //! then lower its call in a separate graph with its own temporary names.
 
-use super::calls::Order;
+use super::calls::{Order, Placed};
+use super::dispatch::Public;
+use super::mapping::{asks, names_path};
 use super::{
     Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, anonymous_signature,
     reader_inner, reader_operand,
@@ -11,7 +13,7 @@ use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
 use hgl_analyser::hir::{Callee, Expr, ExprKind};
-use hgl_analyser::{DeclarationKind, Detail, Role, Type};
+use hgl_analyser::{DeclarationKind, Detail, Role, Type, dispatch_selector, interface_signature};
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
@@ -80,6 +82,7 @@ impl Builder<'_, '_> {
         let site = self.site;
         let origin = callee.declaration();
         let anonymous;
+        let asked;
         let bound;
         // FN-14, FN-17: an anonymous function is its own signature, and what
         // it captures crosses the boundary after the written arguments.
@@ -95,12 +98,28 @@ impl Builder<'_, '_> {
             let Some(Detail::Callable(declared)) = unit.details.get(declaration) else {
                 return Err(unknown());
             };
+            // MESH-7, condition 3: a capture around an ask holds the asker.
+            let kind = unit.declarations[declaration].kind;
             let temporal = matches!(
-                unit.declarations[declaration].kind,
+                kind,
                 DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::NativeCandidate(Role::Temporal, _)
             );
+            let declared = if kind == DeclarationKind::Mesh {
+                asked = interface_signature(
+                    site.program,
+                    (module, declaration),
+                    callee.generics(),
+                    callee.type_packs(),
+                )
+                .ok_or_else(unknown)?;
+                &asked
+            } else {
+                declared
+            };
             (declared, arguments, temporal)
         };
         // ERR-8.6: map is wired by the mapping lowerer. Its callback is
@@ -108,8 +127,14 @@ impl Builder<'_, '_> {
         let mapping = keyed_map_call(site.program, call)
             .transpose()
             .map_err(|_| unknown())?;
+        // GEN-39e: a dispatch is no instance, and with no block has no body
+        // to make one of. Its own signature says what crosses the boundary.
+        let public = Public::of(site.program, callee, arguments);
+        let ask = asks(site.program, callee);
         let concrete = if mapping.is_none()
+            && public.is_none()
             && origin.is_some()
+            && !ask
             && (callee.test_candidates().is_some()
                 && site.instances.instanced_call(site.program, callee)
                 || declared
@@ -128,7 +153,14 @@ impl Builder<'_, '_> {
         } else {
             None
         };
-        let signature = concrete.map_or(declared, |item| &item.signature);
+        let signature = match &public {
+            Some(public) => &public.signature,
+            None => concrete.map_or(declared, |item| &item.signature),
+        };
+        // GEN-39e.4: the selector of a dispatch crosses as the struct that it
+        // is known to be, by which the call inside chooses.
+        let selector = dispatch_selector(site.program, callee, arguments)
+            .and_then(|(slot, known)| Some((slot, Type::Atomic(Box::new(known?)))));
         let lifted = call.is_lifted();
         if !lifted && !temporal {
             return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
@@ -150,6 +182,10 @@ impl Builder<'_, '_> {
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
+            // MESH-9: a `path` says which instance is asked, and is no input.
+            if ask && names_path(site.program, callee, argument) {
+                continue;
+            }
             let (input, ty, configuration, restart_on_value) = if let Some(map) = &mapping {
                 let configured = map.join == Some(position)
                     || map.inputs.iter().any(
@@ -167,10 +203,11 @@ impl Builder<'_, '_> {
                     true,
                 )
             } else {
-                let index = concrete.map_or_else(
-                    || argument.parameter.filter(|_| argument.pack.is_none()),
-                    |item| item.parameter(argument),
-                );
+                let placed = match &public {
+                    Some(public) => public.placed(),
+                    None => concrete.map_or(Placed::Declared, Placed::Instance),
+                };
+                let index = placed.parameter(argument);
                 let parameter = index
                     .and_then(|i| signature.parameters.get(i))
                     .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
@@ -185,7 +222,10 @@ impl Builder<'_, '_> {
                         raw.push(position);
                         &source.ty
                     } else if !lifted && !arg.is_connection() {
-                        &parameter.ty
+                        match &selector {
+                            Some((slot, ty)) if argument.parameter == Some(*slot) => ty,
+                            _ => &parameter.ty,
+                        }
                     } else if !lifted && arg.widened {
                         // The signature's type may still hold a generic `T?`;
                         // the analyser's mark says the argument's own `T` is
@@ -304,6 +344,7 @@ impl Builder<'_, '_> {
             }],
             gives,
             holds_sink: false,
+            holds_sink_in: Vec::new(),
         };
         let capture = Box::new(Capture {
             restart,

@@ -352,11 +352,12 @@ cache. The Linux bundle job restores its verified native tree by an exact
 key covering the pinned hgraph tag, build recipe and Linux toolchain.
 The archive verifiers unpack the resulting bundles on fresh runners.
 Use distinct local cache directories for each build platform.
-Packaging reads a flat prebuilt tree only without staged dependency
-overrides. New trees go under `by-key/`, including the default build.
-For staged fmt, spdlog, simdjson and date, the key covers the names, modes
-and contents of the copies used to build. If a tree cannot be fingerprinted
-(for example, a dangling link), packaging builds without caching.
-It also skips reuse and publication with `CMAKE_TOOLCHAIN_FILE`: the
-workflow key covers the absolute path and entry file, but CMake can load
-further inputs dynamically.
+Packaging reads a flat prebuilt tree only with umask `022` and without
+staged dependency overrides. New trees go under `by-key/`, including the
+default build. The key includes the process umask and, for staged fmt,
+spdlog, simdjson and date, the names, modes and contents of the copies used
+to build. Packaging builds without caching when a tree cannot be
+fingerprinted, for example if it has a dangling link. Custom compiler or
+linker flags, compiler header search paths, CMake compiler launchers and
+`CMAKE_TOOLCHAIN_FILE` also cause packaging to build without caching
+because these settings can read files outside the staged sources.

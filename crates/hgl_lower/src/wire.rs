@@ -8,6 +8,7 @@ mod capture;
 mod children;
 mod comprehension;
 pub mod condition;
+mod dispatch;
 mod inputs;
 mod lifting;
 mod mapping;
@@ -18,6 +19,8 @@ mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
+pub(crate) use dispatch::programs;
+pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
@@ -38,6 +41,7 @@ use crate::statement::{self, Ordinary};
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
+use hgl_analyser::monomorphise::Chosen;
 use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Type};
 use hgl_diagnostics::Location;
 
@@ -127,6 +131,13 @@ pub enum StructOp {
     LiftedCast,
     /// Inspect the whole value at each tick and publish a boolean.
     LiftedTest,
+    /// Ask the connection while the graph is built, for an ordinary `bool`:
+    /// the step that ends an [`Inside`](crate::statement::Inside) of value
+    /// code, and gives no connection (EXPR-34.8).
+    Test,
+    /// As [`Self::Test`], whether a cast gave a connection: true for
+    /// `!= null` and false for `== null` (EXPR-34.9).
+    Presence(bool),
 }
 
 /// The operation of a wire, independent of a target.
@@ -203,6 +214,13 @@ pub enum Wired {
         /// The resolved call.
         call: Box<Call>,
     },
+    /// An ask of a mesh (MESH-3). It holds its key whether or not its result
+    /// is read, so it is never left out, and two equal ones stay two (FN-3).
+    #[non_exhaustive]
+    Ask {
+        /// The mesh, the key, the options and the path.
+        ask: Box<Ask>,
+    },
     /// An ordinary value offered as a connection (FN-3).
     #[non_exhaustive]
     Constant {
@@ -258,6 +276,9 @@ pub struct Call {
     /// FN-17: the graph of an anonymous function, which is this call's own.
     /// `None` for any other callee.
     pub graph: Option<Rc<Lowering>>,
+    /// GEN-39e: what the call chooses, where its callee is a dispatch. That
+    /// has no code of its own: a target runs one of the arms.
+    pub dispatch: Option<Box<Dispatched>>,
 }
 
 impl Call {
@@ -267,6 +288,50 @@ impl Call {
         let mut order: Vec<_> = self.inputs.iter().enumerate().collect();
         // Stable sorting keeps the omitted inputs in declaration order.
         order.sort_by_key(|(_, input)| input.written.unwrap_or(usize::MAX));
+        order
+    }
+}
+
+/// An ask of a mesh, as the graph that it stands in has it. One graph can be
+/// called by a member and by an entry, and is written once (MESH-3, condition
+/// 1). So whether the ask is in line or from outside is not here, nor which
+/// instance one without a path is for: the graph around it says both
+/// ([`Stands`](crate::meshes::Stands)).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Ask {
+    /// The mesh, with its generic arguments.
+    pub callee: Callee,
+    /// Where the typed call is, or the mesh where it is given as a function
+    /// (MESH-1, condition 5).
+    pub site: Location,
+    /// The key.
+    pub key: Input,
+    /// The options in the order declared, each left out with its default
+    /// (MESH-9, condition 3). `path` is none of them.
+    pub options: Vec<Input>,
+    /// The `path` it writes, a compile-time constant.
+    pub path: Option<Box<Expr>>,
+    /// What each program that it is part of chooses its member from
+    /// ([`Meshes::asked`](crate::meshes::Meshes::asked)).
+    pub chosen: Vec<Chosen>,
+}
+
+impl Ask {
+    /// The key and then the options.
+    pub fn inputs(&self) -> impl Iterator<Item = &Input> {
+        std::iter::once(&self.key).chain(&self.options)
+    }
+
+    /// [`Ask::inputs`], each of which may be changed.
+    pub(crate) fn inputs_mut(&mut self) -> impl Iterator<Item = &mut Input> {
+        std::iter::once(&mut self.key).chain(&mut self.options)
+    }
+
+    /// EXPR-2: written arguments first, then defaults in parameter order.
+    pub fn evaluation_order(&self) -> Vec<&Input> {
+        let mut order: Vec<_> = self.inputs().collect();
+        order.sort_by_key(|input| (input.written.unwrap_or(usize::MAX), input.parameter));
         order
     }
 }
@@ -354,6 +419,43 @@ pub(crate) fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unw
     });
     crate::check::debug_run(&run, site, inputs);
     run
+}
+
+/// EXPR-34.8, EXPR-34.9: what `value`, a test of a plain connection's struct
+/// or of a cast of one, asks while the graph is built: the producers of the
+/// connection asked, and the question. `None` for any other value.
+pub(crate) fn question(site: &Site, value: &Expr) -> Option<Vec<Step>> {
+    let (asked, ty, operation) = match &value.kind {
+        ExprKind::StructTest { value, of, .. } => (value, of, StructOp::Test),
+        ExprKind::CastPresence { value, present } => {
+            // The struct cast to, of the `S?` that the cast gives.
+            let ty = match &value.ty {
+                Type::Nullable(of) => of,
+                other => other,
+            };
+            (value, ty, StructOp::Presence(*present))
+        }
+        _ => return None,
+    };
+    let mut builder = Builder::new(site);
+    if value.is_connection() || !builder.is_connection_expr(asked) {
+        return None;
+    }
+    let of = builder.port(asked);
+    builder.steps.push(Step::Wire(Wire {
+        at: value.at,
+        what: Wired::Struct {
+            of,
+            ty: ty.clone(),
+            operation,
+        },
+        gives: None,
+        sequenced: false,
+        declares: None,
+        assignment: None,
+        discarded: false,
+    }));
+    Some(builder.steps)
 }
 
 /// CTRL-14, EXPR-15, FN-7: lower a binding, assignment, composition return

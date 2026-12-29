@@ -38,6 +38,17 @@ use super::statements::Scope;
 use super::types::{BYTES, enum_member};
 use crate::runtime;
 
+/// The typed form of `value`, a resolved local or question.
+pub(super) fn leaf(value: &Code, kind: ExprKind) -> Expr {
+    Expr {
+        kind,
+        ty: value.ty.clone(),
+        at: value.at,
+        category: hgl_analyser::hir::ValueCategory::Value,
+        widened: false,
+    }
+}
+
 impl Emitter<'_> {
     /// Context for typed code inside and outside written hooks.
     pub(super) fn values<'a>(&'a self, scope: &'a Scope) -> Values<'a> {
@@ -136,6 +147,9 @@ impl Emitter<'_> {
                 } else {
                     ExprKind::Local(*local)
                 };
+                if let Some(written) = self.structure_read(scope, &leaf(value, kind.clone())) {
+                    return written;
+                }
                 let written = self
                     .reader_value(scope, *local, narrowed, at)
                     .or_else(|| self.family_leaf(scope, value, kind))
@@ -156,6 +170,11 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
+            K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => format!(
+                "::{}::any::box_nullable({})",
+                runtime::NAMESPACE,
+                self.code_value(scope, of)
+            ),
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
                 self.code_value(scope, of)
@@ -251,16 +270,7 @@ impl Emitter<'_> {
     /// Adapt a single resolved local or question to the existing
     /// temporal families. No typed children are needed for either.
     fn family_leaf(&mut self, scope: &mut Scope, value: &Code, kind: ExprKind) -> Option<String> {
-        self.form_expression(
-            scope,
-            &Expr {
-                kind,
-                ty: value.ty.clone(),
-                at: value.at,
-                category: hgl_analyser::hir::ValueCategory::Value,
-                widened: false,
-            },
-        )
+        self.form_expression(scope, &leaf(value, kind))
     }
 
     /// ERR-12. The optional tested may live in a port or in configuration.
@@ -352,7 +362,8 @@ impl Emitter<'_> {
             | ExprKind::Field { .. }
             | ExprKind::Tagged { .. }
             | ExprKind::TagTest { .. } => true,
-            _ => false,
+            // EXPR-34: a test, a cast and a proof only look at a value.
+            _ => hgl_lower::code::struct_operand(value).is_some(),
         }
     }
 
@@ -370,8 +381,21 @@ impl Emitter<'_> {
             return written.clone();
         }
         if let Some(inner) = hgl_lower::code::struct_operand(value) {
-            self.expression(scope, inner);
-            return self.missing_reason(value.at, &reasons::STRUCT_TEST);
+            return self.struct_question(scope, value, inner);
+        }
+        // TIME-9a.3: "`value.name` is read where it stands". What has no whole
+        // value is asked for its keys or its size alone.
+        if !scope.shown.is_empty()
+            && !self.keeps_given(&value.ty)
+            && let Some(view) = self.shown_view(scope, value)
+        {
+            scope.read = true;
+            scope.acted = true;
+            let at = self.source_location(value.at);
+            return format!("::{}::checked_whole({view}, {at})", runtime::NAMESPACE);
+        }
+        if let Some(written) = self.structure_read(scope, value) {
+            return written;
         }
         // END-11: a part of `out`, whatever forms the way to it has.
         if let ExprKind::ChildEndpoint {
@@ -966,16 +990,14 @@ impl Emitter<'_> {
         ))
     }
 
-    /// Checks `any` / `any?` conversions that `hgl_analyser` currently
-    /// leaves open (`TYPE-8` analyser is planned) before emitting C++:
-    /// refuses `null` or `T?` into unqualified `any` (`TYPE-14`) and refuses
-    /// unboxing `any` into a narrower type. Returns `false` after reporting.
+    /// Guard against ill-typed input when emission continues after an
+    /// analyser error (TYPE-8, TYPE-14).
     pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
         self.check_any_type(expected, &value.ty, null_only(value), value.at)
     }
 
-    /// Type-level check shared by [`Self::check_any_conversion`] and struct
-    /// field defaults (`TYPE-8`, `TYPE-14`).
+    /// A box has no implicit conversion to a concrete type (EXPR-5).
+    /// The analyser records reads and whole nullable boxes explicitly.
     pub(super) fn check_any_type(
         &mut self,
         expected: &Type,
@@ -983,82 +1005,21 @@ impl Emitter<'_> {
         is_null: bool,
         at: Location,
     ) -> bool {
-        let is_any = |ty: &Type| *ty == Type::Scalar(Scalar::Any);
-        let is_opt_any =
-            |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any));
-        let is_delta_any =
-            |ty: &Type| matches!(ty, Type::Delta(inner) if is_any(inner) || is_opt_any(inner));
-        let is_delta_opt_any = |ty: &Type| matches!(ty, Type::Delta(inner) if is_opt_any(inner));
-        let is_opt_delta_opt_any =
-            |ty: &Type| matches!(ty, Type::Nullable(inner) if is_delta_opt_any(inner));
-        if is_any(expected) {
-            if is_null {
-                self.refuse(
-                    at,
-                    reasons::with(&reasons::ANY_CONVERSION, &[&"null", expected]),
-                );
-                return false;
-            }
-            if matches!(value_ty, Type::Nullable(_)) {
-                self.refuse(
-                    at,
-                    reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
-                );
-                return false;
-            }
-        }
-        // TYPE-14: a recursive nullable is represented by `hglrt::recursive<T>`,
-        // which `hglrt::any` excludes from its converting constructor.
-        if is_opt_any(expected)
-            && let Type::Nullable(inner) = value_ty
-            && super::composites::indirect_payload(self.program, inner)
-        {
-            self.refuse(
-                at,
-                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
-            );
-            return false;
-        }
-        // TYPE-16g.3: `delta<any>` is `any`, so `any` converts to `delta<any?>`
-        // (and `delta<any>` and `delta<any?>?`) without unboxing. An implicit
-        // non-`any` value cannot chain through `any` into C++'s
-        // `nullable_delta<any, any>` (or `optional<nullable_delta<any, any>>`).
-        if is_delta_opt_any(expected)
-            && *value_ty != *expected
-            && *value_ty != Type::Unknown
-            && !is_any(value_ty)
+        let any = Type::Scalar(Scalar::Any);
+        let nullable_any = |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == any);
+        let delta = |ty: &Type| matches!(ty, Type::Delta(inner) if nullable_any(inner));
+        let boxed = |ty: &Type| *ty == any || delta(ty);
+        let optional = matches!(expected, Type::Nullable(inner) if boxed(inner));
+        if boxed(expected) && (is_null || matches!(value_ty, Type::Nullable(_)))
+            || (*value_ty == any || nullable_any(value_ty))
+                && *expected != Type::Unknown
+                && !boxed(expected)
+                && !optional
         {
             let shown: &dyn std::fmt::Display = if is_null { &"null" } else { value_ty };
             self.refuse(
                 at,
                 reasons::with(&reasons::ANY_CONVERSION, &[shown, expected]),
-            );
-            return false;
-        }
-        if let Type::Nullable(inner) = expected
-            && is_delta_opt_any(inner)
-            && !is_null
-            && *value_ty != *expected
-            && *value_ty != **inner
-            && *value_ty != Type::Unknown
-            && !is_any(value_ty)
-        {
-            self.refuse(
-                at,
-                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
-            );
-            return false;
-        }
-        if (is_any(value_ty) || is_opt_any(value_ty))
-            && *expected != Type::Unknown
-            && !is_any(expected)
-            && !is_opt_any(expected)
-            && !is_delta_any(expected)
-            && !is_opt_delta_opt_any(expected)
-        {
-            self.refuse(
-                at,
-                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
             );
             return false;
         }
