@@ -68,7 +68,7 @@ fn group_operation(
             let _ = writeln!(
                 diagnostics,
                 "packed process group {}: {operation}: {error}",
-                group.as_raw()
+                group.as_raw_pid()
             );
             Err(error)
         }
