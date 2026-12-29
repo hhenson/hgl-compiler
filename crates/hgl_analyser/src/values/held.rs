@@ -125,11 +125,9 @@ pub(super) fn listed_output(
     };
     // GEN-7 I11: signal can constrain a temporal callback's input, but
     // cannot be a result or an entry in one.
-    let signal = ty.any_part_within(
-        &is_signal,
-        &|_| false,
-        &|part| !matches!(part, Type::Function(_)),
-    );
+    let signal = ty.any_part_within(&is_signal, &|_| false, &|part| {
+        !matches!(part, Type::Function(_))
+    });
     if signal || ty.any_part(&invalid, &|_| false) {
         return None;
     }
