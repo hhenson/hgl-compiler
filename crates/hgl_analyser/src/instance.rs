@@ -1616,11 +1616,6 @@ fn open_part(expression: &Expr, discarded: bool) -> bool {
     generic || waiting || unread
 }
 
-/// The `timeout` that a service given as a function carries (SVC-3a item 3).
-fn carried_timeout(callee: &mut Callee) -> Option<&mut Expr> {
-    callee.service_options_mut()?.timeout.as_mut()
-}
-
 /// The binding of an ordinary value that a function carries, `value`.
 fn carried_local(value: &Expr, name: String) -> Local {
     Local {
@@ -1632,9 +1627,9 @@ fn carried_local(value: &Expr, name: String) -> Local {
     }
 }
 
-/// Carry an anonymous function's immutable environment, and the `timeout`
-/// of a service (SVC-3a item 3), as ordinary
-/// parameters of the specialized function. Its compile-time identity is
+/// Carry an anonymous function's immutable environment and the options of
+/// a service or mesh (SVC-3a item 3, MESH-9, FN-17) as ordinary parameters
+/// of the specialized function. Its compile-time identity is
 /// kept separately from the captures supplied by each invocation.
 fn hidden_captures(
     functions: &[(usize, Callee)],
@@ -1671,9 +1666,11 @@ fn hidden_captures(
         signature.parameters.len() - 1
     };
     for (slot, callee) in &mut functions {
-        if let Some(timeout) = carried_timeout(callee) {
-            let local = carried_local(timeout, String::new());
-            timeout.kind = ExprKind::Local(hidden(local, *slot, 0));
+        if let Some(options) = callee.service_options_mut() {
+            for (index, value) in options.captured_values_mut().enumerate() {
+                let local = carried_local(value, String::new());
+                value.kind = ExprKind::Local(hidden(local, *slot, index));
+            }
             continue;
         }
         let Callee::Anonymous(function) = callee else {

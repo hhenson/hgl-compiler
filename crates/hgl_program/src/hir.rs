@@ -1859,12 +1859,24 @@ pub struct ServiceOptions {
 }
 
 impl ServiceOptions {
+    /// Values carried through a function parameter, in hidden slot order
+    /// (SVC-3a item 3, MESH-9, FN-17).
+    pub fn captured_values(&self) -> impl Iterator<Item = &Expr> {
+        self.timeout
+            .iter()
+            .chain(self.mesh.iter().map(|(_, value)| value))
+    }
+
+    /// [`ServiceOptions::captured_values`], each of which may be changed.
+    pub fn captured_values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.timeout
+            .iter_mut()
+            .chain(self.mesh.iter_mut().map(|(_, value)| value))
+    }
+
     /// The options, in the order an instance takes them.
     fn values(&self) -> impl Iterator<Item = &Expr> {
-        self.path
-            .iter()
-            .chain(&self.timeout)
-            .chain(self.mesh.iter().map(|(_, value)| value))
+        self.path.iter().chain(self.captured_values())
     }
 
     /// [`ServiceOptions::values`], each of which may be changed.
