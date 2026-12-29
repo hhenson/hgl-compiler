@@ -224,11 +224,14 @@ hgraph: done
 
 ## TYPE-8
 
-analyser: planned
+analyser: partial
 
-- Typing of `any`
+- A box widens no further to a concrete value (EXPR-5). A place expecting
+  `any` reads `any?` with `NullRead`, including the result of an `if` with
+  no `else` (CTRL-10, ERR-12). A different nullable such as `i64?` widens
+  whole to `any` (GEN-5k). A written `null` needs a nullable place (TYPE-14).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
-  `list<any> == list<any>`, unboxing, `NullRead` for `any? -> any`, rejecting
+  `list<any> == list<any>`, rejecting
   `any == null` and non-callable operations), and empty-box syntax and
   semantics (no spec form yet).
 
@@ -246,9 +249,10 @@ hgraph: partial
   operand as `hglrt::any`. `may_fail` treats non-empty set/dictionary literals
   whose keys may hold `any` as fallible so `key.unstable` preserves EXPR-2
   order.
-- Unsupported `any` / `any?` conversions (`null`, a block or an `if` that is null
-  alone, `any?`, or `i64?` into `any`;
-  `any` into a narrower type) are diagnosed before emitting C++ (`TYPE-14`).
+- A whole nullable boxed as `any` keeps its exact nullable type. At an
+  `any?` place a nullable widens its payload and preserves absence, including
+  a recursive field. A value can publish as `delta<any?>` or
+  `delta<any?>?` in one conversion (TYPE-14, TYPE-16g.3).
 - `key_hash` rejects an `any` holding `f64` (statically, including through
   cyclic `recursive` payloads, or dynamically) as a set element or dictionary
   key with `key.unstable` (TYPE-1). Missing equality or hash capabilities
