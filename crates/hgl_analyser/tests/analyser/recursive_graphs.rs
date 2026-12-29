@@ -125,6 +125,10 @@ fn a_set_of_graphs_is_reported_once() {
     let two = "fn a(x: i64) -> i64 => x + c(x) + b(x)\nfn b(x: i64) -> i64 => a(x)\nfn c(x: i64) -> i64 => a(x)";
     rejects(two, "2:28");
     assert_eq!(message(two), "`a` always calls itself, through `c`");
+    // What a graph of the set calls outside it is no part of the round.
+    let beside = "fn a(x: i64) -> i64 => leaf(x) + b(x)\nfn b(x: i64) -> i64 => hub(x) + a(x)\nfn hub(x: i64) -> i64 => leaf(x)\nfn leaf(x: i64) -> i64 => x";
+    rejects(beside, "2:34");
+    assert_eq!(message(beside), "`a` always calls itself, through `b`");
     // A choice on the way round ends it.
     assert_eq!(
         found(

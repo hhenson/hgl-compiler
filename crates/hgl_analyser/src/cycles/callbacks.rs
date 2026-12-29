@@ -39,6 +39,9 @@ struct Gathered {
     found: BTreeSet<Invocation>,
     required: Vec<Required>,
     expanded: HashSet<Location>,
+    /// The declarations whose summaries were read: when one of them grows,
+    /// this walk can find more.
+    consulted: HashSet<Declared>,
 }
 
 /// The invoking default parameter, if any, and the invocation (UNIT-8).
@@ -119,6 +122,13 @@ pub(super) struct CallbackUses {
     /// walk's bound.
     #[cfg(test)]
     pub(super) direct_walks: std::cell::Cell<usize>,
+    /// How many times a declaration was walked, for a test of the bound.
+    #[cfg(test)]
+    walks: usize,
+    /// How many arguments calls were asked for a target, for a test of the
+    /// bound.
+    #[cfg(test)]
+    arguments_read: std::cell::Cell<usize>,
 }
 
 impl CallbackUses {
@@ -169,9 +179,20 @@ impl CallbackUses {
                     .push((module, index));
             }
         }
+        // Each declaration is walked in order, and again in the next round
+        // where a summary it read has grown since: in this round when it
+        // comes after the one that grew.
+        let mut readers: HashMap<Declared, BTreeSet<usize>> = HashMap::new();
+        let mut pending: BTreeSet<usize> = (0..declarations.len()).collect();
+        let mut next: BTreeSet<usize> = BTreeSet::new();
         loop {
-            let mut changed = false;
-            for &(declaration, statements, conditions) in &declarations {
+            while let Some(position) = pending.pop_first() {
+                let (declaration, statements, conditions) = declarations[position];
+                #[cfg(test)]
+                {
+                    calls.walks += 1;
+                }
+                let mut changed = false;
                 let mut gathered = Gathered::default();
                 calls.gather(program, statements, &mut gathered);
                 for line in conditions {
@@ -184,14 +205,13 @@ impl CallbackUses {
                 known.extend(gathered.found);
                 changed |= known.len() != before;
                 changed |= calls.record_required(program, declaration, None, gathered.required);
+                let mut consulted = gathered.consulted;
 
                 // UNIT-7: a default has no formal values in scope, but
                 // its calls use the declaration's own requirements.
                 let unit = &program.modules[declaration.0];
-                let Some(defaults) = unit.defaults.get(declaration.1) else {
-                    continue;
-                };
-                for (slot, default) in defaults.iter().enumerate() {
+                let defaults = unit.defaults.get(declaration.1);
+                for (slot, default) in defaults.into_iter().flatten().enumerate() {
                     let Some(default) = default else { continue };
                     if !unit.declarations[declaration.1].declares_default(default) {
                         continue;
@@ -202,11 +222,25 @@ impl CallbackUses {
                         .walk(&mut |expr| calls.gather_call(program, expr, &mut used));
                     changed |=
                         calls.record_required(program, declaration, Some(slot), used.required);
+                    consulted.extend(used.consulted);
+                }
+                for called in consulted {
+                    readers.entry(called).or_default().insert(position);
+                }
+                if changed && let Some(readers) = readers.get(&declaration) {
+                    for &reader in readers {
+                        if reader > position {
+                            pending.insert(reader);
+                        } else {
+                            next.insert(reader);
+                        }
+                    }
                 }
             }
-            if !changed {
+            if next.is_empty() {
                 return calls;
             }
+            std::mem::swap(&mut pending, &mut next);
         }
     }
 
@@ -293,16 +327,19 @@ impl CallbackUses {
         called: Declared,
         arguments: &'a [Argument],
     ) -> impl Iterator<Item = (&'a Callee, &'a [usize])> + 'a {
-        self.bodies
-            .get(&called)
-            .into_iter()
+        let uses = self.bodies.get(&called).filter(|uses| !uses.is_empty());
+        let targets = match uses {
+            Some(_) => {
+                #[cfg(test)]
+                self.arguments_read
+                    .set(self.arguments_read.get() + arguments.len());
+                supplied_targets(arguments)
+            }
+            None => HashMap::new(),
+        };
+        uses.into_iter()
             .flatten()
-            .filter_map(move |used| {
-                Some((
-                    supplied_target(arguments, used.slot)?,
-                    used.supplied.as_slice(),
-                ))
-            })
+            .filter_map(move |used| Some((*targets.get(&used.slot)?, used.supplied.as_slice())))
     }
 
     /// Answers invoked by the body or a selected default, with the slots supplied.
@@ -346,6 +383,7 @@ impl CallbackUses {
         given: &[usize],
         gathered: &mut Gathered,
     ) {
+        gathered.consulted.insert(called);
         for (answer, used) in self.of_answers(called, answers, given) {
             match answer {
                 Answer::Stated(position) => {
@@ -433,6 +471,7 @@ impl CallbackUses {
                         gathered,
                     );
                 }
+                gathered.consulted.insert(called);
                 for (target, supplied) in self.of_call(called, arguments) {
                     match target {
                         Callee::Parameter {
@@ -497,15 +536,131 @@ pub(super) fn supplied_slots(arguments: &[Argument]) -> Vec<usize> {
     slots.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-fn supplied_target(arguments: &[Argument], slot: usize) -> Option<&Callee> {
-    arguments
+/// The callable known where it is written that each parameter is given: the
+/// first, where a pack is given several.
+fn supplied_targets(arguments: &[Argument]) -> HashMap<usize, &Callee> {
+    let mut targets = HashMap::new();
+    for argument in arguments {
+        if let ExprKind::StaticCallable(target) = &argument.value.kind
+            && let Some(slot) = argument.parameter
+        {
+            targets.entry(slot).or_insert(target.as_ref());
+        }
+    }
+    targets
+}
+
+/// The typed program of `text`, module `m`, and the position of that module.
+#[cfg(test)]
+fn typed(text: &str) -> (Program, usize) {
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::SourceMap;
+
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut files: Vec<_> = crate::CORE_FILES
         .iter()
-        .find_map(|argument| match &argument.value.kind {
-            ExprKind::StaticCallable(target) if argument.parameter == Some(slot) => {
-                Some(target.as_ref())
+        .map(|&(name, text)| sources.add(name, text).unwrap())
+        .collect();
+    files.push(sources.add("m.hgl", text).unwrap());
+    let program = crate::tests::analyse_files(&sources, &files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program
+        .modules
+        .iter()
+        .position(|unit| unit.path == "m")
+        .unwrap();
+    (program, module)
+}
+
+/// UNIT-8, FN-17: along a chain of relays, a declaration is walked again only
+/// where a summary it reads has grown, in either order of the chain.
+#[test]
+fn a_chain_of_relays_is_walked_a_fixed_number_of_times() {
+    const FORM: &str = "(f: const fn(i64) -> i64) -> i64 =>";
+    let walks = |relays: usize, callers_first: bool| {
+        let mut lines: Vec<String> = (0..relays)
+            .map(|relay| format!("const fn r{relay}{FORM} r{}(f)\n", relay + 1))
+            .collect();
+        lines.push(format!("const fn r{relays}{FORM} f(1)\n"));
+        if !callers_first {
+            lines.reverse();
+        }
+        let (program, module) = typed(&format!("module m\n{}", lines.concat()));
+        let calls = CallbackUses::of(&program);
+        for relay in 0..=relays {
+            let declared = program.modules[module].scope[&format!("r{relay}")][0];
+            assert_eq!(calls.bodies[&(module, declared)].len(), 1, "r{relay}");
+        }
+        calls.walks
+    };
+    for callers_first in [false, true] {
+        // Core's own declarations are walked the same number of times in
+        // each program, so what more relays add is theirs alone.
+        let (fewer, more) = (walks(16, callers_first), walks(32, callers_first));
+        assert!(more - fewer <= 2 * 16, "{fewer} and {more} walks");
+    }
+}
+
+/// FN-17, EXPR-2: a call with many callables is read once for all of them,
+/// labelled in any order; one that is left out has no target.
+#[test]
+fn a_calls_targets_are_found_in_one_pass() {
+    use std::fmt::Write;
+
+    for slots in [16, 32] {
+        let mut text = String::from("module m\n");
+        let mut parameters = Vec::new();
+        let mut uses = Vec::new();
+        let mut arguments = Vec::new();
+        for slot in 0..slots {
+            writeln!(text, "const fn t{slot}(x: i64) -> i64 => x + {slot}").unwrap();
+            parameters.push(format!("f{slot}: const fn(i64) -> i64"));
+            uses.push(format!("f{slot}(1)"));
+            arguments.push(format!("f{slot}: t{slot}"));
+        }
+        arguments.reverse();
+        let body = uses.join(" + ");
+        writeln!(
+            text,
+            "const fn all({}, last: i64 = 0) -> i64 => {body} + last",
+            parameters.join(", ")
+        )
+        .unwrap();
+        writeln!(
+            text,
+            "const fn call() -> i64 => all({})",
+            arguments.join(", ")
+        )
+        .unwrap();
+        let (program, module) = typed(&text);
+        let calls = CallbackUses::of(&program);
+        let unit = &program.modules[module];
+        let position = |name: &str| unit.scope[name][0];
+        let body = unit.bodies[position("call")].as_ref().unwrap();
+        let mut found = Vec::new();
+        let before = calls.arguments_read.get();
+        walk_statements(&body.statements, &mut |expression| {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &expression.kind
+                && callee.declaration() == Some((module, position("all")))
+            {
+                found.extend(
+                    calls
+                        .of_call((module, position("all")), arguments)
+                        .map(|(target, _)| target.declaration().unwrap()),
+                );
             }
-            _ => None,
-        })
+        });
+        let expected: Vec<Declared> = (0..slots)
+            .map(|slot| (module, position(&format!("t{slot}"))))
+            .collect();
+        assert_eq!(found, expected);
+        // The omitted `last` can be an argument too, filled by its default.
+        let read = calls.arguments_read.get() - before;
+        assert!(read <= slots + 1, "{read} arguments for {slots}");
+    }
 }
 
 /// UNIT-8, GEN-16: two omissions per level give exponentially many

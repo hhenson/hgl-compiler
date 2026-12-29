@@ -18,13 +18,14 @@ pub fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
     resolve_except(program, diagnostics, None);
 }
 
-/// Rebuild the import graph for the whole program. An installed core
-/// scope has no imports and already binds its own operators (GEN-4).
+/// Rebuild the import graph for the whole program, and give it to the
+/// passes after this one. An installed core scope has no imports and
+/// already binds its own operators (GEN-4).
 pub fn resolve_except(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
     resolved: Option<usize>,
-) {
+) -> DiGraph<(), ()> {
     find_modules(program, diagnostics);
     for index in 0..program.modules.len() {
         if Some(index) == resolved {
@@ -37,7 +38,9 @@ pub fn resolve_except(
         crate::declare::bind_test_declarations(program, index, diagnostics);
         bind_implementations(program, index, diagnostics);
     }
-    check_cycles(program, diagnostics);
+    let graph = import_graph(program);
+    check_cycles(program, &graph, diagnostics);
+    graph
 }
 
 /// UNIT-2: finds the module each import names. One that no file declares
@@ -491,19 +494,22 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
 }
 
 /// The imports of `program`: a node for each module and an edge for each
-/// module another imports. `petgraph` numbers nodes in the order they are
-/// added, so node `n` is module `n`.
-pub(crate) fn import_graph(program: &Program) -> DiGraph<(), ()> {
+/// module another imports, in the order first written. `petgraph` numbers
+/// nodes in the order they are added, so node `n` is module `n`.
+fn import_graph(program: &Program) -> DiGraph<(), ()> {
     let mut graph: DiGraph<(), ()> = DiGraph::new();
     for _ in &program.modules {
         graph.add_node(());
     }
     for (index, module) in program.modules.iter().enumerate() {
+        // One edge however often the module is imported. `update_edge` would
+        // look through the edges before it for each import.
+        let mut met: HashSet<usize> = HashSet::new();
         for import in module.files.iter().flat_map(|file| &file.imports) {
-            if let Some(target) = import.module {
-                // `update_edge` adds the edge once however often the
-                // module is imported.
-                graph.update_edge(NodeIndex::new(index), NodeIndex::new(target), ());
+            if let Some(target) = import.module
+                && met.insert(target)
+            {
+                graph.add_edge(NodeIndex::new(index), NodeIndex::new(target), ());
             }
         }
     }
@@ -515,12 +521,11 @@ pub(crate) fn import_graph(program: &Program) -> DiGraph<(), ()> {
 /// Each group of modules that import one another is reported once, at
 /// an import that the order of the files cannot change: the first import
 /// into the group in the group's first module by path.
-fn check_cycles(program: &Program, diagnostics: &mut Diagnostics) {
-    let graph = import_graph(program);
+fn check_cycles(program: &Program, graph: &DiGraph<(), ()>, diagnostics: &mut Diagnostics) {
     // A strongly connected component is a largest set of nodes that all
     // reach one another: here, modules in a cycle of imports. A module
     // in no cycle is a component of its own, unless it imports itself.
-    for component in kosaraju_scc(&graph) {
+    for component in kosaraju_scc(graph) {
         let mut members: Vec<usize> = component.iter().map(|node| node.index()).collect();
         members.sort_unstable();
         let first = members[0];

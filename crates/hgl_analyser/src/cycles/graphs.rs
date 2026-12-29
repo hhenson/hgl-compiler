@@ -35,7 +35,7 @@
 //! argument is no call of it, and a call of a function parameter is none of
 //! a graph this check knows (FN-17).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use petgraph::algo::kosaraju_scc;
@@ -223,6 +223,42 @@ fn report(program: &Program, wired: &Wired, diagnostics: &mut Diagnostics) {
         let test_only = unit.declarations[declaration].test_only;
         (unit.path.as_str(), module, test_only, declaration)
     };
+    let mut findings = Vec::new();
+    let groups = groups(wired);
+    // The group each graph is in, for one look at each call.
+    let group_of: HashMap<Declared, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, members)| members.iter().map(move |&member| (member, group)))
+        .collect();
+    for (group, mut members) in groups.into_iter().enumerate() {
+        let inside = |called: Declared| group_of.get(&called) == Some(&group);
+        members.sort_by(|left, right| order(left).cmp(&order(right)));
+        let first = members[0];
+        // One graph is a round only where it calls itself.
+        let Some(&(at, called)) = wired[&first].iter().find(|&&(_, called)| inside(called)) else {
+            continue;
+        };
+        findings.push((first, at, round(wired, first, called, inside)));
+    }
+    findings.sort_by(|left, right| order(&left.0).cmp(&order(&right.0)));
+    for (_, at, round) in findings {
+        diagnostics.emit(recursive(program, at, &round));
+    }
+}
+
+/// The largest sets of graphs that reach one another by the calls of `wired`.
+fn groups(wired: &Wired) -> Vec<Vec<Declared>> {
+    let graph = graph_of(wired);
+    kosaraju_scc(&graph)
+        .into_iter()
+        .map(|group| group.into_iter().map(|node| graph[node]).collect())
+        .collect()
+}
+
+/// A node for each graph of `wired`, and one edge to each graph it calls, in
+/// the order first called.
+fn graph_of(wired: &Wired) -> DiGraph<Declared, ()> {
     let mut graph: DiGraph<Declared, ()> = DiGraph::new();
     let mut nodes: HashMap<Declared, NodeIndex> = HashMap::new();
     let mut graphs: Vec<_> = wired.keys().copied().collect();
@@ -231,36 +267,30 @@ fn report(program: &Program, wired: &Wired, diagnostics: &mut Diagnostics) {
         nodes.insert(declared, graph.add_node(declared));
     }
     for declared in &graphs {
+        // `update_edge` would look through the edges before it for each call.
+        let mut met: HashSet<NodeIndex> = HashSet::new();
         for (_, called) in &wired[declared] {
             // A graph whose body was not read makes no call.
             let Some(&called) = nodes.get(called) else {
                 continue;
             };
-            graph.update_edge(nodes[declared], called, ());
+            if met.insert(called) {
+                graph.add_edge(nodes[declared], called, ());
+            }
         }
     }
-    let mut findings = Vec::new();
-    for group in kosaraju_scc(&graph) {
-        let mut members: Vec<Declared> = group.iter().map(|&node| graph[node]).collect();
-        members.sort_by(|left, right| order(left).cmp(&order(right)));
-        let first = members[0];
-        // One graph is a round only where it calls itself.
-        let Some(&(at, called)) = wired[&first]
-            .iter()
-            .find(|(_, called)| members.contains(called))
-        else {
-            continue;
-        };
-        findings.push((first, at, round(wired, first, called)));
-    }
-    findings.sort_by(|left, right| order(&left.0).cmp(&order(&right.0)));
-    for (_, at, round) in findings {
-        diagnostics.emit(recursive(program, at, &round));
-    }
+    graph
 }
 
 /// The graphs on the shortest round that `first`'s call of `called` begins.
-fn round(wired: &Wired, first: Declared, called: Declared) -> Vec<Declared> {
+/// `inside` tells the graphs of their set: a call that leaves it comes back
+/// to none of them, so it is not followed.
+fn round(
+    wired: &Wired,
+    first: Declared,
+    called: Declared,
+    inside: impl Fn(Declared) -> bool,
+) -> Vec<Declared> {
     let mut from: HashMap<Declared, Declared> = HashMap::from([(called, first)]);
     let mut waiting = VecDeque::from([called]);
     while let Some(graph) = waiting.pop_front() {
@@ -268,7 +298,9 @@ fn round(wired: &Wired, first: Declared, called: Declared) -> Vec<Declared> {
             break;
         }
         for &(_, next) in wired.get(&graph).into_iter().flatten() {
-            if let std::collections::hash_map::Entry::Vacant(entry) = from.entry(next) {
+            if inside(next)
+                && let std::collections::hash_map::Entry::Vacant(entry) = from.entry(next)
+            {
                 entry.insert(graph);
                 waiting.push_back(next);
             }
@@ -321,4 +353,72 @@ fn recursive(program: &Program, at: Location, round: &[Declared]) -> Diagnostic 
         );
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use hgl_diagnostics::Location;
+    use hgl_source::{SourceMap, Span};
+
+    use super::{Declared, Wired, graph_of, groups, round};
+
+    /// The calls of the graphs of one module, each graph by its position.
+    fn wired(calls: &[Vec<usize>]) -> Wired {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "module m\n").expect("a small source");
+        let at = Location::new(file, Span::empty(0));
+        calls
+            .iter()
+            .enumerate()
+            .map(|(graph, calls)| {
+                let calls = calls.iter().map(|&called| (at, (0, called))).collect();
+                ((0, graph), calls)
+            })
+            .collect()
+    }
+
+    /// FN-3: a graph that a graph calls often is one edge of it.
+    #[test]
+    fn a_graph_called_twice_is_one_edge() {
+        let graph = graph_of(&wired(&[vec![0, 1, 0, 2, 1], vec![], vec![1, 1]]));
+        assert_eq!(graph.edge_count(), 4);
+    }
+
+    /// FN-3: finding a round reads the calls of the graphs that can be on it,
+    /// and not those of a graph that they all call.
+    #[test]
+    fn a_round_reads_no_graph_outside_its_set() {
+        for pairs in [16, 32] {
+            // `A` is `2 * i` and `B` the one after it. Each `B` calls the hub
+            // before its `A`, and the hub calls as many leaves.
+            let hub = 2 * pairs;
+            let mut calls = Vec::new();
+            for pair in 0..pairs {
+                calls.push(vec![2 * pair + 1]);
+                calls.push(vec![hub, 2 * pair]);
+            }
+            calls.push((hub + 1..=hub + pairs).collect());
+            calls.resize(hub + 1 + pairs, Vec::new());
+            let wired = wired(&calls);
+            let groups = groups(&wired);
+            let read = Cell::new(0);
+            for pair in 0..pairs {
+                let (first, second): (Declared, Declared) = ((0, 2 * pair), (0, 2 * pair + 1));
+                let group = groups
+                    .iter()
+                    .find(|group| group.contains(&first))
+                    .expect("its set");
+                assert_eq!(group.len(), 2);
+                let found = round(&wired, first, second, |called| {
+                    read.set(read.get() + 1);
+                    group.contains(&called)
+                });
+                assert_eq!(found, [first, second]);
+            }
+            // The two calls of each `B`.
+            assert_eq!(read.get(), 2 * pairs);
+        }
+    }
 }

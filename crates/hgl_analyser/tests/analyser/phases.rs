@@ -1344,9 +1344,12 @@ fn recovered_words_do_not_add_lambda_parameters() {
             &[][..],
         ),
         ("apply(fn(x => ((fn(y) => y + x)(v)))", &[][..]),
-        // UNIT-5: resolution still reports the repeated name in recovery.
+        // The `y` that recovery skips is no second parameter.
+        ("apply(fn(x) => ((fn(y => y + x)(v)))", &[][..]),
+        ("(fn(x = y) -> i64 { let y = x\n return y })(v)", &[][..]),
+        // UNIT-12: a parameter that was read still keeps its name.
         (
-            "apply(fn(x) => ((fn(y => y + x)(v)))",
+            "(fn(y = x) -> i64 { let y = 1\n return y })(v)",
             &[("name/name.duplicate", "y")][..],
         ),
     ] {
