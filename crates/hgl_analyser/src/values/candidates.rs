@@ -1773,9 +1773,8 @@ impl<'a> Typer<'a> {
         // GEN-5k (R4): whether it reads the T of a `T?` operand.
         let reads_nullable = given.iter().zip(bound).any(|(given, &place)| {
             // CTRL-10: an `if` its place types can be a `T?` too.
-            (given.by_place || given.explicit.is_none())
-                && parameter_type(&taken.signature, &taken.type_packs, place)
-                    .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
+            parameter_type(&taken.signature, &taken.type_packs, place)
+                .is_some_and(|ty| self.taken(ty, given.ty()) == Some(Taken::Read))
         });
         let valued_anonymous_parameters = given
             .iter()
@@ -2949,7 +2948,7 @@ impl<'a> Typer<'a> {
             return widening
                 || readings.original.as_ref().is_none_or(|(_, raw)| {
                     raw.value.same(&value) == Some(true)
-                        || !widens_default_literals(&raw.value, &value)
+                        || !literals::widens_default_literals(&raw.value, &value)
                 });
         }
         match (ty, given.ty()) {
@@ -2971,6 +2970,9 @@ impl<'a> Typer<'a> {
             {
                 false
             }
+            // TYPE-10, GEN-8: a fixed extent can still come from the
+            // candidate. The written element types already settled precision.
+            _ if given.takes_extent(ty) => self.fits_argument_place(given, ty, true),
             // EXPR-35: a slice of a fixed-size list is a `list<T>` but where
             // the place expects a fixed-size one.
             _ if given.by_place && !(given.sliced() && !slices::fixed_list(ty)) => {
@@ -3042,8 +3044,10 @@ impl<'a> Typer<'a> {
                 && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
             || converting
                 && place.parameter().is_some()
-                && given.explicit.is_none()
-                && self.taken(ty, given.ty()).is_some()
+                // ERR-12: fixing the operand type still permits reading its payload.
+                && self.taken(ty, given.ty()).is_some_and(|form| {
+                    given.explicit.is_none() || form == Taken::Read
+                })
             || widening
                 && given.explicit.is_none()
                 && is_integer_literal(&given.value)
@@ -3997,10 +4001,24 @@ impl Given {
         }
     }
 
-    /// The written numeric type still supplies context when the selected
+    /// TYPE-10: a candidate may supply a missing extent to a written
+    /// collection, provided its element types match the public pattern.
+    pub(super) fn takes_extent(&self, candidate: &Type) -> bool {
+        self.retried
+            && !self.by_place
+            && self.explicit.as_ref().is_some_and(|written| {
+                super::fit::unsized_at_sized_pattern(candidate, written)
+                    && super::fit::fits_declared_input_pattern(candidate, written)
+            })
+    }
+
+    /// The written type still supplies context when the selected
     /// candidate takes the resulting value through a wider parameter.
     pub(super) fn reread_place<'t>(&'t self, candidate: &'t Type) -> &'t Type {
-        let written = self.explicit.as_ref().filter(|_| !self.by_place);
+        let written = self
+            .explicit
+            .as_ref()
+            .filter(|_| !self.by_place && !self.takes_extent(candidate));
         written.unwrap_or(candidate)
     }
 
@@ -4060,32 +4078,13 @@ impl CallbackOption<'_> {
             } = &self.source
                 && let Ok(value) =
                     typer.instance_default_value(node.view(), expected, (generics, arguments))
-                && widens_default_literals(&self.value.value, &value)
+                && literals::widens_default_literals(&self.value.value, &value)
             {
                 Ok(value)
             } else {
                 Err(fault)
             }
         })
-    }
-}
-
-/// A contextual read may widen an integer literal at any depth (EXPR-5).
-/// The constant reader decides whether each expression fits the new type.
-/// Other parts keep their resolved values, including an implied enum member
-/// whose nominal identity was resolved at the public parameter.
-fn widens_default_literals(public: &ConstantValue, fitted: &ConstantValue) -> bool {
-    match (public, fitted) {
-        (ConstantValue::Int(_), ConstantValue::Float(_)) => true,
-        (ConstantValue::List(public), ConstantValue::List(fitted))
-        | (ConstantValue::Tuple(public), ConstantValue::Tuple(fitted)) => {
-            public.len() == fitted.len()
-                && public
-                    .iter()
-                    .zip(fitted)
-                    .all(|(public, fitted)| widens_default_literals(public, fitted))
-        }
-        _ => public.same(fitted) == Some(true),
     }
 }
 
@@ -4847,6 +4846,28 @@ fn infer_option_bindings(
     }
 }
 
+/// GEN-2, TYPE-10: a fixed-list candidate can infer its extent
+/// from the number of entries in the written sequence.
+fn counted_input(pattern: &Type, given: &Given, actual: &Type) -> Option<Type> {
+    if given.by_place {
+        // EXPR-9, GEN-2: a candidate supplies the collection
+        // reading before its element parameters are known.
+        let collection = super::fit::collected(pattern, &given.value, actual.clone());
+        Some(super::inference::counted(pattern, &given.value, collection))
+    } else if given.retried
+        && given.explicit.is_some()
+        && super::fit::unsized_at_sized_pattern(pattern, actual)
+    {
+        Some(super::inference::counted(
+            pattern,
+            &given.value,
+            actual.clone(),
+        ))
+    } else {
+        None
+    }
+}
+
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -5030,10 +5051,11 @@ fn candidate_bindings(
                 .as_ref()
                 .filter(|_| given.type_evidence)
                 .unwrap_or_else(|| given.inference_type());
+            // ERR-12: even a written nullable can supply its payload for inference.
             let actual = match converting {
                 Some((typer, forms, (payload_parameters, kept_whole), rejects_form))
-                    if given.explicit.is_none()
-                        && (!given.by_place || matches!(actual, Type::Nullable(_))) =>
+                    if matches!(actual, Type::Nullable(_))
+                        || given.explicit.is_none() && !given.by_place =>
                 {
                     // GEN-2: the first argument decides a bare parameter.
                     // A payload may meet that place when the whole form fails.
@@ -5082,18 +5104,8 @@ fn candidate_bindings(
                 tuple_inputs.push((&parameter.ty, actual));
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            // GEN-2, TYPE-10: a fixed-list candidate can infer its extent
-            // from the number of entries in the written sequence.
-            let fixed;
-            let input = if given.by_place {
-                // EXPR-9, GEN-2: a candidate supplies the collection
-                // reading before its element parameters are known.
-                let collection = super::fit::collected(&parameter.ty, &given.value, actual.clone());
-                fixed = super::inference::counted(&parameter.ty, &given.value, collection);
-                &fixed
-            } else {
-                actual
-            };
+            let fixed = counted_input(&parameter.ty, given, actual);
+            let input = fixed.as_ref().unwrap_or(actual);
             // FN-3, TYPE-9: an ordinary value wired into a temporal
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
