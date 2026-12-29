@@ -64,9 +64,8 @@ fn lookup_site(
             .iter()
             .find(|import| import.kind == ImportKind::Alias && import.name == alias)?;
         let imported = &program.modules[import.module?];
-        return subject_location(subject, |head| {
-            public(imported, head).map(|item| (imported, item))
-        });
+        let (head, member) = subject_parts(subject);
+        return location(imported, public(imported, head)?, member);
     }
 
     // SDOC-8, TST-1: the test header and declarations within it see
@@ -76,9 +75,10 @@ fn lookup_site(
         .or_else(|| module.tests.iter().position(|test| test.at == context.at));
     let in_test =
         test_owner.is_some() || enclosing.is_some_and(|(_, declaration)| declaration.test_only);
-    if let Some(location) = subject_location(name, |name| {
-        lookup(program, module, file, name, test_owner, in_test)
-    }) {
+    let (head, member) = subject_parts(name);
+    if let Some((owner, declaration)) = lookup(program, module, file, head, test_owner, in_test)
+        && let Some(location) = location(owner, declaration, member)
+    {
         return Some(location);
     }
 
@@ -104,14 +104,24 @@ fn lookup_site(
         if !visible {
             continue;
         }
-        let subject = &name[dot + 1..];
-        if let Some(location) = subject_location(subject, |name| {
-            if same {
-                local(module, name, in_test).map(|item| (module, item))
-            } else {
-                public(target_module, name).map(|item| (target_module, item))
-            }
-        }) {
+        let (head, member) = subject_parts(&name[dot + 1..]);
+        let mut declarations = target_module
+            .lookup(head)
+            .filter(|item| {
+                if same {
+                    in_test || !item.test_only
+                } else {
+                    item.is_public()
+                }
+            })
+            .peekable();
+        if declarations.peek().is_none() {
+            continue;
+        }
+        // SDOC-8, FN-4: a pair occupies this name. Do not fall through
+        // to an unrelated member while dual links are pending (#2373).
+        let declaration = unique(declarations)?;
+        if let Some(location) = location(target_module, declaration, member) {
             return Some(location);
         }
     }
@@ -186,14 +196,13 @@ fn unique<'a>(mut declarations: impl Iterator<Item = &'a Declaration>) -> Option
     declarations.next().is_none().then_some(declaration)
 }
 
-fn subject_location<'a>(
-    subject: &str,
-    find: impl FnOnce(&str) -> Option<(&'a Module, &'a Declaration)>,
-) -> Option<Location> {
-    let (head, member) = subject
+fn subject_parts(subject: &str) -> (&str, Option<&str>) {
+    subject
         .split_once('.')
-        .map_or((subject, None), |(head, member)| (head, Some(member)));
-    let (module, declaration) = find(head)?;
+        .map_or((subject, None), |(head, member)| (head, Some(member)))
+}
+
+fn location(module: &Module, declaration: &Declaration, member: Option<&str>) -> Option<Location> {
     let Some(member) = member else {
         return Some(declaration.at);
     };

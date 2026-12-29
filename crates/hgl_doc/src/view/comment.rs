@@ -208,11 +208,14 @@ fn prose_sections(
             at += 1;
         }
         // SDOC-7: a fence inside the opening list belongs to the same
-        // CommonMark block. Splitting it off loses the list indentation.
-        if at < lines.len() && literal[at] {
+        // CommonMark block, even across a blank line in a loose list.
+        if at < lines.len() && (literal[at] || blank(lines[at])) {
             let mut blocks = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
             if let Some((Event::Start(Tag::List(_)), range)) = blocks.next() {
-                at = text[..range.end].lines().count();
+                let end = text[..range.end].lines().count();
+                if end > at && literal[at..end].contains(&true) {
+                    at = end;
+                }
             }
         }
         *summary = Markdown::read(lines[..at].join("\n"), false);

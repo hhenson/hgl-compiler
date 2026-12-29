@@ -1454,47 +1454,10 @@ export const fn pick<A, B>(a: A, b: B) -> A => a
 fn shown_fences_keep_their_markdown_containers() {
     let root = tempdir().unwrap();
     let source = root.path().join("sample.hgl");
-    fs::write(
-        &source,
-        r#"module sample
-
-/**
-10. Demo
-    ~~~hgl
-    assert true
-    ~~~
-*/
-export const fn first() -> i64 => 1
-
-/** Summary.
-
-10. Demo
-    ~~~hgl
-    assert true
-    ~~~
-*/
-export const fn second() -> i64 => 2
-
-/** Summary.
-
-Notes for display:
-
-    ~~~hgl
-    assert true
-    ~~~
-
-Examples:
-    ~~~hgl
-    assert true
-    ~~~
-*/
-export const x: i64 = 1
-"#,
-    )
-    .unwrap();
+    fs::write(&source, include_str!("fixtures/doc_fences.hgl")).unwrap();
     let site = write_site(root.path(), &source, &[]);
     let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
-    for name in ["first", "second", "x"] {
+    for name in ["first", "second", "loose", "x"] {
         let article = page
             .split_once(&format!("id=\"decl-{name}\""))
             .unwrap()
@@ -1530,9 +1493,13 @@ export const x: i64 = 1
         }
     }
     let declarations = sample_declarations(&source);
-    for item in [0, 1] {
+    for name in ["first", "second", "loose"] {
+        let item = declarations
+            .iter()
+            .find(|item| item["name"] == name)
+            .unwrap();
         assert_eq!(
-            declarations[item]["documentation"]["examples"],
+            item["documentation"]["examples"],
             serde_json::json!([{"code":"assert true\n","position":null,"runnable":false}])
         );
     }
@@ -1568,6 +1535,44 @@ fn dotted_links_try_the_owner_after_a_missing_module_subject() {
         );
         assert_eq!(page.matches("href=\"mod-guide.types.~53ide.html#decl-marker\"><code>guide.types.Side.marker</code>").count(), usize::from(!import.is_empty()));
     }
+}
+
+/// SDOC-8, FN-4: the pair in the imported module occupies the name.
+/// Its pending dual links (#2373) must never point at the enum member.
+#[test]
+fn dotted_module_pair_does_not_link_to_an_enum_member() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("types.hgl"), TYPES).unwrap();
+    fs::write(
+        source.join("side.hgl"),
+        r#"module guide.types.Side
+export const fn sell(value: i64) -> i64 => value
+export fn sell(value: i64) -> i64 {
+    when { return value }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("api.hgl"),
+        r#"module guide.api
+use guide.types as types
+use guide.types.Side as extra
+
+/** See `guide.types.Side.sell` and `types::Side.sell`. */
+export const price: i64 = 1
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-guide.api.html")).unwrap();
+    assert!(
+        page.contains("See <code>guide.types.Side.sell</code> and "),
+        "{page}"
+    );
+    assert!(page.contains("href=\"mod-guide.types.html#decl-sell\"><code>types::Side.sell</code>"));
 }
 
 /// SDOC-4, UNIT-10, UNIT-12: only the uses within each binding's scope

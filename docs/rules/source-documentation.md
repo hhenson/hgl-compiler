@@ -84,7 +84,7 @@ parser: done
 docs: done
 
 - The JSON model carries Markdown text, preserving fenced blocks
-- A fence inside the opening list stays in its list item. Authored headings remove their section margin for both HTML and JSON examples (#3483).
+- A fence inside the opening list stays in its list item, including after a blank line. Authored headings remove their section margin for both HTML and JSON examples (#3483).
 - HTML renders CommonMark tables and displays authored HTML as text
 - HTML shows Markdown link and image destinations as text, with navigation on HTTP and HTTPS link labels
 - HTML places section titles and Markdown headings beneath their containing module, part or declaration
@@ -96,7 +96,7 @@ docs: partial
 
 - HTML links a code span found in its comment's scope to the named declaration, when present in the site
 - A code span stays plain code when a parameter of the documented declaration hides its name or import qualifier (UNIT-10, UNIT-12).
-- A longer visible module path without the named subject leaves a shorter path available for a field or member link (#3483).
+- A longer visible module path without the named subject leaves a shorter path available for a field or member link. An FN-4 pair occupies its name and prevents that fallback (#3483).
 - A named test's comment and its declarations' comments link to names in that test's scope, including fields reached through their owner (TST-1, #2302).
 - Declaration links use the declared name, with a suffix for repeated names. Module filenames use the module name, including when the name needs a shorter filename.
 - Left: a code span naming both declarations of an FN-4 pair has no links (#2373).

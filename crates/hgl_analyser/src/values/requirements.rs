@@ -104,7 +104,7 @@ use super::call_terms::Wanted;
 use super::candidates::{AtInstance, Given, unreadable};
 use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
-use super::fit::{open, placed, whole};
+use super::fit::{no_context, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
@@ -2879,7 +2879,7 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         // What the call's place expects, where that is known.
-        let wanted = expected.filter(|expected| !open(expected));
+        let wanted = expected.filter(|expected| !no_context(expected));
         let mut found: Vec<Stating> = Vec::new();
         // The argument given to each place, in the operator's order.
         let mut ordered: Vec<_> = given
