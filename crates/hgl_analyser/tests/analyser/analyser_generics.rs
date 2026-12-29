@@ -16,6 +16,7 @@ mod generics;
 mod instance_literals;
 mod instances;
 mod invalid_requests;
+mod membership_conversions;
 mod omitted_arguments;
 mod pack_expansion;
 mod pack_member_facts;

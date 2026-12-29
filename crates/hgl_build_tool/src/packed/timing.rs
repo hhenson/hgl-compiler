@@ -21,15 +21,31 @@ pub(super) fn now() -> u128 {
 }
 
 pub(super) fn command(program: &Path, cpu: &Path) -> Command {
-    // Bash measures the foreground job's user and system CPU, including
-    // descendants it waits for. The group still receives cancellation.
-    // Keep the timer alive until the job has finished handling TERM.
+    // Time the launch and wait together so Bash accounts for the reaped job.
+    // A group stop already reaches a launched job. If it raced the fork,
+    // send TERM to the new child as soon as Bash has its PID.
     let mut bash = Command::new("/bin/bash");
     bash.args([
         "-c",
-        r#"trap ':' TERM INT
+        r#"cpu=$0
+stop=0
+interrupted=0
+trap 'stop=143; interrupted=1' TERM
+trap 'stop=130; interrupted=1' INT
 TIMEFORMAT='sdk-cpu %3U %3S'
-{ time "$@" 2>&3; } 3>&2 2>"$0""#,
+run_job() {
+    if [ "$stop" -ne 0 ]; then return "$stop"; fi
+    "$@" 0<&4 4<&- 2>&3 3>&- &
+    child=$!
+    if [ "$stop" -ne 0 ]; then kill -TERM "$child" 2>/dev/null || :; fi
+    while :; do
+        interrupted=0
+        wait "$child"
+        status=$?
+        if [ "$interrupted" -eq 0 ]; then return "$status"; fi
+    done
+}
+{ time run_job "$@"; } 4<&0 3>&2 2>"$cpu""#,
     ])
     .arg(cpu)
     .arg(program)

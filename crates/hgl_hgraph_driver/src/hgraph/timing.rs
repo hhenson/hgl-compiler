@@ -3,18 +3,22 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) struct Timing {
     directory: PathBuf,
     start: u128,
+    clock: Instant,
 }
 
 impl Timing {
     pub(super) fn start() -> Option<Self> {
         Some(Self {
-            directory: std::env::var_os("HGL_PACKED_SDK_TIMING")?.into(),
+            directory: std::env::var_os("HGL_PACKED_SDK_TIMING")
+                .filter(|path| !path.is_empty())?
+                .into(),
             start: now(),
+            clock: Instant::now(),
         })
     }
 
@@ -31,7 +35,8 @@ impl Timing {
     }
 
     pub(super) fn header(self) {
-        self.write(|out| writeln!(out, "header\t{}\t{}", self.start, now()));
+        let end = self.start + self.clock.elapsed().as_millis();
+        self.write(|out| writeln!(out, "header\t{}\t{end}", self.start));
     }
 
     fn write(&self, write: impl FnOnce(&mut fs::File) -> io::Result<()>) {
@@ -68,7 +73,10 @@ fn summarize(
     start: u128,
     mut out: impl Write,
 ) -> io::Result<bool> {
-    if !after.starts_with(b"# ninja log v5\n") && !after.starts_with(b"# ninja log v6\n") {
+    if !matches!(
+        after.split_inclusive(|&byte| byte == b'\n').next(),
+        Some(b"# ninja log v5\n" | b"# ninja log v6\n" | b"# ninja log v7\n")
+    ) {
         return Ok(true);
     }
     let mut cut = !after.ends_with(b"\n");
@@ -146,4 +154,12 @@ fn handles_compaction_and_counts_multi_output_edges_once() {
     let mut out = Vec::new();
     assert!(!summarize(before, after, true, 100, &mut out).unwrap());
     assert_eq!(out, b"runtime\t105\t107\n");
+}
+
+#[test]
+fn accepts_the_ninja_113_log_header() {
+    let log = b"# ninja log v7\n1\t3\t0\tobj/unit.o\t123abcd\n";
+    let mut out = Vec::new();
+    assert!(!summarize(&[], log, false, 100, &mut out).unwrap());
+    assert_eq!(out, b"unit\t101\t103\n");
 }
