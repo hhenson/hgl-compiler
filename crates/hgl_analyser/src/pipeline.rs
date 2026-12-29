@@ -9,9 +9,10 @@
 //! [`analyse_store`] runs the passes over it in order: each reads what the
 //! passes before it leave in the program and the store.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
 
@@ -283,6 +284,36 @@ fn resolve_store(
     (program, before_bodies)
 }
 
+/// Checks ordinary positions once inherited fields and declaration-level
+/// type queries have been resolved (TYPE-12).
+fn check_ordinary_inputs(
+    program: &Program,
+    inputs: Vec<read::OrdinaryInput>,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut reported = HashSet::new();
+    for input in inputs {
+        let ty = program
+            .written_of(input.owner, input.used)
+            .map_or(&input.ty, |written| &written.ty);
+        if (values::connection_in_ordinary(program, ty)
+            || values::written_struct_with_a_window(program, ty).is_some())
+            && reported.insert((input.at, input.rule))
+        {
+            diagnostics.emit(crate::error(
+                Category::Type,
+                crate::codes::TYPE_NOT_ORDINARY,
+                input.at,
+                format!(
+                    "`{ty}` is not an ordinary value type, and {} is one",
+                    input.what
+                ),
+                input.rule,
+            ));
+        }
+    }
+}
+
 /// The semantic passes take only builder output, including TST-13 omissions
 /// and TST-20 file-owner flags.
 fn analyse_store(
@@ -312,7 +343,7 @@ fn analyse_store(
     // their places and their queries have are known.
     values::settle_served_arguments(&mut program, diagnostics);
     declared::check(&mut program, &structs, diagnostics);
-    read::check_ordinary_inputs(&program, ordinary_inputs, diagnostics);
+    check_ordinary_inputs(&program, ordinary_inputs, diagnostics);
     signatures::check_defaults(&program, store, diagnostics);
     laws::check_requirements(&program, store, diagnostics);
     values::check_requirement_operands(&program, diagnostics);

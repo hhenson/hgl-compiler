@@ -1480,10 +1480,8 @@ impl Reader<'_> {
                     }
                 }
             } else {
+                // A type slot also admits a pack (GEN-10).
                 let position = match want {
-                    // Where a type goes, a type pack may be passed on.
-                    // Keep the ordinary position and the field-dependent
-                    // treatment of struct arguments (TYPE-12).
                     Kind::Type | Kind::Pack => Position {
                         value: position.value,
                         struct_argument: position.struct_argument,

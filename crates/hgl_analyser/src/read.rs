@@ -33,7 +33,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::Binder;
@@ -170,42 +170,12 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<
 
 /// A named type written where an ordinary value is required (TYPE-12).
 pub(crate) struct OrdinaryInput {
-    owner: OwnerId,
-    used: Use,
-    at: Location,
-    ty: Type,
-    what: &'static str,
-    rule: &'static str,
-}
-
-/// Checks ordinary positions once inherited fields and declaration-level
-/// type queries have been resolved (TYPE-12).
-pub(crate) fn check_ordinary_inputs(
-    program: &Program,
-    inputs: Vec<OrdinaryInput>,
-    diagnostics: &mut Diagnostics,
-) {
-    let mut reported = HashSet::new();
-    for input in inputs {
-        let ty = program
-            .written_of(input.owner, input.used)
-            .map_or(&input.ty, |written| &written.ty);
-        if (crate::values::connection_in_ordinary(program, ty)
-            || crate::values::written_struct_with_a_window(program, ty).is_some())
-            && reported.insert((input.at, input.rule))
-        {
-            diagnostics.emit(crate::error(
-                Category::Type,
-                crate::codes::TYPE_NOT_ORDINARY,
-                input.at,
-                format!(
-                    "`{ty}` is not an ordinary value type, and {} is one",
-                    input.what
-                ),
-                input.rule,
-            ));
-        }
-    }
+    pub(crate) owner: OwnerId,
+    pub(crate) used: Use,
+    pub(crate) at: Location,
+    pub(crate) ty: Type,
+    pub(crate) what: &'static str,
+    pub(crate) rule: &'static str,
 }
 
 /// Canonicalizes written `Type::PackMember` keys once every declaration's
