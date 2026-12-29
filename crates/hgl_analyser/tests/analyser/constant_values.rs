@@ -2826,6 +2826,66 @@ fn a_repeat_in_the_default_of_a_candidate_is_reported() {
     );
 }
 
+/// EXPR-5, EXPR-9, GEN-2d: `1` and `1.0` are two members of a default until
+/// the call says that its type is `f64`: the call is rejected for the
+/// repeat, once, for a function, a graph, a struct and a candidate.
+#[test]
+fn a_default_that_repeats_in_the_type_of_the_call_is_reported() {
+    let source = |second: &str| {
+        let set = format!("{{1, {second}}}");
+        [
+            format!("const fn bag<T, const S: set<T> = {set}>(x: T) -> i64 => 1"),
+            format!(
+                "const fn book<T, const D: dict<tuple<T, i64>, i64> = \
+                 {{(1, 2): 1, ({second}, 2): 1}}>(x: T) -> i64 => 1"
+            ),
+            format!("fn wired<T, const S: set<T> = {set}>(x: T) -> i64 => 1"),
+            "operator own<T>(x: T) -> i64".to_string(),
+            format!("impl const fn own<T, const S: set<T> = {set}>(x: T) -> i64 => 1"),
+            format!("operator theirs<T, const S: set<T> = {set}>(x: T) -> i64"),
+            "impl const fn theirs<T, const S: set<T>>(x: T) -> i64 => 1".to_string(),
+            format!("operator dropped<T, const S: set<T> = {set}>(x: T) -> i64"),
+            "impl const fn dropped<T>(x: T) -> i64 => 1".to_string(),
+            "const fn within<T>(x: T) -> i64 => own(x)".to_string(),
+            "const fn a() -> i64 => bag(1.0)".to_string(),
+            "const fn b() -> i64 => book(1.0)".to_string(),
+            "fn c(x: f64) -> i64 => wired(x)".to_string(),
+            "const fn d() -> i64 => own(1.0)".to_string(),
+            "const fn e() -> i64 => theirs(1.0)".to_string(),
+            "const fn f() -> i64 => dropped(1.0)".to_string(),
+            "const fn g() -> i64 => within(1.0)".to_string(),
+            "const fn h() -> i64 => bag(1.0, S: {3,}) + theirs(1.0, S: {3,})".to_string(),
+            "instantiate own<f64>".to_string(),
+            format!("struct Names<T, const S: set<T> = {set}> {{ v: T }}"),
+            "const fn i() -> f64 => Names(v: 1.0).v".to_string(),
+            String::new(),
+        ]
+        .join("\n")
+    };
+    expect(&source("2.0"), &[]);
+    expect(
+        &source("1.0"),
+        &[
+            "12 set.duplicate_member",
+            "13 dict.duplicate_key",
+            "14 set.duplicate_member",
+            "15 set.duplicate_member",
+            "16 set.duplicate_member",
+            "17 set.duplicate_member",
+            "18 set.duplicate_member",
+            "20 set.duplicate_member",
+            "22 set.duplicate_member",
+        ],
+    );
+    let checked = module(&source("1.0"));
+    for place in [
+        "first written here",
+        "this is the same constant as an earlier one",
+    ] {
+        assert!(checked.report.contains(place), "{}", checked.report);
+    }
+}
+
 /// EXPR-9, GEN-7l: a member or a key that repeats another with what the
 /// caller gives is reported as that at the call, with where both are
 /// written.

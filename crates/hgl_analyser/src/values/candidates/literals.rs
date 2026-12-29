@@ -16,7 +16,8 @@ use crate::values::selection::LiteralReading;
 /// is.
 pub(super) fn widens_an_entry(value: &Expr) -> bool {
     match &value.kind {
-        ExprKind::Widen(_) => true,
+        // A whole nullable boxed as any is no numeric widening (TYPE-8).
+        ExprKind::Widen(_) => value.ty == Type::Scalar(Scalar::F64),
         // CTRL-10, ERR-12: taking the payload of a nullable conditional
         // still counts any literal widened while fitting its branches.
         ExprKind::NullRead { value, .. } => widens_an_entry(value),

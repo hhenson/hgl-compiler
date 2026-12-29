@@ -3980,6 +3980,18 @@ pub(crate) struct Repeated {
 }
 
 impl Repeated {
+    /// What `fault` says is repeated, where it says so: of a default whose
+    /// type the call decides, `1` and `1.0` as two `f64` (EXPR-5).
+    pub(crate) fn of(fault: &Fault) -> Option<Self> {
+        let &Fault::Duplicate { kind, first, again } = fault else {
+            return None;
+        };
+        Some(Self {
+            kind,
+            places: (first, again),
+        })
+    }
+
     /// The code of the report, and why, after what is given.
     pub(crate) fn for_a_call(&self) -> (&'static str, String) {
         let (code, what) = match self.kind {

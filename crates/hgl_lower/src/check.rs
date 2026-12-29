@@ -997,14 +997,10 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
     Ok(())
 }
 
-// TYPE-8, CTRL-10, TIME-3. The analyser leaves both `any` and unknown
-// conditions open. An unannotated let can carry either into a hook.
+// TYPE-8, CTRL-10, TIME-3. Only an unresolved condition can still be open.
 fn is_condition(value: &crate::code::Value) -> bool {
     use hgl_analyser::{Scalar, Type};
-    matches!(
-        value.ty,
-        Type::Unknown | Type::Scalar(Scalar::Bool | Scalar::Any)
-    )
+    matches!(value.ty, Type::Unknown | Type::Scalar(Scalar::Bool))
 }
 
 /// What the code of a hook or of a default reads by index: each has locals
@@ -1330,7 +1326,13 @@ fn expression(
             }
         }
         K::Convert(of) => {
-            if value.ty != Type::Scalar(Scalar::F64) || of.ty != Type::Scalar(Scalar::I64) {
+            let numeric = matches!(
+                (&of.ty, &value.ty),
+                (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64))
+            );
+            let boxed = value.ty == Type::Scalar(Scalar::Any)
+                && matches!(&of.ty, Type::Nullable(inner) if **inner != value.ty);
+            if !numeric && !boxed {
                 return Err("invalid widening");
             }
             exits |= child(of)?;

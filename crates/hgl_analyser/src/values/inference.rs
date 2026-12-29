@@ -40,7 +40,7 @@ use super::shared_packs::{
 };
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
-use crate::constant::{Fault, Typed, Unvalued};
+use crate::constant::{Fault, Repeated, Typed, Unvalued};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
@@ -1048,17 +1048,8 @@ impl<'a> Typer<'a> {
                             crate::constant::default_failure(&constant.value, &given, known)
                         };
                         if let Some(failure) = failure {
-                            self.results.diagnostics.emit(failing_default(
-                                &generic.name,
-                                &constant.text,
-                                &failure,
-                                at,
-                            ));
-                            // What has been reported says nothing more (ERR-9).
-                            found[index] = Some(Argument::Constant(Constant {
-                                value: ConstantValue::Unknown,
-                                ..constant
-                            }));
+                            found[index] =
+                                Some(self.refused_default(&generic.name, &default, &failure, at));
                             changed = true;
                             continue;
                         }
@@ -1084,7 +1075,13 @@ impl<'a> Typer<'a> {
                             changed = true;
                         }
                     }
-                    Some(Err(described)) => {
+                    Some(Err(Misfit::Repeats(repeated))) => {
+                        let failure = Unvalued::Repeats(repeated);
+                        found[index] =
+                            Some(self.refused_default(&generic.name, &default, &failure, at));
+                        changed = true;
+                    }
+                    Some(Err(Misfit::Type(described))) => {
                         self.results.diagnostics.emit(error(
                             Category::Type,
                             codes::TYPE_MISMATCH,
@@ -1108,6 +1105,25 @@ impl<'a> Typer<'a> {
         for (index, argument) in provisional {
             found[index].get_or_insert(argument);
         }
+    }
+
+    /// Reports the call at `at`, which leaves the generic value parameter
+    /// `name` to `default`, that has no value for it (GEN-2d). What is given
+    /// back says nothing more (ERR-9).
+    fn refused_default(
+        &mut self,
+        name: &str,
+        default: &SourceUse,
+        failure: &Unvalued,
+        at: Location,
+    ) -> Argument {
+        let text = constant_text(default);
+        let report = failing_default(name, &text, failure, at);
+        self.results.diagnostics.emit(report);
+        Argument::Constant(Constant {
+            text,
+            value: ConstantValue::Unknown,
+        })
     }
 
     /// GEN-2d.7: check the dependencies of the default and its place,
@@ -1160,7 +1176,8 @@ impl<'a> Typer<'a> {
     /// `declaration`, declared of type `declared`, as a value of
     /// `resolved`, the type a call resolves the parameter to (GEN-13):
     /// `Ok` with it where it is one, and `Err` with what it is where it
-    /// is of another type and of the one declared. `None` where that is
+    /// is of another type and of the one declared, or what it repeats in the
+    /// type the call gives (EXPR-9). `None` where that is
     /// not known, and where it is not of the type declared, which is
     /// reported where it is declared.
     pub(super) fn unfit_default(
@@ -1168,7 +1185,7 @@ impl<'a> Typer<'a> {
         default: &SourceUse,
         resolved: &Type,
         declared: &Type,
-    ) -> Option<Result<ConstantValue, String>> {
+    ) -> Option<Result<ConstantValue, Misfit>> {
         if !whole(resolved) {
             return None;
         }
@@ -1179,24 +1196,29 @@ impl<'a> Typer<'a> {
         // such member. Where the declared type names a parameter, it is
         // the call's to tell; otherwise it is reported where declared.
         let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(_));
-        let as_written = || -> Option<Result<ConstantValue, String>> {
+        let as_written = || -> Option<Result<ConstantValue, Misfit>> {
             let read = self.typed_value(default.view(), None).ok()?;
-            Some(Err(crate::constant::described(&read)))
+            Some(Err(Misfit::Type(crate::constant::described(&read))))
+        };
+        // One of a type that names no parameter is reported where declared.
+        let repeats = |fault: &Fault| {
+            let repeated = Repeated::of(fault).filter(|_| names_parameter(declared))?;
+            Some(Err(Misfit::Repeats(repeated)))
         };
         let read = match self.typed_value(default.view(), Some(resolved)) {
             Ok(read) => read,
             Err(fault) if no_member(&fault) && names_parameter(declared) => return as_written(),
-            Err(_) => return None,
+            Err(fault) => return repeats(&fault),
         };
         let fits_declared = names_parameter(declared)
             || crate::constant::fit(read.clone(), Some(declared), self.env.program).is_ok();
         match crate::constant::fit(read.clone(), Some(resolved), self.env.program) {
             Ok(value) => Some(Ok(value)),
             Err(Fault::Mismatch(_)) if fits_declared => {
-                Some(Err(crate::constant::described(&read)))
+                Some(Err(Misfit::Type(crate::constant::described(&read))))
             }
             Err(fault) if no_member(&fault) && names_parameter(declared) => as_written(),
-            Err(_) => None,
+            Err(fault) => repeats(&fault),
         }
     }
 
@@ -4306,6 +4328,15 @@ pub(super) fn defaulted_argument(
         .collect();
     constant.value = program.specialize_constant(&constant.value, &map);
     Some(Argument::Constant(constant))
+}
+
+/// Why a default is no value of the type a call resolves its parameter to
+/// ([`Typer::unfit_default`]).
+pub(super) enum Misfit {
+    /// It is of another type (GEN-13): what it is.
+    Type(String),
+    /// It is of the type, and two members or keys are one in it (EXPR-9).
+    Repeats(Repeated),
 }
 
 /// The rejection of the call at `at`, which leaves the generic value

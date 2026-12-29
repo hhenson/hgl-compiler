@@ -518,6 +518,8 @@ impl<'a> Reader<'a> {
                 }
             }
             ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
+            // TYPE-8: a boxed nullable has no numeric conversion.
+            ExprKind::Widen(_) if expression.ty == Type::Scalar(Scalar::Any) => return Err(Unread),
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
                 _ => return Err(Unread),

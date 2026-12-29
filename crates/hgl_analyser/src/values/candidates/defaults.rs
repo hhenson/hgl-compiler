@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::body::terms::{Operand, Predicate};
-use crate::constant::{ConstantSubstitution, Unvalued};
+use crate::constant::{ConstantSubstitution, Repeated, Unvalued};
 use crate::substitution::Specialization;
 use crate::values::inference::{failing_default, generic_value_place};
 use crate::values::operands::DeclarationOperands;
@@ -166,6 +166,9 @@ impl Typer<'_> {
             };
             match fits(resolved) {
                 Ok(_) => None,
+                // EXPR-9: it is of the type, and repeats a member or a key
+                // in it. `judged_defaults` reports that at the call (GEN-2d).
+                Err(Fault::Duplicate { .. }) if names_parameter(declared) => None,
                 // GEN-13: a call that cannot be folded still has a type.
                 // Check the complete expression in its defining module.
                 Err(Fault::NotConstant)
@@ -330,23 +333,31 @@ impl Typer<'_> {
         } else {
             whole(&place).then_some(&place)
         };
-        // One that is not of that type is reported as such, not here.
         let read = |expected: Option<&Type>| {
-            let read = self.typed_value(default.view(), expected).ok()?;
+            let read = self.typed_value(default.view(), expected)?;
             // Where the type is the declaration's, it is reported there.
             let fails = dependent && expected.is_some() && read.evaluation_failed();
-            let value = crate::constant::fit(read, expected, program).ok()?;
-            Some((value, fails))
+            let value = crate::constant::fit(read, expected, program)?;
+            Ok((value, fails.then_some(Unvalued::Fails)))
         };
-        let (value, fails) = read(expected)
-            .or_else(|| read(None).filter(|_| dependent))
-            .unwrap_or((ConstantValue::Unknown, false));
+        let (value, failure) = read(expected).unwrap_or_else(|fault: Fault| {
+            let nothing = (ConstantValue::Unknown, None);
+            if !dependent {
+                return nothing;
+            }
+            // EXPR-9: two that are one in the type the call gives.
+            if let Some(repeated) = Repeated::of(&fault) {
+                return (ConstantValue::Unknown, Some(Unvalued::Repeats(repeated)));
+            }
+            // One that is not of that type is reported as such, not here.
+            read(None).unwrap_or(nothing)
+        });
         ReadDefault {
             constant: Constant {
                 text: constant_text(default),
                 value,
             },
-            failure: fails.then_some(Unvalued::Fails),
+            failure,
         }
     }
 

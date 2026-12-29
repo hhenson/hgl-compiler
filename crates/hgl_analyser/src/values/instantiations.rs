@@ -32,7 +32,7 @@ use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
 use super::inference::{
-    defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
+    Misfit, defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
 };
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
@@ -791,7 +791,9 @@ impl<'r> Requested<'r> {
                     return Ok(None);
                 };
                 let resolved = generic_value_place(declared, &own, asked);
-                if let Some(Err(described)) = typer.unfit_default(&default, &resolved, declared) {
+                if let Some(Err(Misfit::Type(described))) =
+                    typer.unfit_default(&default, &resolved, declared)
+                {
                     let unfit = Unfit::Mismatch {
                         generic: index,
                         described,
@@ -1419,7 +1421,7 @@ fn fill_defaults(
         let expected = generic_value_place(declared, &own, found);
         if !matches!(
             typer.unfit_default(&default, &expected, declared),
-            Some(Ok(_))
+            Some(Ok(_) | Err(Misfit::Repeats(_)))
         ) {
             return None;
         }

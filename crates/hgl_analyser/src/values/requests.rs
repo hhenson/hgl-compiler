@@ -10,7 +10,7 @@ use super::dependent_packs::{
 use super::fit::{fitted_input_pattern, fixed_list_for_parameter, negated, open, placed, whole};
 use super::held::held_type;
 use super::inference::{
-    defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
+    Misfit, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
@@ -566,7 +566,9 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let resolved = placed(substitute_within(declared, &map), &own_generics);
-            if let Some(Err(described)) = self.unfit_default(&default, &resolved, declared) {
+            if let Some(Err(Misfit::Type(described))) =
+                self.unfit_default(&default, &resolved, declared)
+            {
                 return Requested::rejected(Unfit::Mismatch {
                     generic: index,
                     described,
