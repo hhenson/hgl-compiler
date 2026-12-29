@@ -171,11 +171,13 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/invalidated.rs",
     "values/list_extent.rs",
     "values/node.rs",
+    "values/publications.rs",
     "values/capabilities.rs",
     "values/endpoints.rs",
     "values/lifting.rs",
     // Slice 5 (#1441), C4: tests and run.
     "values/evals.rs",
+    "values/traces.rs",
     // #1331: a declaration's `expect` lines (FN-20).
     "values/expectations.rs",
     // Slice 5 (#1441), C4: dispatch and remaining helpers.
@@ -394,11 +396,13 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/invalidated.rs", 0),
     ("values/list_extent.rs", 0),
     ("values/node.rs", 0),
+    ("values/publications.rs", 0),
     ("values/capabilities.rs", 0),
     ("values/endpoints.rs", 1),
     ("values/lifting.rs", 0),
     // Slice 5 (#1441), C4: tests and run.
     ("values/evals.rs", 1),
+    ("values/traces.rs", 0),
     // #1331: a declaration's `expect` lines (FN-20).
     ("values/expectations.rs", 0),
     // Slice 5 (#1441), C4: dispatch and remaining helpers.

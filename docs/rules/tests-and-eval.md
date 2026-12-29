@@ -44,7 +44,7 @@ parser: done
 
 - A test's `bind` statements follow its declarations, each with a line break after it; one after another statement is read and reported (SVC-11).
 
-analyser: done
+analyser: partial
 
 - A test's own statements declare no `state` or `cache`, inject nothing but an integration test's `run_config` (RUN-6), and have no hook, `yield` or `return` (`test.statement_phase`)
 - Each leading helper is checked as a function of its declared role; an `eval` or `run` in its body is `run.position` at the word, as one in an anonymous function or a declaration expression is (RUN-3)
@@ -52,6 +52,7 @@ analyser: done
 - An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace stored in a field, collection (including comprehension entries), tuple or `any`, or given to a temporal function, reports `trace.escape`; a `const fn`, including a selected value candidate, takes the list of publications (TST-16)
 - A `var` declared with an `eval` or `run` trace reports `trace.variable` at its name.
 - An `assert` outside a test's own statements is `assert.position`, the code proposed, at the word: in a function, a helper or an anonymous function of a test among them, in a declaration's expression, in an `instantiate` item, and in an application. What it holds is not read. A block in an option of a test's `bind` is among the test's own statements, and an `assert` there is typed as any is (SVC-11 item 2)
+- Left: `trace.escape` for a trace assigned to a `var` declared before, as in `box = seen` where `box` is an `any`.
 
 hgl-rust: partial
 
