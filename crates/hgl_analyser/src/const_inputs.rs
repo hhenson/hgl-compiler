@@ -346,7 +346,6 @@ impl Program {
                     value,
                     key,
                     store_fixed,
-                    store_only: demand == Demand::StoreKey,
                 })
             })();
             match input {

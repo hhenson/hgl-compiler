@@ -30,9 +30,9 @@ fn caller(program: &Program, instances: &Instances, body: BodyId) -> Option<Inst
     match body {
         BodyId::Instance(position) => {
             let key = instances.at(position)?.key();
-            Some(dispatch_caller(program, key.declaration, Some(key), &[]))
+            Some(dispatch_caller(program, key.declaration, Some(key), None))
         }
-        BodyId::Declared(id) => Some(dispatch_caller(program, id, None, &[])),
+        BodyId::Declared(id) => Some(dispatch_caller(program, id, None, None)),
     }
 }
 

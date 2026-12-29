@@ -6,6 +6,24 @@ use common::{Checked, module};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 use hgl_analyser::{FunctionType, Pack, Scalar, Type};
 
+/// FN-17, TYPE-8: a public any leaves selection to the forwarded
+/// argument. An actual box cannot supply either concrete input.
+#[test]
+fn forwarded_arguments_select_a_public_any_input() {
+    let declarations = r#"fn forward<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R =>
+    f(...args)
+operator choose<R>(value: any) -> R
+impl fn choose(value: i64) -> i64 => value + 1
+impl fn choose(value: f64) -> i64 => 7
+"#;
+    for ty in ["i64", "f64", "any"] {
+        let checked = module(&format!(
+            "{declarations}fn call(value: {ty}) -> i64 => forward(choose<i64>, value)\n"
+        ));
+        assert_eq!(checked.rejected, ty == "any", "{}", checked.report);
+    }
+}
+
 /// A fixed callback input in a candidate and a plain function has the
 /// same FN-17 and FN-21 mode restriction, including a `const` parameter (FN-1).
 #[test]
