@@ -1,11 +1,11 @@
 //! The JSON report shared by the CLI, target drivers and core gate (TST-15).
 
-use std::fs::File;
 use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_runner::{CaseKind, CaseSite};
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
 
 use crate::case_outcome::{CaseOutcome, Status};
 
@@ -61,11 +61,46 @@ pub(crate) fn write_results<'a>(
             },
         })
         .collect();
-    let written = File::create_new(path)
-        .and_then(|file| serde_json::to_writer(file, &cases).map_err(std::io::Error::other));
+    // TST-15: publish only complete JSON, even if the command is interrupted.
+    let directory = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let written = NamedTempFile::new_in(directory).and_then(|mut file| {
+        serde_json::to_writer(&mut file, &cases).map_err(std::io::Error::other)?;
+        file.persist_noclobber(path).map_err(|error| error.error)
+    });
     if let Err(error) = written {
         eprintln!("hgl: cannot write results to {}: {error}", path.display());
         return ExitCode::from(crate::EXIT_FAILED);
     }
     shown
+}
+
+/// TST-15: publish a complete report once, preserving an existing destination.
+#[test]
+fn results_never_replace_an_earlier_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cases.json");
+    let site = CaseSite::default();
+    let write = |outcome, status| {
+        write_results(
+            Some(&path),
+            std::iter::once(&site),
+            &[("t", CaseKind::Executable, outcome)],
+            status,
+        )
+    };
+    assert_eq!(
+        write(CaseOutcome::Passed, ExitCode::SUCCESS),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        write(CaseOutcome::Failed("failed".into()), ExitCode::FAILURE),
+        ExitCode::from(crate::EXIT_FAILED)
+    );
+    let rows: Vec<CaseResult> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, Status::Passed);
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
 }

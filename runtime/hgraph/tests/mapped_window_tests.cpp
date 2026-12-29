@@ -24,10 +24,11 @@ using Slots = hgraph::TSD<i64, Window>;
 
 // MAP-10. The lifecycle key remains while the child loses validity.
 // Bare SDK invalidation retains the child's samples across the gap.
+template <class W>
 struct Republish {
     static constexpr auto name = "test::republish";
 
-    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<Slots> out) {
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<hgraph::TSD<i64, W>> out) {
         auto child = out[1];
         if (tick.value() == 0) {
             static_cast<void>(child.base().begin_mutation(out.evaluation_time()).invalidate());
@@ -61,7 +62,7 @@ struct Observe {
 TEST_CASE("a republished window retains its history and reports its new arrival (MAP-10, END-3)") {
     snapshots.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
-        auto slots = hgraph::wire<Republish>(wiring, replayed(wiring, Dense<i64>{1, 2, 0, 3, 4}));
+        auto slots = hgraph::wire<Republish<Window>>(wiring, replayed(wiring, Dense<i64>{1, 2, 0, 3, 4}));
         hgraph::wire<Observe>(wiring, hglrt::published_map_entries(wiring, slots.as<Slots>()));
     });
     CHECK(snapshots == std::vector<list<i64>>{{1}, {1, 2}, {}, {1, 2, 3}, {2, 3, 4}});
@@ -99,21 +100,6 @@ WindowTick window_tick(const W& window, hglrt::datetime now) {
 std::vector<WindowTick> source_ticks;
 std::vector<WindowTick> copy_ticks;
 
-/// `Republish`, of a window `W`.
-template <class W>
-struct RepublishFull {
-    static constexpr auto name = "test::republish_full";
-
-    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<hgraph::TSD<i64, W>> out) {
-        auto child = out[1];
-        if (tick.value() == 0) {
-            static_cast<void>(child.base().begin_mutation(out.evaluation_time()).invalidate());
-        } else {
-            child.push(tick.value());
-        }
-    }
-};
-
 template <class W>
 struct ObserveFull {
     static constexpr auto name = "test::observe_full";
@@ -128,7 +114,7 @@ WindowTick last_republished(const Dense<i64>& ticks) {
     using Entries = hgraph::TSD<i64, W>;
     copy_ticks.clear();
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
-        auto slots = hgraph::wire<RepublishFull<W>>(wiring, replayed(wiring, ticks)).template as<Entries>();
+        auto slots = hgraph::wire<Republish<W>>(wiring, replayed(wiring, ticks)).template as<Entries>();
         hgraph::wire<ObserveFull<W>>(wiring, hglrt::published_map_entries(wiring, slots));
     });
     REQUIRE_FALSE(copy_ticks.empty());
@@ -147,7 +133,44 @@ TEST_CASE("a republished full window reports what its arrival displaces (END-9, 
     CHECK(room == WindowTick{start + 3us, 30, std::nullopt, {10, 20, 30}, {start, start + 1us, start + 3us}});
 }
 
-/// The cycle in which `Materialize` first copies its source.
+template <class W>
+struct Collect {
+    static constexpr auto name = "test::collect_window";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<W> out) { out.push(tick.value()); }
+};
+
+/// `Collect`, where a negative reading clears the window and then arrives.
+template <class W>
+struct ClearAndCollect {
+    static constexpr auto name = "test::clear_and_collect_window";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<W> out) {
+        const hgraph::Value reading{tick.value() < 0 ? -tick.value() : tick.value()};
+        auto mutation = out.base().as_window().begin_mutation(out.evaluation_time());
+        if (tick.value() < 0) {
+            mutation.clear();
+        }
+        mutation.push(reading.view());
+    }
+};
+
+// CTRL-2. Only the endpoint as a whole changes its binding. Its new source
+// may hold a coincident arrival or departure, or a gap at the old position.
+template <class S>
+struct SelectSource {
+    static constexpr auto name = "test::select_source";
+
+    static void eval(hgraph::In<"pick", hgraph::TS<i64>> pick,
+                     hgraph::In<"left", S, hgraph::InputActivity::Passive> left,
+                     hgraph::In<"right", S, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> right,
+                     hgraph::Out<hgraph::REF<S>> out) {
+        out.set(pick.value() == 1 ? left.base().reference() : right.base().reference());
+    }
+};
+
+/// The cycle in which the copy that `ObserveBoth` reads first follows its source.
 hglrt::datetime copied_from;
 
 /// A continuing entry whose storage is new from `copied_from` on.
@@ -165,17 +188,13 @@ struct Materialize {
 };
 
 template <class W>
-struct CollectInto {
-    static constexpr auto name = "test::collect_into";
-
-    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<W> out) { out.push(tick.value()); }
-};
-
-template <class W>
 struct ObserveBoth {
     static constexpr auto name = "test::observe_both_windows";
 
     static void eval(hgraph::In<"source", W> source, hgraph::In<"copy", W> copy, hgraph::DateTime now) {
+        if (now < copied_from) {
+            return;
+        }
         source_ticks.push_back(window_tick(source, now));
         copy_ticks.push_back(window_tick(copy, now));
         CHECK(hglrt::fn_modified(source) == hglrt::fn_modified(copy));
@@ -185,26 +204,60 @@ struct ObserveBoth {
 
 using Left = std::vector<std::optional<i64>>;
 
-/// Copy the window of `ticks` from the cycle `from` on, check that the copy is
-/// its source to the end, and give what left the copy in each cycle.
-template <class W>
-Left departures(const Dense<i64>& ticks, hglrt::datetime from) {
-    source_ticks.clear();
-    copy_ticks.clear();
-    copied_from = from;
-    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
-        auto source = hgraph::wire<CollectInto<W>>(wiring, replayed(wiring, ticks)).template as<W>();
-        auto copy = hgraph::wire<Materialize<W>>(wiring, source).template as<W>();
-        hgraph::wire<ObserveBoth<W>>(wiring, source, copy);
-    });
-    REQUIRE_FALSE(copy_ticks.empty());
-    CHECK(copy_ticks.front().at == from);
-    CHECK(copy_ticks == source_ticks);
+/// What left the copy in each cycle.
+Left left_copy() {
     Left left;
     for (const auto& tick : copy_ticks) {
         left.push_back(tick.removed);
     }
     return left;
+}
+
+/// Record the window that `Writer` makes of `ticks` beside what `copy` makes of
+/// it, from the cycle `from` on.
+template <class W, class Writer, class Copy>
+void observe_copy(const Dense<i64>& ticks, hglrt::datetime from, Copy copy) {
+    source_ticks.clear();
+    copy_ticks.clear();
+    copied_from = from;
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+        auto source = hgraph::wire<Writer>(wiring, replayed(wiring, ticks)).template as<W>();
+        hgraph::wire<ObserveBoth<W>>(wiring, source, copy(wiring, source));
+    });
+    REQUIRE_FALSE(copy_ticks.empty());
+    CHECK(copy_ticks.front().at == from);
+}
+
+/// Observe a copy of the window that starts in fresh storage at `from`.
+template <class W, class Writer>
+void materialize(const Dense<i64>& ticks, hglrt::datetime from) {
+    observe_copy<W, Writer>(ticks, from, [](hgraph::Wiring& wiring, hgraph::Port<W> source) {
+        return hgraph::wire<Materialize<W>>(wiring, source).template as<W>();
+    });
+}
+
+/// Observe a copy that follows another window first, and that of `ticks` from
+/// the fourth cycle on.
+template <class W>
+void switch_to(const Dense<i64>& ticks) {
+    using namespace std::chrono_literals;
+    observe_copy<W, Collect<W>>(
+        ticks, hglrt_test::start + 3us, [](hgraph::Wiring& wiring, hgraph::Port<W> source) {
+            const Dense<i64> before{std::nullopt, std::nullopt, 1};
+            const Dense<i64> picks{std::nullopt, std::nullopt, 1, 2};
+            auto other = hgraph::wire<Collect<W>>(wiring, replayed(wiring, before)).template as<W>();
+            auto choice = hgraph::wire<SelectSource<W>>(wiring, replayed(wiring, picks), other, source);
+            return hglrt::keyed_map_child_result<true>(wiring, choice.template as<W>());
+        });
+}
+
+/// Copy the window of `ticks` from the cycle `from` on, check that the copy is
+/// its source to the end, and give what left the copy in each cycle.
+template <class W>
+Left departures(const Dense<i64>& ticks, hglrt::datetime from) {
+    materialize<W, Collect<W>>(ticks, from);
+    CHECK(copy_ticks == source_ticks);
+    return left_copy();
 }
 
 TEST_CASE("the first copy of a followed window keeps the cycle's departure (END-9, TYPE-11, MAP-10)") {
@@ -232,6 +285,47 @@ TEST_CASE("the first copy of a followed window keeps the cycle's departure (END-
         CHECK(departures<Timed>(Dense<i64>{10, 20}, start + 3us) == Left{10, 20});
         CHECK(departures<Timed>(Dense<i64>{10, 20, 21, std::nullopt, 40}, start + 3us) == Left{10, 20, 21, 40});
     }
+}
+
+TEST_CASE("a switch to a window hides what left it in that cycle (CTRL-2, TYPE-11, END-9)") {
+    using Two = hgraph::TSW<i64, 2, 1>;
+    using Timed = hgraph::TSWDuration<i64, 2, 0>;
+    list<i64> held;
+    Left later;
+    SUBCASE("a displacement") {
+        switch_to<Two>(Dense<i64>{10, 20, std::nullopt, 30, 40});
+        held = {20, 30};
+        later = {std::nullopt, 20};
+    }
+    SUBCASE("an expiry alone") {
+        switch_to<Timed>(Dense<i64>{10, 20});
+        held = {20};
+        later = {std::nullopt, 20};
+    }
+    SUBCASE("an expiry with an arrival") {
+        switch_to<Timed>(Dense<i64>{10, 20, std::nullopt, 30});
+        held = {20, 30};
+        later = {std::nullopt, 20, 30};
+    }
+    // A reader that follows the source has the departure.
+    CHECK(source_ticks.front().removed == 10);
+    CHECK_FALSE(copy_ticks.front().arrival.has_value());
+    CHECK(copy_ticks.front().held == held);
+    CHECK(left_copy() == later);
+}
+
+TEST_CASE("a window cleared as it is first copied brings nothing back (END-4, END-9, MAP-10)") {
+    using namespace std::chrono_literals;
+    using hglrt_test::start;
+    SUBCASE("a full count window") {
+        using Two = hgraph::TSW<i64, 2, 1>;
+        materialize<Two, ClearAndCollect<Two>>(Dense<i64>{10, 20, std::nullopt, -30}, start + 3us);
+    }
+    SUBCASE("a duration window due to expire its oldest sample") {
+        using Timed = hgraph::TSWDuration<i64, 2, 0>;
+        materialize<Timed, ClearAndCollect<Timed>>(Dense<i64>{10, 20, std::nullopt, -30}, start + 3us);
+    }
+    CHECK(copy_ticks.front() == WindowTick{start + 3us, 30, std::nullopt, {30}, {start + 3us}});
 }
 
 using Fixed = hgraph::TSL<Window, 2>;
@@ -338,21 +432,6 @@ struct Positions {
     }
 };
 
-// CTRL-2. Only the collection changes its binding. Its new source
-// may hold a coincident arrival or a gap at the old position.
-template <class Collection>
-struct SelectCollection {
-    static constexpr auto name = "test::select_collection";
-
-    static void eval(hgraph::In<"pick", hgraph::TS<i64>> pick,
-                     hgraph::In<"left", Collection, hgraph::InputActivity::Passive> left,
-                     hgraph::In<"right", Collection, hgraph::InputActivity::Passive,
-                                hgraph::InputValidity::Unchecked> right,
-                     hgraph::Out<hgraph::REF<Collection>> out) {
-        out.set(pick.value() == 1 ? left.base().reference() : right.base().reference());
-    }
-};
-
 struct ObservePositions {
     static constexpr auto name = "test::observe_positions";
 
@@ -376,7 +455,7 @@ std::vector<list<i64>> switch_positions(const Dense<i64>& ticks) {
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
         auto left = hgraph::wire<Positions>(wiring, replayed(wiring, Dense<i64>{10}));
         auto right = hgraph::wire<Positions>(wiring, replayed(wiring, ticks));
-        auto choice = hgraph::wire<SelectCollection<Growing>>(
+        auto choice = hgraph::wire<SelectSource<Growing>>(
             wiring, replayed(wiring, Dense<i64>{1, 2}), left.as<Growing>(), right.as<Growing>());
         auto copy = hglrt::keyed_map_child_result<true>(wiring, choice.as<Growing>());
         hgraph::wire<ObservePositions>(wiring, copy);
@@ -436,7 +515,7 @@ TEST_CASE("a sampled gap drops the old duration window and its expiry (CTRL-2, E
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
         auto left = hgraph::wire<TimedRowTicks>(wiring, replayed(wiring, Dense<i64>{10}));
         auto right = hgraph::wire<TimedRowTicks>(wiring, replayed(wiring, Dense<i64>{std::nullopt, 0}));
-        auto choice = hgraph::wire<SelectCollection<TimedRows>>(
+        auto choice = hgraph::wire<SelectSource<TimedRows>>(
             wiring, replayed(wiring, Dense<i64>{1, 2}), left.as<TimedRows>(), right.as<TimedRows>());
         auto copy = hglrt::keyed_map_child_result<true>(wiring, choice.as<TimedRows>());
         hgraph::wire<ObserveTimedRows>(wiring, copy);
@@ -491,7 +570,7 @@ TEST_CASE("discarding a bundle's window preserves its list removal (TYPE-16c, CT
             auto rows = hgraph::wire<BundleRows>(wiring, replayed(wiring, Dense<i64>{2, 0}));
             if (rebind) {
                 auto left = hgraph::wire<BundleRows>(wiring, replayed(wiring, Dense<i64>{1}));
-                auto choice = hgraph::wire<SelectCollection<WindowRows>>(
+                auto choice = hgraph::wire<SelectSource<WindowRows>>(
                     wiring, replayed(wiring, Dense<i64>{1, 2}), left.as<WindowRows>(), rows.as<WindowRows>());
                 auto copy = hglrt::keyed_map_child_result<true>(wiring, choice.as<WindowRows>());
                 hgraph::wire<ObserveBundleRows>(wiring, copy);
@@ -508,14 +587,6 @@ TEST_CASE("discarding a bundle's window preserves its list removal (TYPE-16c, CT
 using Mixed = hgraph::TSB<"Mixed", hgraph::Field<"outside", Window>, hgraph::Field<"own", Window>,
                           hgraph::Field<"positions", hgraph::TSL<Window>>>;
 using MixedSlots = hgraph::TSD<i64, Mixed>;
-
-struct Collect {
-    static constexpr auto name = "test::outside_window";
-
-    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<Window> out) {
-        out.push(tick.value());
-    }
-};
 
 // TYPE-11. The child passes on a sample of an existing window and
 // publishes two arrivals of its own in the very same entry.
@@ -567,9 +638,6 @@ struct ObserveMixed {
         std::optional<i64> arrival;
         if (hglrt::has_delta(outside)) {
             arrival = hglrt::fn_delta_value(outside);
-        } else if (outside.valid()) {
-            // A sample hides what left its source in the cycle.
-            CHECK_FALSE(hglrt::fn_removed_value_checked(outside).has_value());
         }
         observed.push_back({outside.valid() ? hglrt::window_value(outside) : list<i64>{}, arrival, own});
     }
@@ -578,7 +646,7 @@ struct ObserveMixed {
 std::vector<MixedTick> mixed(const Dense<i64>& ticks, const Dense<i64>& values) {
     observed.clear();
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
-        auto outside = hgraph::wire<Collect>(wiring, replayed(wiring, values));
+        auto outside = hgraph::wire<Collect<Window>>(wiring, replayed(wiring, values));
         auto slots = hgraph::wire<Mix>(wiring, replayed(wiring, ticks), outside.as<Window>());
         hgraph::wire<ObserveMixed>(wiring, hglrt::published_map_entries(wiring, slots.as<MixedSlots>()));
     });
