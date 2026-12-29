@@ -42,8 +42,8 @@ pub(super) struct Requested {
     /// The operator's result with what is known of its generic
     /// parameters in place, when the call says something of it.
     pub(super) place: Option<Type>,
-    /// The types the operator's own requirement admits for its result.
-    pub(super) among: Option<Vec<Type>>,
+    /// Complete result memberships, in declaration order (GEN-5c.5).
+    pub(super) result_sets: Vec<Vec<Type>>,
     /// GEN-8: source slots for the optional selection report.
     pub(super) origins: ResultOrigins,
     /// Complete public inference, used by reflected pack constraints.
@@ -85,7 +85,7 @@ impl Requested {
     fn rejected(unfit: Unfit) -> Self {
         Self {
             place: None,
-            among: None,
+            result_sets: Vec::new(),
             origins: ResultOrigins::default(),
             generics: Vec::new(),
             call_generics: Vec::new(),
@@ -599,7 +599,7 @@ impl<'a> Typer<'a> {
         // requirements". Where its requirement says what its result may
         // be, a candidate's result is one of those.
         let mut origins = ResultOrigins::default();
-        let among = self.result_intersection(
+        let result_sets = self.listed_sets(
             operator,
             public,
             &map,
@@ -614,7 +614,7 @@ impl<'a> Typer<'a> {
             || reflects(&program.modules[operator.module], public);
         Requested {
             place,
-            among,
+            result_sets,
             origins,
             generics: if witness || keeps_call_arguments {
                 explicit

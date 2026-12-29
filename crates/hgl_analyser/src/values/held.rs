@@ -14,6 +14,7 @@ use crate::types::{
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
@@ -128,7 +129,7 @@ pub(super) fn listed_output(
     let signal = ty.any_part_within(&is_signal, &|_| false, &|part| {
         !matches!(part, Type::Function(_))
     });
-    if signal || ty.any_part(&invalid, &|_| false) {
+    if signal || invalid_listed_part(program, &ty, &invalid) {
         return None;
     }
     // TYPE-9: substitution normalizes an atomic of an atomic to the
@@ -138,6 +139,55 @@ pub(super) fn listed_output(
             if matches!(project(inner), Type::Atomic(payload) if stays_atomic(&payload)))
     };
     (!written.any_part(&nested_atomic, &|_| false)).then_some(ty)
+}
+
+/// GEN-1a, TYPE-12: apply the ordinary-position checks inside substituted
+/// fields, including inherited ones. A temporal field itself is legal.
+fn invalid_listed_part(program: &Program, ty: &Type, invalid: &dyn Fn(&Type) -> bool) -> bool {
+    let pending = RefCell::new(Vec::new());
+    let visit = |part: &Type| {
+        if plain_struct(part) {
+            pending.borrow_mut().push(part.clone());
+        }
+        invalid(part)
+    };
+    if ty.any_part(&visit, &|_| false) {
+        return true;
+    }
+    // TYPE-6, GEN-13: recursive fields can return to a previous instance
+    // or grow through their type arguments. Bound both the keys and walk.
+    let mut seen = HashSet::new();
+    loop {
+        let Some(structure) = pending.borrow_mut().pop() else {
+            return false;
+        };
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &structure
+        else {
+            continue;
+        };
+        let id = (*module, *declaration);
+        let Some(key) = bounded_instance_key(id, arguments, &[], &[]) else {
+            continue;
+        };
+        if !seen.insert(key) || seen.len() > crate::INSTANCES {
+            continue;
+        }
+        for field in program.field_types(&structure).unwrap_or_default() {
+            // TYPE-14: only the outer question mark can mark omission.
+            let value = match &field {
+                Type::Nullable(inner) => inner.as_ref(),
+                other => other,
+            };
+            if is_signal(value) || value.any_part(&visit, &|_| false) {
+                return true;
+            }
+        }
+    }
 }
 
 /// True where a part of `ty` that `test` finds stands outside every

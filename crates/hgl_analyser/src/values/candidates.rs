@@ -101,7 +101,7 @@ use super::operators::ReflectedCall;
 use super::read_results::Event;
 use super::requests::{Requested, from_place};
 use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
-use super::requirements::{Condition, GuardFacts, Unvalued, holds};
+use super::requirements::{Condition, GuardFacts, Unvalued, holds, intersect_results};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
@@ -739,7 +739,7 @@ impl<'a> Typer<'a> {
                         let reflected = trial.request.as_ref().map(|request| Wanted {
                             said: guard.as_deref().or(wanted.said),
                             place: request.place.as_ref().or(wanted.place),
-                            among: request.among.clone(),
+                            among: intersect_results(request.result_sets.iter().cloned()),
                             explicit_result: wanted.explicit_result,
                             lifted: (wanted.lifted.clone())
                                 .map(|lifted| lifted.asking(request.place.as_ref())),
@@ -3534,12 +3534,12 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             said: said.as_deref(),
             place: place.as_ref(),
-            among: selecting.among.as_ref().map(|among| {
-                among
-                    .iter()
+            // GEN-3, GEN-7: substitution can make symbolic alternatives equal.
+            among: intersect_results(selecting.result_sets.iter().map(|set| {
+                set.iter()
                     .filter_map(|ty| super::held::listed_output(program, ty, &in_place))
                     .collect()
-            }),
+            })),
             explicit_result: selecting.explicit_result,
             lifted: (selecting.lifted.as_ref()).map(|lifted| lifted.project(in_place)),
             callback: None,
@@ -5443,7 +5443,7 @@ mod tests {
             form: crate::hir::Form::Named,
             arguments: Vec::new(),
             place: None,
-            among: None,
+            result_sets: Vec::new(),
             explicit_result: false,
             lifted: None,
             graph: false,

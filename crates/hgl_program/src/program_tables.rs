@@ -729,9 +729,9 @@ pub struct Selecting {
     /// The output the call asks of a candidate in the generic body
     /// (`values::candidates::Wanted::place`).
     pub place: Option<Type>,
-    /// What the operator's own requirement admits for its result there
-    /// (`values::candidates::Wanted::among`).
-    pub among: Option<Vec<Type>>,
+    /// GEN-3, GEN-7: project each result membership before intersecting
+    /// them in a trial or an instance.
+    pub result_sets: Vec<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
     /// result (`values::candidates::Wanted::explicit_result`).
     pub explicit_result: bool,

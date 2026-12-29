@@ -130,6 +130,16 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// GEN-3, GEN-5c.5: keep the order of the first complete listing. With
+/// no complete listing the result is unrestricted. An empty intersection
+/// admits no result.
+pub(super) fn intersect_results(sets: impl Iterator<Item = Vec<Type>>) -> Option<Vec<Type>> {
+    sets.reduce(|mut common, set| {
+        common.retain(|ty| set.contains(ty));
+        common
+    })
+}
+
 /// The operands of a `requires`.
 #[ext(RequirementSource)]
 impl SourceUse {
@@ -500,11 +510,25 @@ impl<'a> Typer<'a> {
         public: &Signature,
         map: &[(Location, &Argument)],
         own: &[Location],
-        mut origins: Option<&mut super::reports::ResultOrigins>,
+        origins: Option<&mut super::reports::ResultOrigins>,
     ) -> Option<Vec<Type>> {
-        let sets = self.result_memberships(operator, public)?;
+        let sets = self.listed_sets(operator, public, map, own, origins);
+        intersect_results(sets.into_iter())
+    }
+
+    /// GEN-7: retain separate memberships for replay. Two alternatives
+    /// that differ here can become equal once a caller's types are known.
+    pub(super) fn listed_sets(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        map: &[(Location, &Argument)],
+        own: &[Location],
+        mut origins: Option<&mut super::reports::ResultOrigins>,
+    ) -> Vec<Vec<Type>> {
+        let sets = self.result_memberships(operator, public).unwrap_or_default();
         // An incomplete set contributes neither types nor origins.
-        let mut types_of = |set: &SourceUse| -> Option<Vec<Type>> {
+        let types_of = |set: &SourceUse| -> Option<Vec<Type>> {
             let mut types = Vec::new();
             let mut slots = Vec::new();
             for member in set.parts() {
@@ -520,22 +544,7 @@ impl<'a> Typer<'a> {
             }
             Some(types)
         };
-        // Requirements joined by `&&` all hold: the result is in every
-        // set.
-        let mut among: Option<Vec<Type>> = None;
-        for set in &sets {
-            let Some(types) = types_of(set) else {
-                continue;
-            };
-            among = Some(match among {
-                None => types,
-                Some(mut among) => {
-                    among.retain(|ty| types.contains(ty));
-                    among
-                }
-            });
-        }
-        among
+        sets.iter().filter_map(types_of).collect()
     }
 
     /// Reports a `requires` that does not hold where a function is

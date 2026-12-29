@@ -1034,22 +1034,18 @@ impl GraphDestinations {
         if !self.unsettled_keys.contains(&at) {
             return;
         }
-        // ERR-9: a call whose parameter has the key says so itself.
-        let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
-            [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
-                .map(Code::Catalogued)
-                .contains(&report.code)
-                && report.primary.file == at.file
-                && report.primary.span.start <= at.span.start
-                && at.span.end <= report.primary.span.end
+        // ERR-9: selection may already have reported this literal's key.
+        // Match the failing argument and problem in either checking order.
+        let mut literal = Diagnostics::new();
+        crate::key_types::check_inferred_key(typer.env.program, ty, at, &mut literal);
+        if literal.is_empty() {
+            return;
+        }
+        let reported = typer.results.diagnostics.as_slice().iter().any(|call| {
+            !call.related.is_empty() && crate::key_types::call_key_already_reported(call, &literal)
         });
         if !reported {
-            crate::key_types::check_inferred_key(
-                typer.env.program,
-                ty,
-                at,
-                typer.results.diagnostics,
-            );
+            typer.results.diagnostics.emit(literal.remove(0));
         }
     }
 

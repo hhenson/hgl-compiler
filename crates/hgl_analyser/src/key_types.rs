@@ -491,7 +491,7 @@ pub(crate) fn check_instantiations(
             let mut report = Diagnostics::new();
             call_keys(
                 program,
-                (check.at, &callee.name),
+                (check.at, &callee.name, false),
                 signature,
                 (&fixed_own, fixed_args, &type_packs),
                 &[],
@@ -581,7 +581,7 @@ pub(crate) fn check_inferred_key(
 /// type packs are resolved.
 pub(crate) fn call_keys(
     program: &Program,
-    (at, callee): (Location, &str),
+    (at, callee, graph): (Location, &str, bool),
     signature: &Signature,
     (own, given, type_packs): (&[Location], &[Argument], &[crate::hir::TypePackArgument]),
     arguments: &[crate::hir::Argument],
@@ -597,7 +597,15 @@ pub(crate) fn call_keys(
         if let Some(fault) = signature_key_fault(program, &parameter.ty, own, (&map, &packs)) {
             if !fault.reported_in_argument(slot, arguments, diagnostics) {
                 let place = format!("its parameter `{}`", parameter.name);
-                diagnostics.emit(fault.report(at, &what, Some(&place)));
+                let mut report = fault.report(at, &what, Some(&place));
+                // GEN-7, ERR-9: the literal may settle after this call.
+                // Keep the call site and identify just the failing input.
+                if graph
+                    && let Some(input) = arguments.iter().find(|arg| arg.parameter == Some(slot))
+                {
+                    report = report.with_related(input.value.at, "argument with this key");
+                }
+                diagnostics.emit(report);
             }
             return;
         }
@@ -619,11 +627,12 @@ pub(crate) fn call_key_already_reported(report: &Diagnostic, diagnostics: &Diagn
     {
         return false;
     }
+    let at = report.related.first().map_or(report.primary, |r| r.location);
     diagnostics.as_slice().iter().any(|previous| {
         previous.code == report.code
-            && previous.primary.file == report.primary.file
-            && report.primary.span.start <= previous.primary.span.start
-            && previous.primary.span.end <= report.primary.span.end
+            && previous.primary.file == at.file
+            && at.span.start <= previous.primary.span.start
+            && previous.primary.span.end <= at.span.end
             && report
                 .message
                 .strip_suffix(&previous.message)

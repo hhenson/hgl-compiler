@@ -2269,7 +2269,7 @@ impl<'a> Typer<'a> {
         // An implicit configuration default can read the operator's
         // generics without changing what the symbol asks of its candidates.
         let has_default = has_generic_configuration_default(public);
-        let (requested, among, operator_generics) = if said || has_default {
+        let (requested, result_sets, operator_generics) = if said || has_default {
             from_place(public, symbol.place.as_ref(), &mut found);
             let requested = self.argument_output_requested(operator, public, found, &given, said);
             if let Some(unfit) = &requested.unfit {
@@ -2279,18 +2279,19 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, symbol.form), symbol.unjudged);
             }
             if said {
-                (requested.place, requested.among, requested.call_generics)
+                let sets = requested.result_sets;
+                (requested.place, sets, requested.call_generics)
             } else {
                 (
                     None,
-                    self.result_among(operator, public, &[], &own_generics),
+                    self.listed_sets(operator, public, &[], &own_generics, None),
                     requested.call_generics,
                 )
             }
         } else {
             (
                 None,
-                self.result_among(operator, public, &[], &own_generics),
+                self.listed_sets(operator, public, &[], &own_generics, None),
                 Vec::new(),
             )
         };
@@ -2301,7 +2302,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             said: None,
             place: requested.as_ref().or(symbol.place.as_ref()),
-            among,
+            among: super::requirements::intersect_results(result_sets.iter().cloned()),
             explicit_result: false,
             lifted: lifted.map(|lifted| lifted.asking(requested.as_ref())),
             callback: None,
@@ -2348,6 +2349,7 @@ impl<'a> Typer<'a> {
                 operator,
                 &given,
                 (&wanted, None, &operator_generics),
+                &result_sets,
                 (symbol.form, written, symbol.at),
                 (untold, provisional),
             );

@@ -766,21 +766,9 @@ impl<'a> Typer<'a> {
                 callee, arguments, ..
             } = kind
             {
-                // ERR-9, GEN-7: graph replay checks literals after selection.
-                // Cover every operand, including those before a symbol.
-                let mut at = at;
-                if self.modes.graph() {
-                    for argument in arguments {
-                        let input = argument.value.at;
-                        if input.file == at.file {
-                            at.span.start = at.span.start.min(input.span.start);
-                            at.span.end = at.span.end.max(input.span.end);
-                        }
-                    }
-                }
                 crate::key_types::call_keys(
                     program,
-                    (at, callee_name),
+                    (at, callee_name, self.modes.graph()),
                     declared_signature,
                     (&own, callee.generics(), callee.type_packs()),
                     arguments,
@@ -936,6 +924,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
+        result_sets: &[Vec<Type>],
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -945,7 +934,7 @@ impl<'a> Typer<'a> {
         }
         if !self.generic_operands(given, &own)
             && !wanted.place.is_some_and(|place| mentions(place, &own))
-            && !wanted.among.iter().flatten().any(|ty| mentions(ty, &own))
+            && !result_sets.iter().flatten().any(|ty| mentions(ty, &own))
             && !(wanted.lifted.as_ref()).is_some_and(|lifted| mentions(&lifted.place, &own))
             && !given.iter().any(|given| {
                 self.source_constant(given.source(), None)
@@ -991,6 +980,7 @@ impl<'a> Typer<'a> {
                     operator,
                     given,
                     (wanted, requested, operator_generics),
+                    result_sets,
                     (form, at, name),
                     (untold, None),
                 );
@@ -1014,7 +1004,7 @@ impl<'a> Typer<'a> {
                 form,
                 arguments: given.to_vec(),
                 place: wanted.place.cloned(),
-                among: wanted.among.clone(),
+                result_sets: result_sets.to_vec(),
                 explicit_result: wanted.explicit_result,
                 lifted: wanted.lifted.clone(),
                 graph: self.modes.graph(),
@@ -1029,6 +1019,7 @@ impl<'a> Typer<'a> {
             operator,
             given,
             (wanted, requested, operator_generics),
+            result_sets,
             (form, at, name),
             (untold, provisional),
         )
@@ -1061,18 +1052,19 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
+        result_sets: &[Vec<Type>],
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
         let own: Vec<_> = self.env.generic_locations();
         let generic_operands = self.generic_operands(given, &own)
-            || wanted.among.iter().flatten().any(|ty| mentions(ty, &own));
+            || result_sets.iter().flatten().any(|ty| mentions(ty, &own));
         let evidence_types: Vec<_> = given
             .iter()
             .map(Given::ty)
             .chain(wanted.place)
             .chain(wanted.lifted.as_ref().map(|lifted| &lifted.place))
-            .chain(wanted.among.iter().flatten())
+            .chain(result_sets.iter().flatten())
             .chain(
                 operator_generics
                     .iter()
@@ -1143,7 +1135,7 @@ impl<'a> Typer<'a> {
             form,
             arguments: given.to_vec(),
             place: wanted.place.cloned(),
-            among: wanted.among.clone(),
+            result_sets: result_sets.to_vec(),
             explicit_result: wanted.explicit_result,
             lifted: wanted.lifted.clone(),
             graph: self.modes.graph(),

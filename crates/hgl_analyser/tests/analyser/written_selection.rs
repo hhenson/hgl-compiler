@@ -1173,3 +1173,72 @@ fn different_parents_prevent_a_sharing_preference() {
     let call = "const fn pick(c: Both) -> str => side(1, 1, c)\n";
     assert_eq!(codes(declarations, call), ["operator/operator.ambiguous"]);
 }
+
+/// GEN-3, GEN-5c.5, GEN-7: each instance intersects the two lists with
+/// its own U. Neither concrete list equals list<U> at the declaration.
+#[test]
+fn listed_results_intersect_after_binding_the_callers_type() {
+    accepted(concat!(
+        "operator read<T, O>(x: T) -> O requires O in {list<T>, str} && ",
+        "O in {list<i64>, list<f64>}\n",
+        "impl const fn read<X>(x: X) -> list<X> => [x]\n",
+        "const fn count<U>(x: U) -> i64 requires U in {i64, f64} {\n",
+        "    let kept = read<U>(x)\n    return 0\n}\n",
+        "const fn ints() -> i64 => count(1)\n",
+        "const fn floats() -> i64 => count(1.5)\n",
+    ));
+}
+
+/// GEN-7: the two sets alone can carry the dependency on U.
+#[test]
+fn a_listed_result_can_be_the_calls_only_generic_dependency() {
+    accepted(concat!(
+        "operator empty<T, O>(x: str) -> O requires O in {list<T>, str} && ",
+        "O in {list<i64>, list<f64>}\n",
+        "impl const fn empty<X>(x: str) -> list<X> => []\n",
+        "const fn run<U>(x: U) -> bool requires U in {i64, f64} {\n",
+        "    let kept = empty<U>(\"label\")\n    return true\n}\n",
+        "const fn used() -> bool => run(1)\n",
+    ));
+}
+
+/// GEN-1a.3, TYPE-12 to TYPE-14: a field can hold a window directly,
+/// including as an optional field, but a result payload cannot.
+#[test]
+fn listed_structs_check_the_positions_of_substituted_fields() {
+    for (field, expected) in [
+        ("result<V, error>", "rolling_window<f64, 3>"),
+        ("V", "Boxed<rolling_window<f64, 3>>"),
+        ("V?", "Boxed<rolling_window<f64, 3>>"),
+    ] {
+        let checked = accepted(&format!(
+            "struct Boxed<V> {{ item: {field} }}\n\
+             operator read<T, O>(price: f64) -> O requires O in {{Boxed<T>, T}}\n\
+             native fn window_of<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             fn bound(price: f64) -> i64 {{\n\
+             \x20   let kept = read<rolling_window<f64, 3>>(price)\n    return 0\n}}\n"
+        ));
+        assert_eq!(locals(&checked, "bound")[1], format!("kept: {expected}"));
+    }
+}
+
+/// ERR-9, GEN-7: reporting one parameter's key must leave the other
+/// operand's independent key fault visible.
+#[test]
+fn a_graph_symbol_reports_both_invalid_operands() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "impl const fn add_<A, B>(a: set<A>, b: set<B>) -> bool => true\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let real = if predicate(input) { 1.5 }\n",
+        "    let number = if predicate(input) { 2 }\n",
+        "    return {1, real} + {1, number, null}\n}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    let mut codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["type/key.unstable", "type/nullable.key"]);
+}

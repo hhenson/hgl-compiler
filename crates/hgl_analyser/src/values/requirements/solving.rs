@@ -1615,7 +1615,7 @@ impl<'a> Typer<'a> {
         let supplied = requirement_inputs(public, operands.iter().copied(), &asking.options);
         let Requested {
             place: requested,
-            among,
+            result_sets,
             unfit,
             ..
         } = self.output_requested(operator, public, found, &supplied, said);
@@ -1634,6 +1634,7 @@ impl<'a> Typer<'a> {
         let asked = requested
             .or_else(|| result.cloned())
             .or_else(|| fixed_result(self.env.program, operator));
+        let among = intersect_results(result_sets.into_iter());
         Some((asked, among))
     }
 
