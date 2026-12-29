@@ -156,7 +156,7 @@ pub use dispatch::entry_name;
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
-pub(crate) use instantiations::{branches_left_out, materialize as materialize_instantiations};
+pub(crate) use instantiations::{check_branch_keys, materialize as materialize_instantiations};
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
