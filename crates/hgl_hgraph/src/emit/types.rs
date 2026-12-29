@@ -309,8 +309,14 @@ impl Emitter<'_> {
                     self.note_native_type(*module, *declaration);
                 }
                 for argument in arguments {
-                    if let hgl_analyser::Argument::Type(argument) = argument {
-                        self.note_types(argument);
+                    match argument {
+                        hgl_analyser::Argument::Type(argument) => self.note_types(argument),
+                        // GEN-13: an inferred value parameter has no enum
+                        // in the template declaration, only in its argument.
+                        hgl_analyser::Argument::Constant(constant) => {
+                            self.note_constant_enum(&constant.value);
+                        }
+                        hgl_analyser::Argument::NoResult => {}
                     }
                 }
             }
@@ -349,6 +355,15 @@ impl Emitter<'_> {
                     .or_insert_with(|| applied.clone());
             }
         });
+    }
+
+    /// GEN-13, TYPE-7: the template argument spells the enumerator in C++.
+    pub(super) fn note_constant_enum(&mut self, value: &ConstantValue) {
+        if let ConstantValue::Member(member) = value
+            && let Some(of) = &member.of
+        {
+            self.note_enum(of.declared.0, of.declared.1);
+        }
     }
 
     /// TYPE-7: even a local enum must survive when only its user is reached.

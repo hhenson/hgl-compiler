@@ -60,6 +60,24 @@ fn an_isolated_node_needs_no_core() {
     assert!(!unit.contains("mod-core"));
 }
 
+/// UNIT-11: building Core as source must check and emit its unused code.
+#[test]
+fn explicit_core_keeps_uncalled_declarations() {
+    let root = scratch("explicit-core");
+    let file = write(
+        &root,
+        "core.hgl",
+        "module core\nconst fn uncalled() -> bool => true\n",
+    );
+    let out = root.join("out");
+    let result = hgl(&["emit", &file, "--out", &argument(&out)]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    for path in ["modules/mod-core.h", "modules/mod-core.cpp"] {
+        let source = fs::read_to_string(out.join(path)).unwrap();
+        assert!(source.contains("uncalled_hgl("), "{source}");
+    }
+}
+
 /// GEN-2, GEN-5. A nested operator call takes its result from the fixed
 /// input of the candidate its caller selects, so the program is written
 /// and the nested call names the `i64` candidate.

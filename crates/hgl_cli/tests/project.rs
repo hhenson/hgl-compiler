@@ -323,6 +323,84 @@ struct Probe {
     assert!(!dir.join("out/modules/mod-pricing.cpp").exists());
 }
 
+/// GEN-13, TYPE-7: only the applied argument names the enumerator in C++.
+#[test]
+fn an_inferred_value_argument_keeps_its_enum() {
+    let root = tempdir().unwrap();
+    let dir = root.path();
+    local(dir, "");
+    write(
+        dir,
+        "local/lib/side.hgl",
+        "module pricing\nexport enum Side { buy, sell }\nenum Other { left, right }\n",
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        r#"module app
+use pricing::{Side}
+struct Box<V> requires type(V) == Side { value: i64 }
+struct Order { bid: Box<Side.buy> }
+"#,
+    );
+    run(dir, &["emit", "--out", "out"], 0);
+    let modules = dir.join("out/modules");
+    let app = std::fs::read_to_string(modules.join("type-app.h")).unwrap();
+    assert!(
+        app.contains("#include \"type-pricing.h\"") && app.contains("Side_hgl::buy_hgl"),
+        "{app}"
+    );
+    let enums = std::fs::read_to_string(modules.join("type-pricing.h")).unwrap();
+    assert!(
+        enums.contains("enum class Side_hgl") && !enums.contains("Other_hgl"),
+        "{enums}"
+    );
+}
+
+/// TYPE-3, TYPE-14, UNIT-1: neither the parent nor its wrapper has an
+/// object. A different part of the consuming module supplies the object.
+#[test]
+fn a_nested_parent_registers_sibling_library_leaves_in_the_consumer() {
+    let root = tempdir().unwrap();
+    let dir = root.path();
+    local(dir, "");
+    write(
+        dir,
+        "local/lib/base.hgl",
+        "module pricing.base\nexport abstract struct Shape { id: i64 }\n",
+    );
+    write(
+        dir,
+        "local/lib/leaves.hgl",
+        "module pricing.leaves\nuse pricing.base::{Shape}\nstruct Round : Shape { radius: i64 }\n",
+    );
+    write(
+        dir,
+        "local/lib/wrap.hgl",
+        "module pricing.wrap\nuse pricing.base::{Shape}\nexport struct Probe { item: Shape? = null }\n",
+    );
+    write(
+        dir,
+        "src/types.hgl",
+        "module app part types\nuse pricing.wrap::{Probe}\nstruct Holder { probe: Probe }\n",
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        "module app\nconst fn keep() -> bool => true\n",
+    );
+    run(dir, &["emit", "--out", "out"], 0);
+    let modules = dir.join("out/modules");
+    let header = std::fs::read_to_string(modules.join("mod-app.h")).unwrap();
+    assert!(
+        header.contains("#include \"type-pricing-leaves.h\""),
+        "{header}"
+    );
+    let types = std::fs::read_to_string(modules.join("type-pricing-leaves.h")).unwrap();
+    assert!(types.contains("Round_hgl>::value_meta()"), "{types}");
+    assert!(!modules.join("mod-app.part-types.cpp").exists());
+}
+
 /// LIB-10 to LIB-12: read the lock's exact commit and respect its test mark.
 #[test]
 fn cached_source_is_selected_by_name_commit_and_test_mark() {

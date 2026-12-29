@@ -38,13 +38,12 @@
 //! type is expected uses it; a trial where another plain type is expected
 //! has it fitted there, which reports as the reading would have.
 //!
-//! Three parts of that state are compared more narrowly, each because the
+//! Two parts of that state are compared more narrowly, each because the
 //! reading cannot see the rest. An anonymous function's body is read in a
 //! scope of its own, so a callback's reading takes from the enclosing
-//! anonymous scope only where its locals begin (FN-7, CTRL-5). The
-//! candidate a requirement test is admitting is read only to record a
-//! repeat that leaves it out (GEN-16), which a pure reading does not do
-//! and a trial takes back. And of the root and repeats a whole test keeps,
+//! anonymous scope only where its locals begin (FN-7, CTRL-5). A repeat
+//! depends on which candidates the active tests exclude (GEN-16d).
+//! Of the root and repeats a whole test keeps,
 //! a reading reads only whether the root is kept and which repeats are,
 //! to keep each once; where no whole test is underway, none: the next
 //! test clears them where it begins.

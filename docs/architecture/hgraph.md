@@ -714,8 +714,13 @@ calls in the runtime and provider link inputs (#4149).
 - Node hooks and state descriptors live in the node definition (TIME-5).
   The library pricing test checks a helper used only in a handler.
 - A silent parent can need a leaf without calling its constructor (TYPE-3).
-  The assembler follows registration back to the leaves. The nullable
-  parent test checks this, and `whole_forms` checks generic applications.
+  The consuming module includes the leaf's types header even when the
+  parent is reached through fields in other modules or parts. Test-only
+  descendants contribute dependencies after the production inventory
+  is fixed (TST-2). The nullable parent test and `whole_forms` cover
+  concrete and generic registrations.
+- An enum may occur only as an inferred template argument (GEN-13).
+  Both function and struct applications record the enumerator's owner.
 - The bytes descriptor calls `register_stored_bytes` in the runtime.
   `bytes_tests.cpp` round-trips a checkpoint and a window. The SDK octets
   test exercises the store, hooks and provider together.
@@ -795,6 +800,21 @@ declarations (including generic instances, GEN-2) and transitive type
 headers, so an unchanged header survives body edits.
 The PCH is a verified workspace artifact. Compiler dumps beside it use
 the same digest tracking as object side files. `--no-pch` disables both levels.
+
+For the isolated node in `an_isolated_node_needs_no_core` (#4149),
+the plan has one module object and zero Core readers. With up to two
+readers the repeated bytes cannot exceed the distinct bytes, since the
+distinct total includes the header itself.
+
+To measure the workspace PCH separately, keep the runtime PCH warm and
+use fresh workspaces for the node, `examples/pricing` and the gate's
+`crates/hgl_cli/tests/hgraph/fixtures/temporal`. Replay the same Ninja
+object targets with the generated PCH and with its implicit dependency
+and per-unit `pch` override removed. Include building the workspace PCH
+in the first timing. Where no Core header exists there is no second
+variant. Compare user plus system CPU time including child processes.
+Ninja's log gives elapsed time per edge. Count compiled objects separately
+from PCH and link steps, including across the full SDK gate.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
 workspace using `ninja -t compdb` for its module, entry and provider rules.

@@ -158,14 +158,21 @@ pub(crate) fn output(
     // leaves, opposite to the C++ layout dependency. Keep these edges
     // out of blocking and header ordering, where they would create cycles.
     let mut registrations = BTreeMap::<Used, Reach>::new();
+    let mut test_registrations = BTreeMap::<Used, Reach>::new();
     for (module, contents) in written.iter().enumerate() {
         for (index, piece) in contents.declarations.iter().enumerate() {
             if let Some(layout) = &piece.layout
                 && blocks[module].declarations[index].is_none()
                 && (include_tests || !program.modules[module].declarations[index].test_only)
             {
+                let edges = if split_tests && program.modules[module].declarations[index].test_only
+                {
+                    &mut test_registrations
+                } else {
+                    &mut registrations
+                };
                 for &(owner, parent) in &layout.registration_parents {
-                    registrations
+                    edges
                         .entry((owner, parent, None))
                         .or_default()
                         .uses
@@ -182,7 +189,19 @@ pub(crate) fn output(
     let mut reached = BTreeSet::new();
     follow_uses(production, &mut reached, dependencies_of);
     let production_reached = split_tests.then(|| reached.clone());
-    follow_uses(testing, &mut reached, dependencies_of);
+    // TST-2: a test leaf may depend on ordinary library definitions.
+    // Follow its edges only after fixing the production inventory. Parents
+    // already visited by production will not be visited again.
+    for (parent, children) in &test_registrations {
+        if reached.contains(parent) {
+            testing.extend(children.uses.iter().cloned());
+        }
+    }
+    follow_uses(testing, &mut reached, |used| {
+        let mut found = dependencies_of(used);
+        found.extend(test_registrations.get(used));
+        found
+    });
     let test_only = |used: &Used| {
         ((!include_tests || split_tests) && program.modules[used.0].declarations[used.1].test_only)
             || production_reached
@@ -289,12 +308,32 @@ pub(crate) fn output(
         // TYPE-3, TYPE-14: a nullable or silent endpoint need never
         // construct a leaf. Register its concrete specializations before
         // wiring, outside the types header to avoid cyclic includes.
-        // A concrete leaf in another module registers in its types
-        // header. Include that header after the parent is fully defined.
-        for (used, _, piece) in &defined {
-            if piece.layout.is_some()
-                && let Some(children) = registrations.get(used)
-            {
+        let consumers = || {
+            pieces()
+                .chain(tests.iter().map(|(_, piece)| *piece))
+                .chain(application)
+        };
+        // A field includes only the parent's types header. Its module
+        // header may never be read, so carry registrations to the consumer
+        // through nested layouts, even when they live in another part.
+        if !registrations.is_empty() {
+            let mut layouts = BTreeSet::new();
+            let roots = defined
+                .iter()
+                .filter(|(_, _, piece)| piece.layout.is_some())
+                .map(|(used, _, _)| used.clone())
+                .chain(consumers().flat_map(|piece| piece.reach.uses.iter().cloned()))
+                .collect();
+            follow_uses(roots, &mut layouts, |used| {
+                let piece = &written[used.0].declarations[used.1];
+                piece
+                    .layout
+                    .as_ref()
+                    .map(|_| &piece.reach)
+                    .into_iter()
+                    .chain(registrations.get(used))
+            });
+            for children in layouts.iter().filter_map(|used| registrations.get(used)) {
                 for &(module, child, _) in &children.uses {
                     if module != index
                         && written[module].declarations[child]
@@ -308,10 +347,7 @@ pub(crate) fn output(
             }
         }
         let mut leaves = BTreeSet::new();
-        for piece in pieces()
-            .chain(tests.iter().map(|(_, piece)| *piece))
-            .chain(application)
-        {
+        for piece in consumers() {
             for parent in piece.applied_parents.values() {
                 for &owner in &generic_leaves {
                     if let Some(leaf) = crate::emit::specialized_leaf(program, owner, parent) {

@@ -1717,6 +1717,71 @@ fn a_header_of_an_earlier_format_leaves_a_native_type_out() {
     assert!(said.iter().all(|said| said.contains(why)), "{said:?}");
 }
 
+/// TST-2, TYPE-3, NATIVE-6: the only use of the library's property
+/// functions is through a test descendant of a production parent.
+#[test]
+fn a_test_leaf_keeps_its_native_dependency_out_of_production() {
+    let (sources, program, mut diagnostics) = analysed(&[
+        (
+            "base.hgl",
+            "module base\nexport abstract struct Shape { id: i64 }\n",
+        ),
+        (
+            "wires.hgl",
+            "module wires\nexport native type Wire { number: i64 }\n",
+        ),
+        (
+            "cases.hgl",
+            r#"module cases
+use base::{Shape}
+use wires::{Wire}
+test {
+    struct Round : Shape { stream: Wire }
+}
+test check_shape { assert true }
+"#,
+        ),
+        (
+            "main.hgl",
+            r#"application live
+fn present(const values: list<i64>) -> i64 {
+    for value in values { yield 1s: value }
+}
+eval present(values: [1])
+"#,
+        ),
+    ]);
+    let lowered = hgl_lower::lower(
+        &program,
+        hgl_hgraph::CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let output = hgl_hgraph::transpile_project(
+        &lowered,
+        &|_, _| None,
+        kept(),
+        hgl_hgraph::Entries::All,
+        false,
+        &|at| sources.file(at.file).name() == "wires.hgl",
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    assert!(output.applications[0].blocked.is_none());
+    let wires = output
+        .units
+        .iter()
+        .find(|unit| unit.module == "wires")
+        .unwrap();
+    assert!(wires.test_only);
+    let header = output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-base.h")
+        .unwrap();
+    assert!(!header.text.contains("type-cases.h"), "{}", header.text);
+}
+
 /// NATIVE-6, TYPE-9: a native type is a scalar of a struct's bundle, alone and
 /// nullable, so a struct that holds one is written as connections, whole,
 /// nullable and generic.
