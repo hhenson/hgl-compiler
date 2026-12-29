@@ -1460,7 +1460,8 @@ impl<'a> RefUseAnalysis<'a> {
             }
             Step::Reduction(fold) => {
                 // EXPR-2: as written, and the captures after them.
-                let mut written = [&fold.list, &fold.seed];
+                let mut written = vec![&fold.list];
+                written.extend(&fold.seed);
                 written.sort_by_key(|parent| parent.position);
                 for parent in written {
                     self.result_node(&parent.binding.from, run, locals, demand);

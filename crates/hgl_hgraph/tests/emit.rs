@@ -84,6 +84,8 @@ mod negative_indices;
 mod no_result_maps;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
+#[path = "emit/nullable_reduction.rs"]
+mod nullable_reduction;
 #[path = "emit/omitted_defaults.rs"]
 mod omitted_defaults;
 #[path = "emit/out_places.rs"]

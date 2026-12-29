@@ -402,6 +402,20 @@ struct ReadNullableProbe {
     }
 };
 
+/// A node can distinguish a published null from an invalid input (RED-2).
+struct AppendOptional {
+    static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"digit", Nullable> digit,
+                     hgraph::Out<TS<i64>> out) {
+        out.set(acc.value() * 10 + hglrt::nullable_value(digit).value_or(5));
+    }
+};
+
+struct FoldOptional {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<Nullable> member) {
+        return hgraph::wire<AppendOptional>(wiring, acc, member);
+    }
+};
+
 std::vector<std::tuple<i64, bool>> selection_ticks;
 
 /// Records every publication of `MemberPresent` to verify the change check.
@@ -692,6 +706,35 @@ TEST_CASE("RED-2, TYPE-15: a published null satisfies HGL valid while invalidati
                         {start + 1us, 203},
                         {start + 2us, -2},
                         {start + 3us, -1}});
+}
+
+TEST_CASE("RED-2, RED-5: growth, withdrawal and return publish every nullable position") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        auto items = list_from(wiring, {changed({.updated = {{1, 3}}}), changed({.updated = {{0, 2}}}),
+                                        changed({.removed = {1}}), changed({.removed = {0}}),
+                                        changed({.updated = {{1, 4}}}), whole({8}), whole({})});
+        auto seed = seed_from(wiring, Dense<i64>{1});
+        auto folded = hglrt::nullable_list_reduce<FoldOptional, Nullable, false>(wiring, items, seed);
+        record_probed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5, 6}, folded);
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start, 153}, {start + 1us, 123}, {start + 2us, 125}, {start + 3us, 155},
+                        {start + 4us, 154}, {start + 5us, 18}, {start + 6us, 1}});
+}
+
+TEST_CASE("RED-2, RED-3: only the empty tree follows zero and the first gap is a null seed") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        auto items = list_from(wiring, {whole({}), changed({.updated = {{1, 3}}}), changed({.updated = {{0, 2}}}),
+                                        changed({.removed = {1}}), changed({.updated = {{1, 4}}}),
+                                        whole({7}), whole({})});
+        auto zero = hgraph::wire<NullableDriver>(wiring, replayed(wiring, Dense<i64>{9, 8}));
+        auto tree = hglrt::nullable_list_reduce<NullableCombiner, Nullable, true>(wiring, items, zero);
+        auto sampled = hgraph::wire<ReadNullableProbe>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5, 6}), tree);
+        hgraph::wire<hglrt_test::Record>(wiring, sampled, hglrt::str{hglrt::testing::run_output});
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start, 9}, {start + 1us, 203}, {start + 2us, 5}, {start + 3us, 1002},
+                        {start + 4us, 6}, {start + 5us, 7}, {start + 6us, 8}});
 }
 
 TEST_CASE("RED-2: MemberPresent emits only when selection changes") {

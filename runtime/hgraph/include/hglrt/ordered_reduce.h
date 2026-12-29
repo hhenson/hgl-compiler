@@ -1,7 +1,8 @@
-// Core's RED-5 ordered reduction of a growing list.
+// Core's growing-list folds (RED-2, RED-3, RED-5).
 #pragma once
 
 #include <hglrt/endpoints.h>
+#include <hglrt/list_endpoints.h>
 
 #include <hgraph/types/generated.h>
 
@@ -125,6 +126,77 @@ struct GuardedCombiner {
     }
 };
 
+/// RED-2: a gap is a publication, including a position skipped over on
+/// growth. Keep quiet gaps quiet on later updates to other positions.
+template <class Member, class Nullable, bool Tree>
+struct NullablePositions {
+    static void eval(
+        hgraph::In<"items", hgraph::TSL<Member>, hgraph::InputValidity::Unchecked> items,
+        hgraph::Out<hgraph::TSL<Nullable>> out
+    ) {
+        if (items.size() == 0 && !items.valid()) {
+            if (out.valid()) {
+                fn_invalidate(out);
+            }
+            return;
+        }
+        // RED-3: the tree takes its first position separately as the seed.
+        constexpr std::size_t offset = Tree ? 1 : 0;
+        const auto size = items.size() > offset ? items.size() - offset : 0;
+        const auto held = out.size();
+        if (held != size || !out.valid()) {
+            detail::resized(out, size);
+        }
+        const auto write = [&](std::size_t index) {
+            const auto member = items[index];
+            const auto value = fn_valid(member) ? whole<Member>::read(member) : std::nullopt;
+            publisher<Nullable>::whole(out[index - offset], value, std::source_location::current());
+        };
+        for (std::size_t index = held; index < size; ++index) {
+            write(index + offset);
+        }
+        const auto update = [&](std::size_t index) {
+            if (index < items.size() && index >= offset && index - offset < held) {
+                write(index);
+            }
+        };
+        for (const auto& [index, member] : items.modified_items()) {
+            static_cast<void>(member);
+            update(index);
+        }
+        for (const std::size_t index : items.removed_positions()) {
+            update(index);
+        }
+    }
+};
+
+/// RED-3, RED-6: left-group the tree. A singleton has no callback and
+/// changes of the identity cannot wake a nonempty tree.
+template <class Member, class Nullable>
+struct TreeHead {
+    static void eval(
+        hgraph::In<"items", hgraph::TSL<Member>, hgraph::InputValidity::Unchecked> items,
+        hgraph::In<"zero", Nullable, hgraph::InputValidity::Unchecked> zero,
+        hgraph::Out<Nullable> out
+    ) {
+        if (items.size() == 0) {
+            if (items.valid() && zero.valid()) {
+                publisher<Nullable>::whole(out, endpoint_read<Nullable>::value(zero),
+                                           std::source_location::current());
+            } else if (out.valid()) {
+                fn_invalidate(out);
+            }
+            return;
+        }
+        const auto first = items[0];
+        if (!out.valid() || first.modified() || detail::lost(first) ||
+            (!fn_valid(first) && endpoint_read<Nullable>::value(out).has_value())) {
+            const auto value = fn_valid(first) ? whole<Member>::read(first) : std::nullopt;
+            publisher<Nullable>::whole(out, value, std::source_location::current());
+        }
+    }
+};
+
 } // namespace ordered_reduce_detail
 
 /// RED-5: fold the valid positions of a growing list from a live seed.
@@ -139,6 +211,24 @@ hgraph::Port<Accumulator> ordered_list_reduce(
         zero.erased(), hgraph::compiled::ReduceOrder::Ordered
     );
     return {wiring, std::move(result)};
+}
+
+/// RED-2: normalize positions before the validity guard. A published
+/// null keeps the callback running, while loss of its accumulator stops it.
+template <class Combiner, class Nullable, bool Tree, class Accumulator, class Member, class... Captures>
+hgraph::Port<Accumulator> nullable_list_reduce(
+    hgraph::Wiring& wiring, hgraph::Port<hgraph::TSL<Member>> items, hgraph::Port<Accumulator> zero,
+    const Captures&... captures
+) {
+    using Positions = ordered_reduce_detail::NullablePositions<Member, Nullable, Tree>;
+    const auto positions = hgraph::wire<Positions>(wiring, items);
+    if constexpr (Tree) {
+        using Head = ordered_reduce_detail::TreeHead<Member, Nullable>;
+        const auto first = hgraph::wire<Head>(wiring, items, zero);
+        return ordered_list_reduce<Combiner>(wiring, positions, first, captures...);
+    } else {
+        return ordered_list_reduce<Combiner>(wiring, positions, zero, captures...);
+    }
 }
 
 } // namespace hglrt
