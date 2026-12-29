@@ -254,6 +254,18 @@ impl<'a> Typer<'a> {
             })
     }
 
+    /// TYPE-11: the value parameter's declared type before applying requirements.
+    pub(super) fn declared_parameter_type(&self, at: Location) -> Option<Type> {
+        self.env
+            .signature
+            .generics
+            .iter()
+            .find_map(|generic| match &generic.kind {
+                GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
+                _ => None,
+            })
+    }
+
     /// The type of a generic value parameter or pending field name,
     /// by where it is declared (GEN-7j, CTRL-16).
     pub(super) fn value_parameter(&self, at: Location) -> Option<Type> {
