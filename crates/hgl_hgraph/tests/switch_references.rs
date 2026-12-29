@@ -804,11 +804,11 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     let mixed_inputs = all_switch_inputs(mixed_body);
     assert_eq!(mixed_inputs.len(), 2, "{mixed_body}");
     // CTRL-13: one inner arm is an ordinary reader, so each switch takes the
-    // value beside the designation, which the outer one gives the inner apart.
-    for (inputs, port) in mixed_inputs.iter().zip(["ref_", "x_hgl)"]) {
+    // value beside the designation, which has a port of its own.
+    for inputs in &mixed_inputs {
         assert!(
             inputs.contains("x_hgl.erased()")
-                && inputs.contains(&format!("::hglrt::designated(wiring_, {port}"))
+                && inputs.contains("::hglrt::designated(wiring_, ref_")
                 && inputs.contains(".as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
                 && inputs.contains("probe_hgl.erased()"),
             "{inputs}"
@@ -825,7 +825,6 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "via_id",
         "lifted_nested_id",
         "via_recursive_route",
-        "deep_tap",
         "via_relay_ord",
         "by_switch",
         "via_hof",
@@ -837,6 +836,15 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
             "{name}: {inputs}"
         );
     }
+
+    // CTRL-13: `tap` gives its parameter to a `ref` reader and an ordinary one.
+    let tapped = switch_inputs_of(&cpp, "deep_tap");
+    assert!(
+        tapped.contains("x_hgl.erased()")
+            && tapped.contains("::hglrt::designated(wiring_, ref_")
+            && tapped.contains("probe_hgl.erased()"),
+        "{tapped}"
+    );
 
     let fold_inputs = switch_inputs_of(&cpp, "via_fold");
     assert!(

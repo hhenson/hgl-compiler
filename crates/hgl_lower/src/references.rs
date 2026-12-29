@@ -3471,6 +3471,7 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
                 let a = demand.read(0);
                 let b = demand.read(1);
                 demand.seed_ref(a);
+                demand.observe(a);
                 let first = demand.fresh_node();
                 let second = demand.fresh_node();
                 demand.both_edge(b, first);
@@ -3481,6 +3482,8 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
             demand.seed_proj(demand.read(0));
             let uses = demand.solve_uses();
             assert_eq!(uses.references, BTreeSet::from([0, 1]));
+            // CTRL-13: an ordinary reader sees what each pass binds too.
+            assert_eq!(uses.observed, BTreeSet::from([0, 1]));
             assert_eq!(uses.projected, BTreeSet::from([(count % 2) as usize]));
         }
     }
@@ -3505,7 +3508,8 @@ const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, f
         assert_eq!(demand.writes.len(), loops);
         // Per loop: initializer, assignment, result and at most one direct reader.
         assert!(demand.ref_edges.len() <= 4 * loops);
-        assert!(demand.value_edges.len() <= 4 * loops);
+        // CTRL-13: and the one ordinary reader of `z0` after them all.
+        assert!(demand.value_edges.len() <= 4 * loops + 1);
     }
 
     #[test]
