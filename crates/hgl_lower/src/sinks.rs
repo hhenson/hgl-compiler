@@ -12,7 +12,8 @@
 //! - calls a node with no result (a temporal node, native temporal node, or
 //!   lifted value helper whose signature has no result),
 //! - makes a call that sends to a service (`subscribe`, `request`, `publish`)
-//!   or an adaptor (`channel`) — `feed` reads alone and sends nothing, or
+//!   or an adaptor (`channel`) — `feed` reads alone and sends nothing,
+//! - asks a mesh, which holds the member of its key (MESH-3), or
 //! - holds a child graph or calls a graph (named, instanced, or anonymous) for
 //!   which `holds_sink` is true.
 //!
@@ -299,6 +300,14 @@ impl<'p, 'd> Scan<'p, 'd> {
                 }
                 found |= self.mark_call(call);
                 found
+            }
+            Wired::Ask { ask } => {
+                for input in ask.inputs_mut() {
+                    self.mark_result(&mut input.from);
+                }
+                // MESH-3, condition 5: an ask holds its key whether or not its
+                // result is read.
+                true
             }
             Wired::Capture { capture } => {
                 let mut found = false;
