@@ -58,7 +58,7 @@ clean-up itself.
 | 11 | Typing: expressions | The type of an expression, members, anonymous functions; the call an expression writes, by what its callee names, and the choice between a pair of functions (`values/call_reads`); the function a call gives to a parameter (`values/callback_targets`); `getattr_` with a constant name (`values/attribute_reads`) |
 | 12 | Typing: statements and flow | Statements, control, a node's body, tests |
 | 13 | Typing: driver | Runs typing over every declaration; reads its constants, defaults and identities (`values/defaults`); reads again the patterns that waited for a helper's body |
-| 14 | Instances | A generic declaration for the types of one call; the const inputs a check demands of it (`const_inputs`) |
+| 14 | Instances | A generic declaration for the types of one call; the const inputs a check demands of it (`const_inputs`); the types bound to global store keys (`store_keys`) |
 | 15 | Whole-program checks | Constant and time cycles, coverage of a dispatch or a mesh, and dispatch rounds. Dispatch and monomorphisation share the callback bindings in `call_inputs` (GEN-39g, MAP-1). The checks a command asks for with `--deny` (`denied`) |
 | 16 | Output | What the stages after the analyser read; the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
 | 17 | Entry | The order of the passes |
@@ -112,6 +112,9 @@ parse, else as tokens; a `macro_rules!` body is read as tokens where it is
 defined, and what a macro expands to is not read.
 
 ## Counts
+
+There are 36 upward dependencies with 61 uses. After excluding door calls,
+26 dependencies with 50 uses remain.
 
 | Count | Meaning |
 | --- | --- |

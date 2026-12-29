@@ -31,7 +31,7 @@ use crate::declared::{
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
-    ExprKind, LocalId, UnaryOperator, Value, ValueCategory,
+    ExprKind, IfInference, LocalId, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
@@ -2168,14 +2168,42 @@ fn fit_float_arms(float: &mut Expr, integer: &mut Expr) -> Option<Type> {
     Some(ty)
 }
 
-/// CTRL-10, EXPR-5: widen the integer literals at a branch's value
-/// tails. Build a replacement only when all value paths can widen.
-fn float_branch(branch: &Expr) -> Option<Expr> {
-    use crate::hir::IfInference;
-
+/// EXPR-5: true when every value `branch` gives is an integer literal, so
+/// that it is an `f64` where one is expected.
+///
+/// It looks at the value tails alone and copies nothing: the returns of an
+/// anonymous function are each compared with the ones before.
+pub(super) fn may_be_float(branch: &Expr) -> bool {
     if not_null(Some(&branch.ty)) != Some(&Type::Scalar(Scalar::I64)) {
-        return None;
+        return false;
     }
+    match &branch.kind {
+        ExprKind::Block {
+            value: Some(value), ..
+        } => may_be_float(value),
+        ExprKind::If {
+            then,
+            otherwise,
+            inference,
+            ..
+        } if otherwise.is_none() || *inference != IfInference::None => {
+            (*inference == IfInference::Otherwise || may_be_float(then))
+                && (*inference == IfInference::Then
+                    || otherwise.as_deref().is_none_or(may_be_float))
+        }
+        _ => is_integer_literal(branch),
+    }
+}
+
+/// CTRL-10, EXPR-5: widen the integer literals at a branch's value
+/// tails. Build a replacement only when all value paths can widen
+/// ([`may_be_float`]).
+fn float_branch(branch: &Expr) -> Option<Expr> {
+    may_be_float(branch).then(|| widened_branch(branch))
+}
+
+/// `branch`, which [`may_be_float`], with its value tails widened.
+fn widened_branch(branch: &Expr) -> Expr {
     let float = Type::Scalar(Scalar::F64);
     let ty = if matches!(branch.ty, Type::Nullable(_)) {
         nullable(float)
@@ -2183,9 +2211,9 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
         float
     };
     let widen_arm = |arm: &Expr| {
-        let mut widened = float_branch(arm)?;
+        let mut widened = widened_branch(arm);
         widen_tail(&mut widened, &ty);
-        Some(Box::new(widened))
+        Box::new(widened)
     };
     let kind = match &branch.kind {
         ExprKind::Block {
@@ -2193,36 +2221,35 @@ fn float_branch(branch: &Expr) -> Option<Expr> {
             value: Some(value),
         } => ExprKind::Block {
             statements: statements.clone(),
-            value: Some(Box::new(float_branch(value)?)),
+            value: Some(Box::new(widened_branch(value))),
         },
         ExprKind::If {
             condition,
             then,
             otherwise,
             inference,
-        } if otherwise.is_none() || *inference != IfInference::None => ExprKind::If {
+        } => ExprKind::If {
             condition: condition.clone(),
             then: if *inference == IfInference::Otherwise {
                 then.clone()
             } else {
-                widen_arm(then)?
+                widen_arm(then)
             },
             otherwise: match otherwise {
-                Some(otherwise) if *inference != IfInference::Then => Some(widen_arm(otherwise)?),
+                Some(otherwise) if *inference != IfInference::Then => Some(widen_arm(otherwise)),
                 other => other.clone(),
             },
             inference: *inference,
         },
-        _ if is_integer_literal(branch) => ExprKind::Widen(Box::new(branch.clone())),
-        _ => return None,
+        _ => ExprKind::Widen(Box::new(branch.clone())),
     };
-    Some(Expr {
+    Expr {
         kind,
         ty,
         at: branch.at,
         category: branch.category,
         widened: false,
-    })
+    }
 }
 
 impl<'a> Typer<'a> {

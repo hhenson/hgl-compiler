@@ -17,8 +17,7 @@ fn an_inherited_type_query_keeps_public_reflected_keys_and_prefix() {
         r#"const WHOM: str = "second"
 const fn cb(one: i64, second: str) -> bool => true
 const fn other(second: i64) -> bool => false
-const fn cold<T>() -> list<T> { assert false
- return [] }
+const fn cold<T>() -> list<T> { return [] }
 operator tell<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(...{Ps}) -> bool) -> Type
 impl const fn tell<...Qs>{tag: Type}(f: const fn(...{Qs}) -> bool) -> Type => tag
 operator suffix<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(i64, ...{Ps}) -> bool) -> Type

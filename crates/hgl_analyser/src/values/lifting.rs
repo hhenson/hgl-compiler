@@ -487,6 +487,7 @@ fn check_const_arguments(
         | Callee::DeferredPackCall
         | Callee::DeferredValue
         | Callee::UnreadWithConnection
+        | Callee::UnreadWithoutResult
         | Callee::Unread => {
             return;
         }
@@ -673,8 +674,10 @@ fn category_with_functions(
             callee, arguments, ..
         } => {
             let given = all(&mut arguments.iter().map(|argument| &argument.value));
-            if matches!(callee, Callee::Unread | Callee::UnreadWithConnection)
-                && let Some(category) = evaluated
+            if matches!(
+                callee,
+                Callee::Unread | Callee::UnreadWithConnection | Callee::UnreadWithoutResult
+            ) && let Some(category) = evaluated
                     .and_then(|known| known.call_categories)
                     .and_then(|categories| categories.get(&value.at))
             {
@@ -743,6 +746,7 @@ fn category_with_functions(
                 Callee::Required { .. }
                 | Callee::DeferredOperator(_)
                 | Callee::DeferredPackCall
+                | Callee::UnreadWithoutResult
                 | Callee::Unread => join(given, Unsettled),
                 _ => given,
             }

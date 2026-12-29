@@ -412,18 +412,18 @@ fn with_defaults(
     found.into_iter().collect()
 }
 
-/// CTRL-16, GEN-7j: the branches of `callee` that a request which gives `map`
-/// and `packs` does not select, or leaves open, of those that a test of a type
-/// selects. A parameter that it leaves out has what a call gives it (GEN-2d).
-pub(crate) fn branches_left_out(
+/// CTRL-16, GEN-7j: check branch keys with the request's completed
+/// arguments (GEN-2d) and return the branches to skip in the body check.
+pub(crate) fn check_branch_keys(
     program: &Program,
     callee: (usize, usize),
     map: &[(Location, &Argument)],
     packs: &PackTypes<'_>,
+    diagnostics: &mut Diagnostics,
 ) -> Vec<Site> {
     let completed = completed(program, callee, map);
     let map: Vec<_> = completed.iter().map(|(at, given)| (*at, given)).collect();
-    super::requirements::branches_left_out(program, callee, &map, packs)
+    super::requirements::check_branch_keys(program, callee, &map, packs, diagnostics)
 }
 
 /// GEN-2d: `map` with what a call that writes the same arguments takes for the
