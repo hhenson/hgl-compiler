@@ -627,3 +627,35 @@ fn discarded_calls(source: &str, expected: &[&str]) {
         assert_eq!(&source[at.start as usize..at.end as usize], *call);
     }
 }
+
+/// ERR-8, EXPR-2, EXPR-3: restart can initialize a later input, or be
+/// the first of two fallible expressions evaluated in the parent.
+#[test]
+fn restart_precedes_capture_inputs() {
+    let source = r#"module probe.sinks
+fn price(x: i64, const k: i64) -> i64 { when { return x // k } }
+fn assigned(x: i64) -> i64 {
+    var k: i64
+    return capture{restart: {
+        k = 2
+        true
+    }}(price, x, k).value
+}
+fn fallible(x: i64, const n: i64) -> i64 =>
+    capture{restart: (1 // n) > 0}(price, x, 2 // n).value
+"#;
+    with_lowered(source, |lowered| {
+        for name in ["assigned", "fallible"] {
+            let wire = graph(lowered, name)
+                .body
+                .iter()
+                .flat_map(|stmt| &stmt.steps)
+                .find_map(|step| match step {
+                    Step::Wire(wire) if matches!(wire.what, Wired::Capture { .. }) => Some(wire),
+                    _ => None,
+                })
+                .expect("capture in the parent");
+            assert!(wire.sequenced, "{name}");
+        }
+    });
+}
