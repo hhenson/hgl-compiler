@@ -295,6 +295,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal `i64` or `bool` traces | [TST-6][tst] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
+| `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | A trace, to compare or give to a `const fn`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |

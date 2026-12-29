@@ -190,11 +190,15 @@ fn heartbeat(const every: duration) -> i64 {
 ```
 
 With no length, a simulation of it would not end, since a next beat is
-always scheduled ([CRUN-4][core-execution]), so its test gives one:
+always scheduled ([CRUN-4][core-execution]), so its test gives one.
+The second assertion compares a single beat with an expectation at the
+epoch, before the default start. The count agrees and the timestamps
+differ, so the inequality passes ([TST-4][tests], [TST-7][tests]).
 
 ```hgl
 test a_heartbeat_lasts_as_long_as_the_run {
     assert eval{length: 4s} heartbeat(every: 1s) == [1s: 1, 2s: 2, 3s: 3]
+    assert eval{length: 2s} heartbeat(every: 1s) != [@1970-01-01T00:00Z: 1]
 }
 ```
 
