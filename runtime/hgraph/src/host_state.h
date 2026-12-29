@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <cstdint>
 #include <exception>
-#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -26,8 +25,9 @@ extern std::atomic<std::uint_least32_t> running_line;
 /// The last statement entered before a bounded test's deadline (TST-17).
 struct DeadlineStatement {
     std::chrono::steady_clock::time_point deadline;
-    std::mutex mutex;
-    std::uint_least32_t line = 0;
+    // The host must be able to read this even after giving up on the worker.
+    static_assert(std::atomic<std::uint_least32_t>::is_always_lock_free);
+    std::atomic<std::uint_least32_t> line{0};
 };
 
 /// The bounded test thread's marker, null on other threads.

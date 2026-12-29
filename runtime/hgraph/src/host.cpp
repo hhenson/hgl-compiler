@@ -210,11 +210,10 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
         shared->changed.wait_until(lock, deadline, done);
     }
     const auto timed_out = [&](bool given_up) {
-        const std::lock_guard marker_lock(shared->statement.mutex);
         // Write the duration as the language does (LEX-11).
         const std::string said =
             "timed out: it was still running after its limit of " + hglrt::detail::scalar_text(limit);
-        return Outcome{std::pair{shared->statement.line, said}, given_up};
+        return Outcome{std::pair{shared->statement.line.load(), said}, given_up};
     };
     if (!done()) {
         lock.unlock();

@@ -39,9 +39,8 @@ void check(bool holds) {
 void statement(std::source_location where) noexcept {
     detail::running_line = where.line();
     if (auto* marker = detail::deadline_statement) {
-        const std::lock_guard lock(marker->mutex);
         if (std::chrono::steady_clock::now() < marker->deadline) {
-            marker->line = where.line();
+            marker->line.store(where.line());
         }
     }
 }
