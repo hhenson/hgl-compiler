@@ -2586,6 +2586,48 @@ fn braces_give_a_generic_value_parameter_a_set_or_a_dictionary() {
     );
 }
 
+/// TYPE-8, EXPR-9: two boxes are one constant only where what they contain has
+/// one type. A constant does not hold that type, so braces that only it tells
+/// apart are not worked out, and repeat nothing.
+#[test]
+fn boxes_in_braces_are_told_apart_by_the_type_they_contain() {
+    let shared = concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const ALIAS: any = NONE_I\n",
+        "const fn bag<const S: set<any>>() -> i64 => 1\n",
+        "const fn open<T, const S: set<T>>(x: T) -> i64 => 1\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const BOXES: set<any> = {NONE_I, NONE_S}\n",
+                "const fn a() -> i64 => bag<{1, \"a\"}>() + bag(S: {1, 1.0})\n",
+                "const fn b(x: any) -> i64 => open(x, S: {1, \"a\"})\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => bag<{NONE_I, NONE_S}>()\n",
+                "const fn b() -> i64 => bag<{NONE_I, ALIAS}>()\n",
+                "const fn c(x: any) -> i64 => open(x, S: {NONE_I, ALIAS})\n",
+                "const fn d(x: any) -> i64 => open(x, S: {NONE_I, NONE_S})\n",
+            )
+        ),
+        &[
+            "7 generic.argument_constant",
+            "8 set.duplicate_member",
+            "9 set.duplicate_member",
+            "10 generic.argument_constant",
+        ],
+    );
+}
+
 /// GEN-7, D1: what the `requires` equates is one in braces too, as it is in
 /// a list: `Bag<{N, 9}>` is a `Bag<{M, 9}>` under `N == M`.
 #[test]

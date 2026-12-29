@@ -7,7 +7,9 @@ use super::dependent_packs::{
     Fault, MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, reflects,
     specialize_named_pack,
 };
-use super::fit::{fitted_input_pattern, fixed_list_for_parameter, negated, open, placed, whole};
+use super::fit::{
+    fitted_input_pattern, fixed_list_for_parameter, negated, no_context, open, placed, whole,
+};
 use super::held::held_type;
 use super::inference::{
     Misfit, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
@@ -217,7 +219,7 @@ pub(super) fn from_place(
     found: &mut [Option<Argument>],
 ) {
     if let (Some(result), Some(expected)) = (&public.result, expected)
-        && !open(expected)
+        && !no_context(expected)
     {
         let _ = infer_from_place(result, expected, false, &public.generics, found);
     }
@@ -370,7 +372,10 @@ impl<'a> Typer<'a> {
                 _ => None,
             })
             .collect();
-        if open(expected) || passed.is_empty() || result.is_none_or(|slot| said[slot].is_some()) {
+        if no_context(expected)
+            || passed.is_empty()
+            || result.is_none_or(|slot| said[slot].is_some())
+        {
             return PlaceBinding::Binds;
         }
         let map: Vec<(Location, &Argument)> = (own.iter().copied().zip(known))

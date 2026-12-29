@@ -228,6 +228,8 @@ pub(crate) struct Typed {
     pub(crate) value: ConstantValue,
     /// Its type; `None` where that is not known.
     ty: Option<Type>,
+    /// TYPE-8: retain the contained type across names of boxed constants.
+    boxed: Option<String>,
     /// How its place may still give it a type.
     open: Open,
     /// Of a list or a tuple read with no type expected of its elements:
@@ -268,6 +270,44 @@ impl Typed {
         self.ty.as_ref()
     }
 
+    /// TYPE-8, TYPE-14: lifting a box preserves its contents. At an
+    /// optional place an absent value has no contained type, whereas
+    /// a present box can itself hold a typed null.
+    pub(crate) fn contained_at(&self, place: &Type) -> Option<String> {
+        if non_null(place) != &Type::Scalar(Scalar::Any) {
+            return None;
+        }
+        self.boxed.clone().or_else(|| match (place, self.ty()?) {
+            (Type::Nullable(_), Type::Nullable(payload)) => {
+                if matches!(self.value, ConstantValue::Null) {
+                    None
+                } else {
+                    payload.identity()
+                }
+            }
+            (_, ty) => ty.identity(),
+        })
+    }
+
+    fn is_box(&self) -> bool {
+        self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
+    }
+
+    /// ERR-12: the implicit read fails here. Only a reference to an
+    /// already failed declaration should suppress a report (ERR-9).
+    fn read_at(mut self, expected: Option<&Type>) -> Self {
+        if expected == Some(&Type::Scalar(Scalar::Any))
+            && self.is_box()
+            && matches!(self.ty, Some(Type::Nullable(_)))
+            && matches!(self.value, ConstantValue::Null)
+            && self.boxed.is_none()
+        {
+            self.failed = true;
+            self.value = ConstantValue::Unevaluated;
+        }
+        self
+    }
+
     /// True for a known evaluation failure (ERR-9).
     pub(crate) fn evaluation_failed(&self) -> bool {
         self.failed
@@ -296,6 +336,7 @@ impl Typed {
             open: Open::No,
             parts: Vec::new(),
             place: None,
+            boxed: None,
             failed: false,
             invalid_operands: false,
         }
@@ -406,7 +447,31 @@ impl Keyed {
     fn repeated(self, parts: &[ConstantValue]) -> Option<(usize, usize)> {
         let mut written = Written::default();
         let mut parts = parts.iter().enumerate();
-        parts.find_map(|(at, part)| Some((written.repeats(self.of(part), at)?, at)))
+        parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
+    }
+
+    /// TYPE-8: [`Typed::contained_at`] of what no two of the collection share
+    /// in `part`, a member or an entry of type `of`.
+    fn contained(self, part: &Typed, of: &Type) -> Option<String> {
+        match (self, of) {
+            (Self::Key, Type::Tuple(sides)) => part.parts.first()?.contained_at(sides.first()?),
+            _ => part.contained_at(of),
+        }
+    }
+
+    /// [`Self::collection`] of `parts`, already told apart. Two in boxes can
+    /// differ only in the types they contain, as the nulls of an `i64?` and
+    /// of a `str?` do. A constant does not hold those, so it has no value.
+    fn told_apart(
+        self,
+        parts: Vec<ConstantValue>,
+        written: Vec<Location>,
+        of: Option<&Type>,
+    ) -> ConstantValue {
+        if self.repeated(&parts).is_some() {
+            return ConstantValue::Unevaluated;
+        }
+        self.collection(parts, written, of)
     }
 
     /// The collection of `parts`, no two the same in what [`Self::of`]
@@ -432,10 +497,10 @@ impl Keyed {
 /// each is first written (EXPR-9, EXPR-22): its place in the source, or
 /// among them.
 pub(crate) struct Written<At> {
-    /// By its text ([`ConstantValue::key`]).
-    known: HashMap<String, At>,
-    /// Those that name a generic parameter, which have none.
-    symbolic: Vec<(ConstantValue, At)>,
+    /// By the type in its box and its text ([`ConstantValue::key`]).
+    known: HashMap<(Option<String>, String), At>,
+    /// Those that name a generic parameter, which have no text.
+    symbolic: Vec<(Option<String>, ConstantValue, At)>,
 }
 
 impl<At> Default for Written<At> {
@@ -449,10 +514,16 @@ impl<At> Default for Written<At> {
 
 impl<At: Copy> Written<At> {
     /// Adds `value`, written at `at`: where the same constant was first
-    /// written, if it was.
-    pub(crate) fn repeats(&mut self, value: &ConstantValue, at: At) -> Option<At> {
+    /// written, if it was. TYPE-8: two in boxes are the same only where they
+    /// have one type there, `contained` ([`Typed::contained_at`]).
+    pub(crate) fn repeats(
+        &mut self,
+        contained: Option<String>,
+        value: &ConstantValue,
+        at: At,
+    ) -> Option<At> {
         if let Some(key) = value.key() {
-            return match self.known.entry(key) {
+            return match self.known.entry((contained, key)) {
                 Entry::Occupied(entry) => Some(*entry.get()),
                 Entry::Vacant(entry) => {
                     entry.insert(at);
@@ -460,11 +531,13 @@ impl<At: Copy> Written<At> {
                 }
             };
         }
-        let same = |(old, _): &&(ConstantValue, At)| old.same(value) == Some(true);
-        let first = self.symbolic.iter().find(same).map(|(_, first)| *first);
+        let mut symbolic = self.symbolic.iter();
+        let first = symbolic
+            .find(|(ty, old, _)| *ty == contained && old.same(value) == Some(true))
+            .map(|(_, _, first)| *first);
         // One not even known to equal itself can repeat nothing.
         if first.is_none() && value.same(value) == Some(true) {
-            self.symbolic.push((value.clone(), at));
+            self.symbolic.push((contained, value.clone(), at));
         }
         first
     }
@@ -633,7 +706,13 @@ pub(crate) fn typed(
     scope: &Scope,
 ) -> Result<Typed, Fault> {
     let expected = expected.filter(|expected| !unknown(expected));
-    value(at(scope.program, used)?, expected, scope)
+    placed_value(at(scope.program, used)?, expected, scope)
+}
+
+/// Apply ERR-12 at the destination. Inside parentheses, `value` uses
+/// the non-null type as a hint even when the destination is optional.
+fn placed_value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    value(at, expected, scope).map(|read| read.read_at(expected))
 }
 
 /// `read` as a value of `expected`, the type its place expects
@@ -653,6 +732,22 @@ pub(crate) fn fit(
     let Some(expected) = expected.filter(|expected| !unknown(expected)) else {
         return Ok(read.value);
     };
+    // TYPE-8, ERR-12: a typed nullable is itself a value to box.
+    // Only an optional box needs a payload read at this destination.
+    if *expected == Type::Scalar(Scalar::Any) {
+        if matches!(read.value, ConstantValue::Null) && read.ty.is_none() {
+            return Err(Fault::Mismatch(None));
+        }
+        return Ok(read.read_at(Some(expected)).value);
+    }
+    // EXPR-5: even a box containing a null cannot narrow to a
+    // concrete nullable. Check the declared type before the value.
+    if let Some(ty) = &read.ty
+        && non_null(ty) == &Type::Scalar(Scalar::Any)
+        && !fits(ty, expected)
+    {
+        return Err(Fault::Mismatch(Some(Box::new(ty.clone()))));
+    }
     // TYPE-14: "`T?` denotes an ordinary value that is either a T or
     // null."
     if let Type::Nullable(inner) = expected {
@@ -731,8 +826,8 @@ pub(crate) fn fit(
             return Ok(ConstantValue::Unevaluated);
         }
         // Braces read before their place's type was known, as a list is.
-        (ConstantValue::Set(_, _) | ConstantValue::StringSet(_), Type::Set(element))
-            if !read.parts.is_empty() =>
+        (_, Type::Set(element))
+            if !read.parts.is_empty() && matches!(read.ty, Some(Type::Set(_))) =>
         {
             let value = refitted(read.parts, Keyed::Member, element, program)?;
             Typed::of(value, Some(expected.clone()))
@@ -745,7 +840,9 @@ pub(crate) fn fit(
             let value = Keyed::Member.collection(Vec::new(), Vec::new(), Some(element));
             Typed::of(value, Some(expected.clone()))
         }
-        (ConstantValue::Dict(_, _), Type::Dict { key, value }) if !read.parts.is_empty() => {
+        (_, Type::Dict { key, value })
+            if !read.parts.is_empty() && matches!(read.ty, Some(Type::Dict { .. })) =>
+        {
             let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
             let value = refitted(read.parts, Keyed::Key, &entry, program)?;
             Typed::of(value, Some(expected.clone()))
@@ -768,15 +865,24 @@ fn refitted(
     of: &Type,
     program: &Program,
 ) -> Result<ConstantValue, Fault> {
-    let places: Vec<Location> = parts.iter().filter_map(|part| part.place).collect();
-    let parts = parts.into_iter().map(|part| fit(part, Some(of), program));
-    let parts = parts.collect::<Result<Vec<_>, Fault>>()?;
-    if let Some((first, again)) = kind.repeated(&parts)
-        && let (Some(&first), Some(&again)) = (places.get(first), places.get(again))
-    {
-        return Err(Fault::Duplicate { kind, first, again });
+    let mut written = Written::default();
+    let (mut values, mut places) = (Vec::new(), Vec::new());
+    let mut repeated = None;
+    for part in parts {
+        let (contained, place) = (kind.contained(&part, of), part.place);
+        let value = fit(part, Some(of), program)?;
+        if let Some(again) = place {
+            if let Some(first) = written.repeats(contained, kind.of(&value), again) {
+                repeated.get_or_insert(Fault::Duplicate { kind, first, again });
+            }
+            places.push(again);
+        }
+        values.push(value);
     }
-    Ok(kind.collection(parts, places, Some(of)))
+    match repeated {
+        Some(fault) => Err(fault),
+        None => Ok(kind.told_apart(values, places, Some(of))),
+    }
 }
 
 /// TYPE-10: "Size participates in identity": a list of another length
@@ -827,6 +933,7 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
 fn fits(ty: &Type, expected: &Type) -> bool {
     match (ty, expected) {
         _ if unknown(ty) || unknown(expected) => true,
+        (_, Type::Scalar(Scalar::Any)) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits(left, right),
         (_, Type::Nullable(inner)) => fits(ty, inner),
         // TYPE-10: "Size participates in identity": a size known to be
@@ -884,14 +991,11 @@ fn fits(ty: &Type, expected: &Type) -> bool {
 }
 
 /// True for a type that says nothing of what a constant of it is: one
-/// not known, `any`, or a generic parameter's not yet given.
+/// not known or a generic parameter's not yet given (GEN-7).
 pub(crate) fn unknown(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Unknown
-            | Type::Scalar(Scalar::Any)
-            | Type::Parameter { .. }
-            | Type::PackMember { .. }
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
     )
 }
 
@@ -1927,7 +2031,14 @@ fn constant_expression(
         return Ok(read);
     }
     // Its own expression is read from its top.
-    match value(expression, ty.as_ref(), &inner) {
+    let read = placed_value(expression, ty.as_ref(), &inner);
+    // TYPE-8: keep a box's contents through aliases, including a box
+    // that holds a typed null and is itself lifted into an optional.
+    let boxed = read
+        .as_ref()
+        .ok()
+        .and_then(|read| read.contained_at(ty.as_ref()?));
+    match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
@@ -1955,7 +2066,10 @@ fn constant_expression(
                 read.value = parts::with_octets(read.value, octets);
                 Ok(read)
             }
-            Ok(value) => Ok(Typed::of(value, ty)),
+            Ok(value) => Ok(Typed {
+                boxed,
+                ..Typed::of(value, ty)
+            }),
             Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
@@ -2440,7 +2554,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     let mut parts = Vec::new();
     let mut failed = false;
     for entry in written_inputs(at) {
-        let read = value(at.to(entry.value), element, scope)?;
+        let read = placed_value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
         types.push(read.ty.clone());
         values.push(match element {
@@ -2501,26 +2615,31 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
         let mut read = Vec::new();
         for (index, (used, expected)) in used.into_iter().zip(sides).enumerate() {
             let side = value(at.to(used), expected, scope).and_then(|side| {
-                // With no type expected, the entry is given one later.
+                // With no type expected, the entry is given one later. That
+                // may be a box, which tells two of different types apart.
                 let Some(expected) = expected else {
-                    return Ok(side);
+                    let own = side.boxed.clone();
+                    let own = own.or_else(|| side.ty()?.identity());
+                    return Ok((own, side));
                 };
+                let contained = side.contained_at(expected);
                 let failed = side.failed;
                 let mut value = fit(side, Some(expected), scope.program)?;
                 if holds_brackets(&value, expected) {
                     value = ConstantValue::Unevaluated;
                 }
-                Ok(Typed {
+                let side = Typed {
                     failed,
                     ..Typed::of(value, Some(expected.clone()))
-                })
+                };
+                Ok((contained, side))
             });
             match side {
-                Ok(side) => {
+                Ok((contained, side)) => {
                     let span = at.body.origin(at.to(used).own().used.at).span;
                     let again = Location::new(scope.file, span);
                     if index == 0
-                        && let Some(first) = written.repeats(&side.value, again)
+                        && let Some(first) = written.repeats(contained, &side.value, again)
                     {
                         fault.get_or_insert(Fault::Duplicate { kind, first, again });
                     }
@@ -2560,7 +2679,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     };
     let values = parts.iter().map(|part| part.value.clone()).collect();
     let places = parts.iter().filter_map(|part| part.place).collect();
-    let value = kind.collection(values, places, sides[0]);
+    let value = kind.told_apart(values, places, sides[0]);
     Ok(Typed {
         parts: if expected.is_none() {
             parts
@@ -2678,7 +2797,7 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     let mut failed = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
-        let read = value(*entry, element, scope)?;
+        let read = placed_value(*entry, element, scope)?;
         failed |= read.failed;
         types.push(read.ty.clone());
         if element.is_none() {
@@ -2822,7 +2941,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": `-` and `!` take no `T?`, a `const A: i64? = 1` among them.
-    if nullable(&read) {
+    if nullable(&read) || read.is_box() {
         return Ok(Typed::invalid_operation());
     }
     if operator == UnaryOperator::Not && has_deferred_type_query(&read.value) {
@@ -2854,6 +2973,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         },
         parts: Vec::new(),
         place: None,
+        boxed: None,
         failed: read.failed || fails,
         invalid_operands,
     })
@@ -3007,7 +3127,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // among them, but `==` and `!=`, which compare two of a `T?`; "A T
     // is a value where a `T?` is expected", and so is `null`.
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
-    if !equality && (nullable(&left) || nullable(&right)) {
+    if !equality && (nullable(&left) || nullable(&right) || left.is_box() || right.is_box()) {
         return Ok(Typed::invalid_operation());
     }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
@@ -3072,7 +3192,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
     let ty = binary_type(operator, left.ty.as_ref(), right.ty.as_ref());
     // NUM-1, OPS-1: distinguish incompatible scalar operands such as
     // 1 + "x" from a deferred operation on a type we do not yet know.
-    let scalar = |read: &Typed| matches!(read.ty, Some(Type::Scalar(s)) if s != Scalar::Any);
+    let scalar = |read: &Typed| matches!(read.ty, Some(Type::Scalar(_)));
     let invalid_operands = left.invalid_operands
         || right.invalid_operands
         || (arithmetic && ty.is_none() && scalar(&left) && scalar(&right));
@@ -3112,6 +3232,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         open,
         parts: Vec::new(),
         place: None,
+        boxed: None,
         failed,
         invalid_operands,
     }
@@ -3148,6 +3269,27 @@ fn equated(
         (true, false) => left = implied(left, &right, scope.program).ok_or_else(untyped)?,
         (false, true) => right = implied(right, &left, scope.program).ok_or_else(untyped)?,
         (false, false) => {}
+    }
+    // TYPE-8: comparing the unboxed constants alone would equate
+    // distinct nullable types and apply mixed numeric comparison.
+    if left.is_box() || right.is_box() {
+        let required = Type::Scalar(Scalar::Any);
+        let place = [left.ty(), right.ty()]
+            .into_iter()
+            .flatten()
+            .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
+            .unwrap_or(&required);
+        let a = left.contained_at(place);
+        let b = right.contained_at(place);
+        let known = |read: &Typed, contained: &Option<String>| {
+            contained.is_some() || matches!(read.value, ConstantValue::Null)
+        };
+        if known(&left, &a) && known(&right, &b) && a != b {
+            return Err(Box::new(Typed::scalar(
+                ConstantValue::Bool(operator == BinaryOperator::NotEqual),
+                Scalar::Bool,
+            )));
+        }
     }
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's
@@ -3238,8 +3380,7 @@ fn one_scalar_type(left: &Type, right: &Type) -> bool {
     let numeric = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
     match (&left, &right) {
         (Type::Scalar(_) | Type::Named { .. }, Type::Scalar(_) | Type::Named { .. }) => {
-            unknown(&left)
-                || unknown(&right)
+            left == Type::Scalar(Scalar::Any)
                 || (numeric(&left) && numeric(&right))
                 || fits(&left, &right)
         }
@@ -4308,10 +4449,7 @@ pub(crate) fn distinct(
     parts: Vec<ConstantValue>,
     written: &[Location],
 ) -> ConstantValue {
-    if kind.repeated(&parts).is_some() {
-        return ConstantValue::Unevaluated;
-    }
-    kind.collection(parts, written.to_vec(), None)
+    kind.told_apart(parts, written.to_vec(), None)
 }
 
 /// A constant with arguments in the place of parameters.
