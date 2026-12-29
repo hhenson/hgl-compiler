@@ -321,3 +321,81 @@ fn a_session_directory_is_written_the_same_each_time() {
         r#"{"executable":"/d/session-*/run/app","x":"session-*"}"#
     );
 }
+
+/// TIME-3, ERR-1: a successful build, run and test report the same source
+/// warning on a cache miss and a cache hit, even with an argument replacement.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn program_warnings_are_reported_on_fresh_and_reused_builds() {
+    use super::{BACKTEST, TICKS};
+
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("cached-warnings");
+    let module = format!(
+        "{TICKS}\nfn dormant(a: f64) -> f64 {{\n    when modified([]) {{ return a }}\n}}\n"
+    );
+    let warned = write(&root, "src/ticks.hgl", &module);
+    write(&root, "src/backtest.hgl", BACKTEST);
+    write(&root, "src/calc.hgl", CALC);
+    let sources = argument(&root.join("src"));
+    let run_build = argument(&root.join("run"));
+    let test_build = argument(&root.join("test"));
+    let plain = [(PROGRESS, "plain")];
+    let check = |args: &[&str], reuse| {
+        let output = hgl_in(args, &plain, &[STATUS]);
+        let stderr = text(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr.matches("warning[node.no_activation]").count(),
+            1,
+            "{stderr}"
+        );
+        assert!(stderr.contains(&warned), "{stderr}");
+        assert!(stderr.contains("1 diagnostic"), "{stderr}");
+        assert_eq!(
+            stderr.contains("build reused from the cache"),
+            reuse,
+            "{stderr}"
+        );
+    };
+    check(
+        &[
+            "build",
+            &sources,
+            "--out",
+            &run_build,
+            "--arg",
+            "values=[2]",
+        ],
+        false,
+    );
+    check(
+        &["run", &sources, "--keep", &run_build, "--arg", "values=[2]"],
+        true,
+    );
+    check(
+        &["run", &sources, "--keep", &run_build, "--arg", "values=[3]"],
+        false,
+    );
+    check(
+        &["run", &sources, "--keep", &run_build, "--arg", "values=[3]"],
+        true,
+    );
+    for reuse in [false, true] {
+        check(
+            &[
+                "test",
+                &sources,
+                "--target",
+                "hgraph",
+                "--keep",
+                &test_build,
+                "--test",
+                "sums",
+            ],
+            reuse,
+        );
+    }
+}

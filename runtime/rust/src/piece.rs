@@ -19,9 +19,10 @@ use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
 use crate::store::Store;
 use crate::stored::registered;
+use crate::table::endpoint::Key;
 use crate::views::News;
 use crate::wakes::Timer;
-use crate::wants::{Want, Wanted, Wants};
+use crate::wants::{Want, Wants};
 use crate::wiring::{Edges, Sources, Wire};
 
 /// A place in the HGL source.
@@ -197,12 +198,19 @@ impl<'r> Cx<'r> {
         self.publications.as_deref().map(|all| all.frame(slot))
     }
 
-    /// From now on the node whose body runs hears of `wanted` and of no other
-    /// key that it asked for with `want`: its host makes it due.
-    pub(crate) fn want(&mut self, want: &mut Want, wanted: Option<Wanted>) {
+    /// From now on the node whose body runs hears of `key`, in the dictionary that
+    /// has the number `dict` in its host, and of no other key that it asked for
+    /// with `want`: the host makes it due.
+    pub(crate) fn want<K: Key>(&mut self, want: &mut Want, dict: u32, key: &K) {
         let node = self.node;
         let (member, wants) = self.host.as_mut().expect("a member runs in its host");
-        wants.set(*member, node, want, wanted);
+        wants.set((*member, node), want, dict, key);
+    }
+
+    /// From now on it hears of no key that it asked for with `want`.
+    pub(crate) fn want_none(&mut self, want: &mut Want) {
+        let (_, wants) = self.host.as_mut().expect("a member runs in its host");
+        wants.unset(want);
     }
 
     /// Move or cancel this node's hint, returning its new place if queued.
@@ -449,7 +457,7 @@ mod sealed {
         Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
         Stored, Wire,
     };
-    use crate::table::endpoint::Dict;
+    use crate::table::endpoint::{Dict, Key};
 
     pub trait Sealed {}
 
@@ -546,24 +554,24 @@ mod sealed {
         }
     }
 
-    impl<T: Stored> Input for Keyed<T> {
-        type View<'c> = KeyedIn<'c, T>;
-        type Wire = Wire<Dict<i64, T>>;
-        type Links = KeyedLink<T>;
+    impl<K: Key, T: Stored> Input for Keyed<K, T> {
+        type View<'c> = KeyedIn<'c, K, T>;
+        type Wire = Wire<Dict<K, T>>;
+        type Links = KeyedLink<K, T>;
 
-        fn wire(wire: Wire<Dict<i64, T>>, to: &mut Edges<'_>) {
+        fn wire(wire: Wire<Dict<K, T>>, to: &mut Edges<'_>) {
             to.add_keyed(wire);
         }
 
-        fn link(from: &mut Sources<'_>) -> KeyedLink<T> {
+        fn link(from: &mut Sources<'_>) -> KeyedLink<K, T> {
             from.keyed()
         }
 
-        fn view<'c>(link: &KeyedLink<T>, reader: Reader<'_, 'c>) -> KeyedIn<'c, T> {
+        fn view<'c>(link: &KeyedLink<K, T>, reader: Reader<'_, 'c>) -> KeyedIn<'c, K, T> {
             link.view(reader.lower, reader.now)
         }
 
-        fn woke(link: &KeyedLink<T>, view: &KeyedIn<'_, T>, reader: Reader<'_, '_>) -> bool {
+        fn woke(link: &KeyedLink<K, T>, view: &KeyedIn<'_, K, T>, reader: Reader<'_, '_>) -> bool {
             reader.woke(link.dict, view.dict)
         }
     }
