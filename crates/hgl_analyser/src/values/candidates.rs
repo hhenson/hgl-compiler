@@ -5070,10 +5070,11 @@ fn candidate_bindings(
                 .as_ref()
                 .filter(|_| given.type_evidence)
                 .unwrap_or_else(|| given.inference_type());
+            // ERR-12: even a written nullable can supply its payload for inference.
             let actual = match converting {
                 Some((typer, forms, (payload_parameters, kept_whole), rejects_form))
-                    if given.explicit.is_none()
-                        && (!given.by_place || matches!(actual, Type::Nullable(_))) =>
+                    if matches!(actual, Type::Nullable(_))
+                        || given.explicit.is_none() && !given.by_place =>
                 {
                     // GEN-2: the first argument decides a bare parameter.
                     // A payload may meet that place when the whole form fails.

@@ -86,6 +86,7 @@ impl ParsedFile {
 /// tree and frozen data cross threads. Each attachment has its own syntax root.
 #[derive(Debug)]
 pub struct CoreInput {
+    position: Option<usize>,
     source: Arc<hgl_source::SourceFile>,
     parsed: hgl_parser::Parse,
     omit: Vec<Span>,
@@ -97,6 +98,10 @@ impl CoreInput {
     /// Freeze one supplied file with its TST-14 omissions.
     pub fn new(source: hgl_source::SourceFile, parsed: hgl_parser::Parse, omit: Vec<Span>) -> Self {
         Self {
+            // Match the pinned bundle once, before sharing across checks.
+            position: crate::CORE_FILES
+                .iter()
+                .position(|&(name, text)| source.name() == name && source.text() == text),
             source: Arc::new(source),
             parsed,
             omit,
@@ -121,6 +126,14 @@ impl ParsedFile {
     /// alone must never let a custom core skip verification.
     pub fn shares_core(&self) -> bool {
         self.unchanged_core().is_some()
+    }
+
+    /// UNIT-11: the unchanged pinned input at its fixed bundle position.
+    pub fn shares_core_at(&self, index: usize) -> bool {
+        self.file.supplied_index() == Some(index)
+            && self
+                .unchanged_core()
+                .is_some_and(|base| base.position == Some(index))
     }
 
     pub(super) fn verification(&self) -> Option<&OnceLock<super::verify::Stats>> {

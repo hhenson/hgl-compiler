@@ -944,7 +944,11 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     let temporal = entry
         || matches!(
             kind,
-            Some(DeclarationKind::Function(Role::Temporal) | DeclarationKind::Interface(_))
+            Some(
+                DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Interface(_)
+                    | DeclarationKind::Mesh
+            )
         );
     // The defaults of the `const` parameters the call leaves out, which
     // are evaluated after the arguments written (EXPR-2); of a value

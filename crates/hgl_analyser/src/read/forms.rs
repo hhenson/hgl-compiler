@@ -675,7 +675,7 @@ impl Reader<'_> {
                     self.binding(reference),
                     Some(Binding::Local {
                         at,
-                        kind: LocalKind::PackIterationKey,
+                        kind: LocalKind::PackKey | LocalKind::PackIterationKey,
                     }) if read.value.names_one_of(&[*at])
                 )
             })

@@ -124,13 +124,38 @@ fn prefixes_and_removals_of_a_sample_module() {
     }
 }
 
-/// Let the test harness distribute the work. Each offset occurs once
-/// per edit, so every token (including a final partial group) is checked.
-fn check_token_edits(offset: usize, check: fn(&str, &Range<usize>)) {
+enum Edit {
+    Prefix,
+    Removal,
+}
+
+/// Removing either of two touching tokens with identical bytes leaves
+/// the same text. A gap can contain trivia, so keep both across a gap.
+fn repeats_previous(text: &str, tokens: &[Range<usize>], index: usize) -> bool {
+    if index == 0 {
+        return false;
+    }
+    let previous = &tokens[index - 1];
+    let current = &tokens[index];
+    previous.end == current.start && text[previous.clone()] == text[current.clone()]
+}
+
+/// Distribute the original token indices across the twelve tests.
+/// Only removals skip repeats, even when the run crosses offsets.
+fn check_token_edits(offset: usize, edit: Edit) {
     let mut count = 0;
     for input in INPUTS.iter() {
-        for token in input.tokens.iter().skip(offset).step_by(12) {
-            check(&input.text, token);
+        for index in (offset..input.tokens.len()).step_by(12) {
+            let token = &input.tokens[index];
+            match edit {
+                Edit::Prefix => prefix(&input.text, token),
+                Edit::Removal => {
+                    if repeats_previous(&input.text, &input.tokens, index) {
+                        continue;
+                    }
+                    removal(&input.text, token);
+                }
+            }
             count += 1;
         }
     }
@@ -145,7 +170,7 @@ macro_rules! corpus_part {
             #[test]
             #[cfg_attr(not(feature = "nightly"), ignore = "nightly: exhaustive prefixes")]
             fn every_prefix_of_the_corpus_parses() {
-                super::check_token_edits($offset, super::prefix);
+                super::check_token_edits($offset, super::Edit::Prefix);
             }
 
             #[test]
@@ -154,7 +179,7 @@ macro_rules! corpus_part {
                 ignore = "nightly: exhaustive token removals"
             )]
             fn the_corpus_parses_with_any_one_token_removed() {
-                super::check_token_edits($offset, super::removal);
+                super::check_token_edits($offset, super::Edit::Removal);
             }
         }
     };

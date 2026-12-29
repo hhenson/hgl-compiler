@@ -243,6 +243,29 @@ const fn probe(q: bool, v: {ty}?) -> i64 =>
     }
 }
 
+/// ERR-12, GEN-2, GEN-8: either a condition or another occurrence of U
+/// can require the payload of a written nullable argument.
+#[test]
+fn a_candidate_can_infer_the_payload_of_a_written_nullable() {
+    let checked = accepted(
+        "operator held<T>(x: T) -> i64
+impl const fn held<U>(x: U) -> i64 requires U is f64 => 2
+operator lists<T>(x: T) -> i64
+impl const fn lists<U>(x: U) -> i64 requires U is list<f64> => 2
+operator pair<T>(x: T, y: list<f64>) -> i64
+impl const fn pair<U>(x: U, y: list<U>) -> i64 => 2
+const fn number(q: bool, v: f64?) -> i64 => held<f64?>(if q { v } else { 7 })
+const fn items(q: bool, v: list<f64>?) -> i64 => lists<list<f64>?>(if q { v } else { [7] })
+const fn repeated(q: bool, v: f64?) -> i64 => pair<f64?>(if q { v } else { 7 }, [1.0])",
+    );
+    for name in ["number", "items", "repeated"] {
+        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+            panic!("expected a call in {name}");
+        };
+        assert!(matches!(arguments[0].value.kind, ExprKind::NullRead { .. }));
+    }
+}
+
 /// GEN-8, GEN-5h, FN-8: the written element type fixes each tuple or
 /// homogeneous pack entry before a candidate can widen its literals.
 #[test]
@@ -274,6 +297,28 @@ fn a_written_element_still_allows_a_fixed_extent() {
 impl const fn sized(xs: list<f64, 2>) -> i64 => 1
 const fn probe() -> i64 => sized<f64>([1, 2])",
     );
+}
+
+/// GEN-5l, TYPE-10: taking the candidate's extent is exact at R5.
+/// A widening on the other argument leaves opposite preferences.
+#[test]
+fn a_candidate_extent_beats_nullable_widening_for_a_written_list() {
+    let checked = accepted(
+        "operator sized<T>(xs: list<T>) -> i64
+impl const fn sized<U>(xs: list<U, 2>) -> i64 => 1
+impl const fn sized(xs: list<f64>?) -> i64 => 2
+const fn probe() -> i64 => sized<f64>([1, 2])",
+    );
+    assert_eq!(selected(&checked, "probe"), ["sized(list<U, 2>)"]);
+
+    let checked = module(
+        "operator sized<T>(xs: list<T>, y: i64) -> i64
+impl const fn sized(xs: list<f64, 2>, y: any) -> i64 => 1
+impl const fn sized(xs: list<f64>?, y: i64) -> i64 => 2
+const fn probe() -> i64 => sized<f64>([1, 2], 1)",
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["operator/operator.ambiguous"], "{}", checked.report);
 }
 
 /// GEN-5h, GEN-6b.4: a written generic types no literal of a parameter that

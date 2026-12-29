@@ -151,6 +151,7 @@ mod inference;
 mod shared_packs;
 // Per-program implementation choices and coverage (GEN-39c, GEN-39d).
 pub(crate) mod dispatch;
+pub use dispatch::entry_name;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).

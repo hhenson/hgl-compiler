@@ -94,16 +94,19 @@ impl ServedArguments {
     }
 }
 
-/// The signature of `interface` with the generic arguments of one of its
-/// instances in place (SVC-3b): what a call of that instance takes and
-/// gives. `None` where it is no interface that was read.
+/// The signature of `interface`, or of a mesh (MESH-9), with the generic
+/// arguments of one of its instances in place (SVC-3b): what a call of that
+/// instance takes and gives. `None` where it is neither, or was not read.
 pub fn interface_signature(
     program: &Program,
     interface: Id,
     generics: &[Argument],
     type_packs: &[TypePackArgument],
 ) -> Option<Signature> {
-    kind_of(program, interface)?;
+    let kind = program.modules[interface.0].declarations[interface.1].kind;
+    if kind.interface().is_none() && kind != DeclarationKind::Mesh {
+        return None;
+    }
     let mut signature = signature_of(program, interface)?.clone();
     if signature.generics.is_empty() {
         return Some(signature);

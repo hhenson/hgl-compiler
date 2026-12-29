@@ -9,9 +9,10 @@
 //! [`analyse_store`] runs the passes over it in order: each reads what the
 //! passes before it leave in the program and the store.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use hgl_diagnostics::{Diagnostics, Location};
+use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
 
 use crate::ParsedFile;
@@ -99,6 +100,7 @@ pub fn analyse_for_rejections<'a>(
 /// Each TST-13 case starts here, never from another case's typed program.
 pub struct RejectionChecks<'a> {
     store: Arc<body::BodyStore>,
+    core: Option<&'static ResolvedCore>,
     omitted: Vec<&'a [Span]>,
     rejection_owners: Vec<bool>,
 }
@@ -131,6 +133,7 @@ impl RejectionChecks<'_> {
             &Arc::new(store),
             &omitted,
             &self.rejection_owners,
+            self.core.filter(|_| owner.file.supplied_index().is_none()),
             diagnostics,
             true,
             None,
@@ -155,20 +158,129 @@ fn analyse_with_test_candidates<'a>(
     }
     let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
     let rejection_owners: Vec<bool> = files.iter().map(|file| file.rejection_owner).collect();
+    let count = crate::CORE_FILES.len();
+    let core = files.get(..count).and_then(|prefix| {
+        if !prefix
+            .iter()
+            .enumerate()
+            .all(|(i, file)| file.shares_core_at(i))
+            || files[count..]
+                .iter()
+                .any(|file| file.file.supplied_index().is_some())
+        {
+            return None;
+        }
+        static CORE: OnceLock<Option<ResolvedCore>> = OnceLock::new();
+        CORE.get_or_init(|| ResolvedCore::build(&body::build(prefix), &omitted[..count]))
+            .as_ref()
+            .filter(|core| core.matches(&store))
+    });
     let program = analyse_store(
         &store,
         &omitted,
         &rejection_owners,
+        core,
         diagnostics,
         tests,
         reports,
     );
     let checks = RejectionChecks {
         store,
+        core,
         omitted,
         rejection_owners,
     };
     (program, checks)
+}
+
+/// UNIT-11: only the silent, import-free prefix can be resolved alone.
+/// The selected owners are separate from the unbound TST-13 store.
+struct ResolvedCore {
+    scope: CoreScope,
+    selected: Arc<body::BodyStore>,
+}
+
+impl ResolvedCore {
+    fn build(store: &Arc<body::BodyStore>, omitted: &[&[Span]]) -> Option<Self> {
+        let mut diagnostics = Diagnostics::new();
+        let (mut program, _) = resolve_store(store, omitted, &[], None, &mut diagnostics);
+        diagnostics.publish_warnings();
+        if !diagnostics.is_empty() || program.modules.len() != 1 || program.core() != Some(0) {
+            return None;
+        }
+        let module = program.modules.pop()?;
+        if module.files.len() != store.files.len() {
+            return None;
+        }
+        Some(Self {
+            scope: CoreScope::freeze(module)?,
+            selected: program.body_tree,
+        })
+    }
+
+    // Each CoreInput owns a distinct source Arc. Even another parse of
+    // identical text can have different omissions or GEN-14 alternatives.
+    fn matches(&self, store: &body::BodyStore) -> bool {
+        self.selected
+            .files
+            .iter()
+            .zip(&store.files)
+            .all(|(base, current)| Arc::ptr_eq(&base.source, &current.source))
+    }
+
+    // TST-18/20: never install the scope into a merged module or either
+    // of two colliding modules, including a restored application.
+    fn position(&self, program: &Program) -> Option<usize> {
+        let index = program.core()?;
+        let module = &program.modules[index];
+        (!module.application
+            && module.files.len() == self.selected.files.len()
+            && module
+                .files
+                .iter()
+                .all(|file| file.header < self.selected.files.len())
+            && program
+                .modules
+                .iter()
+                .filter(|m| m.path == Program::CORE)
+                .count()
+                == 1)
+            .then_some(index)
+    }
+}
+
+/// Run the same passes for the isolated bundle and a complete program.
+/// The import graph and ERR-16 registries always see the entire input.
+fn resolve_store(
+    store: &Arc<body::BodyStore>,
+    omitted: &[&[Span]],
+    rejection_owners: &[bool],
+    core: Option<&ResolvedCore>,
+    diagnostics: &mut Diagnostics,
+) -> (Program, usize) {
+    let mut program = assemble::assemble(store, rejection_owners, diagnostics);
+    let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
+    let resolved = installed.map(|(index, _)| index);
+    for (index, module) in program.modules.iter_mut().enumerate() {
+        if let Some((_, core)) = installed.filter(|(i, _)| *i == index) {
+            core.scope.install(module, index);
+        } else {
+            declare::declare(module, store, omitted, diagnostics);
+        }
+    }
+    imports::resolve_except(&mut program, diagnostics, resolved);
+    error_codes::check(&mut program, diagnostics);
+    let before_bodies = diagnostics.len();
+    resolve::resolve_except(&mut program, store, diagnostics, resolved);
+    let prefix = installed.map_or(&[][..], |(_, core)| core.selected.owners.as_slice());
+    let selected = body::select_after(&mut program, prefix);
+    for (index, module) in program.modules.iter_mut().enumerate() {
+        if Some(index) != resolved {
+            forms::check(module, &selected, diagnostics);
+            phases::classify(module, &selected);
+        }
+    }
+    (program, before_bodies)
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
@@ -177,23 +289,15 @@ fn analyse_store(
     store: &Arc<body::BodyStore>,
     omitted: &[&[Span]],
     rejection_owners: &[bool],
+    core: Option<&ResolvedCore>,
     diagnostics: &mut Diagnostics,
     tests: bool,
     reports: Option<&values::Reports>,
 ) -> Program {
-    let mut program = assemble::assemble(store, rejection_owners, diagnostics);
-    for module in &mut program.modules {
-        declare::declare(module, store, omitted, diagnostics);
-    }
-    imports::resolve(&mut program, diagnostics);
-    // ERR-16: each module's registry, once the modules it imports are known.
-    error_codes::check(&mut program, diagnostics);
-    let before_bodies = diagnostics.len();
-    resolve::resolve(&mut program, store, diagnostics);
-    let selected = body::select(&mut program);
+    let (mut program, before_bodies) =
+        resolve_store(store, omitted, rejection_owners, core, diagnostics);
+    let selected = program.body_tree.clone();
     let store = &selected;
-    forms::check(&program, store, diagnostics);
-    phases::classify(&mut program, store);
     read::read(&mut program, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(&mut program);
@@ -246,4 +350,59 @@ fn analyse_store(
         test_candidates::omit_test_artifacts(&mut program);
     }
     program
+}
+
+/// UNIT-11, TST-13: exercise the process cache itself. Output equality
+/// alone would also pass if every check took the fallback.
+#[test]
+fn resolved_core_requires_all_unchanged_inputs() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let inputs = ProgramSources {
+        files: vec![("m.hgl".into(), b"module m\nfn one() -> i64 => 1\n".to_vec())],
+        trees: Default::default(),
+    };
+    let mut files =
+        parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+            .unwrap()
+            .files;
+    let start = std::time::Instant::now();
+    let (mut first, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
+    let cold = start.elapsed();
+    let frozen = checks.core.expect("silent core resolved in isolation");
+    let index = frozen.position(&first).unwrap();
+    first.modules[index].scope.clear();
+    drop(first);
+    drop(checks);
+
+    let start = std::time::Instant::now();
+    let (second, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
+    let warm = start.elapsed();
+    assert!(std::ptr::eq(frozen, checks.core.unwrap()));
+    assert!(!second.modules[index].scope.is_empty());
+    // Time the same semantic passes against the same unbound store with
+    // just scope reuse disabled. Timing is informational on a busy host.
+    let start = std::time::Instant::now();
+    let fresh = analyse_store(
+        &checks.store,
+        &checks.omitted,
+        &checks.rejection_owners,
+        None,
+        &mut Diagnostics::new(),
+        true,
+        None,
+    );
+    eprintln!(
+        "one-function analysis cold {cold:?}, warm {warm:?}, fresh semantics {:?}",
+        start.elapsed()
+    );
+    assert_eq!(second.modules[index].scope, fresh.modules[index].scope);
+    drop(second);
+    drop(fresh);
+    drop(checks);
+
+    // A changed omission on just one part invalidates the whole scope.
+    files[1].omit.push(Span::empty(0));
+    let (_, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
+    assert!(checks.core.is_none());
 }
