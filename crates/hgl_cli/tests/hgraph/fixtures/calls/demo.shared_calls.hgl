@@ -192,21 +192,23 @@ fn sparse(x: i64) -> i64 => which(x, a: 7) + which(x, b: 7)
 test omitted_positions { assert eval sparse([3]) == [1] }
 
 # FN-3, TIME-10. Both comparison forms run inside a branch with aliased slots.
-fn comparisons(open: bool, second: bool, a: i64?, b: i64?, const unary: bool) -> bool {
+fn comparisons(open: bool, second: bool, const unary: bool, a: i64?, b: i64?) -> bool {
     if open {
         if unary { hear(select_value(second, a == null, b == null)) }
         else { hear(select_value(second, a == a, b == a)) }
     }
 }
-fn compare_alias(open: bool, second: bool, x: i64?, const unary: bool) -> bool =>
-    comparisons(open, second, x, x, unary)
+fn compare_alias(open: bool, second: bool, const unary: bool, x: i64?) -> bool =>
+    comparisons(open, second, unary, x, x)
 test nullable_alias {
-    assert eval compare_alias([true], [false, true], [7], true) == [false, _]
-    assert eval compare_alias([true], [false, true], [7], false) == [true, _]
+    assert eval compare_alias([true], [false, true], true, [7]) == [false, _]
+    assert eval compare_alias([true], [false, true], false, [7]) == [true, _]
 }
 
 # FN-3, TYPE-16e.1. The generated designation count follows the same list.
-fn list_reader(xs: list<i64, 2>) -> i64 { when modified(xs) { return xs[0] } }
+fn list_reader(xs: list<i64, 2>) -> i64 {
+    when modified(xs) && valid(xs[0]) { return xs[0] }
+}
 fn list_branch(open: bool, second: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 {
     if open { tick(pick(second, list_reader(a), list_reader(b))) }
 }
@@ -220,8 +222,8 @@ test designation_alias {
 fn parts(item: i64, a: tuple<i64, i64>, b: tuple<i64, i64>, second: bool) -> i64 =>
     tick(pick(second, mark(a[0]), mark(b[0])))
 fn whole_pair(d: dict<str, i64>, x: i64, y: i64, second: bool) -> i64 {
-    let pair = (x, y)
-    return map(parts, d, pair, pair, second)["a"]
+    let coordinates = (x, y)
+    return map(parts, d, coordinates, coordinates, second)["a"]
 }
 test whole_alias {
     assert eval whole_pair([{"a": 1}], [7, _, 8], [2], [false, true, _]) == [7, _, 8]
