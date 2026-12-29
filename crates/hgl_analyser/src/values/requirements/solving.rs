@@ -88,6 +88,23 @@ pub(super) struct MemberReads<'a> {
     reads: &'a RefCell<Vec<(SourceUse, Read)>>,
 }
 
+impl MemberReads<'_> {
+    /// GEN-10: keep each required member call once per operand and result
+    /// type combination, however often the condition reaches it.
+    fn needs(&self, call: &SourceUse, (_, operands, result, _): &Read) -> bool {
+        let site = call.site();
+        self.sites.contains(&site)
+            && !self.reads.borrow().iter().any(|(at, (_, kept, arrow, _))| {
+                at.site() == site
+                    && arrow == result
+                    && kept
+                        .iter()
+                        .map(|(_, ty)| ty)
+                        .eq(operands.iter().map(|(_, ty)| ty))
+            })
+    }
+}
+
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
@@ -455,25 +472,7 @@ impl<'a> Typer<'a> {
                 let typer = typer.borrow();
                 read_requirement(&typer, owner, call, written, (parameters, &map))
             }?;
-            let (_, operands, result, _) = &read;
-            // GEN-10: a read at a site required of every member is kept,
-            // once however often the condition's reading comes to it.
-            let kept = trial.member_reads.filter(|member| {
-                let site = call.site();
-                member.sites.contains(&site)
-                    && !member
-                        .reads
-                        .borrow()
-                        .iter()
-                        .any(|(at, (_, kept, arrow, _))| {
-                            at.site() == site
-                                && arrow == result
-                                && kept
-                                    .iter()
-                                    .map(|(_, ty)| ty)
-                                    .eq(operands.iter().map(|(_, ty)| ty))
-                        })
-            });
+            let kept = trial.member_reads.filter(|member| member.needs(call, &read));
             let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
