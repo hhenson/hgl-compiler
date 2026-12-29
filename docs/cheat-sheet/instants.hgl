@@ -43,6 +43,11 @@ fn two_seconds(price: f64) -> rolling_window<f64, 2s, 0s> {
     when { return price }
 }
 
+# GEN-8, TYPE-11: the call writes the sizes of the window.
+impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
+    when { return value }
+}
+
 const fn total(prices: list<f64>) -> f64 {
     var sum = 0.0
     for price in prices { sum += price }
@@ -50,6 +55,10 @@ const fn total(prices: list<f64>) -> f64 {
 }
 fn sum_three(price: f64) -> f64 => total(last_three(price))
 fn sum_from_two(price: f64) -> f64 => total(from_two(price))
+fn sum_converted(price: f64) -> f64 {
+    let window = convert<rolling_window<f64, 3>>(price)
+    return total(window)
+}
 fn sum_two_seconds(price: f64) -> f64 => total(two_seconds(price))
 fn newest(price: f64) -> f64 => from_two(price)[-1]
 fn oldest(price: f64) -> f64 => from_two(price)[0]
@@ -87,6 +96,7 @@ test windows {
     assert eval sum_prices(price: [1.0, 2.0, 4.0]) == [_, 3.0, 6.0]
     assert eval sum_recent(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_three(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
+    assert eval sum_converted(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_from_two(price: [1.0, 2.0, 3.0, 4.0]) == [_, 3.0, 6.0, 9.0]
     assert eval sum_two_seconds(price: [0s: 1.0, 1s: 2.0]) == [0s: 1.0, 1s: 3.0, 2s + 1us: 2.0]
     assert eval newest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 2.0, 3.0, 4.0]

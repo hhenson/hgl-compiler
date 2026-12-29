@@ -290,6 +290,89 @@ fn a_list_delta_is_read_with_the_size_an_earlier_write_leaves() {
     ));
 }
 
+/// TIME-7, TYPE-16e/h: an empty or out-of-range removal leaves a nested
+/// list's size alone.
+#[test]
+fn ignored_list_removals_keep_child_sizes() {
+    for removed in ["[]", "[1]"] {
+        let before = format!(
+            "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])\n\
+             out = delta<list<list<i64>>>(removed: {removed})"
+        );
+        assert!(after(
+            "x: i64",
+            "list<list<i64>>",
+            &before,
+            "delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: -2)])"
+        ));
+    }
+}
+
+/// TYPE-16h.6, TIME-7: an in-range removal of an unset child preserves its
+/// slots, so a later reduction can leave one slot and give it a value.
+#[test]
+fn removing_an_unset_list_keeps_its_slots() {
+    assert!(after(
+        "x: i64",
+        "list<list<i64>>",
+        "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])\n\
+         out = delta<list<list<i64>>>(removed: [0])",
+        "delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])"
+    ));
+}
+
+/// TIME-9, TYPE-16h.6, TIME-7: a fixed list whose only child has unset
+/// slots is itself unset, so removing it preserves the child's slots.
+#[test]
+fn removing_an_unset_fixed_list_keeps_its_child_slots() {
+    let fixed = "list<list<i64>, 1>";
+    let result = format!("list<{fixed}>");
+    for removed in ["", "(removed: [0])"] {
+        let mut before = format!(
+            "out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
+             [0: delta<list<i64>>(size_modified: 2)])])"
+        );
+        if !removed.is_empty() {
+            before.push_str(&format!("\nout = delta<{result}>{removed}"));
+        }
+        let write = format!(
+            "delta<{result}>(updated: [0: delta<{fixed}>(updated: \
+             [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])])"
+        );
+        assert!(after("x: i64", &result, &before, &write), "{removed}");
+    }
+}
+
+/// TIME-7: a write through a dictionary key leaves its siblings alone.
+#[test]
+fn a_dictionary_write_keeps_sibling_list_sizes() {
+    assert!(after(
+        "xs: list<i64>",
+        "tuple<dict<i64, list<i64>>, list<i64>>",
+        "out[0][0] = xs",
+        "(null, delta<list<i64>>())"
+    ));
+}
+
+/// TIME-7, TYPE-16e: a reduction can empty a list on every path even
+/// when the paths disagree on its size.
+#[test]
+fn a_reduction_uses_the_upper_size_across_branches() {
+    let before = "if flag { out = delta<list<i64>>(size_modified: 1) } \
+                  else { out = delta<list<i64>>(size_modified: 2) }";
+    for (count, rejects) in [(-1, false), (-2, true)] {
+        assert_eq!(
+            after(
+                "flag: bool",
+                "list<i64>",
+                before,
+                &format!("delta<list<i64>>(size_modified: {count})")
+            ),
+            rejects
+        );
+    }
+}
+
 /// TIME-7, TYPE-16e: the size each list has is its own, and what the writes
 /// before it leave it with.
 #[test]
@@ -488,7 +571,8 @@ fn a_loop_keeps_what_no_pass_moves() {
         first(&part(three, "2", &sized(two, "2"))),
     ]
     .join("\n");
-    // The list that no pass moves has two positions, and then none.
+    // The inner reduction drops at most two positions and always empties
+    // its list. The sibling that no pass moves also empties after the loop.
     let last = format!("out = (null, {})", sized(one, "-2"));
     assert_eq!(
         in_handler(
@@ -496,7 +580,7 @@ fn a_loop_keeps_what_no_pass_moves() {
             &format!("tuple<{three}, {one}>"),
             &format!("{start}\nfor i in 0..<step {{\n{body}\n}}\n{last}")
         ),
-        [16]
+        [12, 16]
     );
 }
 

@@ -1015,6 +1015,7 @@ pub(super) fn dispatch_arguments(
         declaration: target,
         generics: bound.generics,
         type_packs: bound.type_packs,
+        requirements: Vec::new(),
     })
 }
 

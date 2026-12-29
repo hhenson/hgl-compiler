@@ -319,7 +319,7 @@ fn keyed_labels<'b>(body: &'b OwnerBody, term: &'b Term) -> Vec<&'b str> {
             Term::Apply { inputs, .. } => inputs.first(),
             _ => None,
         })
-        .filter_map(|key| walk::name(body, key.value))
+        .filter_map(|key| walk::field_name(body, key.value))
         .map(|name| &*name.text)
         .collect()
 }
