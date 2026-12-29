@@ -493,9 +493,9 @@ fn a_service_found_ends_the_search() {
         unmade_at(&failed, "listed<N + 1>(s)");
         calls
     };
-    let first = |count| read(each(count, ", ", |_| "quotes(s)".to_string()));
+    let first = |count: usize| read(each(count, ", ", |_| "quotes(s)".to_string()));
     assert_eq!(first(32), first(64));
-    let last = |count| {
+    let last = |count: usize| {
         let others = each(count - 1, ", ", |_| "plain<K>(s)".to_string());
         read(format!("{others}, quotes(s)"))
     };

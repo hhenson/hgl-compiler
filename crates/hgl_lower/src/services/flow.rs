@@ -52,6 +52,7 @@ use hgl_diagnostics::Location;
 
 use super::{BodyId, Id};
 use crate::instances::Instances;
+use crate::numbered::Numbered;
 
 mod calls;
 mod generics;
