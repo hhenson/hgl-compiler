@@ -72,6 +72,8 @@ fn inner_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(nested(d)["a"])
 
 fn inner_wakes(d: dict<str, dict<i64, i64>>) -> i64 => wakes(nested(d)["a"])
 
+fn second_row_value(d: dict<str, dict<i64, i64>>) -> i64 => nested(d)["b"][2]
+
 test nested_start {
     assert eval outer_keys(d: [{"a": {1: 0, 2: 7}, "b": {1: 0}}]) == [{"a", "b"}]
     assert eval inner_keys(d: [{"a": {1: 0, 2: 7}, "b": {1: 0}}]) == [{1, 2}]
@@ -121,6 +123,10 @@ test nested_empty_to_silent {
 # MAP-10, SET-1: after a value-only update, a row can go silent and then
 # change keys without publishing while another row still has a value.
 test nested_value_update_then_silent_row {
+    assert eval second_row_value(d: [
+        {"a": {2: 7}, "b": {2: 8}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 9})}),
+    ]) == [8, 9]
     assert eval inner_keys(d: [
         {"a": {2: 7}, "b": {2: 8}},
         delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 9})}),
