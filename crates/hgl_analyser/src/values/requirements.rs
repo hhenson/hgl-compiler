@@ -615,7 +615,7 @@ impl<'a> Typer<'a> {
             return true;
         };
         let program = self.env.program;
-        let own = self.env.generic_locations();
+        let own = self.stated_for();
         // GEN-7c: callable bodies must justify struct applications as
         // well as function calls. A struct field or an unresolved pack
         // projection can still depend on the instance that supplies it.
@@ -963,7 +963,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let program = self.env.program;
-        let own: Vec<_> = self.env.generic_locations();
+        let own = self.stated_for();
         let report = match held {
             Some(true) => {
                 self.leave_provisional(provisional, &condition, at);
@@ -1141,6 +1141,7 @@ impl<'a> Typer<'a> {
             &arguments,
             condition,
             &Told {
+                field: None,
                 stated: &[],
                 value_types: &[],
                 used_value_type: None,
@@ -1149,6 +1150,7 @@ impl<'a> Typer<'a> {
                 equal: &equal,
                 callable: &|_| None,
                 quantified: &|_, _, _| None,
+                field_category: &|_, _| None,
                 unvalued: &unvalued,
                 open_alternatives: false,
                 type_packs: packs,
@@ -1161,7 +1163,7 @@ impl<'a> Typer<'a> {
 
     /// Each member of `combination`, by the generic parameter it is of:
     /// `` `T` = `str` ``.
-    fn members_named(&self, combination: &[(Location, Argument)]) -> Vec<String> {
+    pub(super) fn members_named(&self, combination: &[(Location, Argument)]) -> Vec<String> {
         combination
             .iter()
             .map(|(at, member)| {
@@ -1170,8 +1172,15 @@ impl<'a> Typer<'a> {
                     .signature
                     .generics
                     .iter()
-                    .find(|generic| generic.at == *at)
-                    .map_or("_", |generic| generic.name.as_str());
+                    .map(|generic| (generic.at, generic.name.as_str()))
+                    .chain(
+                        self.flow
+                            .fields()
+                            .iter()
+                            .map(|field| (field.at, field.label.as_str())),
+                    )
+                    .find(|(known, _)| known == at)
+                    .map_or("_", |(_, name)| name);
                 let member = match member {
                     Argument::Type(ty) => ty.to_string(),
                     Argument::Constant(constant) => constant.text.clone(),
@@ -1273,7 +1282,7 @@ impl<'a> Typer<'a> {
         laws: &[LawAnswer],
     ) -> bool {
         let program = self.env.program;
-        let own: Vec<Location> = self.env.generic_locations();
+        let own = self.stated_for();
         let evidence_types = generics
             .iter()
             .filter_map(|argument| match argument {
@@ -2356,13 +2365,13 @@ impl<'a> Typer<'a> {
     /// What the enclosing declaration's requirements may speak for:
     /// its generic parameters, and the field value of each loop being
     /// read over a value of one (GEN-7, GEN-10).
-    fn stated_for(&self) -> Vec<Location> {
+    pub(super) fn stated_for(&self) -> Vec<Location> {
         self.env
             .signature
             .generics
             .iter()
             .map(|generic| generic.at)
-            .chain(self.flow.field_items().iter().map(|(item, _, _)| *item))
+            .chain(self.flow.fields().iter().map(|field| field.at))
             .collect()
     }
 
@@ -2398,14 +2407,11 @@ impl<'a> Typer<'a> {
         // being read. They follow the others, which `answers` gives in
         // order.
         let mut index = calls.len();
-        for (item, name, over) in self.flow.field_items() {
-            let Type::Parameter { at: subject, .. } = over else {
+        for binding in self.flow.fields() {
+            let Type::Parameter { at: subject, .. } = &binding.over else {
                 continue;
             };
-            let field = Type::Parameter {
-                name: name.clone(),
-                at: *item,
-            };
+            let field = binding.ty();
             for (operator, operands, result, asking) in
                 self.field_guarantees(&condition, *subject, &field)
             {
@@ -2596,38 +2602,18 @@ impl<'a> Typer<'a> {
     /// operations: the quantifier's name and how each is written do
     /// not matter.
     fn field_guarantees(&self, node: &SourceUse, subject: Location, field: &Type) -> Vec<Tested> {
-        Self::guarantees(node, true, &|node| {
-            if node.quantifier() == Some(CollectionMode::All) {
-                let (Some((_, name)), Some(body)) = (
-                    node.iteration_domain().and_then(field_view),
-                    node.iteration_body(),
-                ) else {
+        Self::guarantees(
+            node,
+            true,
+            &|node| {
+                let Some((bound, body)) = self.field_quantifier(node, subject) else {
                     return Vec::new();
                 };
-                // The parameter the name is bound to, however it is
-                // spelled: `s::Row` names no generic parameter `Row`.
-                let bound_to = match self.binding(&name) {
-                    Some(Binding::Local {
-                        at,
-                        kind: LocalKind::GenericParameter,
-                    }) => Some(*at),
-                    _ => None,
-                };
-                let Some(bound) = node.quantifier_name() else {
-                    return Vec::new();
-                };
-                if bound_to != Some(subject) {
-                    return Vec::new();
-                }
-                let binding = [(
-                    Location::new(self.env.file, bound.span),
-                    Argument::Type(field.clone()),
-                )];
-                self.stated_guarantees(&body, &binding)
-            } else {
-                Vec::new()
-            }
-        })
+                let at = Location::new(self.env.file, bound.span);
+                self.stated_guarantees(&body, &[(at, Argument::Type(field.clone()))])
+            },
+            &Tested::eq,
+        )
     }
 
     /// GEN-10: the named operator requirements the body of a quantifier
@@ -2635,43 +2621,55 @@ impl<'a> Typer<'a> {
     /// has both sides', and a disjunction those both alternatives
     /// resolve to alike.
     fn stated_guarantees(&self, node: &SourceUse, binding: &[(Location, Argument)]) -> Vec<Tested> {
-        Self::guarantees(node, true, &|node| {
-            if node.predicate() == Some(Predicate::Call) {
-                self.requirement_of(node, binding).into_iter().collect()
-            } else {
-                Vec::new()
-            }
-        })
+        Self::guarantees(
+            node,
+            true,
+            &|node| {
+                if node.predicate() == Some(Predicate::Call) {
+                    self.requirement_of(node, binding).into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            },
+            &Tested::eq,
+        )
     }
 
     /// GEN-10h: distribute negation over connectives before collecting
     /// positive facts. Alternatives retain only their common guarantees.
-    fn guarantees(
+    fn guarantees<T>(
         node: &SourceUse,
         positive: bool,
-        leaf: &dyn Fn(&SourceUse) -> Vec<Tested>,
-    ) -> Vec<Tested> {
+        evidence: &dyn Fn(&SourceUse) -> Vec<T>,
+        same: &dyn Fn(&T, &T) -> bool,
+    ) -> Vec<T> {
         let node = &node.condition_term();
-        match node.predicate() {
-            Some(Predicate::Not) => node
-                .operand(Operand::Sole)
-                .map_or_else(Vec::new, |inner| Self::guarantees(&inner, !positive, leaf)),
+        let mut facts = match node.predicate() {
+            Some(Predicate::Not) => node.operand(Operand::Sole).map_or_else(Vec::new, |inner| {
+                Self::guarantees(&inner, !positive, evidence, same)
+            }),
             Some(Predicate::And | Predicate::Or) => {
                 let Some((left, right)) = node.predicate_pair() else {
                     return Vec::new();
                 };
-                let mut left = Self::guarantees(&left, positive, leaf);
-                let right = Self::guarantees(&right, positive, leaf);
+                let mut left = Self::guarantees(&left, positive, evidence, same);
+                let right = Self::guarantees(&right, positive, evidence, same);
                 if (node.predicate() == Some(Predicate::And)) == positive {
                     left.extend(right);
                 } else {
-                    left.retain(|guarantee| right.contains(guarantee));
+                    left.retain(|guarantee| right.iter().any(|other| same(guarantee, other)));
                 }
                 left
             }
-            _ if positive => leaf(node),
+            _ if positive => return evidence(node),
             _ => Vec::new(),
+        };
+        // A positive disjunction or negation may itself constrain a field
+        // trial even when its operands supply no common positive bound.
+        if positive && matches!(node.predicate(), Some(Predicate::Not | Predicate::Or)) {
+            facts.extend(evidence(node));
         }
+        facts
     }
 
     /// What the enclosing declaration's requirements say of a call of
@@ -3783,21 +3781,8 @@ pub(super) fn category_holds(program: &Program, ty: &Type, categories: Categorie
             };
             if parameters.iter().any(|generic| generic.at == at) {
                 let file = declaration.at.file;
-                // A stated set within those asked holds; one apart from
-                // them does not, and neither does one that excludes them.
-                return category_facts(&condition, program, file, subject, true)
-                    .into_iter()
-                    .find_map(|(stated, positive)| {
-                        if positive && stated.within(categories) {
-                            Some(true)
-                        } else if positive && stated.intersection(categories).is_empty()
-                            || !positive && categories.within(stated)
-                        {
-                            Some(false)
-                        } else {
-                            None
-                        }
-                    });
+                let facts = category_facts(&condition, program, file, subject, true);
+                return categories.told_by(&facts);
             }
         }
     }
@@ -4017,6 +4002,8 @@ pub(super) struct Condition<'c> {
     /// caller: what the caller's `requires` states of it answers a category
     /// and a parent (GEN-3b, GEN-3e).
     pub(super) caller_type: &'c dyn Fn(&SourceUse) -> Option<Type>,
+    /// GEN-10h: categories stated for the selected field.
+    pub(super) field_category: &'c dyn Fn(&Type, Categories) -> Option<bool>,
     /// Set where a comparison is not told because a value it compares
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as
@@ -4244,6 +4231,8 @@ type QuantifiedCall<'a> =
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
 struct Told<'t> {
+    /// GEN-10h: try a selected field against its universal predicate.
+    field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller states too.
     stated: &'t [crate::body::Site],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
@@ -4264,6 +4253,7 @@ struct Told<'t> {
     callable: &'t dyn Fn(&SourceUse) -> Option<bool>,
     /// Read a requirement using this iteration's bound type or key.
     quantified: &'t QuantifiedCall<'t>,
+    field_category: &'t dyn Fn(&Type, Categories) -> Option<bool>,
     /// See [`Condition::unvalued`].
     unvalued: &'t std::cell::Cell<Option<Unvalued>>,
     /// See [`Condition::open_alternatives`].
@@ -4298,12 +4288,25 @@ pub(super) fn declared_condition(
     arguments: &[Argument],
     condition: &SourceUse,
 ) -> Option<bool> {
+    declared_condition_with_field(scope, owner, arguments, condition, None)
+}
+
+/// GEN-10h: a field trial binds the quantified type in the same
+/// declaration scope that dispatch uses for a standalone condition.
+fn declared_condition_with_field(
+    scope: &Scope,
+    owner: (usize, usize),
+    arguments: &[Argument],
+    condition: &SourceUse,
+    field: Option<(&TokenSite, &Type)>,
+) -> Option<bool> {
     requires_holds(
         scope.program,
         owner,
         arguments,
         condition,
         &Told {
+            field,
             stated: &[],
             value_types: &[],
             used_value_type: None,
@@ -4318,6 +4321,7 @@ pub(super) fn declared_condition(
             },
             callable: &|_| None,
             quantified: &|_, _, _| None,
+            field_category: &|_, _| None,
             unvalued: &std::cell::Cell::new(None),
             open_alternatives: true,
             type_packs: &[],
@@ -4529,44 +4533,48 @@ fn requires_holds(
     // GEN-7c: a few forms are read by every instance. Any other condition is
     // read below, all of it.
     let packs = (pack_types.bindings(), &pack as &_);
-    if let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map) {
+    if place.field.is_none()
+        && let Some(held) = listed_keys::listed(program, condition, place.stated, packs, &map)
+    {
         return held;
     }
-    holds_with_packs(
-        condition,
-        &Condition {
-            program,
-            stated: &[],
-            value_of: &value_of,
-            constant: &constant,
-            equal: &equal,
-            type_of: &type_of,
-            declared: &|name| match given(name) {
-                Some((_, ty, _)) => told(ty.clone()),
-                None => declared_value_type(program, &parameters[option(name)?], &map),
-            },
-            annotation: &written,
-            callable: place.callable,
-            caller_type: &caller_type,
-            unvalued: place.unvalued,
-            open_alternatives: place.open_alternatives,
+    let of = Condition {
+        program,
+        stated: &[],
+        value_of: &value_of,
+        constant: &constant,
+        equal: &equal,
+        type_of: &type_of,
+        declared: &|name| match given(name) {
+            Some((_, ty, _)) => told(ty.clone()),
+            None => declared_value_type(program, &parameters[option(name)?], &map),
         },
-        Some(&PackScope {
-            file,
-            pack: &pack,
-            annotation: &keyed_type,
-            symbolic: &symbolic,
-            stated: place.stated,
-            callable: &callable,
-            constant: place.constant,
-            caller_pack: place.caller_pack,
-            takes_names: &takes_names,
-            named: &named,
-            value_type: &value_type,
-            nested_member: place.nested_member,
-        }),
-        &[],
-    )
+        annotation: &written,
+        callable: place.callable,
+        field_category: place.field_category,
+        caller_type: &caller_type,
+        unvalued: place.unvalued,
+        open_alternatives: place.open_alternatives,
+    };
+    let scope = PackScope {
+        file,
+        pack: &pack,
+        annotation: &keyed_type,
+        symbolic: &symbolic,
+        stated: place.stated,
+        callable: &callable,
+        constant: place.constant,
+        caller_pack: place.caller_pack,
+        takes_names: &takes_names,
+        named: &named,
+        value_type: &value_type,
+        nested_member: place.nested_member,
+    };
+    if let Some(field) = place.field {
+        type_pass(condition, &of, &scope, &[], field, None)
+    } else {
+        holds_with_packs(condition, &of, Some(&scope), &[])
+    }
 }
 
 /// What a requirement's GEN-18 predicate, by its site, says of the
@@ -5016,7 +5024,8 @@ fn category_membership(
     {
         return Some(held);
     }
-    category_holds(of.program, &(of.caller_type)(left)?, category)
+    let raw = (of.caller_type)(left)?;
+    category_holds(of.program, &raw, category).or_else(|| (of.field_category)(&raw, category))
 }
 
 /// The verdict for a condition with any resolved type packs in scope.

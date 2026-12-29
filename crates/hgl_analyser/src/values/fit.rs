@@ -822,6 +822,8 @@ impl<'a> Typer<'a> {
         holds: impl Fn(&[(Location, &Argument)]) -> bool,
     ) -> bool {
         let mut named = self.env.generic_locations();
+        // GEN-10h: a selected field participates like a type parameter.
+        named.extend(self.flow.fields().iter().map(|field| field.at));
         named.retain(|at| types.iter().any(|ty| mentions(ty, &[*at])));
         let holds = self.flow.stated_trials(&named).is_some_and(|trials| {
             trials.iter().all(|trial| {
@@ -927,8 +929,9 @@ impl<'a> Typer<'a> {
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
     pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
-        let over = (self.flow.field_names().iter())
-            .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
+        let over = self.flow.fields().iter().find_map(|field| {
+            matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
+        });
         self.flow.stated_structs().iter().any(|(of, stated)| {
             Self::stated_subject(of, ty, over)
                 && is_or_inherits(self.env.program, stated, expected) == Some(true)
