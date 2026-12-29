@@ -723,6 +723,7 @@ impl<'a> Typer<'a> {
             let Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 ..
             } = &current
@@ -750,7 +751,7 @@ impl<'a> Typer<'a> {
                 // it (ERR-9). A parameter of the function being read
                 // is a type like any other, and is compared.
                 let parent = program
-                    .placed_in(read, arguments, parent)
+                    .placed_in(read, arguments, widths.as_deref(), parent)
                     .filter(|placed| *placed != Type::Unknown)
                     .map_or_else(
                         || parent.clone(),
@@ -1310,6 +1311,7 @@ pub(super) fn parents_above(
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind: NamedKind::Struct,
             ..
@@ -1332,7 +1334,7 @@ pub(super) fn parents_above(
         let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
             continue;
         };
-        let Some(parents) = program.specialized_parents(read, arguments) else {
+        let Some(parents) = program.specialized_parents(read, arguments, widths.as_deref()) else {
             if !visit(None) {
                 return;
             }
@@ -1871,12 +1873,14 @@ fn rewrite_named_unbounded_sizes(ty: &Type) -> Type {
             }),
         },
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,
@@ -2134,6 +2138,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let declared = &program.modules[module].declarations[declaration];
         let ty = Type::Named {
+            widths: None,
             name: declared.name.clone(),
             module,
             declaration,

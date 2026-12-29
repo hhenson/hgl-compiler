@@ -159,6 +159,7 @@ pub(super) fn struct_delta_type(
     }
     if program
         .holds_type_value(&Type::Named {
+            widths: None,
             name: declared.name.clone(),
             module,
             declaration,

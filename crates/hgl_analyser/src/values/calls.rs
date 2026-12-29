@@ -3927,7 +3927,8 @@ impl<'a> Typer<'a> {
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
         let inferring = given.is_none() && !read.generics.is_empty();
-        let structure = |arguments| Type::Named {
+        let structure = |arguments, widths| Type::Named {
+            widths,
             name: declared.name.clone(),
             module,
             declaration,
@@ -3937,8 +3938,8 @@ impl<'a> Typer<'a> {
         // FN-19: a constructor receives the named entries through its
         // ordinary field binding once the enclosing pack is known.
         if super::pack_entries::spread_operands(list).next().is_some() {
-            let result =
-                (!inferring && !reported).then(|| structure(given.clone().unwrap_or_default()));
+            let result = (!inferring && !reported)
+                .then(|| structure(given.clone().unwrap_or_default(), None));
             if let Some(call) = self.defer_pack_call(list, result.as_ref(), None) {
                 return call;
             }
@@ -3956,7 +3957,7 @@ impl<'a> Typer<'a> {
             Some(given) => self
                 .env
                 .program
-                .specialized_members(read, given)
+                .specialized_members(read, given, None)
                 .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
             None => read
                 .members
@@ -3993,6 +3994,7 @@ impl<'a> Typer<'a> {
         // values are read against it.
         let mut pending = hir::PendingFields::default();
         let mut defaulted = Vec::new();
+        let mut widths = None;
         let (arguments, arguments_of_type) = match given {
             Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
             None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
@@ -4112,6 +4114,18 @@ impl<'a> Typer<'a> {
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is
                 // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
+                // GEN-10d: a flat list gives every pack after the first
+                // one argument. Keep the actual widths when that would
+                // change the inferred split, including an empty later pack.
+                let mut packs = read.generics.iter().enumerate().filter(|(_, g)| is_pack(g));
+                packs.next();
+                if packs.any(|(slot, _)| {
+                    type_packs
+                        .iter()
+                        .any(|p| p.parameter == slot && p.types.len() != 1)
+                }) {
+                    widths = Some(vec![1; read.generics.len()].into_boxed_slice());
+                }
                 let mut position = 0;
                 let found: Vec<Argument> = found
                     .into_iter()
@@ -4131,6 +4145,9 @@ impl<'a> Typer<'a> {
                         if taken.contains(&index) {
                             defaulted.push(position);
                         }
+                        if let Some(widths) = &mut widths {
+                            widths[index] = given.len();
+                        }
                         position += given.len();
                         given
                     })
@@ -4141,7 +4158,7 @@ impl<'a> Typer<'a> {
         let ty = if reported {
             Type::Unknown
         } else {
-            structure(arguments_of_type)
+            structure(arguments_of_type, widths)
         };
         // GEN-3: the struct's `requires` holds with its arguments. Not
         // where something else was reported of the construction

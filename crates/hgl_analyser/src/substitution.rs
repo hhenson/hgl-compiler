@@ -128,51 +128,68 @@ pub(crate) fn substitute(
             })
         }
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
-        } => Type::Named {
-            name: name.clone(),
-            module: *module,
-            declaration: *declaration,
-            kind: *kind,
-            arguments: arguments
-                .iter()
-                .flat_map(|argument| {
-                    let expanded = match argument {
-                        Argument::Type(Type::Parameter { at, .. }) if single != Some(*at) => {
-                            pack(*at).map(spread)
-                        }
-                        // GEN-30: a pattern is written once for each type.
-                        Argument::Type(Type::Expansion { pack: at, pattern }) => {
-                            pack(*at).map(|types| {
-                                types
-                                    .iter()
-                                    .map(|ty| {
-                                        expanded_each(pattern, *at, ty, map, member, pack, resolve)
-                                    })
-                                    .collect()
-                            })
-                        }
-                        _ => None,
-                    };
-                    let single = expanded.is_none().then(|| match argument {
-                        Argument::Type(argument) => {
-                            Argument::Type(substitute(argument, map, member, pack, single, resolve))
-                        }
-                        Argument::Constant(argument) => Argument::Constant(constant(argument)),
-                        Argument::NoResult => Argument::NoResult,
-                    });
-                    // The ordinary single item needs no per-argument vector;
-                    // only a supplied pack contributes an expanded sequence.
-                    single
-                        .into_iter()
-                        .chain(expanded.into_iter().flatten().map(Argument::Type))
-                })
-                .collect(),
-        },
+        } => {
+            let expand = |argument: &Argument| {
+                let expanded = match argument {
+                    Argument::Type(Type::Parameter { at, .. }) if single != Some(*at) => {
+                        pack(*at).map(spread)
+                    }
+                    // GEN-30: a pattern is written once for each type.
+                    Argument::Type(Type::Expansion { pack: at, pattern }) => {
+                        pack(*at).map(|types| {
+                            types
+                                .iter()
+                                .map(|ty| {
+                                    expanded_each(pattern, *at, ty, map, member, pack, resolve)
+                                })
+                                .collect()
+                        })
+                    }
+                    _ => None,
+                };
+                let single = expanded.is_none().then(|| match argument {
+                    Argument::Type(argument) => {
+                        Argument::Type(substitute(argument, map, member, pack, single, resolve))
+                    }
+                    Argument::Constant(argument) => Argument::Constant(constant(argument)),
+                    Argument::NoResult => Argument::NoResult,
+                });
+                // The ordinary single item needs no per-argument vector;
+                // only a supplied pack contributes an expanded sequence.
+                single
+                    .into_iter()
+                    .chain(expanded.into_iter().flatten().map(Argument::Type))
+            };
+            // GEN-10d: a forwarded expansion can change the width of
+            // its own pack without moving any types into a sibling.
+            let mut widths = widths.clone();
+            let arguments = if let Some(counts) = &mut widths {
+                let mut remaining = arguments.iter();
+                let mut placed = Vec::new();
+                for count in counts.iter_mut() {
+                    let start = placed.len();
+                    placed.extend(remaining.by_ref().take(*count).flat_map(expand));
+                    *count = placed.len() - start;
+                }
+                placed
+            } else {
+                arguments.iter().flat_map(expand).collect()
+            };
+            Type::Named {
+                widths,
+                name: name.clone(),
+                module: *module,
+                declaration: *declaration,
+                kind: *kind,
+                arguments,
+            }
+        }
         Type::Tuple(elements) => Type::Tuple(sequence_of(elements)),
         Type::List { element, size } => Type::list(
             substitute(element, map, member, pack, single, resolve),

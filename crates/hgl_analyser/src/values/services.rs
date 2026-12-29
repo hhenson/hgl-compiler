@@ -193,6 +193,7 @@ pub(super) fn core_type(program: &Program, name: &str) -> Type {
             declaration.is_public().then_some((index, kind))
         })?;
         Some(Type::Named {
+            widths: None,
             name: name.to_string(),
             module,
             declaration,

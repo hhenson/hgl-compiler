@@ -43,6 +43,7 @@ impl Program {
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind: NamedKind::Struct,
             ..
@@ -61,7 +62,7 @@ impl Program {
             .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
         {
             return Some(
-                self.specialized_members(read, arguments)
+                self.specialized_members(read, arguments, widths.as_deref())
                     .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
             );
         }
@@ -99,7 +100,7 @@ impl Program {
         arguments: &[Argument],
         ty: &Type,
     ) -> Option<Type> {
-        let placed = self.placed_in(read, arguments, ty)?;
+        let placed = self.placed_in(read, arguments, None, ty)?;
         Some(self.resolve_query_types(placed, &|at, args| self.checked_layout_identity(at, args)))
     }
 

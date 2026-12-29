@@ -158,6 +158,10 @@ pub enum Type {
     /// A struct, an enum or a native type: `Quote`, `pc::Curve`,
     /// `Box<i64>`.
     Named {
+        /// GEN-10d: inferred argument count per parameter when several
+        /// packs split differently from a written application. None uses
+        /// the ordinary ranges from [`StructType::taken`].
+        widths: Option<Box<[usize]>>,
         /// The declared name, for messages. Identity is the two
         /// positions below (UNIT-4).
         name: String,
@@ -313,12 +317,14 @@ impl Clone for Type {
             Self::TypeValue => Self::TypeValue,
             Self::Scalar(scalar) => Self::Scalar(*scalar),
             Self::Named {
+                widths,
                 name,
                 module,
                 declaration,
                 arguments,
                 kind,
             } => Self::Named {
+                widths: widths.clone(),
                 name: name.clone(),
                 module: *module,
                 declaration: *declaration,
@@ -1518,6 +1524,42 @@ impl StructType {
             Some(held) => one(slot + held - 1),
             None => 0..0,
         }
+    }
+
+    /// GEN-10d: arguments of one parameter, using the constructor's
+    /// split when it retained one. A missing range gives no arguments.
+    pub fn taken_in<'a>(
+        &self,
+        slot: usize,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> &'a [Argument] {
+        let Some(widths) = widths else {
+            return &arguments[self.taken(slot, arguments.len())];
+        };
+        if slot >= widths.len() {
+            return &[];
+        }
+        let start: usize = widths[..slot].iter().sum();
+        arguments
+            .get(start..start + widths[slot])
+            .unwrap_or_default()
+    }
+
+    /// Ordinary parameters alongside the packs of an inferred application.
+    pub fn single_arguments_in<'a>(
+        &self,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> Vec<(Location, &'a Argument)> {
+        self.generics
+            .iter()
+            .enumerate()
+            .filter(|(_, generic)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter_map(|(slot, generic)| {
+                Some((generic.at, self.taken_in(slot, arguments, widths).first()?))
+            })
+            .collect()
     }
 
     /// The parameter that takes the argument at `index` of the `count` of

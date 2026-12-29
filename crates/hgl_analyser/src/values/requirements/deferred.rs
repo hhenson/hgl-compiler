@@ -23,6 +23,7 @@ impl<'a> Typer<'a> {
         }
         match ty {
             Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
@@ -90,6 +91,7 @@ impl<'a> Typer<'a> {
                     resolved_args.push(next);
                 }
                 Type::Named {
+                    widths: widths.clone(),
                     name: name.clone(),
                     module: *module,
                     declaration: *declaration,

@@ -79,6 +79,7 @@ impl StoredFloats {
                 result.keys.extend(key_parameters(&key.value));
             }
             Type::Named {
+                widths,
                 module,
                 declaration,
                 arguments,
@@ -97,7 +98,7 @@ impl StoredFloats {
                 for key in &info.keys {
                     if let Some(slot) = read.generics.iter().position(|generic| generic.at == *key)
                         && let [Argument::Constant(argument)] =
-                            &arguments[read.taken(slot, arguments.len())]
+                            read.taken_in(slot, arguments, widths.as_deref())
                     {
                         result.keys.extend(key_parameters(&argument.value));
                     }
@@ -106,7 +107,7 @@ impl StoredFloats {
                     let Some(slot) = read.generics.iter().position(|p| p.at == at) else {
                         continue;
                     };
-                    for argument in &arguments[read.taken(slot, arguments.len())] {
+                    for argument in read.taken_in(slot, arguments, widths.as_deref()) {
                         if let Argument::Type(ty) = argument {
                             result.include(Self::of(ty, used, program, storage));
                         }
@@ -170,6 +171,7 @@ impl FloatStorage {
             }
             match ty {
                 Type::Named {
+                    widths,
                     name,
                     module,
                     declaration,
@@ -200,6 +202,7 @@ impl FloatStorage {
                     )
                     .ok_or(TypeStorageLimit)?;
                     let state = Type::Named {
+                        widths: widths.clone(),
                         name,
                         module,
                         declaration,
@@ -207,7 +210,7 @@ impl FloatStorage {
                         kind: NamedKind::Struct,
                     };
                     if state.identity().is_some() {
-                        if !seen.insert((key, usage)) {
+                        if !seen.insert((key, usage, widths.clone())) {
                             continue;
                         }
                     } else if !unbound.insert((module, declaration, usage)) {
@@ -217,7 +220,7 @@ impl FloatStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    for projected in program.project_storage(read, &arguments) {
+                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
                         pending.push_back((projected.ok_or(TypeStorageLimit)?, usage));
                     }
                 }
@@ -913,13 +916,19 @@ pub(crate) fn struct_packs(
     read: &StructType,
     arguments: &[Argument],
 ) -> Vec<crate::hir::TypePackArgument> {
+    applied_packs(read, arguments, None)
+}
+
+fn applied_packs(
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<crate::hir::TypePackArgument> {
     read.generics
         .iter()
         .enumerate()
         .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
-        .filter_map(|(slot, _)| {
-            type_pack_argument(slot, &arguments[read.taken(slot, arguments.len())])
-        })
+        .filter_map(|(slot, _)| type_pack_argument(slot, read.taken_in(slot, arguments, widths)))
         .collect()
 }
 
@@ -987,6 +996,7 @@ impl KeyWalk {
             module,
             declaration,
             arguments,
+            widths,
             kind: NamedKind::Struct,
             ..
         } = application
@@ -1014,8 +1024,8 @@ impl KeyWalk {
             return Some(KeyFault::Limit);
         }
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-        let map = read.single_arguments(arguments);
-        let packs_vec = struct_packs(read, arguments);
+        let map = read.single_arguments_in(arguments, widths.as_deref());
+        let packs_vec = applied_packs(read, arguments, widths.as_deref());
         let packs = PackTypes::new(&read.generics, &packs_vec);
         // A chain of distinct structs can be arbitrarily deep. Give the
         // field walk more stack on demand, as in ordinary::fields.

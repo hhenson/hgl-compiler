@@ -675,6 +675,7 @@ impl Program {
             declaration.kind == DeclarationKind::NativeType && declaration.is_public()
         })?;
         Some(Type::Named {
+            widths: None,
             name: (*name).to_string(),
             module: core,
             declaration,

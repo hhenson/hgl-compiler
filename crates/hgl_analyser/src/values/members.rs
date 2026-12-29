@@ -726,6 +726,7 @@ impl<'a> Typer<'a> {
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind,
             ..
@@ -772,7 +773,7 @@ impl<'a> Typer<'a> {
         // place. A pack takes the arguments its neighbours leave
         // (GEN-10); where they are not known, neither is it.
         let ty = program
-            .specialized_member(read, arguments, member)
+            .specialized_member(read, arguments, widths.as_deref(), member)
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let ty = placed(ty, &own);
@@ -869,6 +870,7 @@ impl<'a> Typer<'a> {
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind: NamedKind::Struct,
             ..
@@ -887,7 +889,7 @@ impl<'a> Typer<'a> {
         let specialized = self
             .env
             .program
-            .specialized_member(read, arguments, position)
+            .specialized_member(read, arguments, widths.as_deref(), position)
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let placed_ty = placed(specialized, &own);

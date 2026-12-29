@@ -1143,6 +1143,57 @@ fn a_field_of_a_second_pack_has_its_argument() {
     }
 }
 
+/// GEN-2e, GEN-10d, TYPE-4: the same flat arguments have two different
+/// splits. Only the first pack contributes to `left`.
+#[test]
+fn constructor_fields_keep_the_inferred_pack_split() {
+    let source = |left: &str, expected: &str| {
+        format!(
+            "struct S<...As, ...Ps> {{
+                left: tuple<...As>
+                a: list<tuple<...As, ...Ps>>
+            }}
+            const fn direct() -> bool {{
+                let s = S(left: {left}, a: [(true, 1, 1.5)])
+                let l: {expected} = s.left
+                let middle: i64 = s.a[0][1]
+                return true
+            }}\n"
+        )
+    };
+    for (left, right, wrong) in [
+        ("(true,)", "tuple<bool>", "tuple<bool, i64>"),
+        ("(true, 1)", "tuple<bool, i64>", "tuple<bool>"),
+    ] {
+        assert_eq!(faults(&source(left, right)), NONE, "{left}");
+        for expected in [wrong, "str"] {
+            let checked = common::module(&source(left, expected));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            let finding = &checked.findings[0];
+            assert_eq!(finding.code, "type/type.mismatch");
+            assert_eq!(finding.primary, "s.left");
+            assert!(finding.message.contains(right), "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-10d: the second pack itself expands to all its types, or none.
+#[test]
+fn later_struct_pack_keeps_its_own_width() {
+    let text = "struct S<...As, ...Ps> {
+        left: tuple<...As>
+        right: tuple<...Ps>
+    }
+    const fn f() -> bool {
+        let wide = S(left: (true,), right: (1, 1.5))
+        let narrow = S(left: (true, 1, 1.5), right: ())
+        let pair: tuple<i64, f64> = wide.right
+        let empty: tuple<> = narrow.right
+        return true
+    }\n";
+    assert_eq!(faults(text), NONE);
+}
+
 /// Each text of `clean` reports nothing, and each of `faulty` just what is
 /// beside it, both after `declared`.
 #[track_caller]

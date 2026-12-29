@@ -848,6 +848,7 @@ fn resolve_type_declared(
     };
     match ty {
         Type::Named {
+            widths,
             name,
             module,
             declaration,
@@ -919,6 +920,7 @@ fn resolve_type_declared(
                 resolved_args.push(next);
             }
             Type::Named {
+                widths: widths.clone(),
                 name: name.clone(),
                 module: *module,
                 declaration: *declaration,

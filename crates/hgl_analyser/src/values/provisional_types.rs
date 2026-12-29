@@ -173,6 +173,7 @@ impl Typer<'_> {
                 if let Type::Named {
                     module,
                     declaration,
+                    widths,
                     arguments,
                     ..
                 } = &base
@@ -187,7 +188,7 @@ impl Typer<'_> {
                     {
                         self.env
                             .program
-                            .specialized_member(read, arguments, *member)
+                            .specialized_member(read, arguments, widths.as_deref(), *member)
                             .unwrap_or(Type::Unknown)
                     } else {
                         let map = read.single_arguments(arguments);

@@ -1290,6 +1290,7 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         (
             current @ Type::Named { .. },
             Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
@@ -1301,6 +1302,7 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
             && !whole(current) =>
         {
             let inferred = Type::Named {
+                widths,
                 name,
                 module,
                 declaration,

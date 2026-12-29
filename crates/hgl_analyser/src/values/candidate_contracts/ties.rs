@@ -1784,6 +1784,7 @@ impl<'a> DomainContext<'a> {
                         if want.is_none_or(|want| want == NamedKind::Enum) =>
                     {
                         push_type(Type::Named {
+                            widths: None,
                             name: declaration.name.clone(),
                             module: module_index,
                             declaration: declaration_index,
@@ -1796,6 +1797,7 @@ impl<'a> DomainContext<'a> {
                             && struct_ty.generics.is_empty() =>
                     {
                         push_type(Type::Named {
+                            widths: None,
                             name: declaration.name.clone(),
                             module: module_index,
                             declaration: declaration_index,

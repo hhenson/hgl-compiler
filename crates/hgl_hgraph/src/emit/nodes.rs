@@ -2818,6 +2818,7 @@ mod tests {
             .position(|decl| decl.name == name)
             .expect(name);
         Type::Named {
+            widths: None,
             module: module_id,
             declaration,
             name: name.to_string(),

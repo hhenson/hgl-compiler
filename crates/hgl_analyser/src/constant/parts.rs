@@ -570,6 +570,7 @@ fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
         let unit = &scope.program.modules[module];
         let body = super::body_of(scope.program, unit.declarations[declaration].owner?)?;
         return body.declaration.generics.is_empty().then(|| Type::Named {
+            widths: None,
             name: unit.declarations[declaration].name.clone(),
             module,
             declaration,

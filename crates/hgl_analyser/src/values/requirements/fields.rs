@@ -37,6 +37,7 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
             module,
             declaration,
             kind: NamedKind::Struct,
+            widths,
             arguments,
             ..
         } => {
@@ -46,7 +47,11 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
             };
             // A type pack takes the arguments its neighbours leave
             // (GEN-10): `Packed<i64, bool>` gives `Ts` both.
-            Some(Some(program.specialized_members(read, arguments)?))
+            Some(Some(program.specialized_members(
+                read,
+                arguments,
+                widths.as_deref(),
+            )?))
         }
         _ => Some(None),
     }
@@ -99,6 +104,7 @@ pub(in crate::values) fn named_subject(program: &Program, name: &SourceUse) -> O
             _ => return None,
         };
         Some(Type::Named {
+            widths: None,
             name: declared.name.clone(),
             module: *module,
             declaration,

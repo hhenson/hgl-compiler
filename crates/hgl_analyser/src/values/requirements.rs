@@ -4034,12 +4034,14 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
             }
         }
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             kind,
             arguments,
         } => Some(Type::Named {
+            widths,
             name,
             module,
             declaration,

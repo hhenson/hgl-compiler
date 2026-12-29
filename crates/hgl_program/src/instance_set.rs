@@ -1433,12 +1433,14 @@ pub(crate) fn by_value(ty: &Type) -> Type {
     let part = |inner: &Type| Box::new(by_value(inner));
     match ty {
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,
