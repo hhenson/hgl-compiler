@@ -923,6 +923,87 @@ fn a_pack_passed_on_is_not_told_apart_from_what_an_instance_gives() {
     ));
 }
 
+/// GEN-7c, GEN-10a: two packs differ in length by what their bounds say, and a
+/// pack too long to be read for is not told, without its entries being made.
+#[test]
+fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
+    let program = |asked: &str, packs: &str, x: &str, y: &str| {
+        format!(
+            "module m\nconst fn inner<...Ts, ...Vs>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64 \
+             requires each k in arg_keys(Ts) {{ {asked} }} => 1\n\
+             const fn outer<{packs}>(x: tuple<{x}>, y: tuple<{y}>) -> i64 => inner(x, y)\n"
+        )
+    };
+    // The double negation is no listed form.
+    let has = "!!(k in arg_keys(Vs))";
+    let unmet = "constraint/requires.unmet";
+    for (asked, packs, x, y) in [
+        (has, "...Us{6}, ...Ws{5}", "...Us", "...Ws"),
+        (has, "...Us{6}, ...Ws{5:*}", "...Us", "...Ws"),
+        (has, "...A{3}, ...B{3}, ...Ws{0:5}", "...A, ...B", "...Ws"),
+        (
+            "!(tuple<...Ts> == tuple<...Vs>)",
+            "...Us{6}, ...Ws{5:6}",
+            "...Us",
+            "...Ws",
+        ),
+        ("k != 200000000", "...Us{200000001}", "...Us", "...Us"),
+        ("k != 200000000", "...Us{200000000:*}", "...Us", "...Us"),
+    ] {
+        rejects(&program(asked, packs, x, y), unmet);
+    }
+    for (asked, packs, x, y) in [
+        (has, "...Us{5}, ...Ws{6}", "...Us", "...Ws"),
+        (has, "...A{2}, ...B{1:2}, ...Ws{4:*}", "...A, ...B", "...Ws"),
+        (
+            "!(tuple<...Ts> == tuple<...Vs>)",
+            "...Us{6}, ...Ws{5}",
+            "...Us",
+            "...Ws",
+        ),
+        ("list<Vs[k]> != i64", "...Us{40}", "...Us", "...Us"),
+    ] {
+        accepts(&program(asked, packs, x, y));
+    }
+}
+
+/// GEN-7c, GEN-17a, FN-19b: a named pack passed on beside a positional one does
+/// not fix the length of that one, and which names it has is not known.
+#[test]
+fn a_named_pack_passed_on_hides_nothing_of_a_positional_one() {
+    let both = |bounds: &str| {
+        format!(
+            "module m\nconst fn inspect<...As, ...Ks>(args: ...As, kwargs: ...{{Ks}}) -> i64 \
+             requires each k in arg_keys(As) {{ k != 1 }} && each j in arg_keys(Ks) {{ j == j }} => 1\n\
+             const fn pass<...As{bounds}, ...Ks>(args: ...As, kwargs: ...{{Ks}}) -> i64 => inspect(...args, ...kwargs)\n"
+        )
+    };
+    rejects(&both(""), "constraint/requires.unmet");
+    accepts(&both("{0:1}"));
+    let named = |asked: &str, stated: &str| {
+        format!(
+            "module m\nstruct Tag<const s: str> {{ x: i64 }}\n\
+             const fn take<...Ts>(args: ...{{Ts}}) -> i64 requires each k in arg_keys(Ts) {{ {asked} }} => 1\n\
+             const fn pass<...Us>(args: ...{{Us}}) -> i64{stated} => take(...args)\n"
+        )
+    };
+    for asked in [
+        "k in {0, 1}",
+        "!(k in {0, 1})",
+        "!(k in {\"a\", \"b\"})",
+        "k != \"a\"",
+        "Tag<k> != Tag<\"a\">",
+        "each j in arg_keys(Ts) { k == j }",
+    ] {
+        rejects(&named(asked, ""), "constraint/requires.unmet");
+    }
+    accepts(&named("k == k && k in {k}", ""));
+    accepts(&named(
+        "k in {0, 1}",
+        " requires each k in arg_keys(Us) { k in {0, 1} }",
+    ));
+}
+
 /// GEN-7d, GEN-10, EXPR-5: a guaranteed positional member can
 /// be passed or returned as the struct bound stated for every type.
 #[test]

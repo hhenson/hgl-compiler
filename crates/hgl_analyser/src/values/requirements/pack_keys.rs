@@ -6,9 +6,10 @@
 use super::{conjoined_terms, guaranteed_member, pack_view};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CoreName, Head, Operand, Predicate, Term};
+use crate::body::walk;
 use crate::declared::same_type;
 use crate::hir::{PackKey, TypePackArgument};
-use crate::program::Binding;
+use crate::program::{Binding, Program};
 use crate::types::{ConstantValue, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
 use crate::values::operands::DeclarationOperands;
@@ -57,6 +58,22 @@ pub(super) fn takes_names(signature: &Signature, pack: Location) -> bool {
                 .type_pack(&signature.generics)
                 .is_some_and(|index| signature.generics[index].at == pack)
             || reads_names(&parameter.ty, pack)
+    })
+}
+
+/// Whether `operand` reads one of the keys that quantifiers bind at `keys`,
+/// other than to name a member with it, `Ps[k]`.
+pub(super) fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool {
+    if let Some(written) = program.written_of(operand.owner, operand.used) {
+        return written.ty.any_part_within(
+            &|part| matches!(part, Type::Parameter { at, .. } if keys.contains(at)),
+            &|constant| constant.value.names_one_of(keys),
+            &|part| !matches!(part, Type::PackMember { .. }),
+        );
+    }
+    walk::references(operand.body(), operand.used).any(|name| {
+        matches!(program.binding_of(operand.owner, name),
+            Some(Binding::Local { at, .. }) if keys.contains(at))
     })
 }
 

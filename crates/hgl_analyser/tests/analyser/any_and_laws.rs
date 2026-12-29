@@ -1499,6 +1499,62 @@ fn a_call_that_gives_a_pack_on_is_judged_where_it_is_declared() {
 }
 
 #[test]
+fn a_generic_the_call_leaves_out_does_not_hide_what_else_is_required() {
+    // GEN-2d, GEN-7c, FN-18: `need` has a generic with a default beside the
+    // pack, and each conjunct is judged by what it names.
+    let each = "each k in arg_keys(As) { As[k] == Ps[k] }";
+    let source = |generic: &str, asked: &str, stated: &str, call: &str| {
+        let shape = "(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R";
+        format!(
+            "{LAWS}const fn need<R, ...Ps, ...As, const {generic}>{shape} requires {asked} => f(...args)\n\
+             const fn relay<R, ...Ps, ...As>{shape}{stated} => {call}\n"
+        )
+    };
+    let states_each = format!(" requires {each}");
+    let (one, plain) = ("N: i64 = 1", "need(f, ...args)");
+    let law = "law: bool = associative(f)";
+    for (generic, asked, stated, call) in [
+        (one, format!("N != 2 && {each}"), "", plain),
+        (one, format!("{each} && N == 1"), "", plain),
+        (one, "N != 1".to_string(), "", plain),
+        (one, "N != 2".to_string(), "", "need{N: 2}(f, ...args)"),
+        (
+            law,
+            "law != false".to_string(),
+            " requires !associative(f)",
+            plain,
+        ),
+    ] {
+        let read = check(&[("m.hgl", &source(generic, &asked, stated, call))]);
+        let unmet = ["constraint/requires.unmet"];
+        assert_eq!(codes(&read), unmet, "{asked} {call}: {}", read.report);
+    }
+    for (generic, asked, stated, call) in [
+        (
+            one,
+            format!("N != 2 && {each}"),
+            states_each.as_str(),
+            plain,
+        ),
+        // The equality binds `N`, or the law, before its default.
+        (law, "law == true".to_string(), "", plain),
+        (one, "N == 2".to_string(), "", plain),
+        (one, "N == 2".to_string(), "", "need{N: 2}(f, ...args)"),
+        // After `f`, a name in the parentheses is the function's own.
+        (one, "N != 2".to_string(), "", "need(f, N: 2, ...args)"),
+        (
+            law,
+            "law != false".to_string(),
+            " requires associative(f)",
+            plain,
+        ),
+    ] {
+        let read = check(&[("m.hgl", &source(generic, &asked, stated, call))]);
+        assert_eq!(codes(&read), NONE, "{asked} {call}: {}", read.report);
+    }
+}
+
+#[test]
 fn a_call_rejected_where_declared_is_not_reported_again_in_an_instance() {
     // ERR-9: both calls of `relay` make an instance of its body.
     let relay = pack_relay("const fn", "associative(f)", "");

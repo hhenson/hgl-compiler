@@ -19,8 +19,8 @@ use super::{Candidate, Typer};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
 pub(crate) use crate::pack_types::{MemberFault, PackTypes};
 use crate::types::{
-    Argument as GenericArgument, ConstantValue, Detail, FunctionType, GenericParameter, Pack,
-    Signature, Type,
+    Argument as GenericArgument, ConstantValue, Detail, FunctionType, GenericKind,
+    GenericParameter, Pack, Signature, Type,
 };
 use crate::{Module, Program};
 use crate::{codes, error};
@@ -72,6 +72,26 @@ pub(super) fn pack_and_callback(
     signature: &Signature,
 ) -> Option<(usize, Option<usize>)> {
     dependent_slot(module, signature).map(|pack| (pack, callback_slot(module, signature, pack)))
+}
+
+/// GEN-8: the generic value parameter of `signature` that an entry a call
+/// writes under `name` gives, in braces where `brace`. FN-18: with
+/// `braces_only`, where a pack is declared for the callee's function, a name in
+/// the parentheses is that function's.
+pub(super) fn given_generic(
+    signature: &Signature,
+    (brace, name): (bool, &str),
+    braces_only: bool,
+) -> Option<usize> {
+    // EXPR-10: only braces give a configuration parameter.
+    let configures = brace
+        && (signature.parameters.iter())
+            .any(|parameter| parameter.configuration && parameter.name == name);
+    if configures || braces_only && !brace {
+        return None;
+    }
+    (signature.generics.iter())
+        .position(|generic| matches!(generic.kind, GenericKind::Value(_)) && generic.name == name)
 }
 
 /// Whether a declaration binds packs from its static function arguments.

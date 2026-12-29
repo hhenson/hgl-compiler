@@ -145,7 +145,9 @@ impl Typer<'_> {
     ) -> Option<ToldOfCallee> {
         let left = self.conjuncts_of_operators(callee, (generics, type_packs));
         let field = self.conjuncts_of_field_names(callee, (generics, type_packs));
-        let stated: Vec<Site> = left.iter().chain(&field).map(SourceUse::site).collect();
+        let stated: Vec<Site> = (left.iter().chain(&field).map(SourceUse::site))
+            .chain(self.left_to_instance.iter().copied())
+            .collect();
         for conjunct in &left {
             self.defer_use(conjunct, Entry::Select, at);
         }

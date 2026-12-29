@@ -978,19 +978,6 @@ impl<'a> Typer<'a> {
         self.reject(report, callee, generics, type_packs);
     }
 
-    /// Rejects the call at `at`, whose `requires`, `condition`, asks a law
-    /// that the body does not state of the function it gives (GEN-18b).
-    pub(super) fn reject_unstated_law(
-        &mut self,
-        at: Location,
-        callee: (usize, usize),
-        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        condition: &SourceUse,
-    ) {
-        let report = untold_with_reason(self.env.program, callee, at, condition, LAW_UNKNOWN);
-        self.reject(report, callee, generics, type_packs);
-    }
-
     /// GEN-10, ERR-9: an existential known to be false rejects the call
     /// before its missing binding is reported as an unresolved result.
     pub(super) fn pack_requires_rejects(
@@ -1226,6 +1213,19 @@ impl<'a> Typer<'a> {
         judged
     }
 
+    /// `judge`, with the conjuncts at `sites` of the condition it judges left
+    /// to the instance, which knows what they name.
+    pub(super) fn leaving_to_instance<R>(
+        &mut self,
+        sites: Vec<crate::body::Site>,
+        judge: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = std::mem::replace(&mut self.left_to_instance, sites);
+        let judged = judge(self);
+        self.left_to_instance = outer;
+        judged
+    }
+
     /// What [`Self::with_defaulted`] says of `callee`.
     fn defaulted_of(&self, callee: (usize, usize)) -> Vec<usize> {
         let judged = self.defaulted.iter().filter(|(of, _)| *of == callee);
@@ -1292,6 +1292,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(SourceUse::site),
         );
+        stated.extend(&self.left_to_instance);
         if !memberships.is_empty() && combinations.is_empty() {
             self.report_branch_admission(untold_with_reason(
                 program,
@@ -1516,6 +1517,7 @@ impl<'a> Typer<'a> {
             .iter()
             .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
             .map(SourceUse::site)
+            .chain(self.left_to_instance.iter().copied())
             .collect();
         trials.iter().all(|types| {
             plain_forwarding(program, callee, generics, types, &own)
@@ -5108,22 +5110,35 @@ fn holds_subtree(
             if within && right.category_operand() {
                 return category_membership(left, Categories::written(right), of, scope, keys);
             }
+            // GEN-17a: which name such a key is only an instance says. One key
+            // is itself, and any other constant may be it or not.
+            let unnamed: Vec<_> = (keys.iter().filter(|key| key.named))
+                .map(|key| key.at)
+                .collect();
+            if !unnamed.is_empty() && pack_view(right.clone()).is_none() {
+                let others: Vec<_> = if right.constraint_set() {
+                    right.parts().map(|part| part.ungrouped()).collect()
+                } else {
+                    vec![right.clone()]
+                };
+                let reads =
+                    |operand: &SourceUse| pack_keys::reads_key(of.program, operand, &unnamed);
+                if reads(left) || others.iter().any(reads) {
+                    let bound = |operand: &SourceUse| {
+                        let name = option(operand)?;
+                        Some(keys.iter().rev().find(|key| key.name == name)?.at)
+                    };
+                    let itself = bound(left).is_some()
+                        && others.iter().any(|other| bound(other) == bound(left));
+                    return itself.then_some(node.predicate() != Some(Predicate::NotEqual));
+                }
+            }
             let key = |operand: &SourceUse| {
                 let name = option(operand)?;
                 keys.iter()
                     .rev()
                     .find(|key| key.name == name)
                     .and_then(ConstraintKey::value)
-            };
-            // One key is itself, and another constant may be it or not.
-            let untold = |left: &SourceUse, right: &SourceUse| {
-                let bound = |operand: &SourceUse| {
-                    let name = option(operand)?;
-                    keys.iter().rev().find(|key| key.name == name)
-                };
-                let (left, right) = (bound(left), bound(right));
-                let one = left.zip(right).is_some_and(|(a, b)| a.at == b.at);
-                !one && [left, right].into_iter().flatten().any(|key| key.named)
             };
             // GEN-17: a name a quantifier binds, a value parameter, or the
             // constant written, as a value of its own type.
@@ -5158,9 +5173,6 @@ fn holds_subtree(
                 Some(Predicate::Equal | Predicate::NotEqual)
             ) {
                 let equal = node.predicate() == Some(Predicate::Equal);
-                if untold(left, right) {
-                    return None;
-                }
                 if let Some((known, operand)) = key(left)
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
@@ -5174,10 +5186,7 @@ fn holds_subtree(
             // parameter is read as the type it stands for below.
             if within && right.constraint_set() && right.parts().any(|part| key(&part).is_some()) {
                 let value = constant(left)?;
-                return one_of((right.parts()).map(|part| {
-                    let told = !untold(left, &part.ungrouped());
-                    told.then(|| compared(&value, &constant(&part)?, of))?
-                }));
+                return one_of((right.parts()).map(|part| compared(&value, &constant(&part)?, of)));
             }
             // TYPE-18: the type that a generic value parameter of `Type`
             // describes at the call.

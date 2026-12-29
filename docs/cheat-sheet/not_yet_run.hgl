@@ -34,7 +34,7 @@ fn asked(price: f64?) -> Asks {
     when { return delta<Asks>(prices: delta_value(price)) }
 }
 fn count_asked(asks: Asks) -> i64 {
-    when modified(asks) { return len(asks.prices) }
+    when modified(asks) && valid(asks.prices) { return len(asks.prices) }
 }
 fn asked_count(price: f64?) -> i64 => count_asked(asked(price))
 

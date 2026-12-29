@@ -24,7 +24,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, typed_by_place};
-use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
+use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
 use super::fit::{
     collected, display_sized_type, fixed_list_for_unsized, not_null, open, placed, whole,
 };
@@ -454,24 +454,13 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
         braces_only: bool,
     ) -> Vec<(usize, SourceUse)> {
-        let generics = &signature.generics;
         let mut named = Vec::new();
         for (brace, name, value) in self.call_entries(list) {
-            let Some(name) = name.filter(|_| brace || !braces_only) else {
+            let Some(name) = name else {
                 continue;
             };
-            // EXPR-10: only braces give a configuration parameter.
-            if brace
-                && signature.parameters.iter().any(|parameter| {
-                    parameter.configuration && parameter.name == name.text.as_ref()
-                })
-            {
-                continue;
-            }
-            let index = generics.iter().position(|generic| {
-                matches!(generic.kind, GenericKind::Value(_)) && generic.name == name.text.as_ref()
-            });
-            let Some(index) = index else {
+            let Some(index) = given_generic(signature, (brace, name.text.as_ref()), braces_only)
+            else {
                 continue;
             };
             // Given among the call's generic arguments too, `f<2>(N:
@@ -1581,8 +1570,14 @@ impl<'a> Typer<'a> {
                                 .program
                                 .is_field_name_argument(node.owner, node.used)
                         });
+                    // GEN-8, GEN-17: the declaration reader keeps a pack
+                    // key as its name. Each pass gives its own constant.
+                    let loop_argument = field_argument
+                        || sources[position].is_some()
+                            && matches!(argument, Argument::Constant(constant)
+                                if self.names_pass_key(&constant.value));
                     if let Argument::Constant(constant) = argument
-                        && (field_argument
+                        && (loop_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
                     {
                         let unknown = Argument::Type(Type::Unknown);
@@ -1600,7 +1595,7 @@ impl<'a> Typer<'a> {
                             }
                             _ => None,
                         };
-                        let place = if field_argument {
+                        let place = if loop_argument {
                             format!("`{}` of `{callee}`", generic.name)
                         } else {
                             format!("the generic parameter `{}`", generic.name)
@@ -1608,7 +1603,7 @@ impl<'a> Typer<'a> {
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
-                        let value = if field_argument
+                        let value = if loop_argument
                             || matches!(constant.value, ConstantValue::DeferredTypeQuery(query) if query == *at)
                         {
                             self.resolve_deferred_constant(
@@ -1674,6 +1669,24 @@ impl<'a> Typer<'a> {
             }
         }
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
+    /// read. What a `requires` binds is a parameter of the declaration, and
+    /// is no such key.
+    fn names_pass_key(&self, value: &ConstantValue) -> bool {
+        if self.flow.pack_passes().is_empty() {
+            return false;
+        }
+        let own = self.env.generic_locations();
+        let keys: Vec<Location> = self
+            .flow
+            .bound()
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| !own.contains(at))
+            .collect();
+        value.names_one_of(&keys)
     }
 
     /// An unwritten type pack takes each trace's type from its own

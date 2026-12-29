@@ -14,19 +14,20 @@
 //! quantifier, and tells keys apart by the numbers and the lengths the
 //! condition writes and by the entries that stand beside the pack. A longer
 //! pack has a type that none of those is, and fails without it too ([`reach`]).
+//! Where that takes too many entries the condition is not told ([`lengths`]).
 //!
 //! [`super::listed_keys`] comes first: it proves a few forms for packs of any
 //! length at once.
 
 use super::pack_keys::{exact, takes_names};
 use super::{RequirementSource, Told};
-use crate::declared::expand_pattern;
 use crate::hir::{PackKey, TypePackArgument};
+use crate::pack_types::pack_name;
 use crate::program::{Binding, LocalKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, GenericParameter, Signature, Type};
+use crate::types::{Argument, ConstantValue, GenericParameter, Signature, Type};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
-use crate::values::pack_lengths::{keyed_by_name, only_bounded};
+use crate::values::pack_lengths::{indexed_member, keyed_by_name, only_bounded};
 use hgl_diagnostics::Location;
 use std::cell::{Cell, RefCell};
 
@@ -52,6 +53,10 @@ pub(super) fn judged(
     judge: &dyn Fn(&Told) -> Option<bool>,
 ) -> Option<Option<bool>> {
     let named: Vec<_> = condition.generic_reads(program).collect();
+    // The callee's packs whose keys are positions, and the packs of the body in
+    // them. The keys of a named pack are names that only the caller knows, so
+    // it keeps its marker while the others have each length.
+    let mut varied: Vec<usize> = Vec::new();
     let mut sources: Vec<Location> = Vec::new();
     let mut names = false;
     for pack in place.type_packs {
@@ -59,35 +64,23 @@ pub(super) fn judged(
         if !named.contains(&at) || exact(pack) && pack.forwarded_from.is_none() {
             continue;
         }
-        // The keys of a named pack are names that only the caller knows.
-        names |= signature.is_some_and(|signature| takes_names(signature, at)) || !positional(pack);
+        if signature.is_some_and(|signature| takes_names(signature, at)) || !positional(pack) {
+            names = true;
+            continue;
+        }
+        varied.push(pack.parameter);
         sources.extend(sources_of(pack));
-    }
-    if names {
-        return (judge_empty(place, judge) == Some(false)).then_some(None);
     }
     sources.sort_unstable_by_key(|at| (at.file, at.span.start));
     sources.dedup();
     // The bounds say which instances there are only where the body's own
     // `requires` says nothing of its packs.
     if sources.is_empty() || !sources.iter().all(|source| only_bounded(program, *source)) {
-        return None;
+        return (names && judge_empty(place, judge) == Some(false)).then_some(None);
     }
-    let Some(reach) = reach(program, condition, generics, place) else {
+    let Some(lengths) = lengths(program, condition, (generics, &varied), &sources, place) else {
         return Some(None);
     };
-    let mut lengths = Vec::new();
-    let mut instances = 1u64;
-    for source in &sources {
-        let (fewest, most) = (place.caller_pack)(*source).lengths();
-        let fewest = fewest.min(reach);
-        let most = most.map_or(reach, |most| most.min(reach)).max(fewest);
-        instances = instances.saturating_mul(most - fewest + 1);
-        lengths.push((*source, fewest, most));
-    }
-    if instances > crate::INSTANCES as u64 {
-        return Some(None);
-    }
     let mut found: Option<Option<bool>> = None;
     // A member that each instance misses is the call's own fault (GEN-17).
     let mut missing = None;
@@ -103,7 +96,13 @@ pub(super) fn judged(
         let packs: Vec<_> = place
             .type_packs
             .iter()
-            .map(|pack| with_lengths(pack, &now))
+            .map(|pack| {
+                if varied.contains(&pack.parameter) {
+                    with_lengths(pack, &now)
+                } else {
+                    pack.clone()
+                }
+            })
             .collect();
         let fault = RefCell::new(None);
         let unvalued = Cell::new(None);
@@ -206,45 +205,79 @@ fn positional(pack: &TypePackArgument) -> bool {
 /// `pack` with each pack of the caller's in it as many members as `sources`
 /// says, `Us[0]` to the last.
 fn with_lengths(pack: &TypePackArgument, sources: &[Source]) -> TypePackArgument {
-    let given = |at: Location| sources.iter().find(|source| source.at == at);
-    let known = |ty: &Type| (pack.element_source(ty).0).is_none_or(|at| given(at).is_some());
-    if !pack.holds_its_source() || !pack.types.iter().all(known) {
-        return pack.clone();
-    }
     let mut types = Vec::new();
     for ty in &pack.types {
         let (at, pattern) = pack.element_source(ty);
-        let Some(source) = at.and_then(given) else {
+        let Some(source) = at.and_then(|at| sources.iter().find(|source| source.at == at)) else {
             types.push(ty.clone());
             continue;
         };
-        let name = source_name(pattern, source.at);
-        for position in 0..source.length {
-            let member = Type::PackMember {
-                pack: source.at,
-                name: name.clone(),
-                key: Constant {
-                    text: position.to_string(),
-                    value: ConstantValue::Int(position.cast_signed()),
-                },
-                by_position: source.named,
-                sequence: None,
-            };
-            types.push(match pattern {
-                Type::Parameter { at, .. } if *at == source.at => member,
-                pattern => expand_pattern(pattern, source.at, &member),
-            });
-        }
+        let name = pack_name(pattern, source.at).unwrap_or_default();
+        types.extend((0..source.length).map(|index| {
+            let of = (source.at, name.clone());
+            indexed_member(of, index.cast_signed(), source.named, Some(pattern))
+        }));
     }
     TypePackArgument::positional(pack.parameter, types)
 }
 
-/// The name of the pack at `source`, as `pattern` writes it.
-fn source_name(pattern: &Type, source: Location) -> String {
-    crate::pack_types::pack_name(pattern, source).unwrap_or_default()
+/// The most entries that a pack is read with, and the most passes that all the
+/// lengths together take. Past either the condition is not told.
+const ENTRIES: u64 = crate::INSTANCES as u64;
+const PASSES: u64 = 1 << 16;
+
+/// The fewest and the most types to read each of `sources` with. `None` where
+/// that would take too many entries or passes, which is known before one is
+/// made, or where no length is far enough ([`reach`]).
+///
+/// The fewest is the pack's own: two packs differ in length by what their
+/// bounds say. A pack may be compared with all the others together, so the most
+/// is the reach past the fewest types that all of them have.
+fn lengths(
+    program: &Program,
+    condition: &SourceUse,
+    (generics, varied): (&[Argument], &[usize]),
+    sources: &[Location],
+    place: &Told,
+) -> Option<Vec<(Location, u64, u64)>> {
+    let bounds: Vec<_> = (sources.iter())
+        .map(|at| (*at, (place.caller_pack)(*at).lengths()))
+        .collect();
+    let fewest = (bounds.iter()).fold(0u64, |sum, (_, (low, _))| sum.saturating_add(*low));
+    let furthest = fewest.saturating_add(reach(program, condition, generics, place)?);
+    let lengths: Vec<_> = (bounds.iter())
+        .map(|&(at, (low, high))| (at, low, high.map_or(furthest, |high| high.min(furthest))))
+        .map(|(at, low, high)| (at, low, high.max(low)))
+        .collect();
+    let most = |at: Location| {
+        let of = lengths.iter().find(|(source, ..)| *source == at);
+        of.map_or(0, |(_, _, high)| *high)
+    };
+    let entries = (place.type_packs.iter())
+        .filter(|pack| varied.contains(&pack.parameter))
+        .map(|pack| {
+            (pack.types.iter()).fold(0u64, |sum, ty| {
+                sum.saturating_add(pack.element_source(ty).0.map_or(1, most))
+            })
+        })
+        .max()?;
+    let instances = (lengths.iter()).fold(1u64, |all, (_, low, high)| {
+        all.saturating_mul((high - low).saturating_add(1))
+    });
+    // Each quantifier in another passes over a pack once more.
+    let deepest = (condition.operations())
+        .filter(|node| node.quantifier().is_some())
+        .map(|node| {
+            let around = node.enclosing_conditions();
+            1 + around.filter(|one| one.quantifier().is_some()).count()
+        })
+        .max()
+        .unwrap_or(0);
+    let passes = (0..deepest).fold(instances, |all, _| all.saturating_mul(entries.max(1)));
+    (entries <= ENTRIES && passes <= PASSES).then_some(lengths)
 }
 
-/// The longest a pack need be read for: past each number and each length that
+/// How far past its fewest types a pack need be read: past each number and each length that
 /// `condition` can compare a key with, each type the call puts beside a pack,
 /// and one key for each quantifier. `None` where the condition works out a
 /// number from a key, which can meet one of any size.
