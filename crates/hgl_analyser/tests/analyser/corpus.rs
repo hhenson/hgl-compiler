@@ -124,11 +124,6 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_lifted_output",
-        "GEN-5c(5): the written type binds a candidate's result (#4070)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_sequence_reading",
         "EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
     ),
