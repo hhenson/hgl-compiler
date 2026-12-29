@@ -134,6 +134,26 @@ struct Inner {
     hglrt::recursive<Outer<T>> back;
 };
 
+[[maybe_unused]] bool operator==(Inner<f64>&, const Inner<f64>&) { return false; }
+
+template <class T>
+struct ByValueInner;
+
+template <class T>
+struct ByValueOuter {
+    hglrt::recursive<ByValueInner<T>> value;
+
+    friend bool operator==(ByValueOuter a, const ByValueOuter& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct ByValueInner {
+    hglrt::recursive<ByValueOuter<T>> back;
+};
+
 template <>
 struct Inner<bool> {
     hglrt::recursive<Outer<bool>> back;
@@ -387,6 +407,16 @@ struct hglrt::fields<Outer<T>> {
 template <class T>
 struct hglrt::fields<Inner<T>> {
     static constexpr auto members = std::tuple{&Inner<T>::back};
+};
+
+template <class T>
+struct hglrt::fields<ByValueOuter<T>> {
+    static constexpr auto members = std::tuple{&ByValueOuter<T>::value};
+};
+
+template <class T>
+struct hglrt::fields<ByValueInner<T>> {
+    static constexpr auto members = std::tuple{&ByValueInner<T>::back};
 };
 
 template <class T>
@@ -680,6 +710,11 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // from the arguments altogether. Enter through the dependent operator.
     check_missing_equality(ValueFirst<1, P>{P{}});
     check_missing_equality(Outer<i64>{});
+    // TYPE-6, TYPE-8: mutable-only equality cannot compare boxed const values.
+    check_missing_equality(Outer<f64>{Inner<f64>{}});
+    // Enter through the peer before the by-value wrapper's dependent noexcept.
+    check_missing_equality(ByValueInner<i64>{});
+    check_missing_equality(ByValueOuter<i64>{ByValueInner<i64>{}});
     // TYPE-6, TYPE-8: an unrelated overload cannot compare two peers,
     // and checking a peer with a final destructor must not derive from it.
     check_missing_equality(Outer<bool>{Inner<bool>{}});
