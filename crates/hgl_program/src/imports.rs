@@ -582,7 +582,7 @@ mod tests {
     use std::hash::{Hash, Hasher};
 
     use hgl_diagnostics::Diagnostics;
-    use hgl_source::SourceMap;
+    use hgl_source::{SourceMap, Span};
     use petgraph::visit::EdgeRef;
 
     use super::{find_modules, first_seen, import_graph};
@@ -636,10 +636,11 @@ mod tests {
         .map(|(name, text)| parsed(&mut sources, name, text));
         let mut diagnostics = Diagnostics::new();
         let store = build(&files);
+        // One list for each file, as the pipeline gives them (TST-13).
+        let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
         let mut program = crate::assemble::assemble(&store, &[], &mut diagnostics);
         for module in &mut program.modules {
-            // No file leaves anything out (TST-13).
-            crate::declare::declare(module, &store, &[&[]; 4], &mut diagnostics);
+            crate::declare::declare(module, &store, &omitted, &mut diagnostics);
         }
         find_modules(&mut program, &mut diagnostics);
         let paths: Vec<&str> = program.modules.iter().map(|unit| &*unit.path).collect();
