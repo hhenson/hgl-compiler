@@ -315,6 +315,44 @@ mod tests {
     use super::*;
     use crate::Scalar;
 
+    // UNIT-2, TYPE-25: source text names the module of a key's struct too.
+    #[test]
+    fn a_key_with_parts_is_written_with_its_module_alias() {
+        let bond = Type::Named {
+            widths: None,
+            name: "Bond".into(),
+            module: 1,
+            declaration: 0,
+            arguments: Vec::new(),
+            kind: crate::NamedKind::Struct,
+        };
+        let keyed = |ty| Type::Keyed(Box::new(ty), vec!["type".into(), ".id".into()]);
+        let nullable = |ty| Type::Nullable(Box::new(ty));
+        for (ty, written) in [
+            (
+                Type::Set(Box::new(keyed(bond.clone()))),
+                "set<lib::Bond with key {type, .id}>",
+            ),
+            (
+                Type::Set(Box::new(nullable(keyed(bond.clone())))),
+                "set<lib::Bond? with key {type, .id}>",
+            ),
+            (
+                Type::Atomic(Box::new(keyed(bond.clone()))),
+                "atomic<lib::Bond> with key {type, .id}",
+            ),
+            (
+                Type::Atomic(Box::new(nullable(keyed(bond)))),
+                "atomic<lib::Bond?> with key {type, .id}",
+            ),
+        ] {
+            assert_eq!(ty.to_string(), written.replace("lib::", ""));
+            let alias = |module, _: &str| (module == 1).then_some("lib");
+            let argument = GenericArgument::Type(ty);
+            assert_eq!(argument.display_with_aliases(&alias).to_string(), written);
+        }
+    }
+
     // GEN-13: iterative wrapper peeling keeps canonical formatting O(1) stack
     // for deeply nested collection types (#2406).
     #[test]

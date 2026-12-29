@@ -1094,8 +1094,11 @@ impl fmt::Display for Constant {
 }
 
 /// Writes `items` with `, ` between them.
-fn comma_separated<T: fmt::Display>(f: &mut fmt::Formatter<'_>, items: &[T]) -> fmt::Result {
-    for (index, item) in items.iter().enumerate() {
+fn comma_separated(
+    f: &mut fmt::Formatter<'_>,
+    items: impl IntoIterator<Item = impl fmt::Display>,
+) -> fmt::Result {
+    for (index, item) in items.into_iter().enumerate() {
         if index > 0 {
             f.write_str(", ")?;
         }
@@ -1106,8 +1109,31 @@ fn comma_separated<T: fmt::Display>(f: &mut fmt::Formatter<'_>, items: &[T]) -> 
 
 impl fmt::Display for Argument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_aliases(f, None)
+    }
+}
+
+impl Argument {
+    /// Formats a source argument with UNIT-2 module aliases for named types.
+    /// The callback receives the declaring module index and type name.
+    pub fn display_with_aliases<'a>(
+        &'a self,
+        alias: &'a dyn Fn(usize, &str) -> Option<&'a str>,
+    ) -> impl fmt::Display + 'a {
+        fmt::from_fn(move |f| self.fmt_with_aliases(f, Some(alias)))
+    }
+
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         match self {
-            Argument::Type(argument) => write!(f, "{argument}"),
+            Argument::Type(argument) => argument.fmt_with_aliases(f, alias),
+            Argument::Constant(Constant {
+                value: ConstantValue::Type(ty),
+                ..
+            }) if alias.is_some() => ty.fmt_with_aliases(f, alias),
             // TYPE-18, FMT-5: a constant argument of a type is written
             // by its canonical value, the spelling a Type's conversion
             // gives (`Type::canonical_spelling`), not by the expression
@@ -1122,20 +1148,44 @@ impl fmt::Display for Argument {
     }
 }
 
+// The absence of a source scope selects the ordinary diagnostic spelling.
+type TypeAlias<'a> = Option<&'a dyn Fn(usize, &str) -> Option<&'a str>>;
+
 /// A type as HGL writes it: `list<Quote, 3>`. A named type is written by
 /// its declared name alone, whatever alias the source used.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_aliases(f, None)
+    }
+}
+
+impl Type {
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         match self {
             Type::TypeValue => f.write_str("Type"),
             Type::Scalar(scalar) => f.write_str(scalar.as_str()),
             Type::Named {
-                name, arguments, ..
+                name,
+                module,
+                arguments,
+                ..
             } => {
+                if let Some(prefix) = alias.and_then(|alias| alias(*module, name)) {
+                    write!(f, "{prefix}::")?;
+                }
                 f.write_str(name)?;
                 if !arguments.is_empty() {
                     f.write_str("<")?;
-                    comma_separated(f, arguments)?;
+                    comma_separated(
+                        f,
+                        arguments.iter().map(|argument| {
+                            fmt::from_fn(move |f| argument.fmt_with_aliases(f, alias))
+                        }),
+                    )?;
                     f.write_str(">")?;
                 }
                 Ok(())
@@ -1144,7 +1194,7 @@ impl fmt::Display for Type {
             Type::PackMember { name, key, .. } => write!(f, "{name}[{key}]"),
             Type::Tuple(elements) => {
                 f.write_str("tuple<")?;
-                comma_separated(f, elements)?;
+                comma_separated(f, elements.iter().map(|ty| ty.with_aliases(alias)))?;
                 f.write_str(">")
             }
             Type::List { element, size } => match size {
@@ -1152,13 +1202,19 @@ impl fmt::Display for Type {
                 // written by its canonical value (TYPE-18, FMT-5).
                 Some(size) => write!(
                     f,
-                    "list<{element}, {}>",
+                    "list<{}, {}>",
+                    element.with_aliases(alias),
                     crate::type_facts::constant_spelling(size)
                 ),
-                None => write!(f, "list<{element}>"),
+                None => write!(f, "list<{}>", element.with_aliases(alias)),
             },
-            Type::Set(element) => write!(f, "set<{element}>"),
-            Type::Dict { key, value } => write!(f, "dict<{key}, {value}>"),
+            Type::Set(element) => write!(f, "set<{}>", element.with_aliases(alias)),
+            Type::Dict { key, value } => write!(
+                f,
+                "dict<{}, {}>",
+                key.with_aliases(alias),
+                value.with_aliases(alias)
+            ),
             Type::RollingWindow {
                 value,
                 maximum,
@@ -1166,34 +1222,47 @@ impl fmt::Display for Type {
             } => match minimum {
                 Some(minimum) => write!(
                     f,
-                    "rolling_window<{value}, {}, {}>",
+                    "rolling_window<{}, {}, {}>",
+                    value.with_aliases(alias),
                     crate::type_facts::constant_spelling(maximum),
                     crate::type_facts::constant_spelling(minimum)
                 ),
                 None => write!(
                     f,
-                    "rolling_window<{value}, {}>",
+                    "rolling_window<{}, {}>",
+                    value.with_aliases(alias),
                     crate::type_facts::constant_spelling(maximum)
                 ),
             },
-            Type::Endpoint(target) => write!(f, "endpoint<{target}>"),
+            Type::Endpoint(target) => write!(f, "endpoint<{}>", target.with_aliases(alias)),
             Type::Signal => f.write_str("signal"),
             Type::Atomic(payload) => match payload.as_ref() {
-                Type::Keyed(base, parts) => {
-                    write!(f, "atomic<{base}> with key {{{}}}", parts.join(", "))
-                }
-                Type::Nullable(inner) if let Type::Keyed(base, parts) = inner.as_ref() => {
-                    write!(f, "atomic<{base}?> with key {{{}}}", parts.join(", "))
-                }
-                _ => write!(f, "atomic<{payload}>"),
+                Type::Keyed(base, parts) => write!(
+                    f,
+                    "atomic<{}> with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                Type::Nullable(inner) if let Type::Keyed(base, parts) = inner.as_ref() => write!(
+                    f,
+                    "atomic<{}?> with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                _ => write!(f, "atomic<{}>", payload.with_aliases(alias)),
             },
-            Type::Result { value, error } => write!(f, "result<{value}, {error}>"),
+            Type::Result { value, error } => write!(
+                f,
+                "result<{}, {}>",
+                value.with_aliases(alias),
+                error.with_aliases(alias)
+            ),
             Type::Error => f.write_str("error"),
             // No type that source writes: named in words.
             Type::ErrorContext => f.write_str("error context"),
-            Type::Delta(shape) => write!(f, "delta<{shape}>"),
+            Type::Delta(shape) => write!(f, "delta<{}>", shape.with_aliases(alias)),
             // No type that source writes: named in words.
-            Type::Trace { cell, .. } => write!(f, "trace of {cell}"),
+            Type::Trace { cell, .. } => write!(f, "trace of {}", cell.with_aliases(alias)),
             Type::Function(function) => {
                 if function.value {
                     f.write_str("const ")?;
@@ -1212,9 +1281,11 @@ impl fmt::Display for Type {
                             if let Some(name) = name {
                                 write!(f, "{name}: ")?;
                             }
-                            write!(f, "{ty}")?;
+                            write!(f, "{}", ty.with_aliases(alias))?;
                         }
-                        FunctionParameter::Declared(parameter) => write!(f, "{parameter}")?,
+                        FunctionParameter::Declared(parameter) => {
+                            parameter.fmt_with_aliases(f, alias)?
+                        }
                     }
                 }
                 if let Some(pack) = &function.named_pack {
@@ -1226,19 +1297,32 @@ impl fmt::Display for Type {
                 f.write_str(")")?;
                 if let Some(result) = &function.result {
                     let mode = if function.reference { "ref " } else { "" };
-                    write!(f, " -> {mode}{result}")?;
+                    write!(f, " -> {mode}{}", result.with_aliases(alias))?;
                 }
                 Ok(())
             }
             Type::Nullable(inner) => match inner.as_ref() {
-                Type::Keyed(base, parts) => write!(f, "{base}? with key {{{}}}", parts.join(", ")),
-                _ => write!(f, "{inner}?"),
+                Type::Keyed(base, parts) => write!(
+                    f,
+                    "{}? with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                _ => write!(f, "{}?", inner.with_aliases(alias)),
             },
-            Type::Keyed(inner, parts) => write!(f, "{inner} with key {{{}}}", parts.join(", ")),
-            Type::StripNull(inner) => write!(f, "strip_null({inner})"),
-            Type::Expansion { pattern, .. } => write!(f, "...{pattern}"),
+            Type::Keyed(inner, parts) => write!(
+                f,
+                "{} with key {{{}}}",
+                inner.with_aliases(alias),
+                parts.join(", ")
+            ),
+            Type::StripNull(inner) => write!(f, "strip_null({})", inner.with_aliases(alias)),
+            Type::Expansion { pattern, .. } => write!(f, "...{}", pattern.with_aliases(alias)),
             Type::Unknown => f.write_str("_"),
         }
+    }
+    fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
+        fmt::from_fn(move |f| self.fmt_with_aliases(f, alias))
     }
 }
 
@@ -1899,6 +1983,16 @@ impl fmt::Display for Signature {
 
 impl fmt::Display for Parameter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_aliases(f, None)
+    }
+}
+
+impl Parameter {
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
         if self.constant {
             f.write_str("const ")?;
         }
@@ -1906,10 +2000,11 @@ impl fmt::Display for Parameter {
             f.write_str("ref ")?;
         }
         write!(f, "{}: ", self.name)?;
+        let ty = self.ty.with_aliases(alias);
         match self.pack {
-            Some(Pack::Positional) => write!(f, "...{}", self.ty)?,
-            Some(Pack::Named) => write!(f, "...{{{}}}", self.ty)?,
-            None => write!(f, "{}", self.ty)?,
+            Some(Pack::Positional) => write!(f, "...{}", ty)?,
+            Some(Pack::Named) => write!(f, "...{{{}}}", ty)?,
+            None => write!(f, "{}", ty)?,
         }
         if self.has_default {
             // The default's value is for the pass that evaluates

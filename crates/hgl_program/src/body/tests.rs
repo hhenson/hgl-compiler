@@ -907,6 +907,124 @@ fn edges_keep_their_sites_places_and_modes() {
     }
 }
 
+/// Whether the verifier rejects `built` once `change` has changed its first
+/// owner.
+fn rejects(
+    files: &[ParsedFile],
+    built: &super::BodyStore,
+    change: impl FnOnce(&mut OwnerBody),
+) -> bool {
+    let mut store = built.clone();
+    change(Arc::make_mut(&mut store.owners[0]));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| verify(&store, files))).is_err()
+}
+
+/// A site of another file is none of this one, even at the same preorder
+/// position and span.
+#[test]
+fn the_verifier_rejects_a_site_of_another_file() {
+    use super::owner::OwnerId;
+    use super::sites::{Site, SiteIndex};
+
+    let text = "module m\ntest t {\n    fn h() -> i64 => 1\n    assert h() == 1\n}\n";
+    let mut sources = SourceMap::new();
+    let files = vec![
+        parsed(&mut sources, "first.hgl", text),
+        parsed(&mut sources, "second.hgl", text),
+    ];
+    let built = build(&files);
+    assert_eq!(built.owners.len(), 4);
+    assert!(!rejects(&files, &built, |_| {}));
+    assert!(rejects(&files, &built, |body| {
+        let mut entries: Vec<_> = body.sites.entries().collect();
+        let (_, _, site) = entries
+            .iter_mut()
+            .find(|(_, _, site)| site.owner == OwnerId(1))
+            .expect("a site of the helper");
+        *site = Site {
+            owner: OwnerId(3),
+            ..*site
+        };
+        body.sites = SiteIndex::new(files[0].file, entries);
+    }));
+}
+
+/// A written name uses the term made at it, and no other of its owner. A
+/// group shares the term of what it holds.
+#[test]
+fn the_verifier_rejects_a_use_of_another_term() {
+    let text = "module m\nconst fn f(x: i64, y: i64) -> i64 => (x) - y\n";
+    let (files, built) = built(text);
+    let start = text.find("(x) - y").expect("the operands") as u32;
+    assert!(rejects(&files, &built, |body| {
+        let at = |start| {
+            let span = Span::new(start, start + 1);
+            body.origins
+                .iter()
+                .position(|origin| origin.written && origin.span == span)
+                .expect("a written name")
+        };
+        let (x, y) = (at(start + 1), at(start + 6));
+        let (left, right) = (body.uses[x].unwrap(), body.uses[y].unwrap());
+        assert_ne!(left.term, right.term);
+        body.uses[x].as_mut().unwrap().term = right.term;
+        body.uses[y].as_mut().unwrap().term = left.term;
+    }));
+}
+
+/// FN-17: a function type that writes `-> T` has it as its result, and one
+/// that does not has none.
+#[test]
+fn the_verifier_rejects_a_result_in_another_role() {
+    built("module m\nconst fn apply(f: const fn(i64)) -> i64 => 1\n");
+    let (files, built) = built("module m\nconst fn apply(f: const fn() -> ref i64) -> i64 => 1\n");
+    assert!(rejects(&files, &built, |body| {
+        let result = body
+            .terms
+            .iter_mut()
+            .find_map(|term| match term {
+                Term::Apply { inputs, .. } => inputs
+                    .iter_mut()
+                    .find(|input| input.role == Role::Operand(Operand::Result)),
+                _ => None,
+            })
+            .expect("the result edge");
+        result.role = Role::Positional;
+    }));
+}
+
+/// GEN-15: the left operand of a predicate is a value or a type that is
+/// read, and only the right one of `&&` is conditional.
+#[test]
+fn the_verifier_rejects_another_read_mode_of_a_predicate() {
+    let (files, built) =
+        built("module m\nconst fn f<const Flag: bool>() -> i64 requires Flag && => 1\n");
+    for (mode, rejected) in [
+        (ReadMode::Value, false),
+        (ReadMode::Cold, true),
+        (ReadMode::Place, true),
+        (ReadMode::Conditional, true),
+    ] {
+        let found = rejects(&files, &built, |body| {
+            let left = body
+                .terms
+                .iter_mut()
+                .find_map(|term| match term {
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Predicate(_)),
+                        inputs,
+                    } => inputs
+                        .iter_mut()
+                        .find(|input| input.role == Role::Operand(Operand::Left)),
+                    _ => None,
+                })
+                .expect("the left operand");
+            left.mode = mode;
+        });
+        assert_eq!(found, rejected, "{mode:?}");
+    }
+}
+
 /// Two files can hold clones of one syntax tree, whose nodes compare
 /// equal: each file's nodes are checked for themselves.
 #[test]

@@ -30,6 +30,10 @@ mesh worth(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> 
 impl fn worth(what: atomic<Option>) -> result<f64, error> => worth(not_null(what.on))
 fn worth_of(share: atomic<Share>) -> result<f64, error> => worth(share)
 
+# MESH-8. A run that asks for the price must bind a provider of the rate.
+feed rate() -> f64
+impl fn price(id: str) -> result<f64, error> => ok(rate())
+
 # GEN-40. This key is a `str`, so only the generic arguments choose.
 mesh latest_of<T>(id: str) -> result<T, error>
 impl fn latest_of(id: str) -> result<f64, error> => ok(1.0)
