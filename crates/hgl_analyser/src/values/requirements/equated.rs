@@ -449,10 +449,10 @@ impl Typer<'_> {
         let structs = self.structs_stated();
         self.flow.state_structs(structs);
         let domains = self.conversion_domains();
-        let trials = self.trials_stated(&domains);
+        let symbolic = domains.symbolic_types(&self.env.signature.generics);
+        let trials = self.trials_stated(&domains, &symbolic);
         self.flow.state_trials(trials);
-        self.flow
-            .state_conversion_types(domains.symbolic_types(&self.env.signature.generics));
+        self.flow.state_conversion_types(symbolic);
     }
 
     /// The constants that the `requires` says are the same: a generic value

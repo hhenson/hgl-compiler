@@ -374,7 +374,7 @@ impl<'a> Typer<'a> {
                 let reported = self.results.diagnostics.len();
                 // GEN-7d.2: a dependent list type supplies each entry's place.
                 let context = expected
-                    .filter(|ty| matches!(ty, Type::Parameter { .. }))
+                    .filter(|ty| matches!(not_null(Some(ty)), Some(Type::Parameter { .. })))
                     .and_then(|ty| self.symbolic_conversion_type(ty))
                     .filter(|ty| {
                         whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
@@ -885,14 +885,12 @@ impl<'a> Typer<'a> {
     /// every remaining choice is nullable. An empty or incomplete set of
     /// trials proves nothing.
     fn admits_null_literal(&self, expected: &Type) -> bool {
-        let Type::Parameter { at, .. } = expected else {
+        if !matches!(expected, Type::Parameter { .. }) {
             return matches!(expected, Type::Nullable(_));
-        };
-        let nullable = |ty: &Type| matches!(ty.omission_removed(), Type::Nullable(_));
-        self.flow
-            .stated_trials(&[*at])
-            .is_some_and(|trials| Self::every_trial_type(&trials, *at, nullable))
-            || self.holds_as_equated([expected, expected], |ty, _| nullable(ty))
+        }
+        self.holds_as_listed([expected, expected], |ty, _| {
+            matches!(ty.omission_removed(), Type::Nullable(_))
+        })
     }
 
     /// A literal, with the type its form gives it. `null` has the type

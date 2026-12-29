@@ -272,6 +272,12 @@ const fn one<P, T>(x: T) -> P requires P == list<T> => [x]
 const fn back<P, T>(x: P, y: T) -> T? requires P == T? => x
 const fn chain<P, Q, T>(x: T) -> P requires T? == Q && P == Q => x
 const fn empty<P, T>(x: T) -> P requires P == list<T> => []
+const fn optional_empty<P, T>(x: T) -> P? requires P == list<T> => []
+const fn narrowed<P, T, U>(x: tuple<T, i64>) -> P requires P == tuple<T, U> && U in {i64, str} && !(U == str) => x
+const fn mixed<P, T, U>(x: tuple<T, i64>) -> P requires P == tuple<T, U> && U in {i64, str} => x #! type/type.mismatch EXPR-5
+const fn impossible<P, T>(x: T) -> P requires P == T? && !(P == T?) => null #! type/type.mismatch TYPE-14
+const fn reversed<P, T>(x: T) -> P requires P == T? && T? != P => x #! type/type.mismatch EXPR-5
+const fn unrelated<P, T, U>(x: T, y: U) -> P requires P == T? && !(U == T?) => null
 const fn member<P, T>(x: T) -> P requires P in {T?} => x
 const fn bare<P, T>(x: T) -> P requires P == T => null #! type/type.mismatch TYPE-14
 const fn either<P, T>(x: T) -> P requires P == T? || P == T => null #! type/type.mismatch TYPE-14
@@ -285,6 +291,9 @@ test dependent_results {
     assert one<list<i64>, i64>(7) == [7]
     assert back<i64?, i64>(null, 7) == null
     assert chain<i64?, i64?, i64>(7) == 7
+    let empty_list: list<i64> = []
+    assert optional_empty<list<i64>, i64>(7) == empty_list
+    assert narrowed<tuple<bool, i64>, bool, i64>((true, 7)) == (true, 7)
 }
 ",
     );

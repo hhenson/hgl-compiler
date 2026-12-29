@@ -609,11 +609,15 @@ impl Typer<'_> {
     /// conjuncts relate. Empty where it bounds none, or where a group has
     /// more than can be tried: that proves nothing. `None` where a group has
     /// no combination left.
-    pub(super) fn trials_stated(&self, domains: &FiniteDomains) -> Option<Vec<Vec<Trial>>> {
+    pub(super) fn trials_stated(
+        &self,
+        domains: &FiniteDomains,
+        symbolic: &[(Location, Argument)],
+    ) -> Option<Vec<Vec<Trial>>> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Some(Vec::new());
         };
-        if domains.contradictory() {
+        if domains.contradictory() || self.denies_type_equality(&condition, symbolic) {
             return None;
         }
         let generics = &self.env.signature.generics;
@@ -636,6 +640,48 @@ impl Typer<'_> {
             groups.push(trials);
         }
         Some(if too_many { Vec::new() } else { groups })
+    }
+
+    /// GEN-3b.5, GEN-7d.1: a conjunct denying a known type equality
+    /// rules out every combination, even without a finite domain.
+    fn denies_type_equality(
+        &self,
+        condition: &SourceUse,
+        symbolic: &[(Location, Argument)],
+    ) -> bool {
+        if symbolic.is_empty() {
+            return false;
+        }
+        let mut negations = Vec::new();
+        conjoined_terms(
+            condition,
+            &|term| matches!(term.predicate(), Some(Predicate::Not | Predicate::NotEqual)),
+            &mut negations,
+        );
+        let map: Vec<_> = symbolic.iter().map(|(at, given)| (*at, given)).collect();
+        let project = |node: &SourceUse| {
+            let ty = self.env.written_of(node.owner, node.used)?;
+            Some(strip_null_where_resolved(substitute_within(ty, &map)))
+        };
+        negations.iter().any(|term| {
+            let relation = if term.predicate() == Some(Predicate::Not) {
+                let Some(inner) = term.operand(Operand::Sole) else {
+                    return false;
+                };
+                let inner = inner.condition_term();
+                if inner.predicate() != Some(Predicate::Equal) {
+                    return false;
+                }
+                inner
+            } else {
+                term.clone()
+            };
+            let Some((left, right)) = relation.predicate_pair() else {
+                return false;
+            };
+            matches!((project(&left), project(&right)), (Some(left), Some(right))
+                if whole(&left) && whole(&right) && same_type(&left, &right) == Some(true))
+        })
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration
