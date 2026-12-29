@@ -49,7 +49,7 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::denied::{self, Denied};
 use hgl_analyser::{ParsedFile, Program, analyse_for_rejections};
-use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_parser::SyntaxNode;
 use hgl_source::{FileId, SourceFile, SourceMap};
 use serde::{Deserialize, Serialize};
@@ -498,6 +498,14 @@ fn prepare_cases(
         report,
         program: Some(program),
     }
+}
+
+/// TST-13, ERR-1: only errors take part in rejection-case matching.
+fn errors(diagnostics: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
+    diagnostics
+        .as_slice()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
 }
 
 /// TST-13: an error meets an annotation when category, code, file and
