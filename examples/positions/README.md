@@ -130,7 +130,8 @@ That is the value a reader holds. What a reader is given each cycle is
 the change: a cell written as a delta is compared with what its cycle
 published, and one written as a value with what the result then holds
 ([TST-5][tests]). A fill changes one entry, and the others are not
-published again:
+published again. The test also passes each position-book change through
+a node whose output carries the whole delta ([TYPE-16][types]):
 
 ```hgl
 test a_fill_changes_one_entry {
@@ -142,6 +143,13 @@ test a_fill_changes_one_entry {
         delta<dict<str, i64>>(updated: ["AAPL": 100]),
         delta<dict<str, i64>>(updated: ["MSFT": 50]),
         delta<dict<str, i64>>(updated: ["AAPL": 60]),
+    ]
+    assert eval position_change(book: [
+        ["AAPL": 100],
+        delta<dict<str, i64>>(updated: ["MSFT": 50]),
+    ]) == [
+        delta<dict<str, i64>>(updated: ["AAPL": 100]),
+        delta<dict<str, i64>>(updated: ["MSFT": 50]),
     ]
 }
 ```
