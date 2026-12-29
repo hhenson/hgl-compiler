@@ -321,6 +321,11 @@ impl Reader<'_> {
                 self.capability_position(used, &ty);
                 if !position.struct_argument
                     && let Some((what, rule)) = position.value
+                    // The local's typing pass reports the whole nullable annotation.
+                    && !(rule == "TYPE-14"
+                        && self
+                            .parent_use(used)
+                            .is_some_and(|parent| self.holds(parent) == Holds::Local))
                     && matches!(
                         &ty,
                         Type::Named {

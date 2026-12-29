@@ -992,7 +992,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         [
             "m.hgl:6:16 type/key.unstable TYPE-1",
             "m.hgl:9:21 shape/delta.unsupported_shape TYPE-16",
-            "m.hgl:10:49 type/type.not_ordinary FN-1",
+            "m.hgl:10:35 type/type.not_ordinary FN-1",
             "m.hgl:11:37 local:type/channel.type SVC-41",
             "m.hgl:12:54 type/type.mismatch EXPR-5",
         ],

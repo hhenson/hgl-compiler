@@ -18,6 +18,7 @@ use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
+use crate::substitution::{WEIGHT, weight};
 use crate::type_facts::stays_atomic;
 
 /// The type of the value a connection of type `ty` holds, read whole.
@@ -230,13 +231,10 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
         )
     };
     window_in(ty);
-    // A struct may hold itself (TYPE-6), so each is looked at once. One that
-    // grows through its own arguments stops at the bounds of an instance's
-    // key (GEN-13).
-    let mut next = 0;
-    loop {
+    // TYPE-6, GEN-13: visit each distinct instance within the existing
+    // instance-count, type-weight and key bounds.
+    for next in 0..crate::INSTANCES {
         let structure = structs.borrow().get(next).cloned()?;
-        next += 1;
         let Type::Named {
             module,
             declaration,
@@ -246,7 +244,9 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
         else {
             continue;
         };
-        if bounded_instance_key((*module, *declaration), arguments, &[], &[]).is_none() {
+        if weight(&structure) > WEIGHT
+            || bounded_instance_key((*module, *declaration), arguments, &[], &[]).is_none()
+        {
             continue;
         }
         let fields = program.field_types(&structure).unwrap_or_default();
@@ -254,6 +254,7 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
             return Some(structure);
         }
     }
+    None
 }
 
 /// Which parts of a type the reader needs (TYPE-9, TYPE-11, TYPE-12).
