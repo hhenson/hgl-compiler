@@ -53,8 +53,14 @@ fn only_a_function_typed_parameter_conflicts_with_the_type_query() {
                 "const fn apply(type: const fn(i64) -> i64) -> i64 => 1\n",
             ),
         ),
-        ("enum.hgl", "module enum_query\nenum type { first, second }\n"),
-        ("struct.hgl", "module struct_query\nstruct type { x: i64 }\n"),
+        (
+            "enum.hgl",
+            "module enum_query\nenum type { first, second }\n",
+        ),
+        (
+            "struct.hgl",
+            "module struct_query\nstruct type { x: i64 }\n",
+        ),
     ]);
     assert_eq!(
         checked.summary(),
