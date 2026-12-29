@@ -1103,7 +1103,7 @@ impl GraphDestinations {
                 field_value_type(expected)
             };
             let place = format!("the field `{}`", field.name);
-            if completed
+            if (completed || self.known(value))
                 && let Some(read) = contextual_field_tail(typer, block_tail(value), &field_expected)
             {
                 let fitted = typer.fit(read, &field_expected, &place);
@@ -1356,6 +1356,18 @@ fn check_widened_keyed_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Typ
 /// GEN-2 and CTRL-10: complete a field's contextual leaf without
 /// rereading statements that already have their own scope and flow.
 fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) -> Option<Expr> {
+    // EXPR-9, TYPE-10: selection can give a written list a count
+    // before the field supplies its unsized place. As in sequence(),
+    // that literal takes the field's shape. A bound list keeps its own.
+    if matches!(tail.kind, ExprKind::Sequence(_))
+        && whole(&tail.ty)
+        && let Some(shape) = not_null(Some(expected))
+        && super::fit::fixed_list_for_unsized(shape, &tail.ty)
+    {
+        let mut read = tail.clone();
+        read.ty = shape.clone();
+        return Some(read);
+    }
     if whole(&tail.ty) {
         return None;
     }
@@ -1481,11 +1493,20 @@ fn check_control(
             Node::Statement(Stmt::AssignPlace {
                 place, value, at, ..
             }) => {
-                // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
-                // when it was read is checked for what it settled to.
-                // One whose root is no `var` was rejected on its root
-                // when it was read in source, and keeps that one report.
-                if let Some((what, rule)) = Typer::read_only_inside(place) {
+                // GEN-20e: a getter result needs a setter even when a
+                // subplace of that result is also read-only.
+                if let Some(report) = typer.candidate_member_place(place) {
+                    let reported = typer.results.diagnostics.as_slice().iter().any(|earlier| {
+                        earlier.code == report.code && earlier.primary == report.primary
+                    });
+                    if !reported {
+                        typer.results.diagnostics.emit(report);
+                    }
+                } else if let Some((what, rule)) = Typer::read_only_inside(place) {
+                    // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
+                    // when it was read is checked for what it settled to.
+                    // One whose root is no `var` was rejected on its root
+                    // when it was read in source, and keeps that one report.
                     typer.retract_unproven_reads(0, place);
                     let writable = matches!(
                         Typer::root_through_parts(place).kind,
