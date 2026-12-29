@@ -216,7 +216,12 @@ export const fn keep(x: i64) -> i64 => shared(fixed, x)
 impl const fn shared<R>(f: const fn(R) -> i64, x: R) -> i64 => 0",
         &[
             case("shared(fn(v) => 3, x)", true, Beside::Rival, "inferred"),
-            case("shared(generic, x)", true, Beside::Rival, "generic function"),
+            case(
+                "shared(generic, x)",
+                true,
+                Beside::Rival,
+                "generic function",
+            ),
             case("shared(answer, x)", true, Beside::Rival, "bare operator"),
             case("shared(fixed, x)", false, Beside::Same, "fixed input"),
         ],

@@ -348,8 +348,7 @@ impl<'a> Typer<'a> {
                         .supplied
                         .iter()
                         .any(|input| matches!(input, Some(InputMatch::Widened(_))))
-            })
-            {
+            }) {
                 Some(FunctionInput)
             } else {
                 None
