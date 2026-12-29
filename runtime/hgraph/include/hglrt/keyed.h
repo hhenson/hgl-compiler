@@ -526,14 +526,22 @@ auto keyed_value(const E& endpoint, std::source_location where = std::source_loc
 
 namespace keyed_detail {
 
+/// TIME-7, TYPE-16: a nullable composite at any dictionary depth needs
+/// each write in order. A partial struct delta reads the preceding fields.
+/// An abstract atomic entry still replaces its whole value on each write.
+template <class S>
+struct needs_ordered_writes : std::false_type {};
+template <detail::nullable_whole T>
+struct needs_ordered_writes<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
+template <class K, class V>
+struct needs_ordered_writes<hgraph::TSD<K, V>> : needs_ordered_writes<V> {};
+
 /// Whether `S` is a scalar, set or nested dictionary form that `KeyedWrites`
 /// models directly (TIME-7).
 template <class S>
 struct is_staged_keyed_value : std::false_type {};
-// TIME-7, TYPE-16: the latest delta alone cannot represent successive
-// partial writes to a nullable struct. Use its publisher in write order.
 template <class T>
-struct is_staged_keyed_value<hgraph::TS<T>> : std::bool_constant<!published_by_parts<hgraph::TS<T>>::value> {};
+struct is_staged_keyed_value<hgraph::TS<T>> : std::bool_constant<!needs_ordered_writes<hgraph::TS<T>>::value> {};
 template <class K>
 struct is_staged_keyed_value<hgraph::TSS<K>> : std::true_type {};
 template <class K, class V>
@@ -1147,11 +1155,11 @@ class KeyedEvaluation {
     Invalidation invalidation_{};
 };
 
-/// TIME-7: entries published by parts need each write in order. The entry
+/// TIME-7: nullable composite entries need each write in order. The entry
 /// publisher reads the value left by the preceding write, and hgraph reports
 /// the resulting change once for the cycle.
 template <class O>
-    requires keyed_detail::published_by_parts<schema_of<O>>::value
+    requires keyed_detail::needs_ordered_writes<schema_of<O>>::value
 class KeyedEvaluation<O> {
   public:
     using schema = schema_of<O>;

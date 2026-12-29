@@ -222,6 +222,10 @@ using NullableEnvelopeTS = hgraph::TS<hgraph::Optional<t::Envelope>>;
 using TaggedBook = hgraph::TSD<i64, NullableTaggedTS>;
 using TaggedChange = hglrt::delta_t<std::optional<t::Tagged>>;
 static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<TaggedBook>::value);
+// TIME-7, TYPE-16: the same ordered writes are needed inside another dictionary.
+using NestedTaggedBook = hgraph::TSD<i64, TaggedBook>;
+static_assert(hglrt::keyed_detail::needs_ordered_writes<NestedTaggedBook>::value);
+static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<NestedTaggedBook>::value);
 
 TEST_CASE("a keyed nullable tuple encodes its positions in schema order (TYPE-14, TYPE-16)") {
     using Pair = std::tuple<i64, bool>;
