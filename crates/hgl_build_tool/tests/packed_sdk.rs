@@ -53,6 +53,33 @@ fn wait(mut child: Child) -> Output {
 }
 
 #[test]
+fn reports_job_cpu_and_keeps_a_missing_ninja_log_nonfatal() {
+    let tree = tempfile::tempdir().unwrap();
+    let child = gate(
+        tree.path(),
+        1,
+        r#"printf 'warning\tworkspace/.ninja_log: missing\nunit\t0\t20\n' > "$HGL_PACKED_SDK_TIMING/fixture""#,
+        "exit 0",
+        r#"echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"passed","reason":null,"cause":null}]' > "$6""#,
+    );
+    let output = wait(child);
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    let job = log
+        .lines()
+        .find(|line| line.starts_with("SDK job sdk:"))
+        .unwrap();
+    assert!(job.contains("s wall") && job.contains("s user CPU") && job.contains("s system CPU"));
+    assert!(log.contains("SDK timing: workspace/.ninja_log: missing"));
+    let unit = log
+        .lines()
+        .find(|line| line.starts_with("Generated unit"))
+        .unwrap();
+    assert_eq!(unit.split_whitespace().nth(2), Some("1"));
+    assert!(log.contains("Step total"));
+}
+
+#[test]
 fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
     let tree = tempfile::tempdir().unwrap();
     let child = gate(

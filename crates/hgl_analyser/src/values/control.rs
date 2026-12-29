@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::expressions::ExpressionFit;
-use super::fit::{not_null, nullable, open, widen_tail};
+use super::fit::{not_null, nullable, open, open_slot, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
@@ -400,11 +400,7 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(&BOOL, &value.ty) {
             return self.take(value, taken);
         }
-        // FN-20 supplies its own diagnostic for a boxed condition.
-        if value.ty != Type::Unknown
-            && value.ty != BOOL
-            && !(self.modes.expecting() && value.ty == Type::Scalar(Scalar::Any))
-        {
+        if value.ty != Type::Unknown && value.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -832,7 +828,8 @@ impl<'a> Typer<'a> {
                     // context but each selected arm still has to fit it.
                     (Some(expected), Some(other)) if any && value_use.is_used() => {
                         for arm in [&mut then, other] {
-                            if matches!(arm.value.ty, Type::Nullable(_)) {
+                            let ty = &arm.value.ty;
+                            if matches!(ty, Type::Nullable(_)) || open_slot(ty) {
                                 arm.value = self.fit_input(
                                     arm.value.clone(),
                                     expected,

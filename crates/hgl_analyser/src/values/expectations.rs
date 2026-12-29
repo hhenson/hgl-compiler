@@ -15,7 +15,7 @@ use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Code, Location};
 use hgl_lexer::literal::decode_string;
 
-use super::Typer;
+use super::{BOOL, Typer};
 use crate::body::{Slot, Term, Use, terms::Literal};
 use crate::hir::{Expectation, Expectations, Expr, ExprKind, ValueCategory};
 use crate::program::{Declaration, LocalKind, Phase, Program};
@@ -128,8 +128,8 @@ impl Typer<'_> {
                 let reported = self.results.diagnostics.len();
                 let selected = self.results.selections_recorded();
                 let direct = self.results.direct_bodies();
-                let value = self.condition(&condition);
-                self.boolean_condition(&value);
+                let value = self.expression(&condition, Some(&BOOL));
+                let value = self.boolean_condition(value);
                 self.fixed_condition(&value, reported);
                 // GEN-7: what each instance selects and what the selected
                 // candidate asks of the call (I1, I2), and the uses of the
@@ -252,13 +252,11 @@ impl Typer<'_> {
         entries
     }
 
-    /// FN-20: "The condition is a `bool` expression". A condition of
-    /// `any` is a boxed value of no known type, not a `bool` (TYPE-8),
-    /// which [`Typer::condition`] leaves to this check for the FN-20
-    /// diagnostic. A type not known has been reported.
-    fn boolean_condition(&mut self, condition: &Expr) {
+    /// FN-20, TYPE-8: only a box at the root of the line gets the
+    /// `expect` diagnostic. Nested conditions follow CTRL-10 or CTRL-13.
+    fn boolean_condition(&mut self, condition: Expr) -> Expr {
         if condition.ty != Type::Scalar(Scalar::Any) {
-            return;
+            return self.fit_condition(condition);
         }
         self.results.diagnostics.emit(error(
             Category::Type,
@@ -270,6 +268,7 @@ impl Typer<'_> {
             ),
             "FN-20",
         ));
+        condition
     }
 
     /// FN-20: "A graph's are checked where the graph is built, and a

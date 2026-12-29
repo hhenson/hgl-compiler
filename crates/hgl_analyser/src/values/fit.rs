@@ -260,6 +260,12 @@ impl<'a> Typer<'a> {
         let any = Type::Scalar(Scalar::Any);
         let optional_box = |ty: &Type| matches!(ty, Type::Nullable(t) if **t == any);
         let boxes = *expected == any || matches!(expected, Type::Delta(of) if optional_box(of));
+        // GEN-7, ERR-12: only the instance can distinguish a direct box,
+        // a whole nullable box and a checked read of an `any?`.
+        if boxes && open_slot(&value.ty) {
+            self.results.defer_type_fit();
+            return value;
+        }
         if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
             return Expr {
                 at: value.at,

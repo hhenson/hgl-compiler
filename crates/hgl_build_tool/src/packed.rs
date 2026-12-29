@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Seek, Write};
 use std::path::Path;
-use std::process::Command;
+use std::time::Instant;
 
 use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::CaseResult;
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::Result;
 
 pub(crate) mod programs;
+mod timing;
 
 #[cfg(unix)]
 pub(crate) mod children;
@@ -94,7 +95,10 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         }
     }
     children::watch()?;
-    let run = |job, slots| run_job(job, slots, root, standalone, &report);
+    let timings = tempfile::tempdir()?;
+    let clock = Instant::now();
+    let start = timing::now();
+    let run = |job, slots| run_job(job, slots, root, standalone, &report, timings.path());
     let group = |tasks: &[Job], slots| -> Result<u8> {
         let mut code = 0;
         for &job in tasks {
@@ -102,7 +106,7 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         }
         Ok(code)
     };
-    report.run(
+    let result = report.run(
         io::stdout(),
         &plan,
         Job::id,
@@ -120,7 +124,10 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
             })
         },
         |job| run(job, jobs),
-    )
+    );
+    let wall = clock.elapsed();
+    timing::report(timings.path(), start, wall, io::stdout().lock())?;
+    result
 }
 
 fn first_failure(first: u8, next: u8) -> u8 {
@@ -133,11 +140,14 @@ fn run_job(
     root: &Path,
     standalone: Option<&Path>,
     report: &programs::Report,
+    timings: &Path,
 ) -> Result<u8> {
     let hgl = root.join("target/debug/hgl");
     let core = root.join("spec/hgl_core");
     let work = tempfile::tempdir()?;
     let cases = work.path().join("cases.json");
+    let cpu = work.path().join("cpu");
+    let timed = |program: &Path| timing::command(program, &cpu);
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
@@ -146,7 +156,7 @@ fn run_job(
             } else {
                 jobs.min(8)
             };
-            let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
+            let mut command = timed(&root.join("scripts/check-hgraph-sdk.sh"));
             command
                 .current_dir(root)
                 .arg(jobs.to_string())
@@ -156,7 +166,7 @@ fn run_job(
             command
         }
         Job::Core(module) => {
-            let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
+            let mut command = timed(&root.join("target/debug/hgl_build_tool"));
             command
                 .current_dir(work.path())
                 .arg("check-core")
@@ -168,7 +178,7 @@ fn run_job(
             command
         }
         Job::Docs => {
-            let mut command = Command::new(&hgl);
+            let mut command = timed(&hgl);
             command
                 .current_dir(work.path())
                 .arg("test")
@@ -179,19 +189,23 @@ fn run_job(
         }
     };
     command
+        .env("HGL_PACKED_SDK_TIMING", timings)
         .env("TMPDIR", work.path())
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
     let mut log = programs::Report::capture(&mut command)?;
+    let clock = Instant::now();
     let child = if matches!(job, Job::Harness(_)) {
         children::spawn_sdk(&mut command)?
     } else {
         children::spawn(&mut command)?
     };
     let status = children::wait(child);
+    let wall = clock.elapsed();
     // Keep each Cargo group together and replay partial output on cancellation.
     log.rewind()?;
     let mut out = io::stdout().lock();
     report.replay(io::BufReader::new(log), &mut out)?;
+    timing::job(&job.id(), wall, &cpu, &mut out)?;
     let status = status?;
     let mut passed = status.success();
     if matches!(job, Job::Docs) {
