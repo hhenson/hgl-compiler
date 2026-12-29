@@ -28,7 +28,11 @@ fn check(declaration: &str, cases: &[(&str, &str, &[&str])]) {
         assert_eq!(early, *codes, "{call} with {chosen}, directly");
         let checked = late_pack_call(&declarations, chosen, call);
         let late = call_codes(&checked);
-        assert_eq!(late, *codes, "{call} with {chosen}, in a graph");
+        assert_eq!(
+            late, *codes,
+            "{call} with {chosen}, in a graph\n{}",
+            checked.report
+        );
         if codes.is_empty() {
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, call);
@@ -428,6 +432,38 @@ fn a_late_dictionary_key_is_reported_once() {
     }
 }
 
+/// EXPR-9, ERR-9: key validation agrees between a literal and its call,
+/// including a collection nested inside an argument.
+#[test]
+fn braced_key_faults_are_reported_once_at_calls() {
+    check(
+        "const fn table<K, V>(a: dict<K, V>) -> bool => true\n\
+         const fn nested<V>(a: list<set<V>>) -> bool => true\n\
+         operator unique_op<V>(a: set<V>) -> bool\n\
+         impl const fn unique_op<V>(a: set<V>) -> bool => true",
+        &[
+            ("1.5", "table({1: 1, chosen: 2})", &["type/key.unstable"]),
+            ("1", "table({1.5: 1, 2: chosen})", &["type/key.unstable"]),
+            ("1", "table({1: chosen, null: 2})", &["type/nullable.key"]),
+            ("1.5", "nested([{1, chosen}])", &["type/key.unstable"]),
+            ("1.5", "unique_op({1, chosen})", &["type/key.unstable"]),
+        ],
+    );
+}
+
+/// GEN-7, EXPR-9: the unplaced read can fit a bracketed member to a
+/// fixed list type supplied by a sibling once the graph settles.
+#[test]
+fn a_braced_set_can_take_its_member_type_from_a_late_entry() {
+    let checked = late_pack_call(
+        "const fn fixed() -> list<i64, 2> => [1, 2]\n\
+         const fn unique<V>(a: set<V>) -> bool => true",
+        "fixed()",
+        "unique({chosen, [1, 2]})",
+    );
+    settled_graph(&checked);
+}
+
 /// GEN-2, EXPR-9: a list that decides last keeps no struct of its own, and is
 /// read in the type the later argument gives (#2108).
 #[test]
@@ -449,10 +485,10 @@ fn a_list_that_decides_last_takes_the_structs_of_its_place() {
     );
 }
 
-/// GEN-2, EXPR-9: brackets with a late entry are the set or the dictionary
-/// that their parameter writes, as they are directly (#2668).
+/// GEN-2, EXPR-9, ERR-9: a late entry takes the collection type of its
+/// parameter as it does directly, with one report for an invalid key.
 #[test]
-fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
+fn a_literal_with_a_late_entry_is_the_collection_of_its_place() {
     check(
         "const fn unique<V>(a: set<V>) -> bool => true\n\
          const fn sets<V>(a: set<V>, b: set<V>) -> bool => true\n\
@@ -463,8 +499,8 @@ fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
          struct Table<K, V> { d: dict<K, V> }\n\
          const fn given<V>(a: V) -> bool => true",
         &[
-            ("1", "unique([1, chosen])", &[]),
-            ("1.5", "unique([1, chosen])", &["type/key.unstable"]),
+            ("1", "unique({1, chosen})", &[]),
+            ("1.5", "unique({1, chosen})", &["type/key.unstable"]),
             ("1", "sets([chosen], [1, 2])", &[]),
             ("1", "sets([], [chosen])", &[]),
             ("1", "table([1: 1, chosen: 2])", &[]),
@@ -714,7 +750,7 @@ fn late_graph_contextual_fields() {
     settled_graph(&checked);
 }
 
-/// EXPR-9, TYPE-1, TYPE-14: judge the key once it has its type and
+/// EXPR-9, ERR-9, TYPE-1, TYPE-14: judge the key once it has its type and
 /// require a place for a null inside a tuple in a dictionary.
 #[test]
 fn late_graph_key_and_null_checks() {
@@ -725,7 +761,7 @@ fn late_graph_key_and_null_checks() {
          let kept = {x, 1}\n\
          let unplaced = {1: (1, null)}\n\
          let late_null = {1: (chosen, null)}\n\
-         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: [1, chosen, null]))",
+         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: {1, chosen, null}))",
     );
     assert_eq!(
         checked.summary(),

@@ -96,7 +96,9 @@ hgraph: partial
 - A fixed list, a struct or a tuple made of separate connections is an input of
   a branch at each position, at any depth, in a branch with no result and in one
   composed as it is selected too (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
-  One given to a `signal` keeps its positions (TYPE-12). Tests: `review.split_inputs`.
+  One given to a `signal` keeps its positions (TYPE-12). So has a branch of a selection that
+  takes or gives a plain abstract struct (`GivenBranches`, TIME-9a.1). Tests:
+  `review.split_inputs`, `given.split`.
 - `removed` of a struct or a tuple in a growing list or a dictionary names a
   part only where the reader held it before the cycle: not as a branch is entered or at
   a first selection, nor after a move from a source that did not hold it, one that
@@ -315,6 +317,8 @@ analyser: done
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
 - Two `any` arms give `any`. An omitted or null arm makes it `any?` (TYPE-8, TYPE-14).
+  A place expecting `any` reads the result with an omitted arm (ERR-12)
+  and rejects a branch written as `null`.
 - A float arm supplies the type of integer literal tails in nested blocks and
   else-if chains, including when the float arm is nullable. An omitted inner
   arm keeps its null path (EXPR-5, TYPE-14).
@@ -476,6 +480,7 @@ analyser: partial
 
 - A graph supports `switch` over an ordinary value or a connection with compile-time labels, and `while` with an ordinary condition. It binds loop items by sequence type.
 - A graph instance rechecks a `while` condition after selecting deferred operator calls. A connection there is `connection.as_constant` (FN-3, GEN-7).
+- An ordinary nullable or result selector reads its payload (ERR-12, ERR-15). Wrapped connections require an adaptor.
 - A `switch` with a newly settled selector or label rechecks the selector type and fits the affected labels against it (CTRL-12, GEN-7).
 - Selection also settles each `for` binding's type and category from the sequence before the instance checks its uses (CTRL-12, FN-3, GEN-7).
 - A `for` over a connection of a tuple, or of `list<T>`, `list<T, unbounded>`, `set<T>` or `dict<K, V>`, nullable or not, is `for.sequence` at the sequence, and so is a loop form over one (EXPR-17). It is reported alone, whatever the number of names, an outer assignment or a `return` in the body.

@@ -13,12 +13,14 @@
 // result a child-owned terminal where hgraph requires one (FN-9).
 #pragma once
 
+#include <hglrt/admitted.h>
 #include <hglrt/composing.h>
 #include <hglrt/failure.h>
 #include <hglrt/key_forwards.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/struct_tests.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
 
@@ -63,7 +65,8 @@ auto selection_field(const hgraph::Port<S>& bundle) {
 /// output is never valid.
 template <class S>
 struct Never {
-    static constexpr auto name = "hgl.never";
+    /// TIME-9a.1: "A missing `else` does not count" (`stands_for_none`).
+    static constexpr auto name = detail::never_name;
 
     /// SET-1: the branch before it may have left keys that have no value.
     static void start([[maybe_unused]] hgraph::Out<S> out) {
@@ -83,6 +86,167 @@ struct Never {
 template <class S>
 hgraph::Port<S> never(hgraph::Wiring& wiring) {
     return hgraph::wire<Never<S>>(wiring);
+}
+
+namespace detail {
+/// FN-11: whether a lifted call has the whole value of `fields`, a struct: "A
+/// struct ... is supplied only where it is `all_valid` as well".
+template <class E>
+bool admits_whole(const E& fields) {
+    return fn_admitted(fields) && readable(fields);
+}
+} // namespace detail
+
+/// The node of `whole_port`: the whole value of the struct `S`, as the abstract
+/// struct `A`, at each tick on which a lifted call has it (FN-11).
+template <class S, class A>
+struct WholeStruct {
+    static constexpr auto name = "hgl.whole_struct";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<hgraph::TS<A>> out) {
+        if (detail::admits_whole(fields)) {
+            detail::publish_part(out, A(detail::value_of(fields)), std::source_location::current());
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+/// The node of `held_back_port`: whether the struct `S` is valid and has no whole
+/// value for a lifted call (FN-11). It ticks as that changes. A plain abstract
+/// `S` has no whole value.
+template <class S>
+struct HeldBack {
+    static constexpr auto name = "hgl.held_back";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        const bool held = fn_valid(fields) && !detail::admits_whole(fields);
+        if (held != (out.valid() && out.value().template checked_as<hgraph::Bool>())) {
+            out.set(held);
+        }
+    }
+};
+
+namespace detail {
+template <class S>
+void register_given() {
+    static const bool once = [] {
+        register_struct_wiring(
+            hgraph::schema_descriptor<S>::ts_meta(),
+            {[](hgraph::Wiring& wiring) { return never<S>(wiring).erased(); },
+             [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own, const std::type_info& as) {
+                 hgraph::WiringPortRef whole;
+                 using T = struct_of_schema_t<S>;
+                 [&]<class... A>(std::type_identity<std::tuple<A...>>) {
+                     static_cast<void>(((typeid(A) == as &&
+                                         (register_leaf<T>(),
+                                          whole = hgraph::wire<WholeStruct<S, A>>(wiring, hgraph::Port<S>{wiring, own})
+                                                      .erased(),
+                                          true)) ||
+                                        ...));
+                 }(std::type_identity<typename parents<T>::type>{});
+                 return whole;
+             },
+             [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own) {
+                 return hgraph::wire<HeldBack<S>>(wiring, hgraph::Port<S>{wiring, own}).erased();
+             }});
+        return true;
+    }();
+    static_cast<void>(once);
+}
+} // namespace detail
+
+namespace detail {
+/// The connection given as `port`, whose whole value a lifted call reads. Fails
+/// where the graph does not know its struct.
+template <class S>
+const hgraph::WiringPortRef& whole_source(const hgraph::Port<S>& port, std::source_location where) {
+    if (port.known() != nullptr) {
+        not_carried(port.known(), where);
+    }
+    check_whole(port.own(), where);
+    return port.own();
+}
+} // namespace detail
+
+/// The connection of each whole value of the struct that `port`, declared as the
+/// plain abstract struct `S`, was given, as a connection of `atomic` of that
+/// struct: what a lifted call reads (TIME-9a, condition 2). Fails with
+/// `struct.unknown` where the graph does not know one.
+template <class S>
+auto whole_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                std::source_location where = std::source_location::current()) {
+    using Whole = hgraph::TS<detail::struct_of_schema_t<S>>;
+    if (port.stands_for_none()) {
+        return never<Whole>(wiring);
+    }
+    const auto& own = detail::whole_source(port, where);
+    return hgraph::Port<Whole>{
+        wiring, detail::struct_wiring(own.schema).whole(wiring, own, typeid(detail::struct_of_schema_t<S>))};
+}
+
+/// Whether `whole_port` of `port` gives nothing because the struct is valid and
+/// not whole. A lifted call binds a default or a null for an invalid argument,
+/// and is not made for this one (FN-11). It fails as `whole_port` does: C++ may
+/// wire either first.
+template <class S>
+hgraph::Port<hgraph::TS<hgraph::Bool>> held_back_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                      std::source_location where = std::source_location::current()) {
+    if (port.stands_for_none()) {
+        return detail::stands_for_none(port.own()) ? never<hgraph::TS<hgraph::Bool>>(wiring)
+                                                   : hgraph::wire<HeldBack<S>>(wiring, port);
+    }
+    const auto& own = detail::whole_source(port, where);
+    return hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, detail::struct_wiring(own.schema).held_back(wiring, own)};
+}
+
+/// What the node of a lifted call that asks for the keys or the size of `port`
+/// reads (TIME-9a.3): `len(book)` where the graph has no whole value of `book`
+/// to give. Where it has one, the call waits for it (FN-11).
+template <class S>
+hgraph::Port<S> structure_port(hgraph::Wiring&, const hgraph::Port<S>& port,
+                               std::source_location where = std::source_location::current()) {
+    if (detail::is_whole(port.own(), port.parts())) {
+        fail_uncoded("a lifted call over a collection of connections given as structs that inherit from its "
+                     "element's is not written yet",
+                     where);
+    }
+    return port;
+}
+
+/// The node of `struct_test`: `held is S` of each whole value (EXPR-34.8).
+template <class S, class V>
+struct TestStruct {
+    static constexpr auto name = "hgl.struct_test";
+
+    static void eval(hgraph::In<"value", V> value, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if (detail::readable(value)) {
+            out.set(::hglrt::is_struct<S>(detail::value_of(value)));
+        }
+    }
+};
+
+/// The node of `struct_cast`: `held as S`, `R` the `S?` it gives (EXPR-34.9:
+/// "at each tick the value where it is an S, and else null").
+template <class R, class Form, class V>
+struct CastStruct {
+    static constexpr auto name = "hgl.struct_cast";
+
+    static void eval(hgraph::In<"value", V> value, hgraph::Out<Form> out) {
+        if (detail::readable(value)) {
+            detail::publish_part(out, ::hglrt::as_struct<R>(detail::value_of(value)), std::source_location::current());
+        }
+    }
+};
+
+template <class S, class V>
+auto struct_test(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
+    return hgraph::wire<TestStruct<S, V>>(wiring, value);
+}
+template <class R, class Form, class V>
+auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
+    return hgraph::wire<CastStruct<R, Form, V>>(wiring, value);
 }
 
 // ---- Loss of a temporal condition or selector (CTRL-2, CTRL-13) ------------
@@ -140,6 +304,20 @@ inline hgraph::WiringPortRef if_key(hgraph::Wiring& wiring, hgraph::WiringPortRe
     return hgraph::wire<IfKey>(wiring, port).erased();
 }
 
+/// CTRL-2, CTRL-6: gives each branch its case as a key that may also be lost,
+/// adds `lost`, the branch of a selector that has no value, and wires the key.
+template <class K>
+hgraph::WiringPortRef switch_key(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector,
+                                 std::vector<hgraph::SwitchBranchGraph>& branches, hgraph::SwitchBranchGraph lost) {
+    using Key = keyed_form<hgraph::TS<hgraph::Optional<K>>>;
+    for (auto& branch : branches) {
+        branch.key = Key::whole(branch.key.view().template checked_as<K>());
+    }
+    lost.key = Key::whole(std::nullopt);
+    branches.push_back(std::move(lost));
+    return hgraph::wire<SwitchKey<K>>(wiring, selector).erased();
+}
+
 } // namespace detail
 
 /// CTRL-2, CTRL-13: A missing condition retires the active branch and
@@ -166,14 +344,7 @@ template <class S, class K>
 auto switch_(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector,
              std::span<const hgraph::WiringPortRef> inputs, std::vector<hgraph::SwitchBranchGraph> branches,
              std::optional<hgraph::SwitchBranchGraph> fallback = {}) {
-    using Key = keyed_form<hgraph::TS<hgraph::Optional<K>>>;
-    for (auto& branch : branches) {
-        branch.key = Key::whole(branch.key.view().checked_as<K>());
-    }
-    auto absent = detail::absent_branch<S>(wiring, inputs);
-    absent.key = Key::whole(std::nullopt);
-    branches.push_back(std::move(absent));
-    auto key = hgraph::wire<detail::SwitchKey<K>>(wiring, selector).erased();
+    auto key = detail::switch_key(wiring, selector, branches, detail::absent_branch<S>(wiring, inputs));
     if constexpr (std::is_void_v<S>) {
         hgraph::compiled::switch_sink_(wiring, std::move(key), inputs, std::move(branches), std::move(fallback));
     } else {
@@ -360,6 +531,18 @@ hgraph::Port<S> selected_results(hgraph::Wiring& wiring, const hgraph::Port<K>& 
 /// and not through a reference. Such a part is given by a reference of its own.
 template <class S>
 hgraph::Port<S> branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result, i64 index = 0) {
+    if constexpr (detail::holds_abstract<S>) {
+        const auto& own = result.own();
+        detail::branch_result(wiring, own, index);
+        if (!detail::is_within_reference(own)) {
+            return result;
+        }
+        auto& types = hgraph::TypeRegistry::instance();
+        auto reference =
+            hgraph::graph_wiring_detail::adapt_source_for_input(wiring, types.ref(own.schema), own);
+        reference.schema = own.schema;
+        return hgraph::Port<S>{wiring, GivenSource{std::move(reference), result.facts()}};
+    }
     detail::branch_result(wiring, result.erased(), index);
     if (detail::is_within_reference(result.erased())) {
         return selection_reference(result).template as<S>();
@@ -407,7 +590,7 @@ template <class K>
 /// as the branch starts.
 template <class K, class S>
 struct Unmatched {
-    static constexpr auto name = "hgl.unmatched";
+    static constexpr auto name = detail::unmatched_name;
 
     static void eval(hgraph::In<"key", hgraph::TS<hgraph::Optional<K>>> key, [[maybe_unused]] hgraph::Out<S> out) {
         detail::unmatched(key.value().value().template checked_as<K>());
@@ -417,7 +600,7 @@ struct Unmatched {
 /// [`Unmatched`] in a `switch` whose branches give nothing.
 template <class K>
 struct UnmatchedSink {
-    static constexpr auto name = "hgl.unmatched";
+    static constexpr auto name = detail::unmatched_name;
 
     static void eval(hgraph::In<"key", hgraph::TS<hgraph::Optional<K>>> key) {
         detail::unmatched(key.value().value().template checked_as<K>());

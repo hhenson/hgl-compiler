@@ -55,7 +55,8 @@ pub enum Carried<'a> {
 
 impl Ordinary {
     /// This value as a condition over structs. `None` where a part of it is
-    /// another expression.
+    /// another expression. The condition says all that [`Self::inside`] wires,
+    /// which is then its questions alone.
     pub fn condition(&self) -> Option<Condition<'_>> {
         condition(&self.value)
     }

@@ -1536,6 +1536,14 @@ impl<'a> Typer<'a> {
             lifted: false,
         };
         self.finished_call(&mut kind, false, checked);
+        // MESH-9, FN-19: these captures have no written argument sites.
+        // Put them in argument slots before pack expansion remaps locals.
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &mut kind
+        {
+            arguments.extend(callee.take_service_options(&signature));
+        }
         (kind, result)
     }
 

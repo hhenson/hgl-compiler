@@ -4,6 +4,7 @@
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
+use hgl_lower::wire::shape::IndexSource;
 use hgl_lower::wire::{
     Follow, Member, Operand, Parts, Position, Replacement, Selector, Unwritten, Wire,
 };
@@ -58,7 +59,7 @@ impl Printer<'_> {
             return emitter.missing_reason(at, &WIRE_CHILD);
         }
         let ns = runtime::NAMESPACE;
-        let (key, node, label) = match by {
+        let (key, node, label, source) = match by {
             Selector::Member {
                 index,
                 ty,
@@ -110,9 +111,9 @@ impl Printer<'_> {
                 key,
                 at: key_at,
                 by,
-                ..
+                source,
             } => match by {
-                Follow::Position if fixed_list(parent) => (key, None, "list"),
+                Follow::Position if fixed_list(parent) => (key, None, "list", *source),
                 // GEN-21, TIME-10: the index and the end of a growing list
                 // can both move, so the node resolves one against the other.
                 Follow::Position => {
@@ -120,13 +121,13 @@ impl Printer<'_> {
                     let Some(node) = emitter.selected_element(at, parent, &index, *key_at) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "list")
+                    (key, Some(node), "list", *source)
                 }
                 Follow::Offset(index) => {
                     let Some(node) = emitter.selected_element(at, parent, index, *key_at) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "list")
+                    (key, Some(node), "list", *source)
                 }
                 Follow::Key => {
                     let node = match parent {
@@ -138,7 +139,7 @@ impl Printer<'_> {
                     let Some(node) = node else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
-                    (key, Some(node), "dictionary")
+                    (key, Some(node), "dictionary", *source)
                 }
             },
         };
@@ -149,6 +150,11 @@ impl Printer<'_> {
         } else {
             port
         };
+        if emitter.keeps_given(parent)
+            && let Some((name, element)) = &node
+        {
+            return self.given_entry(emitter, scope, parent, (&port, name, element), key, source);
+        }
         let key = self.supply(emitter, scope, key);
         match node {
             Some((name, element)) => {
@@ -156,6 +162,50 @@ impl Printer<'_> {
             }
             None => format!("::{ns}::element_port({port}, {key})"),
         }
+    }
+
+    /// TIME-9a.1: the entry or the element that `key` selects of a dictionary
+    /// or a growing list with a plain abstract struct in it. Lowering says what
+    /// it selects from, `source`: the part the graph gave for it, or any part.
+    fn given_entry(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        parent: &Type,
+        (port, node, element): (&str, &str, &str),
+        key: &Result<Operand, Unwritten>,
+        source: IndexSource,
+    ) -> String {
+        let port = Self::hold(emitter, scope, "parent", "auto", port.to_string());
+        let native = match parent {
+            Type::Dict { .. } => "given_entry",
+            _ => "given_element",
+        };
+        let source = match source {
+            IndexSource::Fixed => "fixed",
+            IndexSource::Moving => "moving",
+            IndexSource::AtBuild => "at_build",
+        };
+        let ns = runtime::NAMESPACE;
+        let (ordinary, key) = match self.constant_value(key) {
+            Some((value, ty, at)) => {
+                let Some(written) = emitter.written_type(ty, at) else {
+                    return "0".into();
+                };
+                let value = emitter.ordinary(scope, value);
+                let held = Self::hold(emitter, scope, "key", &written, value);
+                let wired = emitter.temporal_constant(ty, &held, at);
+                (format!("&{held}"), wired)
+            }
+            None => {
+                let key = self.supply(emitter, scope, key);
+                let held = Self::hold(emitter, scope, "key", "auto", key);
+                ("nullptr".to_string(), held)
+            }
+        };
+        format!(
+            "::{ns}::{native}({port}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
+        )
     }
 
     /// EXPR-9, EXPR-15: each entry or changed member owns one producer.
@@ -310,6 +360,7 @@ impl Printer<'_> {
         let Type::Dict { key, value } = ty else {
             return emitter.missing_reason(at, &WIRE_CHILD);
         };
+        let value_ty = (**value).clone();
         let (Some(_), Some(value)) = (
             emitter.temporal_schema(ty, at),
             emitter.temporal_schema(value, at),
@@ -326,7 +377,7 @@ impl Printer<'_> {
             let key = self.operand(emitter, scope, key).unwrap_or_default();
             keys.push(Self::hold(emitter, scope, "key", &written, key));
             let part = self.held_part(emitter, scope, from);
-            children.push(format!("({part}).erased()"));
+            children.push(emitter.child_source(&value_ty, &value, &part));
         }
         format!(
             "::{}::made_dictionary<{written}, {value}>({WIRING}, {{{}}}, {{{}}})",
