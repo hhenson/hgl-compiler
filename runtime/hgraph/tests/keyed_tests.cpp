@@ -45,26 +45,26 @@ struct WriteMembers {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<MembersSchema> out) {
         switch (command.value()) {
         case 0:
-            hglrt::keyed_publish(out, MembersDelta{});
+            hglrt::publish(out, MembersDelta{});
             break;
         case 1:
-            hglrt::keyed_publish(out, Members{1});
+            hglrt::publish(out, Members{1});
             break;
         case 2:
-            hglrt::keyed_publish(out, Members{1, 2});
+            hglrt::publish(out, Members{1, 2});
             break;
         case 3:
-            hglrt::keyed_publish(out, MembersDelta{{}, {9}});
+            hglrt::publish(out, MembersDelta{{}, {9}});
             break;
         case 4:
             hglrt::fn_invalidate(out);
             break;
         case 5:
-            hglrt::keyed_publish(out, MembersDelta{{2, 3}, {}});
-            hglrt::keyed_publish(out, MembersDelta{{}, {1, 2}});
+            hglrt::publish(out, MembersDelta{{2, 3}, {}});
+            hglrt::publish(out, MembersDelta{{}, {1, 2}});
             break;
         case 6:
-            hglrt::keyed_publish(out, Members{});
+            hglrt::publish(out, Members{});
             break;
         default:
             break;
@@ -142,34 +142,34 @@ struct WriteBook {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<BookSchema> out) {
         switch (command.value()) {
         case 0:
-            hglrt::keyed_publish(out, BookDelta{});
+            hglrt::publish(out, BookDelta{});
             break;
         case 1:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 7}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 7}}, {}});
             break;
         case 2:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 9}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 9}}, {}});
             break;
         case 3:
-            hglrt::keyed_publish(out, BookDelta{{}, {"B"}});
+            hglrt::publish(out, BookDelta{{}, {"B"}});
             break;
         case 4:
             hglrt::fn_invalidate(out);
             break;
         case 5:
-            hglrt::keyed_publish(out, Book{});
+            hglrt::publish(out, Book{});
             break;
         case 6:
-            hglrt::keyed_publish(out, Book{{"A", 7}});
+            hglrt::publish(out, Book{{"A", 7}});
             break;
         case 7:
-            hglrt::keyed_publish(out, Book{{"bid", 10}, {"ask", 12}});
+            hglrt::publish(out, Book{{"bid", 10}, {"ask", 12}});
             break;
         case 8:
-            hglrt::keyed_publish(out, Book{{"bid", 11}});
+            hglrt::publish(out, Book{{"bid", 11}});
             break;
         case 9:
-            hglrt::keyed_publish(out, BookDelta{{}, {"A"}});
+            hglrt::publish(out, BookDelta{{}, {"A"}});
             break;
         default:
             break;
@@ -285,19 +285,19 @@ struct WriteOptionalBook {
                      hgraph::Out<OptionalBookSchema> out) {
         switch (command.value()) {
         case 1:
-            hglrt::keyed_publish(out, OptionalBook{{"A", 1}});
+            hglrt::publish(out, OptionalBook{{"A", 1}});
             break;
         case 2:
-            hglrt::keyed_publish(out, OptionalBook{{"A", std::nullopt}});
+            hglrt::publish(out, OptionalBook{{"A", std::nullopt}});
             break;
         case 3:
-            hglrt::keyed_publish(out, OptionalBook{{"A", 1}, {"B", std::nullopt}});
+            hglrt::publish(out, OptionalBook{{"A", 1}, {"B", std::nullopt}});
             break;
         case 4:
-            hglrt::keyed_publish(out, OptionalBookDelta{{}, {"A"}});
+            hglrt::publish(out, OptionalBookDelta{{}, {"A"}});
             break;
         case 5:
-            hglrt::keyed_publish(out, OptionalBookDelta{{{"A", NullableDelta{std::nullopt}}}, {}});
+            hglrt::publish(out, OptionalBookDelta{{{"A", NullableDelta{std::nullopt}}}, {}});
             break;
         default:
             break;
@@ -375,12 +375,12 @@ EntrySeen entry_seen(const hgraph::In<"book", BookSchema, hgraph::InputValidity:
     } else {
         CHECK(delta.error().code == "value.unset_read");
     }
-    if (const auto value = hglrt::keyed_entry_result(book, key); value.has_value()) {
+    if (const auto value = hglrt::checked_whole<hglrt::read_as::result>(hglrt::keyed_child(book, key)); value.has_value()) {
         seen.value = *value;
-        CHECK(hglrt::keyed_entry_value(book, key) == *value);
+        CHECK(hglrt::checked_whole(hglrt::keyed_child(book, key)) == *value);
     } else {
         try {
-            (void)hglrt::keyed_entry_value(book, key);
+            (void)hglrt::checked_whole(hglrt::keyed_child(book, key));
         } catch (const hglrt::Failure& failure) {
             seen.failed = failure.error().code;
         }
@@ -423,7 +423,7 @@ struct ReadEarly {
     static void eval(hgraph::In<"probe", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::In<"members", MembersSchema, hgraph::InputValidity::Unchecked> members) {
         try {
-            (void)hglrt::keyed_value(members);
+            (void)hglrt::checked_whole(members);
             early_codes.emplace_back(std::nullopt);
         } catch (const hglrt::Failure& failure) {
             early_codes.push_back(failure.error().code);

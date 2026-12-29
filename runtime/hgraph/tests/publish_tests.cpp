@@ -60,7 +60,7 @@ struct Journal {
         for (const auto& id : delta.removed) {
             removed += " -" + std::to_string(id.number);
         }
-        said(now, "holds" + text(hglrt::keyed_value(events)) + ", delta" + text(delta.updated) + removed);
+        said(now, "holds" + text(hglrt::checked_whole(events)) + ", delta" + text(delta.updated) + removed);
     }
 };
 

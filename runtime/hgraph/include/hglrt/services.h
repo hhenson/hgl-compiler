@@ -703,7 +703,7 @@ struct RequestEntries {
             delta.removed.insert(key);
         }
         if (!out.valid() || !delta.updated.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -746,7 +746,7 @@ struct KeyEntries {
     static void eval(InstanceOf<KeyBook<K>> instance, hgraph::Out<hgraph::TSS<K>> out) {
         const set_delta<K> delta = instance.value().book->entries();
         if (!out.valid() || !delta.added.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };

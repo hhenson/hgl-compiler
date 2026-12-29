@@ -190,7 +190,7 @@ struct ReadWindow {
     static void eval(hgraph::Scalar<"client", hglrt::str> client, hgraph::In<"window", Window> window,
                      hgraph::DateTime now) {
         std::string text = client.value();
-        for (const i64 value : hglrt::window_value(window)) {
+        for (const i64 value : hglrt::checked_whole(window)) {
             text += " " + std::to_string(value);
         }
         const auto delta = hglrt::fn_delta_value_checked(window);
@@ -250,7 +250,7 @@ TEST_CASE("a child built as a value arrives samples the feed's window (SVC-4, SV
 struct Collected {
     static constexpr auto name = "test::collected";
     static void eval(hgraph::In<"value", TS<i64>> value, hgraph::Out<hgraph::TSS<i64>> out) {
-        hglrt::keyed_publish(out, hglrt::set_delta<i64>{{value.value()}, {}});
+        hglrt::publish(out, hglrt::set_delta<i64>{{value.value()}, {}});
     }
 };
 

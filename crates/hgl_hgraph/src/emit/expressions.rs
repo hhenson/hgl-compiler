@@ -303,7 +303,7 @@ impl Emitter<'_> {
                         scope.acted = true;
                         self.reader_value(scope, local, false, of.at)
                             .unwrap_or_else(|| {
-                                format!("::{}::nullable_value({name})", runtime::NAMESPACE)
+                                format!("::{}::checked_whole({name})", runtime::NAMESPACE)
                             })
                     }
                     super::nodes::Role::Config => super::configuration::read(

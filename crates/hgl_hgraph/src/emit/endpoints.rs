@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A `signal` or `signal?` input (TYPE-12, TYPE-14) | hgraph's payload-free `SIGNAL` |
-//! | `price`, a temporal input read in a hook (TIME-1) | its temporal form's checked read of the view, `::hglrt::checked_value(price)` for a scalar |
+//! | `price`, a temporal input read in a hook (TIME-1) | its temporal form's checked read of the view, `::hglrt::checked_whole(price)` for a scalar |
 //! | `key`, a `const` parameter read in a hook | `key.value()`, the node's `hgraph::Scalar` |
 //! | `valid(a)`, `valid(a, b)`, `valid()`, `valid([])` (END-1) | `::hglrt::fn_valid(a)`, each of them, every temporal input, `true` |
 //! | `modified(a)`, `modified(a, b)`, `modified()` (END-2) | `::hglrt::fn_modified(a)`, any of them, any temporal input |
@@ -284,9 +284,9 @@ impl Family for Endpoints {
                 // TIME-9: this read is admitted, as one at a selector known
                 // when it runs is a `CheckedChild` below (ERR-14).
                 let native = if optional_child(emitter, scope, value) {
-                    "admitted_result"
+                    "checked_whole<::hglrt::read_as::admitted_result>"
                 } else {
-                    "checked_whole_result"
+                    "checked_whole<::hglrt::read_as::result>"
                 };
                 Some(format!(
                     "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
@@ -366,7 +366,9 @@ impl Family for Endpoints {
                 let view = emitter.read_endpoint_view(scope, read)?;
                 scope.read = true;
                 scope.acted = true;
-                Some(format!("::{lib}::checked_whole_result({view})"))
+                Some(format!(
+                    "::{lib}::checked_whole<::hglrt::read_as::result>({view})"
+                ))
             }
             ExprKind::Local(local) | ExprKind::Narrowed(local) => match emitter.role(*local) {
                 // TIME-1: a payload read, as the input's temporal form
@@ -781,7 +783,7 @@ impl Emitter<'_> {
 }
 
 /// True where an admitted read of the child `value` is null while the child is
-/// not valid, and is written as `::hglrt::admitted_value` (TIME-9): its type
+/// not valid, and is written as `::hglrt::checked_whole<::hglrt::read_as::admitted_value>` (TIME-9): its type
 /// is `T?` or `atomic<T?>` (TYPE-4). The mark of a signal's or a window's type
 /// affects omission alone (TYPE-14). This may be a dictionary's own entry: a
 /// helper that captured the child (FN-14) does not say here whether it is.
@@ -805,9 +807,9 @@ pub(super) fn checked_reader(
     result: bool,
 ) -> &'static str {
     match (admitted && optional_child(emitter, scope, read), result) {
-        (true, true) => "admitted_result",
-        (true, false) => "admitted_value",
-        (false, true) => "checked_whole_result",
+        (true, true) => "checked_whole<::hglrt::read_as::admitted_result>",
+        (true, false) => "checked_whole<::hglrt::read_as::admitted_value>",
+        (false, true) => "checked_whole<::hglrt::read_as::result>",
         (false, false) => "checked_whole",
     }
 }

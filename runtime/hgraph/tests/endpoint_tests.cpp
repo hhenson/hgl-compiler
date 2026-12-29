@@ -120,10 +120,15 @@ struct PublishNullable {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
                      hgraph::Out<hgraph::TS<hgraph::Optional<i64>>> out) {
         if (command.value() == 0) {
-            out.set(hgraph::Null);
+            hglrt::publish(out, std::nullopt);
         } else {
-            out.set(command.value());
+            hglrt::publish(out, command.value());
         }
+        // TIME-1, TYPE-15, ERR-14: a published null is a successful read.
+        const auto read = hglrt::checked_whole<hglrt::read_as::result>(out);
+        REQUIRE(read.has_value());
+        CHECK(*read == hglrt::checked_whole(out));
+        CHECK(read->has_value() == (command.value() != 0));
         nullable_published.push_back(hglrt::fn_delta_value(out));
     }
 };

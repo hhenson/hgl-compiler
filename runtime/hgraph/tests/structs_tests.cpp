@@ -206,8 +206,8 @@ struct UpdateQuote {
 
     static void eval(hgraph::In<"which", hgraph::TS<i64>> which, hgraph::In<"price", hgraph::TS<i64>> price,
                      hgraph::Out<QuoteTS> out) {
-        const i64 at = hglrt::checked_value(price);
-        switch (hglrt::checked_value(which)) {
+        const i64 at = hglrt::checked_whole(price);
+        switch (hglrt::checked_whole(which)) {
         case 1:
             hglrt::publish(out, t::d_::Quote{.bid = at, .ask = std::nullopt});
             break;
@@ -252,7 +252,7 @@ struct WatchQuote {
         }
         std::optional<t::Quote> whole;
         if (hglrt::fn_all_valid(quote)) {
-            whole = hglrt::whole_value(quote);
+            whole = hglrt::checked_whole(quote);
         }
         quote_seen.push_back(QuoteSeen{now, hglrt::fn_valid(quote), hglrt::fn_all_valid(quote),
                                        hglrt::fn_modified(quote), delta, whole,
@@ -287,7 +287,7 @@ struct LoseQuote {
     static inline std::vector<t::d_::Quote> script;
 
     static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteTS> out) {
-        hglrt::publish(out, script.at(static_cast<std::size_t>(hglrt::checked_value(at))));
+        hglrt::publish(out, script.at(static_cast<std::size_t>(hglrt::checked_whole(at))));
     }
 };
 
@@ -355,7 +355,7 @@ TEST_CASE("TYPE-16i: what a struct's delta removes is part of its value and of i
 struct ReadQuote {
     static constexpr auto name = "test::read_quote";
 
-    static void eval(hgraph::In<"quote", QuoteTS> quote) { (void)hglrt::whole_value(quote); }
+    static void eval(hgraph::In<"quote", QuoteTS> quote) { (void)hglrt::checked_whole(quote); }
 };
 
 TEST_CASE("a whole read of a struct that is not all valid fails with value.unset_read (TIME-1)") {
@@ -379,7 +379,7 @@ struct KeepTicks {
     static constexpr auto name = "test::keep_ticks";
 
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::DateTime now) {
-        bid_ticks.emplace_back(now, hglrt::checked_value(value));
+        bid_ticks.emplace_back(now, hglrt::checked_whole(value));
     }
 };
 
@@ -399,7 +399,7 @@ struct WholeQuote {
 
     static void eval(hgraph::In<"bid", hgraph::TS<i64>> bid, hgraph::In<"ask", hgraph::TS<i64>> ask,
                      hgraph::Out<hgraph::TS<t::Quote>> out) {
-        out.set(t::Quote{hglrt::checked_value(bid), hglrt::checked_value(ask)});
+        out.set(t::Quote{hglrt::checked_whole(bid), hglrt::checked_whole(ask)});
     }
 };
 
@@ -418,7 +418,7 @@ struct MakeBook {
     static constexpr auto name = "test::make_book";
 
     static void eval(hgraph::In<"size", hgraph::TS<i64>> size, hgraph::Out<BookTS> out) {
-        const i64 at = hglrt::checked_value(size);
+        const i64 at = hglrt::checked_whole(size);
         if (at == 1) {
             hglrt::publish(out, t::Book{t::Quote{1, 2}, at});
         } else {
@@ -433,7 +433,7 @@ struct WatchBook {
     static constexpr auto name = "test::watch_book";
 
     static void eval(hgraph::In<"book", BookTS> book) {
-        books_seen.emplace_back(hglrt::fn_delta_value(book), hglrt::whole_value(book));
+        books_seen.emplace_back(hglrt::fn_delta_value(book), hglrt::checked_whole(book));
     }
 };
 
@@ -482,7 +482,7 @@ struct MakeBox {
     static constexpr auto name = "test::make_box";
 
     static void eval(hgraph::In<"count", hgraph::TS<i64>> count, hgraph::Out<HeldBoxTS> out) {
-        const i64 at = hglrt::checked_value(count);
+        const i64 at = hglrt::checked_whole(count);
         if (at == 1) {
             hglrt::publish(out, HeldBox{t::Quote{1, 2}, at});
         } else if (at == 2) {
@@ -499,7 +499,7 @@ struct MakePlainBox {
 
     static void eval(hgraph::In<"count", hgraph::TS<i64>> count, hgraph::Out<hgraph::NativeTSB<HeldBox>> out) {
         hglrt::publish(out, t::d_::Box<t::Quote>{.value = t::d_::Quote{.bid = 1, .ask = std::nullopt},
-                                                .count = hglrt::checked_value(count)});
+                                                .count = hglrt::checked_whole(count)});
     }
 };
 
@@ -510,7 +510,7 @@ struct WatchBox {
     static constexpr auto name = "test::watch_box";
 
     static void eval(hgraph::In<"box", HeldBoxTS> box) {
-        boxes_seen.emplace_back(hglrt::fn_delta_value(box), hglrt::whole_value(box));
+        boxes_seen.emplace_back(hglrt::fn_delta_value(box), hglrt::checked_whole(box));
     }
 };
 
@@ -548,8 +548,8 @@ struct SetOnePart {
 
     static void eval(hgraph::In<"first", hgraph::TS<i64>> first, hgraph::In<"value", hgraph::TS<i64>> value,
                      hgraph::Out<PairTS> out) {
-        const i64 at = hglrt::checked_value(value);
-        if (hglrt::checked_value(first) == 1) {
+        const i64 at = hglrt::checked_whole(value);
+        if (hglrt::checked_whole(first) == 1) {
             hglrt::publish(out, hglrt::delta_t<std::tuple<i64, i64>>{{at, std::nullopt}});
         } else {
             hglrt::publish(out, hglrt::delta_t<std::tuple<i64, i64>>{{std::nullopt, at}});
@@ -829,7 +829,7 @@ void publish_bad_tuple_at_hgl_source(const ListedTupleOutput& out) {
     using Delta = hglrt::delta_t<hglrt::list<i64>>;
     const hglrt::delta_t<ListedTuple> delta{Delta{.updated = {{2, 8}}, .size_modified = 1}};
 #line 24 "demo/list_publications.hgl"
-    hglrt::publish_as_form(out, delta, std::source_location::current());
+    hglrt::publish(out, delta, std::source_location::current());
 }
 
 TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it sets a part (TIME-7)") {
@@ -870,7 +870,7 @@ struct ClearField {
     static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteTS> out) {
         using Change = t::d_::Quote;
         const std::optional<i64> none;
-        switch (hglrt::checked_value(at)) {
+        switch (hglrt::checked_whole(at)) {
         case 0:
             hglrt::publish(out, t::Quote{1, 2});
             break;
@@ -954,7 +954,7 @@ struct ClearNested {
     static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<BookTS> out) {
         using Change = t::d_::Book;
         const std::optional<i64> none;
-        switch (hglrt::checked_value(at)) {
+        switch (hglrt::checked_whole(at)) {
         case 0:
             hglrt::publish(out, Change{t::d_::Quote{1, 2}, none});
             break;

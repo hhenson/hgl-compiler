@@ -32,7 +32,7 @@ struct Collect {
     static constexpr auto name = "test::collect";
 
     static void eval(hgraph::In<"reading", hgraph::TS<i64>> reading, hgraph::Out<W> out) {
-        hglrt::window_push(out, hglrt::checked_value(reading));
+        hglrt::publish(out, hglrt::checked_whole(reading));
     }
 };
 
@@ -88,12 +88,12 @@ Seen seen_of(datetime at, const E& window) {
         CHECK(left.error().code == "value.unset_read");
     }
     std::optional<list<i64>> held;
-    if (const hglrt::result<list<i64>> whole = hglrt::window_value_checked(window); whole.has_value()) {
+    if (const hglrt::result<list<i64>> whole = hglrt::checked_whole<hglrt::read_as::result>(window); whole.has_value()) {
         held = *whole;
-        CHECK(hglrt::window_value(window) == *whole);
+        CHECK(hglrt::checked_whole(window) == *whole);
     } else {
         CHECK(whole.error().code == "value.unset_read");
-        CHECK(code_raised([&] { (void)hglrt::window_value(window); }) == "value.unset_read");
+        CHECK(code_raised([&] { (void)hglrt::checked_whole(window); }) == "value.unset_read");
     }
     return Seen{at,
                 hglrt::fn_valid(window),
@@ -128,7 +128,7 @@ struct Twice {
         hglrt::WindowArrival<hgraph::Out<W>> arrival{out};
         const auto now = out.evaluation_time();
         const auto before = seen_of(now, out);
-        const i64 first = hglrt::checked_value(reading);
+        const i64 first = hglrt::checked_whole(reading);
         const i64 last = hglrt::add__i64_i64(first, 10);
         arrival.run([&] {
             CHECK(seen_of(now, arrival.observe()) == before);
@@ -151,7 +151,7 @@ struct Twice {
     }
 
     static void stop(hgraph::Out<W> out) {
-        if (const auto read = hglrt::window_value_checked(out); read.has_value()) {
+        if (const auto read = hglrt::checked_whole<hglrt::read_as::result>(out); read.has_value()) {
             stopped_window = *read;
         }
     }
@@ -190,7 +190,7 @@ struct WrittenThenFailed {
         hglrt::WindowArrival<hgraph::Out<W>> arrival{out};
         try {
             arrival.run([&] {
-                arrival.hold(hglrt::checked_value(reading));
+                arrival.hold(hglrt::checked_whole(reading));
                 hglrt::fail_uncoded("a failure after the write");
             });
         } catch (const hglrt::Failure&) {
@@ -332,7 +332,7 @@ struct CollectNullable {
 
     static void eval(hgraph::In<"reading", hgraph::TS<i64>> reading, hgraph::Out<W> out) {
         hglrt::WindowArrival<hgraph::Out<W>> arrival{out};
-        const i64 value = hglrt::checked_value(reading);
+        const i64 value = hglrt::checked_whole(reading);
         arrival.run([&] {
             if (value == 0) {
                 arrival.hold(std::nullopt);
@@ -365,7 +365,7 @@ struct WatchNullable {
         if (const hglrt::result<Maybe> left = hglrt::fn_removed_value_checked(readings); left.has_value()) {
             removed.emplace(*left);
         }
-        nullable_seen.push_back({delta.value, removed, hglrt::window_value(readings)});
+        nullable_seen.push_back({delta.value, removed, hglrt::checked_whole(readings)});
     }
 };
 

@@ -790,7 +790,7 @@ fn a_nodes_line_reads_a_packs_entry_as_its_value() {
     let unit = unit(&emitted);
     // The entry is admitted as the window it is, then read as its values.
     let admitted = "if (::hglrt::fn_admitted(pack_1_0_hgl))\n        {\n            \
-                    const auto expected_00_ = ::hglrt::window_value(pack_1_0_hgl);";
+                    const auto expected_00_ = ::hglrt::checked_whole(pack_1_0_hgl);";
     for (line, written) in [
         (8, "expect filled(items[0])"),
         (13, "expect filled(...items)"),

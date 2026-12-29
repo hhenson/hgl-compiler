@@ -59,12 +59,12 @@ fn node(piece: bytes) -> bytes {
     has(&unit, " target_hgl += more_hgl;", 1);
     has(
         &unit,
-        " waiting_hgl += ::hglrt::checked_value(piece_hgl);",
+        " waiting_hgl += ::hglrt::checked_whole(piece_hgl);",
         1,
     );
     has(
         &unit,
-        " seen_hgl.data_hgl += ::hglrt::checked_value(piece_hgl);",
+        " seen_hgl.data_hgl += ::hglrt::checked_whole(piece_hgl);",
         1,
     );
     // The sum that is a value of its own, and no other.
@@ -203,6 +203,6 @@ fn hook(x: bytes) -> bool {
 "#,
     );
     has(&unit, "return (x_hgl).is_contiguous();", 1);
-    has(&unit, "(::hglrt::checked_value(input_)).is_contiguous()", 1);
-    has(&unit, "(::hglrt::checked_value(x_hgl)).is_contiguous()", 1);
+    has(&unit, "(::hglrt::checked_whole(input_)).is_contiguous()", 1);
+    has(&unit, "(::hglrt::checked_whole(x_hgl)).is_contiguous()", 1);
 }

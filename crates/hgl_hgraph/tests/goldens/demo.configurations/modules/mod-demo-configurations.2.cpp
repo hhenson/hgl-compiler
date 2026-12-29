@@ -23,7 +23,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:pair_over";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::std::tuple<::hgraph::Float, ::hgraph::Float>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::pair_over_hgl(::hglrt::checked_value(x_hgl), by_hgl.value()));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::pair_over_hgl(::hglrt::checked_whole(x_hgl), by_hgl.value()));
             return;
         }
     };
@@ -34,7 +34,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:pair_over";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::std::tuple<::hgraph::Float, ::hgraph::Float>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::pair_over_hgl(::hglrt::checked_value(x_hgl), by_hgl.value()));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::pair_over_hgl(::hglrt::checked_whole(x_hgl), by_hgl.value()));
             return;
         }
     };
@@ -76,15 +76,15 @@ struct impl_
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child<0>(of_hgl))) && ::hglrt::fn_valid(::hglrt::child<1>(of_hgl)))
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(of_hgl)))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child<0>(of_hgl)))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::checked_value(::hglrt::child<1>(of_hgl))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<1>(of_hgl))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
-            out_.set(n_hgl);
+            ::hglrt::publish(out_, n_hgl);
             return;
         }
     }
@@ -119,15 +119,15 @@ struct impl_
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current()))) && ::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current()))))
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current())))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current())))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current())))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current())))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
-            out_.set(n_hgl);
+            ::hglrt::publish(out_, n_hgl);
             return;
         }
     }
@@ -223,7 +223,7 @@ struct impl_
     {
         // when, line 307 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value().held)), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value().held)), 0.0));
             return;
         }
     }
@@ -260,7 +260,7 @@ struct impl_
     {
         // when, line 311 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0)), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0)), 0.0));
             return;
         }
     }
@@ -355,7 +355,7 @@ struct impl_
     {
         // when, line 319 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), by_hgl.value()), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), by_hgl.value()), 0.0));
             return;
         }
     }
@@ -410,7 +410,7 @@ struct impl_
     {
         // when, line 328 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), (s_hgl.value()).factor_hgl), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), (s_hgl.value()).factor_hgl), 0.0));
             return;
         }
     }
@@ -465,7 +465,7 @@ struct impl_
     {
         // when, line 335 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item((s_hgl.value()).weights_hgl, 0)), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item((s_hgl.value()).weights_hgl, 0)), 0.0));
             return;
         }
     }
@@ -526,7 +526,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:scaled_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"s", ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl> s_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::scaled_value_hgl(::hglrt::checked_value(x_hgl), s_hgl.value()));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::scaled_value_hgl(::hglrt::checked_whole(x_hgl), s_hgl.value()));
             return;
         }
     };
@@ -537,7 +537,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:scaled_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"s", ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl> s_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::scaled_value_hgl(::hglrt::checked_value(x_hgl), s_hgl.value()));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::scaled_value_hgl(::hglrt::checked_whole(x_hgl), s_hgl.value()));
             return;
         }
     };
@@ -577,7 +577,7 @@ struct impl_
     {
         // when, line 355 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), (s_hgl.value().held).factor_hgl), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), (s_hgl.value().held).factor_hgl), 0.0));
             return;
         }
     }
@@ -649,7 +649,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:over_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::hgraph::Float> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::over_value_hgl(::hglrt::checked_value(x_hgl), by_hgl.value()));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::over_value_hgl(::hglrt::checked_whole(x_hgl), by_hgl.value()));
             return;
         }
     };
@@ -660,7 +660,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:over_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::hgraph::Float> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::over_value_hgl(::hglrt::checked_value(x_hgl), by_hgl.value()));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::over_value_hgl(::hglrt::checked_whole(x_hgl), by_hgl.value()));
             return;
         }
     };
@@ -781,7 +781,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:member_of";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"members", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::member_of_hgl(::hglrt::checked_value(x_hgl), members_hgl.value().held));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::member_of_hgl(::hglrt::checked_whole(x_hgl), members_hgl.value().held));
             return;
         }
     };
@@ -830,7 +830,7 @@ struct impl_
         static constexpr auto name = "demo.configurations:looked";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Str>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"book", ::hglrt::configured<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>> book_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::configurations_hgl::m_::looked_hgl(::hglrt::checked_value(x_hgl), book_hgl.value().held));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::configurations_hgl::m_::looked_hgl(::hglrt::checked_whole(x_hgl), book_hgl.value().held));
             return;
         }
     };
@@ -873,7 +873,7 @@ struct impl_
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, m_hgl);
             }
-            out_.set(n_hgl);
+            ::hglrt::publish(out_, n_hgl);
             return;
         }
     }
@@ -899,7 +899,7 @@ struct impl_
     {
         // when, line 401 (TIME-3)
         {
-            out_.set(::hglrt::item(values_hgl.value(), 0));
+            ::hglrt::publish(out_, ::hglrt::item(values_hgl.value(), 0));
             return;
         }
     }

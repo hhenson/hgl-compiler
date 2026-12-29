@@ -208,12 +208,15 @@ struct schema_value<hgraph::TS<hgraph::Optional<T>>> {
 /// How a temporal value of the schema `S` is read whole: a static
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
 /// may not be read whole (TIME-1): a scalar's needs it valid, and a struct, a
-/// tuple or a fixed list "requires `all_valid` of it".
+/// tuple or a fixed list "requires `all_valid` of it". A form may also
+/// give `read_error`, its message for a failed read (ERR-14).
 template <class S>
 struct whole;
 
 template <class T>
 struct whole<hgraph::TS<T>> {
+    static constexpr auto read_error = "the child read is not valid";
+
     template <class E>
     static std::optional<T> read(const E& endpoint) {
         if (!endpoint.valid()) {
@@ -225,12 +228,15 @@ struct whole<hgraph::TS<T>> {
 
 template <class T>
 struct whole<hgraph::TS<hgraph::Optional<T>>> {
+    static constexpr auto read_error = "the nullable read is not valid";
+
     template <class E>
     static std::optional<std::optional<T>> read(const E& endpoint) {
         if (!endpoint.valid()) {
             return std::nullopt;
         }
-        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(endpoint);
+        return std::optional<std::optional<T>>{
+            std::in_place, endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(endpoint)};
     }
 };
 
@@ -274,20 +280,31 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
 
 /// Publishes `value` to the output `out` as its form does (TIME-7): a
 /// complete value of its type whole, and a delta of it as that change.
+/// The output can be a temporary child view or a mutable staged evaluation.
 template <class O, class V>
-void publish_as_form(const O& out, const V& value, std::source_location where) {
+void publish(O&& out, const V& value, std::source_location where = std::source_location::current()) {
     using S = schema_of<O>;
     using T = schema_value_t<S>;
     using Given = std::remove_cvref_t<V>;
+    using Delta = typename endpoint_read<S>::delta_type;
     if constexpr (std::is_same_v<Given, T>) {
         publisher<S>::whole(out, value, where);
-    } else if constexpr (std::is_same_v<Given, typename endpoint_read<S>::delta_type>) {
+    } else if constexpr (std::is_same_v<Given, Delta>) {
         publisher<S>::change(out, value, where);
     } else if constexpr (requires { publisher<S>::arrival(out, value); }) {
         // TIME-7, TYPE-11: a window takes a V, which is neither its samples
         // nor, for a nullable V, its delta.
         publisher<S>::arrival(out, value);
-    } else if constexpr (std::is_convertible_v<Given, T>) {
+    } else if constexpr (detail::is_optional<T>::value && detail::is_nullable_delta<Delta>::value) {
+        // TYPE-16: a composite payload's delta is a value where its nullable
+        // delta is expected. A payload or null publishes the optional whole.
+        if constexpr (std::is_same_v<Given, typename Delta::delta_type> &&
+                      !std::is_same_v<Given, typename Delta::payload_type>) {
+            publisher<S>::change(out, Delta(value), where);
+        } else {
+            publisher<S>::whole(out, T(value), where);
+        }
+    } else if constexpr (std::is_convertible_v<const V&, T> || detail::widens_to<V, T>) {
         publisher<S>::whole(out, T(value), where);
     } else {
         static_assert(false, "hglrt: neither a value of the output's type nor its delta");
@@ -344,7 +361,7 @@ class Child {
 
     /// The entry of a dictionary that `view` is. Read whole, a dictionary
     /// leaves out an entry that is not valid (TIME-1), so an optional one is
-    /// not null there, as a field or a position is (TIME-9, `admitted_value`).
+    /// not null there, as a field or a position is (TIME-9).
     [[nodiscard]] static Child entry(V view) {
         Child made{std::move(view)};
         made.entry_ = true;
@@ -446,6 +463,47 @@ template <class E>
 using viewed_t = std::remove_cvref_t<decltype(viewed(std::declval<const E&>()))>;
 
 } // namespace detail
+
+/// How the place of a checked read takes its value (ERR-14). The admitted
+/// forms also allow the optional child that its parent's all_valid admits
+/// (TIME-9).
+enum class read_as { value, result, admitted_value, admitted_result };
+
+/// Read the endpoint whole (TIME-1, FN-12). An unset read raises
+/// value.unset_read or gives an err with that code where the place takes a
+/// result (ERR-14). A published null is a value in the outer optional (TYPE-15).
+template <read_as As = read_as::value, class E>
+auto checked_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
+    using S = schema_of<E>;
+    using T = schema_value_t<S>;
+    auto read = whole<S>::read(endpoint);
+    if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
+        // TIME-9: a field or position the parent holds reads as null when
+        // invalid. A missing position or an invalid dictionary entry fails.
+        if constexpr (detail::nullable_schema<S>::value) {
+            if (detail::present(endpoint) && !detail::entry(endpoint) && !endpoint.valid()) {
+                read.emplace();
+            }
+        }
+    }
+    const char* message = "a value read whole that may not be read whole there";
+    if constexpr (detail::is_child<E>::value) {
+        message = "the child read has no complete value";
+    } else if constexpr (requires { whole<S>::read_error; }) {
+        message = whole<S>::read_error;
+    }
+    if constexpr (As == read_as::result || As == read_as::admitted_result) {
+        if (!read.has_value()) {
+            return result<T>{detail::unset_result(message)};
+        }
+        return result<T>{std::move(*read)};
+    } else {
+        if (!read.has_value()) {
+            unset_read(message, where);
+        }
+        return std::move(*read);
+    }
+}
 
 namespace detail {
 

@@ -296,7 +296,7 @@ struct Take {
             }
         } else {
             for (const auto& change : F == Form::conflate ? book.merged(now) : book.take(1, now)) {
-                publish_as_form(out, change, here);
+                hglrt::publish(out, change, here);
             }
         }
     }

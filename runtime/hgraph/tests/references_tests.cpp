@@ -290,22 +290,22 @@ struct WriteBook {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<BookSchema> out) {
         switch (command.value()) {
         case 1:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 7}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 7}}, {}});
             break;
         case 2:
-            hglrt::keyed_publish(out, BookDelta{{{"B", 20}}, {}});
+            hglrt::publish(out, BookDelta{{{"B", 20}}, {}});
             break;
         case 3:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 8}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 8}}, {}});
             break;
         case 4:
-            hglrt::keyed_publish(out, BookDelta{{}, {"B"}});
+            hglrt::publish(out, BookDelta{{}, {"B"}});
             break;
         case 5:
-            hglrt::keyed_publish(out, BookDelta{{{"B", 22}}, {}});
+            hglrt::publish(out, BookDelta{{{"B", 22}}, {}});
             break;
         case 6:
-            hglrt::keyed_publish(out, BookDelta{{{"C", 30}}, {}});
+            hglrt::publish(out, BookDelta{{{"C", 30}}, {}});
             break;
         default:
             break;

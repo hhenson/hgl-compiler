@@ -13,7 +13,7 @@
 //! | A temporal value of `tuple<i64, str>` | hgraph's `UnNamedTSB` of a field for each position, named by it: `"0"`, `"1"` |
 //! | A tuple with members wired as a constant (FN-3) | `::hglrt::constant<T, Schema>` publishes all its positions in the first cycle |
 //! | A temporal value of `atomic<Quote>` | `TS<Quote>`: one endpoint whose value is the whole struct |
-//! | A read of one whole in a hook (TIME-1) | `::hglrt::whole_value(view)`, checked when it runs: "requires `all_valid` of it", an optional child that is not valid read as null |
+//! | A read of one whole in a hook (TIME-1) | `::hglrt::checked_whole(view)`, checked when it runs: "requires `all_valid` of it", an optional child that is not valid read as null |
 //! | `quote.bid`, `pair[0]` read in a hook | the read of that child's own view, `::hglrt::child<0>(quote)`, as its form reads it |
 //! | `valid(quote.bid)`, `modified`, `all_valid`, `delta_value`, `last_modified` of a child (TIME-9, END-8) | the library's natives given the child's view |
 //! | `all_valid(quote)` (TIME-9) | `::hglrt::fn_all_valid(quote)`: every field valid by its own `valid`, an optional one aside |
@@ -774,34 +774,6 @@ impl Family for Structs {
         }
     }
 
-    // TIME-1: "A read of a struct, a tuple or a fixed list whole, `return
-    // quote`, requires `all_valid` of it", checked again when it runs.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        let native = match form(emitter, ty)? {
-            Form::Struct(_) | Form::Tuple(_) => "whole_value",
-            Form::Atomic(_) => "checked_value",
-        };
-        Some(format!("::{}::{native}({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "take a complete value of the result's type T, published
-    // whole, or a `delta<T>` (TYPE-16), published as that change"; "A
-    // result of `atomic<V>` takes a V".
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        Some(match form(emitter, ty)? {
-            Form::Struct(_) | Form::Tuple(_) => {
-                format!("::{}::publish({view}, {value});", runtime::NAMESPACE)
-            }
-            Form::Atomic(_) => format!("{view}.set({value});"),
-        })
-    }
-
     // END-3, TYPE-16: a struct's delta names each field that changed, a
     // tuple's each position, and an atomic's is the whole value; ERR-14
     // has the read take its form from its place.
@@ -907,7 +879,7 @@ impl Family for Structs {
                     scope.read = true;
                     scope.acted = true;
                     let native = if optional_child(emitter, scope, value) {
-                        "admitted_value"
+                        "checked_whole<::hglrt::read_as::admitted_value>"
                     } else {
                         "checked_whole"
                     };
@@ -920,7 +892,10 @@ impl Family for Structs {
                 scope.acted = true;
                 // TIME-9: an optional child that is not valid is null.
                 if optional_child(emitter, scope, value) {
-                    return Some(format!("::{}::admitted_value({view})", runtime::NAMESPACE));
+                    return Some(format!(
+                        "::{}::checked_whole<::hglrt::read_as::admitted_value>({view})",
+                        runtime::NAMESPACE
+                    ));
                 }
                 let ty = child_type(emitter, scope, value);
                 Some(emitter.temporal_read(&ty, &view, value.at))

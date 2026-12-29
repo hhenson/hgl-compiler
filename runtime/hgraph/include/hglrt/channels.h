@@ -838,7 +838,7 @@ struct Take {
         } else if constexpr (F == Form::conflate) {
             publish_net(out, channel.value().channel->take_merged(), std::source_location::current());
         } else if (const auto taken = channel.value().channel->take(); taken.has_value()) {
-            publish_as_form(out, *taken, std::source_location::current());
+            hglrt::publish(out, *taken, std::source_location::current());
         }
     }
     static void stop(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {

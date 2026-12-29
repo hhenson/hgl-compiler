@@ -13,7 +13,7 @@
 // What the generated code reads of these and publishes to them is here: a
 // child's view (`child`) and a child's port in a graph (`field_port`), a
 // connection with one child replaced (`replaced_field`, EXPR-15), the
-// whole value read checked (`whole_value`), a publication of a whole value
+// whole value read checked (`checked_whole`), a publication of a whole value
 // or of a delta (`publish`), a field of an atomic struct's connection
 // (`atomic_field`), and each form's `endpoint_read` (endpoints.h): its delta
 // (TYPE-16), `all_valid` (TIME-9) and the whole value it holds, where it
@@ -239,10 +239,6 @@ bool readable(const E& view);
 /// The whole value of the child endpoint `view`, which can be read so.
 template <class E>
 auto value_of(const E& view);
-
-/// Publishes `value`, a whole value or a delta, to the child output `view`.
-template <class E, class V>
-void publish_part(const E& view, const V& value, std::source_location where);
 
 /// The name of the `I`-th field of the struct whose delta `D` is.
 template <std::size_t I, class D>
@@ -667,19 +663,6 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     }
 };
 
-/// The whole value of `view`, a struct's or a tuple's endpoint, read in a
-/// hook (TIME-1): "A read of a struct, a tuple or a fixed list whole ...
-/// requires `all_valid` of it", checked when it runs. One that cannot be read
-/// whole, a part of it not valid, fails with `value.unset_read`.
-template <class E>
-auto whole_value(const E& view, std::source_location where = std::source_location::current()) {
-    using Read = endpoint_read<schema_of<E>>;
-    if (!Read::complete(view)) {
-        unset_read("a struct or a tuple read whole is not all valid", where);
-    }
-    return Read::value(view);
-}
-
 namespace detail {
 
 /// A struct's parts are its fields, and a tuple's its positions, each by its
@@ -729,6 +712,8 @@ struct parts<S> {
 
 } // namespace detail
 
+namespace detail {
+
 /// `return value` and `out = value` of a struct or a tuple (TIME-7): "take
 /// a complete value of the result's type T, published whole, or a
 /// `delta<T>` (TYPE-16), published as that change". A whole value publishes
@@ -741,8 +726,7 @@ struct parts<S> {
 /// throughout. One that is not valid is left as it is, the size of a growing
 /// list that lost every value included (TYPE-16h).
 template <class E, class V>
-    requires detail::bundle<schema_of<E>>
-void publish(const E& out, const V& value, std::source_location where = std::source_location::current()) {
+void publish_bundle(const E& out, const V& value, std::source_location where = std::source_location::current()) {
     using S = schema_of<E>;
     using Read = endpoint_read<S>;
     using Whole = typename Read::value_type;
@@ -763,21 +747,18 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
     } else if constexpr (std::is_same_v<V, Whole>) {
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             if constexpr (detail::is_tuple<Whole>::value) {
-                (detail::publish_part(child<I>(out), std::get<I>(value), where), ...);
+                (hglrt::publish(child<I>(out), std::get<I>(value), where), ...);
             } else if constexpr (abstract_value<Whole>) {
                 // TIME-9a.3: "A `Round(...)` that a node gives as a `Shape`
                 // publishes its `name`."
-                (detail::publish_part(child<I>(out), std::invoke(std::get<I>(abstract_fields<Whole>::members), value),
-                                      where),
+                (hglrt::publish(child<I>(out), std::invoke(std::get<I>(abstract_fields<Whole>::members), value),
+                                where),
                  ...);
             } else {
-                (detail::publish_part(child<I>(out), value.*std::get<I>(detail::members_of<Whole>), where),
+                (hglrt::publish(child<I>(out), value.*std::get<I>(detail::members_of<Whole>), where),
                  ...);
             }
         }(std::make_index_sequence<count>{});
-    } else if constexpr (detail::widens_to<V, Whole>) {
-        // TYPE-3: a struct that inherits from the result's.
-        hglrt::publish(out, static_cast<Whole>(value), where);
     } else {
         static_assert(std::is_same_v<V, typename Read::delta_type>,
                       "hglrt::publish: a whole value of the result's type, or its delta");
@@ -787,7 +768,7 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
             (
                 [&] {
                     if (const auto& part = detail::part_of<I>(value); part.has_value()) {
-                        detail::publish_part(child<I>(out), *part, where);
+                        hglrt::publish(child<I>(out), *part, where);
                     }
                 }(),
                 ...);
@@ -808,6 +789,8 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
     }
 }
 
+} // namespace detail
+
 /// `return shape` in a node, of an endpoint whose type has a plain abstract
 /// struct in it (TIME-9a.3): what it published in the cycle, "the delta of the
 /// declared fields" (TIME-7), and nothing where it has none.
@@ -825,27 +808,27 @@ void pass_on(const O& out, const E& endpoint, std::source_location where = std::
 template <class S>
     requires detail::bundle<S>
 struct whole<S> {
+    static constexpr auto read_error = "a struct or a tuple read whole is not all valid";
+
     template <class E>
     static std::optional<schema_value_t<S>> read(const E& view) {
         return endpoint_read<S>::held(view);
     }
 };
 
-/// A struct or a tuple published as a part of another form, as `publish`
-/// publishes one (TIME-7). Its delta is the endpoint's: a tuple's position
-/// that is a window has its arrival there (TYPE-11), and not the delta of the
-/// samples that the tuple's value holds.
+/// A struct or a tuple published whole or as a change (TIME-7). Its delta is
+/// the endpoint's. A window position takes an arrival (TYPE-11).
 template <class S>
     requires detail::bundle<S>
 struct publisher<S> {
     template <class O>
     static void whole(const O& out, const schema_value_t<S>& value, std::source_location where) {
-        hglrt::publish(out, value, where);
+        detail::publish_bundle(out, value, where);
     }
     template <class O>
     static void change(const O& out, const typename endpoint_read<S>::delta_type& delta,
                        std::source_location where) {
-        hglrt::publish(out, delta, where);
+        detail::publish_bundle(out, delta, where);
     }
 };
 
@@ -1295,15 +1278,6 @@ auto value_of(const E& view) {
     }
 }
 
-template <class E, class V>
-void publish_part(const E& view, const V& value, std::source_location where) {
-    if constexpr (bundle<schema_of<E>>) {
-        hglrt::publish(view, value, where);
-    } else {
-        publish_as_form(view, value, where);
-    }
-}
-
 } // namespace detail
 
 /// The node of a field of an atomic struct's connection: at each
@@ -1316,15 +1290,14 @@ struct AtomicField {
     static constexpr auto name = "hgl.atomic_field";
 
     static void eval(hgraph::In<"whole", hgraph::TS<S>> whole, hgraph::Out<Field> out) {
-        const S value = checked_value(whole);
+        const S value = checked_whole(whole);
         if constexpr (detail::is_tuple<S>::value) {
-            detail::publish_part(out, std::get<I>(value), std::source_location::current());
+            hglrt::publish(out, std::get<I>(value), std::source_location::current());
         } else if constexpr (abstract_value<S>) {
-            detail::publish_part(out, std::invoke(std::get<I>(abstract_fields<S>::members), value),
+            hglrt::publish(out, std::invoke(std::get<I>(abstract_fields<S>::members), value),
                                  std::source_location::current());
         } else {
-            detail::publish_part(out, value.*std::get<I>(detail::members_of<S>),
-                                 std::source_location::current());
+            hglrt::publish(out, value.*std::get<I>(detail::members_of<S>), std::source_location::current());
         }
     }
 };
@@ -1347,8 +1320,8 @@ struct AtomicElement {
 
     static void eval(hgraph::In<"whole", hgraph::TS<L>> whole, hgraph::Scalar<"index", hgraph::Int> index,
                      hgraph::Out<Element> out) {
-        const L value = checked_value(whole);
-        detail::publish_part(out, item(value, index.value()), std::source_location::current());
+        const L value = checked_whole(whole);
+        hglrt::publish(out, item(value, index.value()), std::source_location::current());
     }
 };
 
@@ -1403,7 +1376,7 @@ struct WholeParts {
     static constexpr auto name = "hgl.whole_parts";
 
     static void eval(hgraph::In<"whole", hgraph::TS<T>> whole, hgraph::Out<Form> out) {
-        publisher<Form>::whole(out, checked_value(whole), std::source_location::current());
+        publisher<Form>::whole(out, checked_whole(whole), std::source_location::current());
     }
 };
 

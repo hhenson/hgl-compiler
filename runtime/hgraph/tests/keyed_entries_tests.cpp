@@ -36,7 +36,7 @@ struct WriteTupleEntry {
         const hglrt::delta_t<TupleEntry> part = step.value() == 0
                                                     ? hglrt::delta_t<TupleEntry>{{3, std::nullopt}}
                                                     : hglrt::delta_t<TupleEntry>{{std::nullopt, 8}};
-        hglrt::keyed_publish(out, Delta{{{"A", part}}, {}});
+        hglrt::publish(out, Delta{{{"A", part}}, {}});
     }
 };
 
@@ -98,13 +98,13 @@ struct WriteRows {
     static constexpr auto name = "test::write_rows";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<RowsSchema> out) {
-        const auto change = [&](RowDelta delta) { hglrt::keyed_publish(out, RowsDelta{{{"a", std::move(delta)}}, {}}); };
+        const auto change = [&](RowDelta delta) { hglrt::publish(out, RowsDelta{{{"a", std::move(delta)}}, {}}); };
         switch (step.value()) {
         case 0:
-            hglrt::keyed_publish(out, RowsDelta{{}, {"z"}});
+            hglrt::publish(out, RowsDelta{{}, {"z"}});
             break;
         case 1:
-            hglrt::keyed_publish(out, Rows{{"a", {1, 2, 3}}, {"b", {4}}});
+            hglrt::publish(out, Rows{{"a", {1, 2, 3}}, {"b", {4}}});
             break;
         case 2:
             // Smaller by two.
@@ -116,14 +116,14 @@ struct WriteRows {
             break;
         case 4:
             // Removed and given again: nothing shows of the old list (TIME-7).
-            hglrt::keyed_publish(out, RowsDelta{{}, {"a"}});
+            hglrt::publish(out, RowsDelta{{}, {"a"}});
             change(RowDelta{.updated = {{0, 9}}});
             break;
         case 5:
-            hglrt::keyed_publish(out, Rows{{"a", {9}}});
+            hglrt::publish(out, Rows{{"a", {9}}});
             break;
         case 6:
-            hglrt::keyed_publish(out, RowsDelta{{}, {"z"}});
+            hglrt::publish(out, RowsDelta{{}, {"z"}});
             break;
         default:
             try {
@@ -148,7 +148,7 @@ struct ReadRows {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>, hgraph::InputActivity::Passive> step,
                      hgraph::In<"rows", RowsSchema> rows) {
-        rows_seen.push_back({step.value(), hglrt::keyed_value(rows), hglrt::fn_delta_value(rows)});
+        rows_seen.push_back({step.value(), hglrt::checked_whole(rows), hglrt::fn_delta_value(rows)});
     }
 };
 
@@ -198,22 +198,22 @@ struct WriteWholeRows {
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<WholeRowsSchema> out) {
         switch (step.value()) {
         case 0:
-            hglrt::keyed_publish(out, WholeRows{{"a", Row{1, 2}}, {"b", std::nullopt}});
+            hglrt::publish(out, WholeRows{{"a", Row{1, 2}}, {"b", std::nullopt}});
             break;
         case 1:
-            hglrt::keyed_publish(out, WholeRowsDelta{{{"a", WholeRowDelta::of(std::nullopt)}}, {}});
+            hglrt::publish(out, WholeRowsDelta{{{"a", WholeRowDelta::of(std::nullopt)}}, {}});
             break;
         case 2: {
             // TIME-7: writes that cancel in one evaluation publish nothing.
             hglrt::KeyedEvaluation<decltype(out)> evaluation{out};
             evaluation.run([](auto& staged) {
-                hglrt::keyed_publish(staged, WholeRowsDelta{{{"c", WholeRowDelta{Row{3}}}}, {}});
-                hglrt::keyed_publish(staged, WholeRowsDelta{{}, {"c"}});
+                hglrt::publish(staged, WholeRowsDelta{{{"c", WholeRowDelta{Row{3}}}}, {}});
+                hglrt::publish(staged, WholeRowsDelta{{}, {"c"}});
             });
             break;
         }
         default:
-            hglrt::keyed_publish(out, WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}}, {"b"}});
+            hglrt::publish(out, WholeRowsDelta{{{"a", WholeRowDelta{Row{1, 2}}}}, {"b"}});
         }
     }
 };
@@ -228,7 +228,7 @@ struct ReadWholeRows {
     static constexpr auto name = "test::read_whole_rows";
 
     static void eval(hgraph::In<"rows", WholeRowsSchema> rows) {
-        whole_rows_seen.push_back({hglrt::keyed_value(rows), hglrt::fn_delta_value(rows)});
+        whole_rows_seen.push_back({hglrt::checked_whole(rows), hglrt::fn_delta_value(rows)});
     }
 };
 
@@ -252,17 +252,17 @@ TEST_CASE("an atomic entry of a nullable list publishes the whole list or a null
 // The generated code sets the HGL file and line at each read.
 void read_whole_book_at_hgl_source(const TupleBookInput& book) {
 #line 12 "demo/dictionary_reads.hgl"
-    (void)hglrt::keyed_value(book);
+    (void)hglrt::checked_whole(book);
 }
 
 void read_tuple_entry_at_hgl_source(const TupleBookInput& book) {
 #line 18 "demo/dictionary_reads.hgl"
-    (void)hglrt::keyed_entry_value(book, "A");
+    (void)hglrt::checked_whole(hglrt::keyed_child(book, "A"));
 }
 
 hglrt::result<TupleEntry> read_tuple_result_at_hgl_source(const TupleBookInput& book) {
 #line 23 "demo/dictionary_reads.hgl"
-    return hglrt::keyed_entry_result(book, "A");
+    return hglrt::checked_whole<hglrt::read_as::result>(hglrt::keyed_child(book, "A"));
 }
 
 } // namespace

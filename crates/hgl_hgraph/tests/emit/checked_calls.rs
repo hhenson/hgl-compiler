@@ -400,7 +400,7 @@ fn wired(a: i64, b: i64) -> i64 => query({wired})
             .collect();
         assert_eq!(captures, taken, "{name}: {helper}");
         // The hook reads no value where it gives the captures.
-        let call = line("out_.set(");
+        let call = line("::hglrt::publish(out_, ");
         assert!(!call.contains("checked_"), "{name}: {call}");
     }
 }

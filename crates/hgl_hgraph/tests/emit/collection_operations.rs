@@ -31,7 +31,7 @@ fn field(feed: Feed) -> i64 => len(feed.prices)
 ",
     );
     has(&unit, "::hglrt::len_list_T_<::hgraph::Float>(", 3);
-    has(&unit, "::hglrt::window_value(", 3);
+    has(&unit, "::hglrt::checked_whole(", 3);
 }
 
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact

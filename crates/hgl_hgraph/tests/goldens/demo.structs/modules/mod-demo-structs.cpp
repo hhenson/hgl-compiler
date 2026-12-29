@@ -16,12 +16,12 @@ struct impl_
     {
         // when, line 14 (TIME-3)
         {
-            if (::hglrt::checked_value(is_bid_hgl))
+            if (::hglrt::checked_whole(is_bid_hgl))
             {
-                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::hglrt::checked_value(price_hgl), ::std::nullopt, {}});
+                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::hglrt::checked_whole(price_hgl), ::std::nullopt, {}});
                 return;
             }
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, ::hglrt::checked_value(price_hgl), {}});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::MarketQuote_hgl{::std::nullopt, ::hglrt::checked_whole(price_hgl), {}});
             return;
         }
     }
@@ -47,7 +47,7 @@ struct impl_
     {
         // when, line 21 (TIME-3)
         {
-            out_.set(::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl{::hglrt::checked_value(bid_hgl), ::hglrt::checked_value(ask_hgl)});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl{::hglrt::checked_whole(bid_hgl), ::hglrt::checked_whole(ask_hgl)});
             return;
         }
     }
@@ -73,9 +73,9 @@ struct impl_
     {
         // when, line 27 (TIME-3)
         {
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_first_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_value(value_hgl), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
-            if (::hglrt::checked_value(first_hgl))
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_first_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_whole(value_hgl), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_whole(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
+            if (::hglrt::checked_whole(first_hgl))
             {
                 ::hglrt::publish(out_, only_first_hgl);
                 return;
@@ -161,7 +161,7 @@ struct impl_
     {
         // when, line 56 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt, {}});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_whole(bid_hgl), ::std::nullopt, {}});
             return;
         }
     }
@@ -194,7 +194,7 @@ struct impl_
         // when, line 62 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl) && ::hglrt::fn_all_valid(quote_hgl))
         {
-            ::hglrt::publish(out_, ::std::tuple<::hgraph::Bool, ::hgraph::Bool, ::hgraph::Bool>{::hglrt::fn_all_valid(quote_hgl), ::hgl::demo_hgl::structs_hgl::m_::note_is_null_hgl(::hglrt::whole_value(quote_hgl)), ::hglrt::fn_valid(::hglrt::child<1>(quote_hgl))});
+            ::hglrt::publish(out_, ::std::tuple<::hgraph::Bool, ::hgraph::Bool, ::hgraph::Bool>{::hglrt::fn_all_valid(quote_hgl), ::hgl::demo_hgl::structs_hgl::m_::note_is_null_hgl(::hglrt::checked_whole(quote_hgl)), ::hglrt::fn_valid(::hglrt::child<1>(quote_hgl))});
             return;
         }
     }
@@ -249,7 +249,7 @@ struct impl_
         // when, line 78 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::whole_value(pair_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(pair_hgl));
             return;
         }
     }
@@ -275,13 +275,13 @@ struct impl_
     {
         // when, line 97 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(size_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(size_hgl), 1, 0.0, 0.0))
             {
-                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::Inner_hgl{1, 2}, ::hglrt::checked_value(size_hgl)});
+                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::Inner_hgl{1, 2}, ::hglrt::checked_whole(size_hgl)});
                 return;
             }
-            ::hglrt::child<1>(out_).set(::hglrt::checked_value(size_hgl));
-            ::hglrt::child<1>(::hglrt::child<0>(out_)).set(::hglrt::mul__i64_i64(::hglrt::checked_value(size_hgl), 10));
+            ::hglrt::publish(::hglrt::child<1>(out_), ::hglrt::checked_whole(size_hgl));
+            ::hglrt::publish(::hglrt::child<1>(::hglrt::child<0>(out_)), ::hglrt::mul__i64_i64(::hglrt::checked_whole(size_hgl), 10));
         }
     }
 };
@@ -307,13 +307,13 @@ struct impl_
         // when, line 105 (TIME-3)
         if (::hglrt::fn_all_valid(outer_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(outer_hgl)))
         {
-            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl whole_hgl = ::hglrt::whole_value(outer_hgl);
+            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl whole_hgl = ::hglrt::checked_whole(outer_hgl);
             if (::hglrt::fn_modified(::hglrt::child<1>(::hglrt::child<0>(outer_hgl))))
             {
-                out_.set(::hglrt::add__i64_i64(((whole_hgl).inner_hgl).high_hgl, ::hglrt::checked_value(::hglrt::child<1>(outer_hgl))));
+                ::hglrt::publish(out_, ::hglrt::add__i64_i64(((whole_hgl).inner_hgl).high_hgl, ::hglrt::checked_whole(::hglrt::child<1>(outer_hgl))));
                 return;
             }
-            out_.set(::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(outer_hgl))));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child<0>(outer_hgl))));
             return;
         }
     }
@@ -367,12 +367,12 @@ struct impl_
     {
         // when, line 119 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(size_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(size_hgl), 1, 0.0, 0.0))
             {
-                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::Inner_hgl{1, 2}, ::hglrt::checked_value(size_hgl)});
+                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::Inner_hgl{1, 2}, ::hglrt::checked_whole(size_hgl)});
                 return;
             }
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::Inner_hgl{::std::nullopt, ::hglrt::checked_value(size_hgl), {}}, ::std::nullopt, {}});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Outer_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::Inner_hgl{::std::nullopt, ::hglrt::checked_whole(size_hgl), {}}, ::std::nullopt, {}});
             return;
         }
     }
@@ -398,7 +398,7 @@ struct impl_
     {
         // when, line 133 (TIME-3)
         {
-            ::hglrt::publish_nullable(out_, (::hglrt::fn_delta_value(quote_hgl)).bid_hgl);
+            ::hglrt::publish(out_, (::hglrt::fn_delta_value(quote_hgl)).bid_hgl);
             return;
         }
     }
@@ -425,7 +425,7 @@ struct impl_
         // when, line 147 (TIME-3)
         if (::hglrt::fn_modified(input_hgl))
         {
-            ::hglrt::publish_nullable(out_, (::hglrt::fn_delta_value(input_hgl)).value);
+            ::hglrt::publish(out_, (::hglrt::fn_delta_value(input_hgl)).value);
             return;
         }
     }
@@ -451,12 +451,12 @@ struct impl_
     {
         // when, line 158 (TIME-3)
         {
-            if ((!::hglrt::nullable_value(reading_hgl).has_value()))
+            if ((!::hglrt::checked_whole(reading_hgl).has_value()))
             {
-                out_.set(0);
+                ::hglrt::publish(out_, 0);
                 return;
             }
-            out_.set(::hglrt::mul__i64_i64(::hglrt::nullable_payload(reading_hgl), 2));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::nullable_payload(reading_hgl), 2));
             return;
         }
     }
@@ -484,18 +484,18 @@ struct impl_
         ::hglrt::Invalidation invalidated_;
         // when, line 170 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(code_hgl), 2, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(code_hgl), 2, 0.0, 0.0))
             {
                 (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
             }
-            else if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(code_hgl), 1, 0.0, 0.0))
+            else if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(code_hgl), 1, 0.0, 0.0))
             {
-                ::hglrt::publish_nullable(out_, invalidated_.admit(out_, ::std::nullopt));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::std::nullopt));
                 return;
             }
             else
             {
-                ::hglrt::publish_nullable(out_, invalidated_.admit(out_, 7));
+                ::hglrt::publish(out_, invalidated_.admit(out_, 7));
                 return;
             }
         }
@@ -523,7 +523,7 @@ struct impl_
         // when, line 178 (TIME-3)
         if (::hglrt::fn_modified(sample_hgl))
         {
-            ::hglrt::publish_nullable(out_, ::hglrt::fn_last_modified(watched_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_last_modified(watched_hgl));
             return;
         }
     }
@@ -577,7 +577,7 @@ struct impl_
     {
         // when, line 200 (TIME-3)
         {
-            out_.set(::hgl::demo_hgl::structs_hgl::m_::PlainQuote_hgl{::hglrt::checked_value(bid_hgl), ::hglrt::add__i64_i64(::hglrt::checked_value(bid_hgl), 1)});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::PlainQuote_hgl{::hglrt::checked_whole(bid_hgl), ::hglrt::add__i64_i64(::hglrt::checked_whole(bid_hgl), 1)});
             return;
         }
     }
@@ -603,7 +603,7 @@ struct impl_
     {
         // when, line 204 (TIME-3)
         {
-            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::sub__i64_i64((::hglrt::checked_value(quote_hgl)).ask_hgl, (::hglrt::checked_value(quote_hgl)).bid_hgl); const ::hgraph::Int argument_01_ = (::hglrt::fn_delta_value(quote_hgl)).bid_hgl; return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            ::hglrt::publish(out_, [&] { const ::hgraph::Int argument_00_ = ::hglrt::sub__i64_i64((::hglrt::checked_whole(quote_hgl)).ask_hgl, (::hglrt::checked_whole(quote_hgl)).bid_hgl); const ::hgraph::Int argument_01_ = (::hglrt::fn_delta_value(quote_hgl)).bid_hgl; return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -658,7 +658,7 @@ struct impl_
         // when, line 214 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl))
         {
-            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(pair_hgl)); const ::hgraph::Int argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            ::hglrt::publish(out_, [&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child<0>(pair_hgl)); const ::hgraph::Int argument_01_ = ::hglrt::checked_whole(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -711,7 +711,7 @@ struct impl_
     {
         // when, line 231 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Wrapped_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt, {}}, ::hglrt::checked_value(bid_hgl), {}});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::d_::Wrapped_hgl{::hgl::demo_hgl::structs_hgl::m_::d_::NotedQuote_hgl{::hglrt::checked_whole(bid_hgl), ::std::nullopt, {}}, ::hglrt::checked_whole(bid_hgl), {}});
             return;
         }
     }
@@ -738,8 +738,8 @@ struct impl_
         // when, line 235 (TIME-3)
         if (::hglrt::fn_all_valid(wrapped_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(wrapped_hgl)))
         {
-            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl whole_hgl = ::hglrt::whole_value(wrapped_hgl);
-            out_.set(::hglrt::add__i64_i64(((whole_hgl).noted_hgl).bid_hgl, (whole_hgl).count_hgl));
+            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl whole_hgl = ::hglrt::checked_whole(wrapped_hgl);
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(((whole_hgl).noted_hgl).bid_hgl, (whole_hgl).count_hgl));
             return;
         }
     }
@@ -793,7 +793,7 @@ struct impl_
     {
         // when, line 258 (TIME-3)
         {
-            out_.set((::hglrt::checked_value(quote_hgl)).bid_hgl);
+            ::hglrt::publish(out_, (::hglrt::checked_whole(quote_hgl)).bid_hgl);
             return;
         }
     }
@@ -825,7 +825,7 @@ struct impl_
         static constexpr auto name = "demo.structs:quote_amount";
         static void eval([[maybe_unused]] ::hgraph::In<"quote", ::hgraph::TS<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::structs_hgl::m_::quote_amount_hgl(::hglrt::checked_value(quote_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::quote_amount_hgl(::hglrt::checked_whole(quote_hgl)));
             return;
         }
     };
@@ -863,12 +863,12 @@ struct impl_
     {
         // when, line 288 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_i64_hgl(::hglrt::checked_value(bid_hgl), 1))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_i64_hgl(::hglrt::checked_whole(bid_hgl), 1))
             {
-                out_.set(::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::hgraph::Str{"high"}});
+                ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{::hglrt::checked_whole(bid_hgl), ::hgraph::Str{"high"}});
                 return;
             }
-            out_.set(::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{::hglrt::checked_whole(bid_hgl), ::std::nullopt});
             return;
         }
     }
@@ -894,13 +894,13 @@ struct impl_
     {
         // when, line 295 (TIME-3)
         {
-            [[maybe_unused]] const ::std::optional<::hgraph::Str> note_hgl = (::hglrt::checked_value(quote_hgl)).note_hgl;
+            [[maybe_unused]] const ::std::optional<::hgraph::Str> note_hgl = (::hglrt::checked_whole(quote_hgl)).note_hgl;
             if ((!note_hgl.has_value()))
             {
-                out_.set(::hgraph::Str{"none"});
+                ::hglrt::publish(out_, ::hgraph::Str{"none"});
                 return;
             }
-            out_.set((*note_hgl));
+            ::hglrt::publish(out_, (*note_hgl));
             return;
         }
     }
@@ -954,7 +954,7 @@ struct impl_
     {
         // when, line 305 (TIME-3)
         {
-            out_.set(::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl{::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::std::nullopt}, ::hglrt::checked_value(bid_hgl)});
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl{::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{::hglrt::checked_whole(bid_hgl), ::std::nullopt}, ::hglrt::checked_whole(bid_hgl)});
             return;
         }
     }
@@ -980,7 +980,7 @@ struct impl_
     {
         // when, line 309 (TIME-3)
         {
-            out_.set(::hgl::demo_hgl::structs_hgl::m_::note_is_null_hgl((::hglrt::checked_value(wrapped_hgl)).noted_hgl));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::structs_hgl::m_::note_is_null_hgl((::hglrt::checked_whole(wrapped_hgl)).noted_hgl));
             return;
         }
     }
@@ -1007,8 +1007,8 @@ struct impl_
         // when, line 320 (TIME-3)
         if (::hglrt::fn_all_valid(holding_hgl))
         {
-            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Holding_hgl whole_hgl = ::hglrt::whole_value(holding_hgl);
-            out_.set((whole_hgl).count_hgl);
+            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Holding_hgl whole_hgl = ::hglrt::checked_whole(holding_hgl);
+            ::hglrt::publish(out_, (whole_hgl).count_hgl);
             return;
         }
     }
@@ -1035,7 +1035,7 @@ struct impl_
         // when, line 345 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair_hgl)))
         {
-            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            ::hglrt::publish(out_, [&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int argument_01_ = ::hglrt::checked_whole(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -1062,7 +1062,7 @@ struct impl_
         // when, line 349 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair_hgl)))
         {
-            out_.set([&] { const ::hgraph::Int argument_02_ = [&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(::hglrt::child<0>(pair_hgl))); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }(); const ::hgraph::Int argument_03_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_02_, argument_03_); }());
+            ::hglrt::publish(out_, [&] { const ::hgraph::Int argument_02_ = [&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int argument_01_ = ::hglrt::checked_whole(::hglrt::child<1>(::hglrt::child<0>(pair_hgl))); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }(); const ::hgraph::Int argument_03_ = ::hglrt::checked_whole(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_02_, argument_03_); }());
             return;
         }
     }
@@ -1108,7 +1108,7 @@ void a_tuple_is_valid_once_one_position_is_and_all_valid_once_both_are_hgl()
                 ::std::optional<::std::tuple<::hgraph::Bool, ::hgraph::Bool>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1148,7 +1148,7 @@ void a_struct_with_an_optional_field_is_all_valid_and_read_whole_hgl()
                 ::std::optional<::std::tuple<::hgraph::Bool, ::hgraph::Bool, ::hgraph::Bool>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1183,7 +1183,7 @@ void a_whole_tuple_is_a_trace_cell_hgl()
                 ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1232,7 +1232,7 @@ void a_nested_struct_delta_is_recorded_hgl()
                 ::std::optional<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1267,7 +1267,7 @@ void a_struct_delta_reads_the_field_that_changed_hgl()
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1302,7 +1302,7 @@ void a_published_null_has_a_delta_hgl()
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1358,7 +1358,7 @@ void last_modified_follows_the_last_publication_hgl()
                 ::std::optional<::std::optional<::hgraph::DateTime>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1450,7 +1450,7 @@ void an_atomic_struct_is_a_trace_cell_hgl()
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::checked_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1523,7 +1523,7 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::checked_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1564,7 +1564,7 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                 ::std::optional<::std::optional<::hgraph::Str>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1595,7 +1595,7 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::checked_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1644,7 +1644,7 @@ void an_atomic_eval_kept_in_a_let_is_compared_hgl()
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> whole_;
                 try
                 {
-                    whole_.emplace(::hglrt::checked_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {

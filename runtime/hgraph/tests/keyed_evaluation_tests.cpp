@@ -51,7 +51,7 @@ struct StagedBookWriter {
             for (i64 i = 0; i < 200; ++i) {
                 initial.insert_or_assign("k" + std::to_string(i), i);
             }
-            hglrt::keyed_publish(out, initial);
+            hglrt::publish(out, initial);
             static_cast<void>(out[str{"bad"}]);
             return;
         }
@@ -61,20 +61,20 @@ struct StagedBookWriter {
             seen.before_all_valid = hglrt::fn_all_valid(out_);
             if (step.value() == 1) {
                 // Touching another key leaves the pre-existing invalid slot unresolved.
-                hglrt::keyed_publish(out_, BookDelta{{{"tmp", 1}}, {}});
+                hglrt::publish(out_, BookDelta{{{"tmp", 1}}, {}});
                 seen.mid_all_valid = hglrt::fn_all_valid(out_);
-                hglrt::keyed_publish(out_, BookDelta{{}, {"tmp"}});
+                hglrt::publish(out_, BookDelta{{}, {"tmp"}});
                 seen.after_all_valid = hglrt::fn_all_valid(out_);
             } else if (step.value() == 2) {
                 // Removing the invalid slot flips all_valid to true while committing only that key.
-                hglrt::keyed_publish(out_, BookDelta{{}, {"bad"}});
+                hglrt::publish(out_, BookDelta{{}, {"bad"}});
                 seen.mid_all_valid = hglrt::fn_all_valid(out_);
                 seen.after_all_valid = hglrt::fn_all_valid(out_);
             } else if (step.value() == 3) {
                 // Sparse churn on an all-valid dictionary stays silent downstream.
-                hglrt::keyed_publish(out_, BookDelta{{{"tmp", 9}}, {}});
+                hglrt::publish(out_, BookDelta{{{"tmp", 9}}, {}});
                 seen.mid_all_valid = hglrt::fn_all_valid(out_);
-                hglrt::keyed_publish(out_, BookDelta{{}, {"tmp"}});
+                hglrt::publish(out_, BookDelta{{}, {"tmp"}});
                 seen.after_all_valid = hglrt::fn_all_valid(out_);
             }
         });
@@ -122,7 +122,7 @@ struct OptionalBookWriter {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Schema> out) {
         if (step.value() == 0) {
-            hglrt::keyed_publish(out, hglrt::dict<str, std::optional<i64>>{{"present", 3}});
+            hglrt::publish(out, hglrt::dict<str, std::optional<i64>>{{"present", 3}});
             static_cast<void>(out[str{"absent"}]);
             return;
         }
@@ -150,14 +150,14 @@ struct NestedRestoreWriter {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NestedSetBookSchema> out) {
         if (step.value() == 0) {
-            hglrt::keyed_publish(out, NestedSetBook{{5, {{10, {1, 2}}, {20, {3}}}}});
+            hglrt::publish(out, NestedSetBook{{5, {{10, {1, 2}}, {20, {3}}}}});
             return;
         }
         hglrt::KeyedEvaluation<decltype(out)> staged{out};
         staged.run([&](auto& out_) {
             // Remove outer key 5, then restore only inner key 10 with {9}.
-            hglrt::keyed_publish(out_, NestedSetBookDelta{{}, {5}});
-            hglrt::keyed_publish(
+            hglrt::publish(out_, NestedSetBookDelta{{}, {5}});
+            hglrt::publish(
                 out_, NestedSetBookDelta{{{5, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{9}, {}}}}, {}}}},
                                          {}});
         });
@@ -197,14 +197,14 @@ struct DirectNestedWholeWriter {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NestedSetBookSchema> out) {
         if (step.value() == 0) {
-            hglrt::keyed_publish(out, NestedSetBook{{1, {{10, {100}}}}});
+            hglrt::publish(out, NestedSetBook{{1, {{10, {100}}}}});
         } else if (step.value() == 1) {
-            hglrt::keyed_publish(out, NestedSetBook{{1, {{10, {100}}}}});
+            hglrt::publish(out, NestedSetBook{{1, {{10, {100}}}}});
         } else if (step.value() == 2) {
-            hglrt::keyed_publish(out, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
+            hglrt::publish(out, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
         } else if (step.value() == 3) {
             // Removal-only delta on an unset nested dictionary establishes a valid empty inner dictionary.
-            hglrt::keyed_publish(
+            hglrt::publish(
                 out, NestedSetBookDelta{{{3, hglrt::dict_delta<i64, Members>{{}, {99}}}}, {}});
         }
     }
@@ -235,17 +235,17 @@ struct StagedInvalidationWriter {
         hglrt::KeyedEvaluation<decltype(out)> staged{out};
         staged.run([&](auto& out_) {
             if (step.value() == 0) {
-                hglrt::keyed_publish(out_, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
+                hglrt::publish(out_, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
             } else if (step.value() == 1) {
                 // Publish then invalidate leaves the output invalid (END-4).
-                hglrt::keyed_publish(
+                hglrt::publish(
                     out_, NestedSetBookDelta{{{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{101}, {}}}}, {}}}},
                                              {}});
                 hglrt::fn_invalidate(out_);
                 CHECK_FALSE(hglrt::fn_valid(out_));
                 CHECK_FALSE(hglrt::fn_all_valid(out_));
             } else if (step.value() == 2) {
-                hglrt::keyed_publish(out_, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
+                hglrt::publish(out_, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
             } else if (step.value() == 3) {
                 // No write follows an invalidate in one evaluation: a delta that names no
                 // change would make the dictionary valid and empty (TIME-7).
@@ -258,11 +258,11 @@ struct StagedInvalidationWriter {
                     }
                     return std::nullopt;
                 };
-                CHECK(code([&] { hglrt::keyed_publish(out_, NestedSetBook{}); }) ==
+                CHECK(code([&] { hglrt::publish(out_, NestedSetBook{}); }) ==
                       hglrt::codes::write_after_invalidate);
-                CHECK(code([&] { hglrt::keyed_publish(out_, NestedSetBookDelta{}); }) ==
+                CHECK(code([&] { hglrt::publish(out_, NestedSetBookDelta{}); }) ==
                       hglrt::codes::write_after_invalidate);
-                CHECK(code([&] { hglrt::keyed_publish(out_, NestedSetBookDelta{{}, {1}}); }) ==
+                CHECK(code([&] { hglrt::publish(out_, NestedSetBookDelta{{}, {1}}); }) ==
                       hglrt::codes::write_after_invalidate);
                 CHECK_FALSE(hglrt::fn_valid(out_));
             }
