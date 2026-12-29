@@ -3534,10 +3534,12 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             said: said.as_deref(),
             place: place.as_ref(),
-            among: selecting
-                .among
-                .as_ref()
-                .map(|among| among.iter().map(in_place).collect()),
+            among: selecting.among.as_ref().map(|among| {
+                among
+                    .iter()
+                    .filter_map(|ty| super::held::listed_output(program, ty, &in_place))
+                    .collect()
+            }),
             explicit_result: selecting.explicit_result,
             lifted: (selecting.lifted.as_ref()).map(|lifted| lifted.project(in_place)),
             callback: None,
