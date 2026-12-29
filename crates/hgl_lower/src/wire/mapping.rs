@@ -426,7 +426,8 @@ impl Builder<'_, '_> {
             let positions: Vec<_> = (0..given.len()).collect();
             // MAP-2, TYPE-14: a member or a whole of T given for a `T?`.
             let widened: Vec<_> = match &call.kind {
-                ExprKind::Call { arguments, .. } => (0..arguments.len())
+                // A `path` follows what is given, and is no input.
+                ExprKind::Call { arguments, .. } => (0..given.len())
                     .filter(|&i| arguments[i].value.widened && given[i].1.is_some())
                     .collect(),
                 _ => Vec::new(),

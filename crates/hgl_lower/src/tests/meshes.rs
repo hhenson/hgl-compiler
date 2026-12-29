@@ -650,3 +650,98 @@ test t { assert eval price(id: [\"a\"]) == [_, ok(1.0)] }
 ";
     assert_eq!(failures(&[("m.hgl", text)]), [""; 0]);
 }
+
+/// ERR-12, ERR-15, GEN-40: a default block may be a node. What is read of an
+/// ask, or of the key that it is given, stays a step of its own: the member
+/// takes the key and gives its result whole, whichever implementation it has.
+#[test]
+fn a_read_beside_an_ask_is_a_step_of_its_own() {
+    let text = r#"module m
+mesh price(id: str) -> result<f64, error> { when { return ok(1.0) } }
+fn raised(id: str) -> f64 => price(id)
+fn keyed(id: str?) -> result<f64, error> => price(id)
+"#;
+    lowered(text, |lowered| {
+        for (name, order) in [("raised", ["ask", "read"]), ("keyed", ["read", "ask"])] {
+            let body = BodyId::Declared(id(lowered.program, name));
+            let body = lowered.graphs.body(body).expect("a graph");
+            let body = &body.as_ref().expect("lowered").graph.body;
+            let steps = body.iter().flat_map(|statement| &statement.steps);
+            let found: Vec<_> = steps
+                .filter_map(|step| match step {
+                    Step::Wire(wire) => match &wire.what {
+                        Wired::Ask { ask } => {
+                            assert!(ask.key.reads.is_empty(), "{name}");
+                            Some("ask")
+                        }
+                        Wired::Read { .. } => Some("read"),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(found, order, "{name}");
+        }
+    });
+}
+
+/// EXPR-2, MESH-9: where the parts of an `eval` are held first, its `path` is
+/// not, as it is no input of the ask. The check of a plan takes each one held.
+#[test]
+fn an_eval_of_a_mesh_at_a_path_holds_its_options() {
+    let text = r#"module m
+const divisor: i64 = 2
+mesh echo{a: i64, b: i64}(n: i64) -> result<i64, error> => ok(n)
+test t {
+    let seen = eval echo{path: "b", a: 6 // divisor, b: 4 // divisor}(n: [3])
+}
+"#;
+    lowered(text, |lowered| {
+        let (_, plan) = &lowered.runs.tests().next().expect("a test").1[0];
+        let plan = plan.as_ref().expect("a plan");
+        assert!(plan.sequenced);
+        assert_eq!(plan.given.len(), 3);
+        let call = plan.call.as_ref().expect("a call");
+        let Some(Step::Wire(wire)) = call.steps.last() else {
+            panic!("a step");
+        };
+        assert!(matches!(&wire.what, Wired::Ask { ask } if ask.path.is_some()));
+    });
+}
+
+/// MESH-10: an adaptor that the run binds can ask a mesh that asks the called
+/// one in line. In a run that fails admission that is not known, and the
+/// warning is not given.
+#[test]
+fn what_an_adaptor_asks_counts_for_the_warning() {
+    let items = "module prices
+export mesh price(id: str) -> result<f64, error> => ok(1.0)
+export mesh other(id: str) -> result<f64, error> => price(id)
+";
+    let told = |entry: &str| {
+        let app = format!(
+            "application app
+use prices::{{price, other}}
+feed missing() -> f64
+feed seen() -> f64
+adaptor asks serves seen {{ seen = other(\"a\") }}
+fn entry() -> f64 => {entry}
+bind asks
+eval entry()
+"
+        );
+        failures(&[("prices.hgl", items), ("app.hgl", app.as_str())])
+    };
+    assert_eq!(told("price(\"a\")"), [""; 0]);
+    let refused = told("price(\"a\") + missing()");
+    assert!(
+        refused
+            .iter()
+            .any(|one| one.starts_with("admission.not_bound")),
+        "{refused:?}"
+    );
+    assert!(
+        !refused.iter().any(|one| one.starts_with("mesh.no_ask")),
+        "{refused:?}"
+    );
+}

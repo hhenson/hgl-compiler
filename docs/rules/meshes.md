@@ -85,7 +85,7 @@ lowering: partial
 
 - Condition 3: `Stands::path` gives the path of the instance that an ask is for. One of the member's own mesh with no path is for the member's, and any other for the instance at none. An option left out has its default in each ask.
 - Condition 5: generic arguments that change without end are `generic.instance_limit`.
-- A `path` from a constant that the compiler does not work out is refused in a run that reaches it, as that of a service is (local `admission.path_unread`).
+- A `path` from a constant that the compiler does not work out is refused in a run that reaches it, as that of a service is (local `admission.path_unread`). One in an `impl fn` of a mesh is not refused yet, as admission follows an ask only into the default block (#3902).
 - Left: the values of options, and `graph.instance_limit` (#3905).
 
 hgl-rust: planned
@@ -100,4 +100,4 @@ diagnostics: partial
 
 lowering: done
 
-- `mesh.no_ask` is told at the function that a run statement takes, by `hgl check` and by a build, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known, as below a graph with no instance. `@suppress_warning` before that function acknowledges it (ERR-10).
+- `mesh.no_ask` is told at the function that a run statement takes, by `hgl check` and by a build, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known: below a graph or an adaptor with no instance, or where the run fails admission. `@suppress_warning` before that function acknowledges it (ERR-10).

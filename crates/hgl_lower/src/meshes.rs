@@ -111,8 +111,8 @@ pub struct MeshRun {
     /// The meshes that are joined, each mesh in one group. A group is one host
     /// in the run's graph.
     pub groups: Vec<Group>,
-    /// Something that the run composes has no instance, so it may ask more than
-    /// is known here.
+    /// Something that the run composes has no instance, or the run failed
+    /// admission, so it may ask more than is known here.
     pub unknown: bool,
 }
 
@@ -341,7 +341,7 @@ impl Laying<'_> {
     /// Lays out what the run of `root` asks.
     fn run(&mut self, root: &Root) -> MeshRun {
         let entry = self.asks(&root.entry);
-        let mut unknown = entry.unknown;
+        let mut unknown = entry.unknown || root.unknown;
         let mut outside = entry.meshes.clone();
         let services = self.services;
         for sites in root

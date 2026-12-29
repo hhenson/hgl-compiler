@@ -274,9 +274,11 @@ pub(crate) struct Root {
     pub(crate) at: Location,
     /// What the call of its entry composes.
     pub(crate) entry: Sites,
-    /// The graphs of the adaptors it binds. None of a run that failed
-    /// admission.
+    /// The graphs of the adaptors it binds.
     pub(crate) adaptors: Vec<BodyId>,
+    /// An adaptor of it is not among them: the run failed admission, or the
+    /// adaptor has no instance.
+    pub(crate) unknown: bool,
 }
 
 /// Each run of `program`: each eval and run of its tests, then its
@@ -342,6 +344,14 @@ impl Services {
                     Some(test) => self.eval(run.module, test, run.at),
                     None => self.application(run.module),
                 };
+                // A run that has something to admit and no plan is refused.
+                let binds = &program.modules[run.module].binds;
+                let refused = plan.is_none()
+                    && (binds.iter().any(|bind| bind.test == run.test) || !entry.reaches_nothing());
+                let unmade = plan.is_some_and(|plan| {
+                    let mut graphs = plan.graphs.iter();
+                    graphs.any(|graph| graph.body.is_none() && !plan.bindings[graph.binding].native)
+                });
                 let graphs = plan.into_iter().flat_map(|plan| &plan.graphs);
                 Root {
                     module: run.module,
@@ -349,6 +359,7 @@ impl Services {
                     at: run.at,
                     entry,
                     adaptors: graphs.filter_map(|graph| graph.body).collect(),
+                    unknown: refused || unmade,
                 }
             })
             .collect()
