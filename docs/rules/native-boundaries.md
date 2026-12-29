@@ -116,6 +116,8 @@ hgraph: partial
 - Removing a required provider source or header invalidates a reusable build and reports
   the missing file. Edits to handwritten includes also invalidate reuse. A planned
   output that would overwrite a scanned provider input stops generation.
+  If a build without PCH finds the Core wrapper absent, an older stamp
+  cannot claim a handwritten header later reached through a provider link.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
 - Left: user-supplied native candidates, non-HGL temporal bodies,

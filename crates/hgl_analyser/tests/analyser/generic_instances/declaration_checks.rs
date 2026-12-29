@@ -372,3 +372,23 @@ const fn used() -> str => all(Row(value: 1)) + direct(2) + listed(3)
 "#,
     );
 }
+
+/// GEN-3, ERR-9: only an admitted request reaches the body (TYPE-1).
+#[test]
+fn instantiate_checks_requires_before_pack_keys() {
+    let source = r#"const fn pack_set<T, ...Ts>() -> i64
+    requires T == str {
+    for k in arg_keys(Ts) {
+        if T is i64 && k == 0 { let s: set<Ts[k]>? = null }
+    }
+    return 0
+}
+instantiate pack_set<i64, f64, i64>
+"#;
+    let rejected = module(source);
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+    let admitted = module(&source.replace("requires T == str", "requires T == i64"));
+    assert_eq!(admitted.findings.len(), 1, "{}", admitted.report);
+    assert_eq!(admitted.findings[0].code, "type/key.unstable");
+}

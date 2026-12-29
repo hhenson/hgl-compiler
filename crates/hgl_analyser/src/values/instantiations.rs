@@ -107,61 +107,10 @@ fn materialize_module(
             let mut rejected = Vec::new();
             let mut accepted = false;
             for check in checks {
-                let callee_module = &program.modules[check.callee.0];
-                let callee_decl = &callee_module.declarations[check.callee.1];
-                let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1)
-                else {
-                    continue;
-                };
                 let mark = typer.mark();
                 let before = typer.results.diagnostics.len();
-                let trial = typer.with_requirement_root(check.at, |typer| {
-                    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
-                    if typer.results.diagnostics.as_slice()[before..]
-                        .iter()
-                        .any(|report| report.severity == Severity::Error)
-                    {
-                        return Vec::new();
-                    }
-                    // GEN-8, TYPE-3: check inheritance and applied structs
-                    // inside this role's trial, before materialization.
-                    let given = signature.written_generics().into_iter().zip(&arguments);
-                    if typer.misforwarded(
-                        &callee_decl.name,
-                        &signature.generics,
-                        given.enumerate().map(|(index, (slot, argument))| {
-                            (slot, argument, move || {
-                                crate::read::generic_location(body, check.request, index, check.at)
-                            })
-                        }),
-                    ) {
-                        return Vec::new();
-                    }
-                    match callee_decl.kind {
-                        DeclarationKind::Function(_)
-                        | DeclarationKind::Mesh
-                        | DeclarationKind::Dispatch => materialize_function(
-                            typer,
-                            check.at,
-                            check.callee,
-                            signature,
-                            &arguments,
-                        )
-                        .into_iter()
-                        .collect(),
-                        DeclarationKind::Operator => materialize_operator(
-                            typer,
-                            check.at,
-                            OperatorRef {
-                                module: check.callee.0,
-                                declaration: check.callee.1,
-                            },
-                            signature,
-                            &arguments,
-                        ),
-                        _ => Vec::new(),
-                    }
-                });
+                let trial = typer
+                    .with_requirement_root(check.at, |typer| trial_request(typer, check, before));
                 let reports = &typer.results.diagnostics.as_slice()[before..];
                 if reports
                     .iter()
@@ -193,6 +142,81 @@ fn materialize_module(
         }
         for request in selected {
             push_unique(&mut requests, request);
+        }
+    }
+    requests
+}
+
+/// GEN-8: resolve one role of a request and check the keys of its instance
+/// only after the role's requirements have been judged.
+fn trial_request(
+    typer: &mut Typer<'_>,
+    check: &crate::types::InstantiationCheck,
+    before: usize,
+) -> Vec<InstantiationRequest> {
+    let program = typer.env.program;
+    let body = program.body_tree.owner(check.owner);
+    let callee_module = &program.modules[check.callee.0];
+    let callee_decl = &callee_module.declarations[check.callee.1];
+    let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1) else {
+        return Vec::new();
+    };
+    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
+    if typer.results.diagnostics.as_slice()[before..]
+        .iter()
+        .any(|report| report.severity == Severity::Error)
+    {
+        return Vec::new();
+    }
+    // GEN-8, TYPE-3: check inheritance and applied structs
+    // inside this role's trial, before materialization.
+    let given = signature.written_generics().into_iter().zip(&arguments);
+    if typer.misforwarded(
+        &callee_decl.name,
+        &signature.generics,
+        given.enumerate().map(|(index, (slot, argument))| {
+            (slot, argument, move || {
+                crate::read::generic_location(body, check.request, index, check.at)
+            })
+        }),
+    ) {
+        return Vec::new();
+    }
+    let requests = match callee_decl.kind {
+        DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch => {
+            materialize_function(typer, check.at, check.callee, signature, &arguments)
+                .into_iter()
+                .collect()
+        }
+        DeclarationKind::Operator => materialize_operator(
+            typer,
+            check.at,
+            OperatorRef {
+                module: check.callee.0,
+                declaration: check.callee.1,
+            },
+            signature,
+            &arguments,
+        ),
+        _ => Vec::new(),
+    };
+    // GEN-3, ERR-9: a failed requirement ends this role's
+    // trial before any instance-specific body checks.
+    if !typer.results.diagnostics.as_slice()[before..]
+        .iter()
+        .any(|report| report.severity == Severity::Error)
+    {
+        let mut keys = Diagnostics::new();
+        crate::key_types::check_instantiation(
+            program,
+            check,
+            signature,
+            &arguments,
+            check_branch_keys,
+            &mut keys,
+        );
+        for report in keys.as_slice() {
+            typer.results.diagnostics.emit(report.clone());
         }
     }
     requests
@@ -360,7 +384,7 @@ fn materialize_function(
     if let Some((condition, held, _)) =
         typer.requires_told_with_packs(callee, &generics, &type_packs, None)
     {
-        if held == Some(false) && !typer.results.diagnostics.has_errors() {
+        if held == Some(false) && !has_error_in(typer.results.diagnostics, at) {
             typer
                 .results
                 .diagnostics
@@ -414,7 +438,7 @@ fn with_defaults(
 
 /// CTRL-16, GEN-7j: check branch keys with the request's completed
 /// arguments (GEN-2d) and return the branches to skip in the body check.
-pub(crate) fn check_branch_keys(
+fn check_branch_keys(
     program: &Program,
     callee: (usize, usize),
     map: &[(Location, &Argument)],
