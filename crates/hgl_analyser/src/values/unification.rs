@@ -618,6 +618,32 @@ pub(super) fn type_pack(parameter: &Parameter, generics: &[GenericParameter]) ->
     parameter.type_pack(generics)
 }
 
+/// A value pack observes its own bounds, those of its type pack, and
+/// the length of any type sequence the call writes (GEN-10, #336).
+pub(super) fn pack_bounds(
+    parameter: &Parameter,
+    generics: &[GenericParameter],
+    written: Option<&hir::TypePackArgument>,
+) -> (u64, Option<u64>) {
+    let (mut minimum, mut maximum) = parameter.pack_bounds;
+    if let Some(index) = type_pack(parameter, generics) {
+        if let GenericKind::Pack {
+            minimum: lower,
+            maximum: upper,
+        } = generics[index].kind
+        {
+            minimum = minimum.max(lower);
+            maximum = maximum.into_iter().chain(upper).min();
+        }
+        if let Some(written) = written.filter(|pack| pack.parameter == index) {
+            let count = written.types.len() as u64;
+            minimum = minimum.max(count);
+            maximum = Some(maximum.map_or(count, |maximum| maximum.min(count)));
+        }
+    }
+    (minimum, maximum)
+}
+
 /// The length range of a tuple capture, including repeated forwarded packs.
 pub(super) fn tuple_pack_cardinality(
     pack: &hir::TypePackArgument,

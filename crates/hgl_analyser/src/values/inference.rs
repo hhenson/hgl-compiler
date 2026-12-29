@@ -8,7 +8,7 @@ use super::unification::{
     tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
-    has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
+    has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
@@ -4608,32 +4608,6 @@ fn written_pack(signature: &Signature, first_pack: Option<usize>) -> Option<usiz
                     })
             })
         })
-}
-
-/// A value pack observes its own bounds, those of its type pack, and
-/// the length of any type sequence the call writes (GEN-10, #336).
-pub(super) fn pack_bounds(
-    parameter: &Parameter,
-    generics: &[GenericParameter],
-    written: Option<&hir::TypePackArgument>,
-) -> (u64, Option<u64>) {
-    let (mut minimum, mut maximum) = parameter.pack_bounds;
-    if let Some(index) = type_pack(parameter, generics) {
-        if let GenericKind::Pack {
-            minimum: lower,
-            maximum: upper,
-        } = generics[index].kind
-        {
-            minimum = minimum.max(lower);
-            maximum = maximum.into_iter().chain(upper).min();
-        }
-        if let Some(written) = written.filter(|pack| pack.parameter == index) {
-            let count = written.types.len() as u64;
-            minimum = minimum.max(count);
-            maximum = Some(maximum.map_or(count, |maximum| maximum.min(count)));
-        }
-    }
-    (minimum, maximum)
 }
 
 /// The places a call's arguments are given to, where their types name
