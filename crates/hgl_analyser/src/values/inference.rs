@@ -28,7 +28,7 @@ use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, typed_by_place};
 use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
-use super::fit::{collected, fixed_list_for_unsized, not_null, open, placed, whole};
+use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
 use super::forms::Taken;
 use super::held::{ordinary_place, publications, trace_input_type, trace_pack_type};
 use super::operands::{constant_text, generic_default};
@@ -715,6 +715,11 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TYPE-11: use declared parameter types for both written and inferred arguments.
+    pub(super) fn value_type_from_signature(&self, value: &ConstantValue) -> Option<Type> {
+        self.inferred_value_type(value, &|at| self.declared_parameter_type(at))
+    }
+
     /// The type of `value`, a constant an argument's type gives: of one
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
@@ -870,19 +875,12 @@ impl<'a> Typer<'a> {
         slot: Option<Type>,
         expected: &Type,
     ) -> Option<String> {
-        let declared = |at| {
-            self.env
-                .signature
-                .generics
-                .iter()
-                .find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
-                    _ => None,
-                })
-        };
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value, &declared)),
+            // GEN-13b: an unmarked struct parameter has the type of
+            // its argument. Its placeholder must not hide that type.
+            slot.filter(|ty| *ty != Type::Unknown)
+                .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
@@ -1271,7 +1269,11 @@ impl<'a> Typer<'a> {
         faulty |= self.misforwarded(
             &name.text,
             generics,
-            slots.iter().copied().zip(supplied.unwrap_or_default()),
+            slots
+                .iter()
+                .copied()
+                .zip(supplied.unwrap_or_default())
+                .map(|(slot, (at, argument))| (slot, argument, move || *at)),
         );
         let mut pack = None;
         if let Some(index) = positional
@@ -2628,7 +2630,8 @@ impl<'a> Typer<'a> {
             return true;
         };
         if conflict
-            || !super::fit::possible_template(self.env.program, template, &actual)
+            || !(super::fit::possible_template(self.env.program, template, &actual)
+                || self.fits_template(template, &actual))
             || !repeated_inputs_agree(pattern, template, &actual)
         {
             self.template_mismatch(node.at(), template, &actual);
@@ -4116,24 +4119,11 @@ pub(super) fn may_widen(found: &Option<Argument>) -> bool {
     }
 }
 
-/// The number of entries written out, as a list's size (TYPE-10).
-fn entry_count(length: usize) -> Option<Constant> {
-    let count = i64::try_from(length).ok()?;
-    Some(Constant {
-        text: count.to_string(),
-        value: ConstantValue::Int(count),
-    })
-}
-
 /// GEN-16h, TYPE-10: [`counted`] for a requirement option, whose
 /// written entries are available from the source before HIR exists.
 pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Type) {
     let node = node.ungrouped();
-    match (
-        node.aggregate(),
-        super::fit::not_null(Some(pattern)),
-        actual,
-    ) {
+    match (node.aggregate(), not_null(Some(pattern)), actual) {
         (
             Some(Aggregate::Sequence),
             Some(Type::List {
@@ -4168,20 +4158,45 @@ pub(super) fn counted_option(pattern: &Type, node: Written<'_>, actual: &mut Typ
 /// and EXPR-9: "The annotation selects the collection type. So does the
 /// type of a parameter or a field, whether or not its element types are
 /// bound". A list that is not written there, a local's `list<i64>`, has no
-/// count to give, and stays as it is.
+/// count to give, and stays as it is. A comprehension can supply the
+/// number of passes established when reading its iterable (EXPR-17).
 pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
     match (pattern, &value.kind, actual) {
         (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
+        // EXPR-17: a fixed iterable can pass on a generic count. An
+        // unknown count awaiting selection supplies no evidence. The
+        // entry can give inner sizes even for an unsized outer place.
+        (
+            Type::List {
+                element: pattern,
+                size,
+            },
+            hir::ExprKind::ListComprehension {
+                entry,
+                collection_size,
+                ..
+            },
+            Type::List { element, size: own },
+        ) => {
+            let extent = own.or_else(|| {
+                size.as_ref()?;
+                collection_size
+                    .as_deref()
+                    .filter(|count| {
+                        crate::constant::worked_out(&count.value)
+                            && !matches!(count.value, ConstantValue::Unknown)
+                    })
+                    .cloned()
+            });
+            Type::list(counted(pattern, entry, *element), extent)
+        }
         (
             Type::List {
                 element: pattern,
                 size,
             },
             hir::ExprKind::Sequence(entries),
-            Type::List {
-                element,
-                size: None,
-            },
+            Type::List { element, size: own },
         ) => {
             // The entries are of one type, which the first that is itself
             // written out gives its sizes. The others are held to it when
@@ -4189,7 +4204,9 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
             let element = match entries.iter().find(|entry| {
                 matches!(
                     entry.kind,
-                    hir::ExprKind::Sequence(_) | hir::ExprKind::Tuple(_)
+                    hir::ExprKind::Sequence(_)
+                        | hir::ExprKind::Tuple(_)
+                        | hir::ExprKind::ListComprehension { .. }
                 )
             }) {
                 Some(entry) => counted(pattern, entry, *element),
@@ -4197,7 +4214,7 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
             };
             Type::list(
                 element,
-                size.as_ref().and_then(|_| entry_count(entries.len())),
+                own.or_else(|| size.as_ref().and_then(|_| entry_count(entries.len()))),
             )
         }
         // Entries that give no one type of their own, `[]` or two structs

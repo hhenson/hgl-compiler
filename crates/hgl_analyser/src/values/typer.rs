@@ -101,6 +101,8 @@ pub(super) struct Typer<'a> {
     /// The conjuncts of a callee's `requires` that name what only an instance
     /// knows, while the others are judged ([`Typer::leaving_to_instance`]).
     pub(super) left_to_instance: Vec<crate::body::Site>,
+    /// UNIT-8: generic defaults already being checked against a resolved type.
+    pub(super) checking_defaults: Vec<Location>,
     /// The slices that wait for their place while an operand is read for its
     /// type alone ([`Typer::sliced_operand`]).
     pub(super) placeless: Option<Placeless>,
@@ -267,6 +269,7 @@ impl<'a> Typer<'a> {
             solver: Solver::default(),
             defaulted: None,
             left_to_instance: Vec::new(),
+            checking_defaults: Vec::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),

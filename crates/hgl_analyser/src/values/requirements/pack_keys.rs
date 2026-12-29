@@ -12,7 +12,7 @@ use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, TypePackArgument};
 use crate::program::{Binding, Module, Program};
 use crate::types::{ConstantValue, Detail, Pack, Signature, Type};
-use crate::values::dependent_packs::reads_names;
+use crate::values::dependent_packs::{names_pack, reads_names};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
@@ -77,7 +77,7 @@ fn callable_of(program: &Program, pack: Location) -> Option<(&Module, &Signature
 /// FN-8, condition 3, GEN-17a, condition 3: whether each entry of the type pack
 /// at `pack` has a name, as those of an ordinary named pack have. Another use of
 /// it, as a tuple's types or a function's inputs, may give an entry a position.
-pub(super) fn only_names(program: &Program, pack: Location) -> bool {
+pub(in crate::values) fn only_names(program: &Program, pack: Location) -> bool {
     let Some((module, signature)) = callable_of(program, pack) else {
         return false;
     };
@@ -95,7 +95,8 @@ pub(super) fn only_names(program: &Program, pack: Location) -> bool {
 
 /// Whether each key of the caller's pack at `pack` is one of that at `other`.
 /// FN-8b: what `args: ...{As for f}` takes are inputs of `f`, so with
-/// `f: const fn(...{Ps})` each key of `As` is one of `Ps`.
+/// `f: const fn(...{Ps})` each key of `As` is one of `Ps`. Of several functions
+/// that read `Ps` the first names its entries, and `f` has to be that one.
 pub(super) fn keys_within(program: &Program, pack: Location, other: Location) -> bool {
     if pack == other {
         return true;
@@ -106,15 +107,16 @@ pub(super) fn keys_within(program: &Program, pack: Location, other: Location) ->
     signature.parameters.iter().any(|parameter| {
         let takes = (parameter.type_pack(&signature.generics))
             .is_some_and(|slot| signature.generics[slot].at == pack);
-        let function = (module.dependent_packs.get(&parameter.at))
-            .and_then(|dependent| {
-                (signature.parameters.iter()).find(|one| one.at == dependent.function)
-            })
-            .map(|function| &function.ty);
+        let naming = names_pack(signature.parameters.iter().map(|one| &one.ty), other)
+            .map(|index| &signature.parameters[index]);
+        let dependent = module.dependent_packs.get(&parameter.at);
         takes
-            && matches!(function, Some(Type::Function(template))
-                if template.named_pack.as_ref().is_some_and(|pack| pack.at == other)
-                    && template.ordinary_parameters().next().is_none())
+            && naming.zip(dependent).is_some_and(|(naming, dependent)| {
+                naming.at == dependent.function
+                    && !naming.has_default
+                    && matches!(&naming.ty, Type::Function(template)
+                        if template.ordinary_parameters().next().is_none())
+            })
     })
 }
 
@@ -215,6 +217,14 @@ pub(super) fn name_relation(
     Some(one_of(others.iter().map(same)).map(|held| held != negated))
 }
 
+/// Where the pack that `name` refers to is declared.
+pub(super) fn declared_at(program: &Program, name: &SourceUse) -> Option<Location> {
+    match program.binding_of(name.owner, name.used)? {
+        Binding::Local { at, .. } => Some(*at),
+        _ => None,
+    }
+}
+
 /// Whether `operand` reads one of the keys that quantifiers bind at `keys`,
 /// other than to name a member with it, `Ps[k]`.
 fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool {
@@ -302,7 +312,28 @@ fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
     stated.filter_map(move |(at, (key, _))| (!earlier(at, key)).then_some(key))
 }
 
+/// What is known of a pack of the body that a call gives on.
+pub(in crate::values) struct GivenPack {
+    /// The fewest types an instance gives it.
+    pub(in crate::values) fewest: u64,
+    /// The keys it is stated to have.
+    pub(in crate::values) keys: Vec<ConstantValue>,
+}
+
 impl Typer<'_> {
+    /// What the body states of `pack`, a type pack of its own.
+    pub(in crate::values) fn given_pack(&self, pack: Location) -> GivenPack {
+        let stated = self.stated_pack(pack);
+        let keys = present(&stated.keys).filter_map(|key| match key {
+            PackKey::Name(name) => Some(ConstantValue::Str(name.clone())),
+            PackKey::Position(at) => i64::try_from(*at).ok().map(ConstantValue::Int),
+        });
+        GivenPack {
+            fewest: stated.fewest,
+            keys: keys.collect(),
+        }
+    }
+
     /// FN-19: a spread retains its keys where no entry can be
     /// consumed by another slot.
     pub(in crate::values) fn spread_keys_avoid_slots(

@@ -225,7 +225,7 @@ fn with_lengths(pack: &TypePackArgument, sources: &[Source]) -> TypePackArgument
 /// The most entries that a pack is read with, and the most passes that all the
 /// lengths together take. Past either the condition is not told.
 const ENTRIES: u64 = crate::INSTANCES as u64;
-const PASSES: u64 = 1 << 14;
+const PASSES: u64 = 1 << 16;
 
 /// The fewest and the most types to read each of `sources` with. `None` where
 /// that would take too many entries or passes, which is known before one is
@@ -268,21 +268,26 @@ fn lengths(
         .map(|&(at, (low, high))| (at, low, high.map_or(furthest, |high| high.min(furthest))))
         .map(|(at, low, high)| (at, low, high.max(low)))
         .collect();
-    let most = |at: Location| {
-        let of = lengths.iter().find(|(source, ..)| *source == at);
-        of.map_or(0, |(_, _, high)| *high)
-    };
-    let entries = (place.type_packs.iter())
-        .filter(read)
-        .map(|pack| {
+    // The most entries of one pack where each source has one length of these.
+    let entries = |now: &[u64]| {
+        let length = |at: Location| {
+            let of = sources.iter().position(|source| *source == at);
+            of.map_or(0, |index| now[index])
+        };
+        let of_pack = |pack: &TypePackArgument| {
             (pack.types.iter()).fold(0u64, |sum, ty| {
-                sum.saturating_add(pack.element_source(ty).0.map_or(1, most))
+                sum.saturating_add(pack.element_source(ty).0.map_or(1, length))
             })
-        })
-        .max()?;
-    let instances = (lengths.iter()).fold(1u64, |all, (_, low, high)| {
-        all.saturating_mul((high - low).saturating_add(1))
-    });
+        };
+        (place.type_packs.iter().filter(read))
+            .map(of_pack)
+            .max()
+            .unwrap_or(0)
+    };
+    let longest: Vec<_> = lengths.iter().map(|(_, _, high)| *high).collect();
+    if entries(&longest) > ENTRIES {
+        return None;
+    }
     // Each quantifier in another passes over a pack once more.
     let deepest = (condition.operations())
         .filter(|node| node.quantifier().is_some())
@@ -292,8 +297,25 @@ fn lengths(
         })
         .max()
         .unwrap_or(0);
-    let passes = (0..deepest).fold(instances, |all, _| all.saturating_mul(entries.max(1)));
-    (entries <= ENTRIES && passes <= PASSES).then_some(lengths)
+    let mut now: Vec<_> = lengths.iter().map(|(_, low, _)| *low).collect();
+    let mut passes = 0u64;
+    loop {
+        let one = entries(&now).max(1);
+        passes = (0..deepest)
+            .fold(1u64, |all, _| all.saturating_mul(one))
+            .saturating_add(passes);
+        if passes > PASSES {
+            return None;
+        }
+        // The next lengths, as [`judged`] takes them.
+        let Some(next) = (0..now.len()).rev().find(|&one| now[one] < lengths[one].2) else {
+            return Some(lengths);
+        };
+        now[next] += 1;
+        for later in next + 1..now.len() {
+            now[later] = lengths[later].1;
+        }
+    }
 }
 
 /// The most packs that one type written in `condition` expands, `2` of

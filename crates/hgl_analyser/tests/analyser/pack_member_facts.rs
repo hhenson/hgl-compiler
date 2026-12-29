@@ -955,6 +955,7 @@ fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
             "...Us",
             "...Ws",
         ),
+        ("k != 127", "...Us{0:128}", "...Us", "...Us"),
         ("k != 200000000", "...Us{200000001}", "...Us", "...Us"),
         ("k != 200000000", "...Us{200000000:*}", "...Us", "...Us"),
     ] {
@@ -971,6 +972,9 @@ fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
         ),
         (has, "...Us{6}, ...Ws{0:12}", "...Ws", "...Us, ...Us"),
         ("list<Vs[k]> != i64", "...Us{40}", "...Us", "...Us"),
+        // Each length takes the passes of its own entries, not of the most.
+        ("k != 128", "...Us{0:128}", "...Us", "...Us"),
+        ("k != 250", "...Us{0:250}", "...Us", "...Us"),
     ] {
         accepts(&program(asked, packs, x, y));
     }
@@ -1050,6 +1054,25 @@ fn a_named_pack_passed_on_hides_nothing_of_a_positional_one() {
         "k in {0, 1}",
         " requires each k in arg_keys(Us) { k in {0, 1} }",
     ));
+}
+
+/// GEN-2, GEN-17a, FN-8c: of several functions that read a pack the first names
+/// its entries. The arguments of another are not among those names.
+#[test]
+fn the_arguments_of_a_function_are_keys_of_the_pack_that_it_names() {
+    let program = |of: &str, given: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ps, ...As>(f: const fn(...{{Ps}}) -> i64, args: ...{{As}}) -> i64 \
+             requires each k in arg_keys(As) {{ k in arg_keys(Ps) }} => 1\n\
+             const fn relay<...Ps, ...As>(f: const fn(...{{Ps}}) -> i64, g: const fn(...{{Ps}}) -> i64, args: ...{{As for {of}}}) -> i64 \
+             => need({given}, ...args)\n"
+        )
+    };
+    accepts(&program("f", "f"));
+    for (of, given) in [("g", "f"), ("f", "g"), ("g", "g")] {
+        rejects(&program(of, given), "constraint/requires.unmet");
+    }
 }
 
 /// GEN-7d, GEN-10, EXPR-5: a guaranteed positional member can

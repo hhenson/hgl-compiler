@@ -4,6 +4,7 @@
 //! of a call that waits is judged by [`pending_requires`].
 
 mod pending_requires;
+mod witnesses;
 
 use super::pack_entries::{ForwardedInput, pack_operand, spread_operands};
 use crate::body::{

@@ -1568,10 +1568,71 @@ fn only_what_can_bind_a_generic_keeps_it_from_its_default() {
         ("any k in arg_keys(Ts) { k != N }", "", false),
         ("any k in arg_keys(Ts) { k != N }", "{1:*}", true),
         ("any k in arg_keys(Ts) { k == N }", "{1:*}", true),
+        ("any k in arg_keys(Ts) { k == N }", "", false),
+        ("any k in arg_keys(Ts) { k == N } && N != 0", "{1:*}", false),
+        ("any k in arg_keys(Ts) { k == N } && N != 0", "{2:*}", true),
         ("N != 2", "", true),
     ] {
         let read = check(&[("m.hgl", &source(asked, bounds))]);
         assert_eq!(!read.rejected, holds, "{asked}: {}", read.report);
+    }
+}
+
+#[test]
+fn a_witness_is_known_for_every_length_before_its_binding_waits() {
+    // GEN-7c, GEN-10b: which entry binds the parameter is the instance's to
+    // say. That one does is judged where the body is declared.
+    let list = "any T in types(Ts) { T == list<f64, M> }";
+    let same = "any X in types(Ts) { X == T }";
+    let of_two = "any X in types(Ts) { X == T } && T in {i64, str}";
+    for (generic, asked, own, stated, holds) in [
+        ("const M: i64", list, "...Us{1:*}", "", false),
+        (
+            "const M: i64",
+            list,
+            "...Us",
+            " requires any U in types(Us) { U == list<f64, 3> }",
+            true,
+        ),
+        (
+            "const M: i64",
+            list,
+            "...Us, const K: i64",
+            " requires any U in types(Us) { U == list<f64, K> }",
+            true,
+        ),
+        ("T", same, "...Us{1:*}", "", true),
+        ("T", same, "...Us", "", false),
+        ("T", of_two, "...Us{1:*}", "", false),
+        (
+            "T",
+            of_two,
+            "...Us",
+            " requires any U in types(Us) { U == i64 }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<...Ts, {generic}>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn relay<{own}>(xs: ...Us) -> i64{stated} => need(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+    // GEN-17a: a name gives a `str`, where the pack has an entry.
+    for (kind, bounds, stated, holds) in [
+        ("str", "{1:*}", "", true),
+        ("str", "", " requires \"a\" in arg_keys(Us)", true),
+        ("str", "", "", false),
+        ("i64", "{1:*}", "", false),
+    ] {
+        let source = format!(
+            "module m\nconst fn label<const s: {kind}, ...Ts>(xs: ...{{Ts}}) -> {kind} \
+             requires any p in arg_keys(Ts) {{ s == p }} => s\n\
+             const fn relay<...Us{bounds}>(xs: ...{{Us}}) -> {kind}{stated} => label(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
     }
 }
 
@@ -1600,6 +1661,19 @@ fn a_call_that_gives_a_pack_on_leaves_no_unstated_law_to_a_default() {
             let read = check(&[("m.hgl", &source(asked, stated, call, used))]);
             assert_eq!(codes(&read), NONE, "{asked} {call}: {}", read.report);
         }
+    }
+    // GEN-8d: `null` gives `b` no type, and no entry can reach it.
+    for (given, expected) in [
+        ("null", &["type/generic.unresolved"][..]),
+        ("Box<true>(x: 1)", &NONE[..]),
+    ] {
+        let source = format!(
+            "module m\nstruct Box<const b: bool> {{ x: i64 }}\n\
+             const fn late<const law: bool = associative(f), ...Ts>(f: const fn(i64, i64) -> i64, b: Box<law>?, xs: ...Ts) -> bool => law\n\
+             const fn outer<...Ts>(f: const fn(i64, i64) -> i64, xs: ...Ts) -> bool => late(f, {given}, ...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(codes(&read), expected, "{given}: {}", read.report);
     }
 }
 

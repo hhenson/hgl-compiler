@@ -97,6 +97,19 @@ impl Typer<'_> {
         self.reject(report, callee, generics, type_packs);
     }
 
+    /// Rejects the call at `at`, whose `requires`, `condition`, is not known to
+    /// hold for `reason`.
+    pub(in crate::values) fn reject_untold(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        (condition, reason): (&SourceUse, &str),
+    ) {
+        let report = super::untold_with_reason(self.env.program, callee, at, condition, reason);
+        self.reject(report, callee, generics, type_packs);
+    }
+
     /// `judge`, with the conjuncts at `sites` of the condition it judges left
     /// to the instance, which knows what they name.
     pub(in crate::values) fn leaving_to_instance<R>(
