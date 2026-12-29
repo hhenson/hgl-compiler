@@ -61,6 +61,10 @@ fn only_a_function_typed_parameter_conflicts_with_the_type_query() {
             "struct.hgl",
             "module struct_query\nstruct type { x: i64 }\n",
         ),
+        (
+            "channel.hgl",
+            "module channel_query\nchannel type(command: str) -> i64\n",
+        ),
     ]);
     assert_eq!(
         checked.summary(),

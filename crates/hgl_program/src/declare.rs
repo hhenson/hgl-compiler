@@ -11,7 +11,7 @@
 //! lines and top-level owners, and each owner's descriptor, in file and
 //! source order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
@@ -218,8 +218,12 @@ fn check_reserved_names(module: &Module, diagnostics: &mut Diagnostics) {
         }
         // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
         if declaration.name == "type"
-            && (declaration.kind.binding_role().is_some()
-                || declaration.kind == DeclarationKind::Operator)
+            && matches!(
+                declaration.kind,
+                DeclarationKind::Function(_)
+                    | DeclarationKind::NativeFunction(_)
+                    | DeclarationKind::Operator
+            )
         {
             diagnostics.emit(error(
                 Category::Name,
@@ -950,6 +954,7 @@ fn bind_declarations(module: &mut Module, diagnostics: &mut Diagnostics) {
 pub(crate) fn bind_test_declarations(
     program: &mut Program,
     index: usize,
+    import_conflicts: &HashSet<usize>,
     diagnostics: &mut Diagnostics,
 ) {
     let core = program.core();
@@ -963,7 +968,7 @@ pub(crate) fn bind_test_declarations(
             continue;
         };
         // A candidate is reached through its operator, with no binding of its own.
-        if !declaration.kind.binds_name() {
+        if !declaration.kind.binds_name() || import_conflicts.contains(&position) {
             continue;
         }
         let name = &declaration.name;
@@ -973,25 +978,16 @@ pub(crate) fn bind_test_declarations(
                 .lookup(name)
                 .find(|declaration| declaration.is_public())
         });
-        // UNIT-12 reserves imported names across the entire module.
-        let imported = module
-            .files
-            .iter()
-            .flat_map(|file| &file.imports)
-            .find(|import| &import.name == name);
-        let conflict = imported
-            .map(|import| (import.at, "this name is already imported by the module"))
-            .or_else(|| visible.map(|decl| (decl.at, "this name is already visible to the test")));
-        if let Some((first, related)) = conflict {
+        if let Some(first) = visible {
             diagnostics.emit(
                 error(
                     Category::Name,
                     codes::NAME_DUPLICATE,
                     declaration.at,
-                    format!("`{name}` cannot be declared in test `{}`", test.name),
+                    format!("`{name}` takes a name test `{}` already sees", test.name),
                     "TST-2",
                 )
-                .with_related(first, related),
+                .with_related(first.at, "this name is already visible to the test"),
             );
             continue;
         }
