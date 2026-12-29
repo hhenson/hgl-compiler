@@ -171,7 +171,7 @@ impl Emitter<'_> {
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
             K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
-                // GEN-6g, TYPE-8: an inherited null has the operator's
+                // GEN-8, TYPE-8: a specialized null has the parameter's
                 // nullable type. Template deduction cannot recover it
                 // from std::nullopt alone.
                 let mut operand = self.code_value(scope, of);

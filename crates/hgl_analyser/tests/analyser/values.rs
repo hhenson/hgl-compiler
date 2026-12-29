@@ -2345,6 +2345,27 @@ fn a_box_is_a_known_type_in_operations_and_constants() {
     }
 }
 
+/// FN-1, TYPE-12: an atomic parameter is not an ordinary value.
+/// GEN-6g, UNIT-8: a required any cannot inherit a literal null.
+#[test]
+fn boxing_does_not_relax_parameter_or_default_rules() {
+    let checked = module(concat!(
+        "const fn box_atomic<T>(x: atomic<T>) -> any => x\n",
+        "operator show(x: i64? = null) -> any\n",
+        "impl const fn show(x: any) -> any => x\n",
+        "const fn inherited() -> any => show()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:27 type/type.not_ordinary FN-1",
+            "m.hgl:5:32 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-8, EXPR-9: duplicates compare both the value and its contained type.
 #[test]
 fn boxed_constant_keys_keep_their_nullable_types() {

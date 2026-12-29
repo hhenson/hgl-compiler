@@ -29,31 +29,36 @@ test recursive_payload {
     let d = delta<atomic<Link?>>(value: p)
     assert from_delta(d) == from_link(p)
     assert from_delta(delta<atomic<Link?>>()) == from_link(null)
-    let keys: set<any> = {from_delta(d), from_link(p)}
-    assert len(keys) == 1
+    let boxed_links: set<any> = {from_delta(d), from_link(p)}
+    assert len(boxed_links) == 1
 }
 
 # GEN-7, TYPE-9, TYPE-16, ERR-12. Normalization can expose an any?.
 const fn box_delta<T>(d: delta<T?>) -> any => d.value
-const fn box_atomic<T>(x: atomic<T>) -> any => x
+# FN-1, TYPE-12. A value function can take the atomic's delta.
+const fn box_atomic<T>(d: delta<atomic<T?>>) -> any => d.value
 const fn box_number(x: i64?) -> any => x
 
 test specialized_boxes {
-    let present: any? = 7
-    let absent: any? = null
     assert box_delta<any>(delta<any?>(value: 7)) == 7
     assert raises("value.null") { box_delta<any>(delta<any?>()) }
     assert box_delta<i64>(delta<i64?>()) == box_number(null)
-    assert box_atomic<any?>(present) == 7
-    assert raises("value.null") { box_atomic<any?>(absent) }
-    assert box_atomic<i64?>(NONE_I) == box_number(null)
+    assert box_atomic<any>(delta<any?>(value: 7)) == 7
+    assert raises("value.null") { box_atomic<any>(delta<any?>()) }
+    assert box_atomic<i64>(delta<i64?>()) == box_number(null)
+    assert box_atomic<Link>(delta<atomic<Link?>>()) == from_link(null)
 }
 
-# GEN-6g, TYPE-8. The operator supplies the type of the inherited null.
-operator show(x: i64? = null) -> any
+# GEN-6g, UNIT-8, TYPE-8. The named default has its own nullable type.
+operator show(x: i64? = NONE_I) -> any
 impl const fn show(x: any) -> any => x
 const fn inherited() -> any => show()
 
+# GEN-8, TYPE-14. A specialized literal retains its parameter's type.
+const fn box_constant<const N: i64?>() -> any => N
+
 test inherited_null {
     assert inherited() == box_number(null)
+    assert box_constant<null>() == box_number(null)
+    assert box_constant<7>() == box_number(7)
 }

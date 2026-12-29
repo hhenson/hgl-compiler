@@ -261,8 +261,9 @@ hgraph: partial
   a recursive field. A value can publish as `delta<any?>` or
   `delta<any?>?` in one conversion (TYPE-14, TYPE-16g.3).
 - A recursive nullable has the same representation in a box and in an
-  atomic delta's `value` (TYPE-6, TYPE-16). A boxed inherited null keeps
-  the operator's declared type (GEN-6g). Tests include `audit.boxed_places`.
+  atomic delta's `value` (TYPE-6, TYPE-16). An inherited named nullable
+  constant keeps its type when boxed. A required `any` cannot inherit a
+  literal `null` (GEN-6g, UNIT-8). Tests include `audit.boxed_places`.
 - `key_hash` rejects an `any` holding `f64` (statically, including through
   cyclic `recursive` payloads, or dynamically) as a set element or dictionary
   key with `key.unstable` (TYPE-1). Missing equality or hash capabilities
