@@ -434,11 +434,16 @@ impl const fn getitem_(container: {ty}, key: i64?) -> i64 => 0 #! operator/impl.
 impl const fn setitem_(var container: {ty}, key: i64?, value: i64?) {{ container = container }} #! operator/impl.index GEN-38
 "#,
         );
-        let mut files = vec![("m.hgl", source.as_str()), ("test_index_write.hgl", identity)];
+        let mut files = vec![
+            ("m.hgl", source.as_str()),
+            ("test_index_write.hgl", identity),
+        ];
         files.extend(hgl_analyser::CORE_FILES);
         let checked = marked(&files);
         assert!(
-            checked.report.contains("the slices of `list<i64>` are core's own"),
+            checked
+                .report
+                .contains("the slices of `list<i64>` are core's own"),
             "{}",
             checked.report
         );
