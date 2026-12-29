@@ -383,12 +383,23 @@ impl<'a> Typer<'a> {
                 let reported = self.results.diagnostics.len();
                 let context =
                     not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
-                let (kind, ty) = self.sequence(node, context, fit);
+                // An open set place leaves the member type to the entries.
+                let read_as = match context {
+                    Some(Type::Set(element)) if open(element) => Some(&Type::Unknown),
+                    other => other,
+                };
+                let (kind, ty) = self.sequence(node, read_as, fit);
                 let ty = match ty {
                     Type::List { element, .. } => {
+                        let waiting = self.modes.graph()
+                            && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
                         let set = Type::Set(element);
                         self.check_collection_constants(node.view().entries(), &set);
-                        self.check_inferred_key(&set, node);
+                        // ERR-9, GEN-7: the application checks a contextual
+                        // key, and graph replay checks an unsettled one.
+                        if !matches!(context, Some(Type::Set(_))) && !waiting {
+                            self.check_inferred_key(&set, node);
+                        }
                         set
                     }
                     other => other,
@@ -1696,7 +1707,8 @@ impl<'a> Typer<'a> {
                 of
             }
         });
-        if (key.is_none() || value.is_none()) && !expected.is_some_and(open) {
+        // ERR-9: an incompatible place reports the dictionary itself.
+        if (key.is_none() || value.is_none()) && expected.is_none() {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::SEQUENCE_CONTEXT,

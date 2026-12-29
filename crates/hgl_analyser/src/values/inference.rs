@@ -2227,13 +2227,7 @@ impl<'a> Typer<'a> {
             self.learn_from(places, contexts, reading, value, learned, takes);
             return None;
         }
-        let sequence = node.ungrouped().sequence();
-        let read_as = first_place(
-            (pattern, sequence),
-            unfound,
-            places.generics,
-            &learned.found,
-        );
+        let read_as = first_place((pattern, node), unfound, places.generics, &learned.found);
         // TYPE-9, TST-5: known parts of a provisional constructor field
         // shape an ordinary trace value while the other parts are inferred.
         let read_as = if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
@@ -3020,9 +3014,8 @@ impl Typer<'_> {
     ) -> Expr {
         let found = vec![None; generics.len()];
         let own = unfound(generics, &found);
-        let sequence = node.ungrouped().sequence();
-        let first = first_place((pattern, sequence), &own, generics, &found);
-        let selected = matches!(*first, Type::Dict { .. }).then_some(&*first);
+        let first = first_place((pattern, node), &own, generics, &found);
+        let selected = matches!(*first, Type::Dict { .. } | Type::Set(_)).then_some(&*first);
         let mut value = self.read_source(node, selected.or(expected));
         if typed_by_place(node) {
             let read = std::mem::replace(&mut value.ty, Type::Unknown);
@@ -3907,11 +3900,11 @@ fn source_contexts<'s>(
 /// In an eval the place is a trace (TST-5): a sequence there
 /// is one written out, and its cells say what it is of.
 ///
-/// EXPR-9: brackets, where `sequence` is true, are a dictionary in the
+/// EXPR-9: brackets are a dictionary in the
 /// place of a `dict<K, V>`, "whether or not its element types are bound",
 /// and "the entries say what `T`, `K` and `V` are, as a list's do (GEN-2)".
 fn first_place<'r>(
-    (pattern, sequence): (&'r Type, bool),
+    (pattern, node): (&'r Type, &SourceUse),
     unfound: &[Location],
     generics: &[GenericParameter],
     found: &[Option<Argument>],
@@ -3925,7 +3918,17 @@ fn first_place<'r>(
             .collect();
         substitute_within(ty, &map)
     };
+    let literal = node.ungrouped();
     match pattern {
+        // ERR-9: the application checks the inferred set key. The
+        // brace reader still learns its type from the entries.
+        _ if literal.view().aggregate() == Some(Aggregate::Braces)
+            && !literal.view().keyed()
+            && matches!(not_null(Some(pattern)), Some(Type::Set(_)))
+            && mentions(pattern, unfound) =>
+        {
+            Cow::Owned(Type::Set(Box::new(Type::Unknown)))
+        }
         Type::Endpoint(_) => Cow::Borrowed(pattern),
         // TST-5: a trace's cells take the declared shape of their
         // place even while a generic parameter in it is unknown: a
@@ -3944,7 +3947,7 @@ fn first_place<'r>(
             cell: Box::new(Type::Unknown),
             style: None,
         }),
-        _ if sequence
+        _ if literal.sequence()
             && mentions(pattern, unfound)
             && let Some(Type::Dict { key, value }) = not_null(Some(pattern)) =>
         {

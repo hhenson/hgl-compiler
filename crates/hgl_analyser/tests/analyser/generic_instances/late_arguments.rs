@@ -436,10 +436,10 @@ fn a_list_that_decides_last_takes_the_structs_of_its_place() {
     );
 }
 
-/// GEN-2, EXPR-9: brackets with a late entry are the set or the dictionary
-/// that their parameter writes, as they are directly (#2668).
+/// GEN-2, EXPR-9, ERR-9: a late entry takes the collection type of its
+/// parameter as it does directly, with one report for an invalid key.
 #[test]
-fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
+fn a_literal_with_a_late_entry_is_the_collection_of_its_place() {
     check(
         "const fn unique<V>(a: set<V>) -> bool => true\n\
          const fn sets<V>(a: set<V>, b: set<V>) -> bool => true\n\
@@ -450,8 +450,8 @@ fn brackets_with_a_late_entry_are_the_collection_of_their_place() {
          struct Table<K, V> { d: dict<K, V> }\n\
          const fn given<V>(a: V) -> bool => true",
         &[
-            ("1", "unique([1, chosen])", &[]),
-            ("1.5", "unique([1, chosen])", &["type/key.unstable"]),
+            ("1", "unique({1, chosen})", &[]),
+            ("1.5", "unique({1, chosen})", &["type/key.unstable"]),
             ("1", "sets([chosen], [1, 2])", &[]),
             ("1", "sets([], [chosen])", &[]),
             ("1", "table([1: 1, chosen: 2])", &[]),
@@ -658,7 +658,7 @@ fn late_graph_contextual_fields() {
     settled_graph(&checked);
 }
 
-/// EXPR-9, TYPE-1, TYPE-14: judge the key once it has its type and
+/// EXPR-9, ERR-9, TYPE-1, TYPE-14: judge the key once it has its type and
 /// require a place for a null inside a tuple in a dictionary.
 #[test]
 fn late_graph_key_and_null_checks() {
@@ -669,7 +669,7 @@ fn late_graph_key_and_null_checks() {
          let kept = {x, 1}\n\
          let unplaced = {1: (1, null)}\n\
          let late_null = {1: (chosen, null)}\n\
-         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: [1, chosen, null]))",
+         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: {1, chosen, null}))",
     );
     assert_eq!(
         checked.summary(),

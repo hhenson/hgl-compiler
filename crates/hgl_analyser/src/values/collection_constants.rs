@@ -60,10 +60,17 @@ impl Typer<'_> {
                 None
             };
             if let Some(first) = first {
-                self.results.diagnostics.emit(
+                let report = if code == codes::SET_DUPLICATE_MEMBER {
+                    crate::constant::duplicate_set_member(first, at)
+                } else {
                     error(Category::Type, code, at, message.to_string(), "EXPR-9")
-                        .with_related(first, "first written here"),
-                );
+                        .with_related(first, "first written here")
+                };
+                // ERR-9: a required constant may already have reported
+                // this pair of occurrences before the expression read.
+                if !self.results.diagnostics.as_slice().contains(&report) {
+                    self.results.diagnostics.emit(report);
+                }
             }
         }
     }
