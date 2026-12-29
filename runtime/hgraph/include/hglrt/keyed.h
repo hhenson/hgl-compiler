@@ -70,9 +70,9 @@ namespace hglrt {
 /// value a valid endpoint of the form holds, whole; `whole(value)`, hgraph's
 /// value of it, which hgraph publishes whole; and `change(delta)`, hgraph's
 /// canonical delta of a `delta_t<type>`, which hgraph publishes as that
-/// change. A dictionary reads and writes each entry through its value's. A form
-/// `published_by_parts` has no `whole` or `change`: hgraph is given no value
-/// of it.
+/// change. A dictionary reads and writes each entry through its value's form.
+/// A form `published_by_parts` uses its publisher for each entry, including
+/// where a change needs the entry's held value.
 template <class Schema>
 struct keyed_form;
 
@@ -97,6 +97,10 @@ struct published_by_parts : std::bool_constant<composite<S>> {};
 // A MapBuilder with the parent's exact binding loses the leaf's fields.
 template <abstract_value A>
 struct published_by_parts<hgraph::TS<A>> : std::true_type {};
+// TYPE-16: a nullable struct's partial delta needs the held fields. Its
+// publisher also distinguishes a null from a delta that sets no part.
+template <detail::nullable_whole T>
+struct published_by_parts<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
 template <class K, class V>
 struct published_by_parts<hgraph::TSD<K, V>> : published_by_parts<V> {};
 
@@ -198,7 +202,7 @@ struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
 
     template <class E>
     static std::optional<T> read(const E& endpoint, std::source_location) {
-        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::delta(endpoint).value;
+        return endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(endpoint);
     }
 
     /// hgraph's optional value of it, a present payload or a held
@@ -208,14 +212,31 @@ struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
         hgraph::Value built{keyed_detail::binding_of(schema->value_schema)};
         if (value.has_value()) {
             const hgraph::MutableOptionalView optional = built.view().as_optional().begin_mutation();
-            optional.emplace(
-                hgraph::ValueView{optional.payload_binding(), static_cast<const void*>(&*value)});
+            // TYPE-14: hgraph packs bundle fields and tuple positions in its own layout.
+            const hgraph::Value payload{*value};
+            optional.emplace(payload.view());
         }
         return built;
     }
 
+    /// TYPE-16: a standalone change can encode a null or a complete payload.
+    /// Partial changes go through the entry's publisher with its held value.
     static hgraph::Value change(const nullable_delta<T, delta_t<T>>& delta) {
-        return whole(delta.value);
+        if constexpr (detail::nullable_whole<T>) {
+            if (!delta.value) {
+                return whole(std::nullopt);
+            }
+            const auto where = std::source_location::current();
+            detail::check_every_removed<T>(*delta.value, where);
+            if (detail::extent_of<T>(*delta.value) != detail::delta_extent::whole) {
+                fail_uncoded("a standalone nullable entry change needs a complete payload", where);
+            }
+            T made{};
+            detail::apply_whole_delta(made, *delta.value, false, where);
+            return whole(made);
+        } else {
+            return whole(delta.value);
+        }
     }
 };
 
@@ -629,7 +650,12 @@ struct KeyedWrites {
 
     /// The delta that publishes `value` whole, a nullable's null among them.
     static Delta additions(const typename keyed_form<S>::type& value) {
-        return ::hglrt::detail::published_value<Delta>(value);
+        if constexpr (detail::publishes_value<Delta, typename keyed_form<S>::type>) {
+            return detail::published_value<Delta>(value);
+        } else {
+            // TYPE-16: a nullable composite's delta holds the payload's delta.
+            return testing::detail::whole_delta(value, 0);
+        }
     }
 
     void record(const hgraph::TSDataView&, const Delta& value) { latest = value; }
