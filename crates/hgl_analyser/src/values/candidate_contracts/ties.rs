@@ -78,8 +78,10 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
             continue;
         };
         // GEN-39c: only the program's struct choices determine dispatch ties.
-        if operator.kind == DeclarationKind::Dispatch
-            || !witness_shape(public)
+        if matches!(
+            operator.kind,
+            DeclarationKind::Dispatch | DeclarationKind::Mesh
+        ) || !witness_shape(public)
             || declaration_has_error(program, operator, diagnostics)
         {
             continue;
@@ -1197,6 +1199,7 @@ fn record_tied_call<'t>(
         place: request.place.as_ref().or(witness.output),
         among: request.among,
         explicit_result: false,
+        lifted: None,
         callback: None,
     };
     let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted, None);
@@ -1290,6 +1293,7 @@ fn public_witness_requires_holds(
         (arguments, packs),
         (&[], &[]),
         &[],
+        None,
         None,
     );
     let kept = typer.take_back(mark, false);

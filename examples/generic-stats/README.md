@@ -24,6 +24,9 @@ function compares two values of any struct field by field.
   candidate. A `Temperature` takes the candidate for its parent
   `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of
   the reading it contains ([GEN-39][generics]). Executing a dispatch is still pending.
+- `heading` is a mesh whose result depends on the type of its key. A `str`
+  has its own implementation, and the block takes every other type
+  ([MESH-1][meshes], [GEN-40][generics]). Executing a mesh is still pending.
 
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<` (`lt_`) operators for it
@@ -51,6 +54,9 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- An `observations` candidate counts a Boolean flag. Its requirement
+  `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
+  non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
 - A generic loop over a struct's fields, `for name, value in before`, that
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
@@ -63,6 +69,9 @@ function compares two values of any struct field by field.
   trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- An operator given as a function with the types of its pack written,
+  `complete<str, i64>`, to check the cells of an audit row
+  ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
@@ -90,6 +99,18 @@ function compares two values of any struct field by field.
 
 Everything lives in `generic_stats.hgl`, the module
 `examples.generic_stats`.
+
+A report asks `heading` for the heading of each row ([MESH-1][meshes]).
+The key's type is the generic argument `T`, and each `T` that the program
+asks with has one implementation. `book_heading` asks with a `str`, which
+the `impl fn` takes. `batch_heading` asks with an `i64`, which no candidate
+takes, so it has the block ([GEN-40][generics]). The compiler checks these
+choices. No test here runs them, since executing a mesh is still pending:
+
+```hgl
+mesh heading<T>(row: T) -> result<str, error> => ok("batch")
+impl fn heading(row: str) -> result<str, error> => ok(row)
+```
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
 
@@ -338,6 +359,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -359,13 +382,15 @@ const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
 list written in the first call selects the `list<f64>` candidate.
 The `list<f64>?` candidate would widen it ([GEN-5][generics]).
 The second call supplies an optional batch, so the nullable candidate
-handles the missing value ([TYPE-14][types]).
+handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
+`observations` counts as one reading.
 
 ```hgl
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert observations(true) + observations(false) == 2
 }
 ```
 
@@ -434,6 +459,29 @@ row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
 
 ```hgl
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
+```
+
+`row_passes` applies a check to those cells. The check is the operator
+`complete`, given with the types of its pack: in `complete<str, i64>` they
+stand in the input `tuple<...Ts>`, so it fits a function of a
+`tuple<str, i64>` ([FN-17][functions], [GEN-8][generics]):
+
+```hgl
+/** Whether the cells of an audit row are filled in, whatever their types. */
+operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
+
+/** Apply a check to the cells of an amount's audit row. */
+const fn row_passes(check: const fn(tuple<str, i64>) -> bool, row: AuditRow<str, i64>) -> bool =>
+    check(audit_cells(row.cells))
+
+test an_audit_row_passes_a_check_of_its_cells {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let unnamed = Money(currency: "", minor: 250)
+    assert row_passes(complete<str, i64>, audit_row(before, after))
+    assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
 ```
 
 `audit_row` makes the row of a change to an amount. Called with
@@ -739,13 +787,31 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A fill side can expose `is_buy` through a program-defined member
+candidate. Dot syntax and the constant-name call select the same
+candidate ([GEN-19][generics]).
+
+```hgl
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:258 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:285 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -767,8 +833,10 @@ passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fi
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
+passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
+passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 20 passed, 0 failed, 0 not run
+executable cases: 23 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
@@ -805,6 +873,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

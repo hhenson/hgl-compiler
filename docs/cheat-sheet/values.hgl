@@ -7,6 +7,15 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+# GEN-2d: each default uses the value of the parameter it names.
+struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }
+
+const fn resolved_width(w: W) -> W<3, 2, 2> => w
+
+test forward_defaults {
+    assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
+}
+
 struct LimitsByRule {
     if: i64
     max: i64
@@ -68,9 +77,9 @@ test brackets_say_the_types {
 const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
 
 const fn maybe_levels(empty: bool) -> bool =>
-    accepts_levels(if empty { [] } else { ["bid": [1, 2]] })
+    accepts_levels(if empty { {:} } else { {"bid": {1, 2}} })
 
-test empty_brackets_beside_nested_collections {
+test an_empty_literal_beside_nested_collections {
     assert maybe_levels(true)
     assert maybe_levels(false)
 }
@@ -240,6 +249,8 @@ fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
 fn under(name: str, bid: i64) -> dict<str, i64> => {name: bid}
 fn side_of(n: i64) -> Side => Side(n)
 fn side_named(name: str) -> Side => Side(name)
+fn level_at(levels: list<i64>, at: i64) -> i64 => levels[at]
+fn last_level(levels: list<i64>) -> i64 => levels[-1]
 fn replaced(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] = ask
@@ -258,6 +269,8 @@ test of_connections {
     assert eval by_name(bid: [1]) == [["bid": 1]]
     assert eval members(bid: [1, _], ask: [_, 2]) == [_, [1, 2]]
     assert eval under(name: ["a"], bid: [_, 1]) == [_, ["a": 1]]
+    assert eval level_at(levels: [[7, 8], _, [9]], at: [0, -1, _]) == [7, 8, 9]
+    assert eval last_level(levels: [[7], [7, 8]]) == [7, 8]
     assert eval side_of(n: [0, 1]) == [Side.buy, Side.sell]
     assert eval side_named(name: ["sell"]) == [Side.sell]
     assert eval replaced(pair: [[1, 2]], ask: [3]) == [[1, 3]]
@@ -364,6 +377,13 @@ test value_code {
 }
 
 enum Side { buy, sell }
+
+test a_program_member {
+    impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"
+    let side: Side = Side.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
 struct Level {
     side: Side
     price: i64
@@ -390,6 +410,20 @@ fn current_area(shape: atomic<Shape>) -> f64 {
 
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
 
+# TYPE-3, TYPE-9
+struct ShapeSample {
+    label: str
+    shape: Shape
+}
+
+fn sample_area(sample: atomic<ShapeSample>) -> f64 {
+    when { return sample.shape.area }
+}
+
+fn main_shape_area(shapes: dict<str, atomic<Shape>>) -> f64 {
+    when valid(shapes["main"]) { return shapes["main"].area }
+}
+
 const fn area_of(shape: Shape) -> f64 => shape.area
 const fn wider<T>(a: T, b: T) -> T requires T is Shape =>
     if a.area < area_of(b) { b } else { a }
@@ -399,6 +433,8 @@ test any_type_that_is_a_shape {
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
+    assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
+    assert eval main_shape_area(shapes: [["main": dot], ["main": circle]]) == [0.75, 12.5]
 }
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
@@ -476,6 +512,18 @@ test growing_list_with_a_nullable_combiner {
     let empty: list<i64> = []
     assert reduce{associative: true}(nullable_sum, sizes, 10) == 3
     assert reduce{associative: true}(nullable_sum, empty, 10) == 10
+}
+
+# EXPR-9, EXPR-19: the first takes a set in braces, the second a member.
+impl const fn mul_<C, T>(lhs: C, rhs: set<T>) -> set<T> requires C == set<T> => rhs
+impl const fn mul_<T>(lhs: set<T>, rhs: T) -> set<T> => lhs
+
+test a_brace_operand_of_overloads {
+    let marks: set<i64> = {1, 2}
+    let none: set<i64> = {,}
+    assert marks * {4,} == {4,}
+    assert marks * {,} == none
+    assert marks * 4 == marks
 }
 
 test tuples_part_by_part {

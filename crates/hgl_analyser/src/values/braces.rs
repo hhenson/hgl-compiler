@@ -20,15 +20,37 @@ use crate::hir::{Expr, ExprKind, Node};
 use crate::program::OperatorRef;
 use crate::types::{Detail, NamedKind, Type};
 
+/// A brace literal's reading with nothing expected of it, for a candidate
+/// whose place stays generic ([`Typer::candidate_brace_schema`]).
+pub(super) enum AsWritten {
+    /// Not made, and no candidate has asked for it.
+    Unasked,
+    /// A candidate needs it: the caller makes it where the literal is written
+    /// and asks for the schema again.
+    Asked,
+    /// Made. Boxed, as it is far larger than the other two.
+    Read(Box<Given>),
+}
+
 impl Typer<'_> {
     /// EXPR-19, TYPE-5: both spellings take a schema only when the other
     /// arguments determine a common parameter type across viable candidates.
+    ///
+    /// A candidate whose place stays generic gives no schema. Where it takes
+    /// the literal as written, as `set<T>` takes `{,}`, the literal is left
+    /// to selection, which reads it for each candidate (EXPR-9). `written`
+    /// is that reading; where a candidate needs it and it is not made, this
+    /// says so there and gives no schema.
+    ///
+    /// The effects of reading `given` must stand: a value names the locals
+    /// of its own blocks, and its category is theirs (FN-3).
     pub(super) fn candidate_brace_schema(
         &mut self,
         operator: OperatorRef,
         given: &mut [Given],
         target: usize,
         result: Option<&Type>,
+        written: &mut AsWritten,
     ) -> Option<Type> {
         let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
@@ -57,6 +79,7 @@ impl Typer<'_> {
             place: result,
             among: None,
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
@@ -107,17 +130,30 @@ impl Typer<'_> {
             if !whole(&ty) || open(&ty) {
                 return None;
             }
-            if super::inference::mentions(&ty, &missing) {
-                continue;
-            }
-            // Test the shape without reading any field names. The ordinary
-            // matcher excludes unmet requirements and missing options.
-            given[target].value.ty = ty.clone();
+            let generic = super::inference::mentions(&ty, &missing);
+            let unread = if generic {
+                let AsWritten::Read(literal) = written else {
+                    *written = AsWritten::Asked;
+                    return None;
+                };
+                Some(std::mem::replace(&mut given[target], (**literal).clone()))
+            } else {
+                // Test the shape without reading any field names. The ordinary
+                // matcher excludes unmet requirements and missing options.
+                given[target].value.ty = ty.clone();
+                None
+            };
             let mark = self.mark();
             let (admitted, _) = self.admitted(operator, &[candidate_info], given, &wanted, None);
             self.take_back(mark, false);
+            if let Some(unread) = unread {
+                given[target] = unread;
+            }
             if admitted.is_empty() {
                 continue;
+            }
+            if generic {
+                return None;
             }
             if common.as_ref().is_some_and(|old| old != &ty) {
                 return None;

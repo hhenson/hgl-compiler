@@ -155,7 +155,7 @@ struct keyed_form<S> {
     static hgraph::Value change(const arrival& value) {
         // TYPE-11: hgraph interprets an authored window delta as a push,
         // computing eviction from the receiving window's own history.
-        return hgraph::Value{value};
+        return hgraph::Value{detail::window_arrival<typename S::value_type>::value(value)};
     }
 };
 
@@ -818,7 +818,7 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
         bool initial_valid = true;
         bool current_valid = true;
         for (const auto& [key, child] : output.items()) {
-            if (!fn_valid(child)) {
+            if (!detail::asked_valid(child)) {
                 initial_valid = false;
                 if (!entries.contains(key_of<K>(key))) {
                     current_valid = false;

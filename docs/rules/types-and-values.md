@@ -408,7 +408,9 @@ analyser: partial
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
 - A list written out in a call gives the size `N` of a parameter's `list<T, N>` the number of its entries, at any depth of lists and tuples written out, for a function, a struct and an operator's candidate alike (`values::inference::counted`, EXPR-9, GEN-2). A list by name, of type `list<T>`, gives none
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
+- Failed arithmetic in a size such as `list<i64, 10 // 0>` reports `constant.failure` at the size. This also covers a missing entry such as `XS[2]` for a one-element list. When generic arguments cause the failure, including through a field of a named constant, the report points to the call or struct application that supplies them (ERR-9, GEN-7l, GEN-7p).
 - A size written in a generic callable's body, a local's `list<i64, N - 3>`, is held in each instance, and one that does not hold is `list.size` at the call written outside every generic body that makes it, naming each instance on the way (GEN-7, `values::sizes::instance_sizes`)
+- A literal for `list<T, N>` in a generic body needs a requirement that establishes its length, such as `requires N == 2` for two entries. Otherwise the literal gets `type.mismatch` at declaration (GEN-7 D1). A dependent parameter or field default is checked at the call or construction that omits it (UNIT-8).
 - Ordinary and generic value functions, an operator's value candidates, and a
   temporal candidate's `const` parameter given a construction-time value accept
   a fixed-size list at an unsized `list<T>` parameter when the element type
@@ -470,6 +472,7 @@ analyser: partial
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
+- A window's maximum or minimum whose evaluation fails is `constant.failure`, as a list's size is (ERR-9)
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
 - An omission-optional window parameter or field selects the list candidate
   of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
@@ -486,6 +489,10 @@ hgraph: partial
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
+  A window of a nullable scalar or enum, a list, a fixed list, a set, a dictionary or a
+  tuple holds each value whole, as an `atomic<V>` does. A published null is an
+  arrival and counts, and the window's delta is the nullable's own (#4073). The nullable
+  scalars `timezone?` and `zoned_time?` are excepted: see Left.
   A lifted `len` on an optional window input waits for the minimum and
   gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
@@ -507,8 +514,12 @@ hgraph: partial
   A generic struct's window field whose value type or tick count is a
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
-- Left: Windows of nullables, lists, other compound V and structs whose TYPE-9
-  bundle is declined (an atomic tuple position, say) are declined. A generic
+- Left: Windows of `timezone?` and `zoned_time?` are declined, though those of `timezone` and
+  `zoned_time` are written. Windows of nullable composites and nullable native
+  types, of `any`, of structs whose TYPE-9 bundle is declined (an atomic tuple
+  position, say) and of tuples and fixed lists that hold either are declined. So is a
+  temporal struct with a field that holds a window of a nullable, a collection
+  or a tuple: its bundle has another form of the samples (#4092). A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
@@ -540,7 +551,7 @@ analyser: partial
 - `ref` is no type but a mark of a node's parameter and result, whose type is the T after it (FN-16); a graph gives a `ref` parameter of T a connection of T
 - A `signal` parameter marked `ref` is `ref.position` (FN-16)
 - In a graph a temporal operator candidate's `signal` parameter, an option among them, takes a connection of any type, as a function's does: it is matched and bound so (GEN-5, GEN-6)
-- `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter (`endpoint.position`)
+- `rolling_window`, `atomic` and `signal` kept out of keys, payloads, window values, constant configuration and value functions; `signal` only as a temporal function's input; `endpoint<T>` only as the whole type of a native value function's parameter without a `const` mark (`endpoint.position`)
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - An argument given to a `signal` is read with nothing expected of it, so an operator, a list or an `if` there is judged as written: `count(x + 1)`, and `[a, b]` of two types rejects (EXPR-9, CTRL-13, #725)
 - An instance that binds a type parameter, or an entry of a type pack, to `signal` rejects at the call with `signal.position` where the signature of a temporal function gives it another place than a whole input: a result, a part of another type or a `const` parameter. A temporal function type admits a signal as a fixed input or a member of its named input pack. A `const fn` type rejects both (FN-1, FN-17, GEN-10, #3193). Left: a value function given a `signal` for its T, which is `type.not_ordinary` (FN-1, #3113).
@@ -695,12 +706,13 @@ hgraph: partial
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
+- An invalid or null nullable struct needs a complete delta to publish a
+  present value. A partial delta that sets a field fails, and a delta that
+  sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).
 - Left: a nullable of a struct with an optional struct field or a list field
   (at any depth, including behind an atomic field), a graph's null test of a
-  `Quote?` connection and its comparison of two are declined (#965, #1234). A
-  partial delta published to a null or invalid `Quote?` takes C++ zero for the
-  fields it leaves out, and an empty one still ticks it (TIME-7). Unsupported
-  optional field forms follow TYPE-9.
+  `Quote?` connection and its comparison of two are declined (#965, #1234).
+  Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16
 

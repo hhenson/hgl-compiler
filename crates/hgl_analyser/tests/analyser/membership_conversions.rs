@@ -1,0 +1,261 @@
+//! The analyser against GEN-7d (D4): a generic body converts a value, or
+//! matches a function type, as every type that its `requires` leaves open
+//! admits, and not otherwise (GEN-3b.5, GEN-3e; hgl-compiler#4059).
+
+use crate::common;
+
+use common::marked;
+
+/// The structs and callees that the cases below share.
+const SHARED: &str = "\
+module m
+enum Side { buy, sell }
+enum Way { up, down }
+abstract struct Base<A> { value: A }
+struct Child<T> : Base<T> { label: str }
+struct Stamp<A> { a: A }
+const fn stamp_of(s: Stamp<i64>) -> i64 => s.a
+const fn apply_stamp<U>(s: Stamp<U>, act: const fn(Stamp<U>) -> i64) -> i64 => act(s)
+const fn base_of(b: Base<i64>) -> i64 => b.value
+";
+
+#[track_caller]
+fn cases(text: &str) {
+    marked(&[("m.hgl", &format!("{SHARED}{text}"))]);
+}
+
+/// GEN-7d, conditions 1 and 2, TYPE-3: an application of T is given where a
+/// parent is expected as each listed type that is left admits.
+#[test]
+fn a_generic_child_is_given_as_the_parent_each_listed_type_has() {
+    cases(
+        "const fn a<T>(x: Child<T>) -> Base<i64> requires T in {i64} => x
+const fn b<T>(x: Child<T>) -> Base<i64> requires T == i64 => x
+const fn c<T>(x: Child<T>) -> Base<i64> requires T in {i64, str} => x #! type/type.mismatch EXPR-5
+const fn d<T>(x: Child<T>) -> Base<i64> requires T in {i64, str} && T != str => x
+const fn e<T>(x: Child<T>) -> Base<i64> requires T in {i64, str} && !(T in {str}) => x
+const fn f<T>(x: Child<T>) -> Base<i64> requires T in {str} => x #! type/type.mismatch EXPR-5
+const fn g<T>(x: Child<T>) -> Base<i64> => x #! type/type.mismatch EXPR-5
+const fn h<T>(x: Child<T>) -> Base<i64> requires T in {i64} && T != i64 => x #! type/type.mismatch EXPR-5
+const fn i<T>(x: Child<T>) -> i64 requires T in {i64} => base_of(x)
+const fn j<T>(x: Child<T>) -> i64 requires T in {i64, str} => base_of(x) #! type/type.mismatch EXPR-5
+const fn k<T>(x: Child<T>) -> i64 requires T in {i64} {
+    let y: Base<i64> = x
+    var z: Base<i64> = x
+    z = x
+    return y.value + z.value
+}
+const fn l<T>(x: Child<T>) -> list<Base<i64>> requires T in {i64} => [x]
+const fn m<T, U>(x: Child<T>, y: Child<U>) -> Base<U> requires T == U && U in {i64, str} => x
+const fn n<T, U>(x: Child<T>, y: Child<U>) -> Base<U> requires T in {i64, str} && U in {i64, str} => x #! type/type.mismatch EXPR-5
+const fn o<T>(x: Child<T>) -> Base<i64>? requires T in {i64} => x
+fn p<T>(x: atomic<Child<T>>) -> atomic<Base<i64>> requires T in {i64} => x
+const fn q<T>(x: Child<T>) -> Base<i64> requires T is i64 => x
+const fn r<T>(x: T) -> Base<i64> requires T in {Child<i64>, Base<i64>} => x
+const fn s<T, U>(x: Child<T>, u: U) -> Base<i64> requires T in {i64} && U in {str} && U != str => x #! type/type.mismatch EXPR-5
+",
+    );
+}
+
+/// GEN-7d, GEN-3e, conditions 3 and 5: a T is the one type that `T is S`
+/// states where S has no child, and each type listed is given as itself.
+#[test]
+fn a_t_is_given_as_the_exact_type_stated() {
+    cases(
+        "const fn a<T>(x: T) -> i64 requires T is i64 => x
+const fn b<T>(x: T) -> Side requires T is Side => x
+const fn c<T>(x: T) -> i64 requires T is str => x #! type/type.mismatch EXPR-5
+const fn d<T>(x: T) -> Side requires T is Way => x #! type/type.mismatch EXPR-5
+const fn e<T>(x: T) -> i64 requires T in {i64} => x
+const fn f<T>(x: T) -> i64 {
+    let out: i64 = x #! type/type.mismatch EXPR-5
+    return out
+}
+const fn g<T>(x: T) -> i64 requires T == i64 {
+    let out: i64 = x
+    return out
+}
+const fn h<T>(x: T) -> i64 requires T is i64 || T == str => x #! type/type.mismatch EXPR-5
+const fn i<T>(x: T) -> i64 requires !(T is i64) => x #! type/type.mismatch EXPR-5
+const fn j<T>(x: T) -> i64? requires T in {i64} => x
+const fn k<T>(x: list<T>) -> list<i64> requires T is i64 => x
+const fn l<T>(x: list<T>) -> list<i64> requires T in {i64, str} => x #! type/type.mismatch EXPR-5
+const fn m<T>(x: T) -> i64? requires T in {i64, i64?} => x
+const fn n<T>(x: i64) -> T requires T is i64 => x
+const fn o<T>(x: i64) -> T requires T in {i64, str} => x #! type/type.mismatch EXPR-5
+const fn p<T>(x: T) -> list<i64> requires T is list<i64> => x
+const fn q<T>(x: T) -> i64 requires T in {i64, str} && T is i64 => x
+const fn r<T>(x: list<T>) -> list<Base<i64>> requires T is Base<i64> => x #! type/type.mismatch EXPR-5
+const fn s<T>() -> T requires T is i64? => null
+const fn t<T>() -> T requires T is i64 => null #! type/type.mismatch TYPE-14
+const fn u<T, U>(x: U) -> T requires T == U? && U in {i64, str} => null
+",
+    );
+}
+
+/// GEN-7d, condition 2, FN-17: a named function is given where a function
+/// type is expected as each listed type that is left admits.
+#[test]
+fn a_callback_matches_as_each_listed_type_does() {
+    cases(
+        "const fn a<T>(s: Stamp<T>) -> i64 requires T in {i64} => apply_stamp(s, stamp_of)
+const fn b<T>(s: Stamp<T>) -> i64 requires T == i64 => apply_stamp(s, stamp_of)
+const fn c<T>(s: Stamp<T>) -> i64 requires T is i64 => apply_stamp(s, stamp_of)
+const fn d<T>(s: Stamp<T>) -> i64 requires T in {i64, str} => apply_stamp(s, stamp_of) #! type/type.mismatch FN-17
+const fn e<T>(s: Stamp<T>) -> i64 requires T in {i64, str} && T != str => apply_stamp(s, stamp_of)
+const fn f<T>(s: Stamp<T>) -> i64 requires T in {str} => apply_stamp(s, stamp_of) #! type/type.mismatch FN-17
+const fn g<T>(s: Stamp<T>) -> i64 => apply_stamp(s, stamp_of) #! type/type.mismatch FN-17
+const fn h<T>(s: Stamp<T>) -> i64 requires T in {i64} && T != i64 => apply_stamp(s, stamp_of) #! type/type.mismatch FN-17
+const fn i<T>(s: Stamp<T>, act: const fn(Stamp<i64>) -> i64) -> i64 requires T in {i64} => apply_stamp(s, act)
+const fn j<T>(s: Stamp<T>, act: const fn(Stamp<i64>) -> i64) -> i64 requires T in {i64, str} => apply_stamp(s, act) #! type/type.mismatch FN-17
+const fn k<T>(s: Stamp<i64>, act: const fn(Stamp<T>) -> T) -> i64 requires T is i64 => apply_stamp(s, act)
+",
+    );
+}
+
+/// GEN-7e, I1: each instance takes the conversion or the function that its
+/// own type admits.
+#[test]
+fn an_instance_takes_what_its_type_admits() {
+    cases(
+        "const fn parent<T>(x: Child<T>) -> Base<i64> requires T in {i64} => x
+const fn go<T>(s: Stamp<T>) -> i64 requires T in {i64} => apply_stamp(s, stamp_of)
+const fn number<T>(x: T) -> i64 requires T is i64 => x
+const fn side<T>(x: T) -> Side requires T is Side => x
+test t {
+    assert parent(Child(value: 2, label: \"a\")).value == 2
+    assert go(Stamp(a: 3)) == 3
+    assert number(4) == 4
+    assert side(Side.buy) == .buy
+}
+",
+    );
+}
+
+/// GEN-3b, GEN-7d: a value parameter without a type is given as each type
+/// stated for it, whichever of them does not fit.
+#[test]
+fn every_type_of_an_untyped_value_is_judged() {
+    cases(
+        "const fn a<T, N>() -> T requires T is i64 && type(N) in {i64, str} => N #! type/type.mismatch EXPR-5
+const fn b<T, N>() -> T requires T is i64 && type(N) in {str, i64} => N #! type/type.mismatch EXPR-5
+const fn c<T, N>() -> T requires T is i64 && type(N) in {i64} => N
+",
+    );
+}
+
+/// GEN-3b.5: a place whose type is a parameter has the types that are left,
+/// and none where each is ruled out.
+#[test]
+fn a_destination_has_the_types_that_are_left() {
+    cases(
+        "const fn a<T>(x: i64) -> T requires T in {i64} && T != i64 => x #! type/type.mismatch EXPR-5
+const fn b<T>(x: i64) -> T requires T in {i64, str} && T != str => x
+const fn c<T>() -> T requires T in {i64} && T != i64 => 1 #! type/type.mismatch EXPR-5
+const fn d<T>() -> T requires T in {f64, str} && T != str => 1
+const fn e<T, U>(x: i64, u: U) -> T requires T == i64 && U in {str} && U != str => x #! type/type.mismatch EXPR-5
+",
+    );
+}
+
+/// EXPR-5, GEN-7d, condition 2: an integer literal is a value of each listed
+/// type that is an `i64` or an `f64`. A value of type `i64` is no `f64`.
+#[test]
+fn an_integer_literal_fits_each_listed_number() {
+    cases(
+        "const fn a<T>() -> T requires T in {i64, f64} => 1
+const fn b<T>() -> T requires T in {i64, f64} => -1
+const fn c<T>(x: i64) -> T requires T in {i64, f64} => x #! type/type.mismatch EXPR-5
+const fn d<T>() -> T requires T in {i64, str} => 1 #! type/type.mismatch EXPR-5
+const fn e<T>() -> T requires T in {f64, f64?} => 1
+const fn f<T>() -> list<T> requires T in {i64, f64} => [1, 2]
+const fn g<T>() -> T requires T in {i64, f64} {
+    let one: T = 1
+    return one
+}
+const fn h<T>() -> T requires T is f64 => 1
+const fn i<T>() -> T {
+    let one = 1
+    return one #! type/type.mismatch EXPR-5
+}
+test t {
+    assert a<i64>() == 1
+    assert a<f64>() == 1.0
+}
+",
+    );
+}
+
+/// GEN-3e, conditions 3 to 5: an exact type written with another parameter
+/// has the types that are left for that one.
+#[test]
+fn an_exact_type_can_name_another_parameter() {
+    cases(
+        "const fn a<T, U>(x: T, u: U) -> list<i64> requires U in {i64} && T is list<U> => x
+const fn b<T, U>(x: T, u: U) -> list<i64> requires U in {i64, str} && T is list<U> => x #! type/type.mismatch EXPR-5
+const fn c<T, U>(x: T, u: U) -> list<i64> requires U in {i64, str} && T is list<U> && U != str => x
+const fn d<T, U>(x: T, u: U) -> list<U> requires U in {i64, str} && T is list<U> => x
+const fn e<T, U>(x: T, u: U) -> list<i64> requires T is list<U> => x #! type/type.mismatch EXPR-5
+const fn f<T, U>(x: T, u: U) -> i64 requires T is U && U is i64 => x
+const fn g<T, U>(x: T, u: U) -> list<Base<i64>> requires U in {Base<i64>} && T is U => [x]
+const fn h<T, U>(x: list<T>, u: U) -> list<Base<i64>> requires U in {Base<i64>} && T is U => x #! type/type.mismatch EXPR-5
+const fn i<T, U>(x: T, u: U) -> list<i64> requires U == i64 && T == list<U> => x
+const fn j<T, U>(x: T, u: U) -> Base<i64> requires U in {i64} && T is Child<U> => x
+",
+    );
+}
+
+/// GEN-3b.5, GEN-3d, GEN-3e.3: whether the type stated is an abstract struct
+/// is told of what is left for the parameter that it names, as resolved.
+#[test]
+fn an_exact_type_is_told_by_what_is_left() {
+    cases(
+        "const fn a<T, U>(x: list<T>, u: U) -> list<Base<i64>> requires U in {Base<i64>?} && T is strip_null(U) => x #! type/type.mismatch EXPR-5
+const fn b<T, U>(x: list<T>, u: U) -> list<i64> requires U in {i64?} && T is strip_null(U) => x
+const fn c<T>(x: list<T>) -> list<Base<i64>> requires T is strip_null(Base<i64>?) => x #! type/type.mismatch EXPR-5
+const fn d<T, U>(x: T, u: U) -> i64 requires U in {i64, Base<i64>} && U != Base<i64> && T is U => x
+const fn e<T, U>(x: T, u: U) -> i64 requires U in {i64, Base<i64>} && T is U => x #! type/type.mismatch EXPR-5
+const fn f<T, U, V>(x: T, u: U, v: V) -> i64 requires U in {i64, Base<i64>} && V in {Base<i64>} && !(U == V) && T is U => x
+const fn g<T, U, V>(x: T, u: U, v: V) -> i64 requires V in {i64, Base<i64>} && V != Base<i64> && U is V && T is U => x
+const fn h<T, U>(x: list<T>, u: U) -> list<Base<i64>> requires U in {i64, Base<i64>} && U != i64 && T is U => x #! type/type.mismatch EXPR-5
+",
+    );
+}
+
+/// GEN-3b.5, GEN-3e.3: a chain of exact types is joined link by link, so the
+/// product of what is listed for each, here 4 to the 7th, is not tried.
+#[test]
+fn a_long_chain_of_exact_types_is_one_type() {
+    let names = ["A", "B", "C", "D", "E", "F", "G"];
+    let chain = |listed: &str, excluded: &str, links: usize| {
+        let listed =
+            names.map(|name| format!("{name} in {{{listed}}}{}", excluded.replace('_', name)));
+        let linked =
+            (names.windows(2).take(links)).map(|pair| format!("{} is {}", pair[0], pair[1]));
+        listed
+            .into_iter()
+            .chain(linked)
+            .collect::<Vec<_>>()
+            .join(" && ")
+    };
+    let scalars = "i64, f64, str, bool";
+    let mixed = "i64, f64, str, Base<i64>";
+    let header = |name: &str| {
+        format!("const fn {name}<A, B, C, D, E, F, G>(x: list<A>) -> list<G> requires")
+    };
+    cases(&format!(
+        "{} {} => x
+{} {} => x #! type/type.mismatch EXPR-5
+{} {} => x
+{} {} => x #! type/type.mismatch EXPR-5
+",
+        header("whole"),
+        chain(scalars, "", 6),
+        header("broken"),
+        chain(scalars, "", 5),
+        header("excluded"),
+        chain(mixed, " && _ != Base<i64>", 6),
+        header("abstract_left"),
+        chain(mixed, "", 6),
+    ));
+}

@@ -541,6 +541,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "walkdir",
  "which",
@@ -576,6 +577,7 @@ dependencies = [
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
+ "hgl_value_rules",
  "petgraph",
 ]
 
@@ -647,6 +649,7 @@ name = "hgl_release_notes"
 version = "2026.12.18"
 dependencies = [
  "serde",
+ "tempfile",
  "toml",
 ]
 

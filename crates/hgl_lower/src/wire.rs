@@ -7,6 +7,7 @@ mod calls;
 mod capture;
 mod children;
 mod comprehension;
+pub mod condition;
 mod inputs;
 mod lifting;
 mod mapping;
@@ -37,6 +38,7 @@ use crate::statement::{self, Ordinary};
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
+use hgl_analyser::monomorphise::Chosen;
 use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Type};
 use hgl_diagnostics::Location;
 
@@ -202,6 +204,13 @@ pub enum Wired {
         /// The resolved call.
         call: Box<Call>,
     },
+    /// An ask of a mesh (MESH-3). It holds its key whether or not its result
+    /// is read, so it is never left out, and two equal ones stay two (FN-3).
+    #[non_exhaustive]
+    Ask {
+        /// The mesh, the key, the options and the path.
+        ask: Box<Ask>,
+    },
     /// An ordinary value offered as a connection (FN-3).
     #[non_exhaustive]
     Constant {
@@ -264,6 +273,50 @@ impl Call {
         let mut order: Vec<_> = self.inputs.iter().enumerate().collect();
         // Stable sorting keeps the omitted inputs in declaration order.
         order.sort_by_key(|(_, input)| input.written.unwrap_or(usize::MAX));
+        order
+    }
+}
+
+/// An ask of a mesh, as the graph that it stands in has it. One graph can be
+/// called by a member and by an entry, and is written once (MESH-3, condition
+/// 1). So whether the ask is in line or from outside is not here, nor which
+/// instance one without a path is for: the graph around it says both
+/// ([`Stands`](crate::meshes::Stands)).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Ask {
+    /// The mesh, with its generic arguments.
+    pub callee: Callee,
+    /// Where the typed call is, or the mesh where it is given as a function
+    /// (MESH-1, condition 5).
+    pub site: Location,
+    /// The key.
+    pub key: Input,
+    /// The options in the order declared, each left out with its default
+    /// (MESH-9, condition 3). `path` is none of them.
+    pub options: Vec<Input>,
+    /// The `path` it writes, a compile-time constant.
+    pub path: Option<Box<Expr>>,
+    /// What each program that it is part of chooses its member from
+    /// ([`Meshes::asked`](crate::meshes::Meshes::asked)).
+    pub chosen: Vec<Chosen>,
+}
+
+impl Ask {
+    /// The key and then the options.
+    pub fn inputs(&self) -> impl Iterator<Item = &Input> {
+        std::iter::once(&self.key).chain(&self.options)
+    }
+
+    /// [`Ask::inputs`], each of which may be changed.
+    pub(crate) fn inputs_mut(&mut self) -> impl Iterator<Item = &mut Input> {
+        std::iter::once(&mut self.key).chain(&mut self.options)
+    }
+
+    /// EXPR-2: written arguments first, then defaults in parameter order.
+    pub fn evaluation_order(&self) -> Vec<&Input> {
+        let mut order: Vec<_> = self.inputs().collect();
+        order.sort_by_key(|input| (input.written.unwrap_or(usize::MAX), input.parameter));
         order
     }
 }

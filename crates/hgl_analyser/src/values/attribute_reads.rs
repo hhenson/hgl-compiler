@@ -13,6 +13,7 @@ use super::Typer;
 use super::forms::index_collection;
 use super::held::held_type;
 use super::member_calls::MemberName;
+use super::places::owner_shape;
 use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
@@ -39,6 +40,7 @@ impl<'a> Typer<'a> {
         callee: &TokenSite,
         found: (usize, &[usize]),
         generics: Option<&CallArguments>,
+        expected: Option<&Type>,
     ) -> Option<(ExprKind, Type)> {
         let public = self.projection_operator(CoreName::GetAttr, found)?;
         let (value, name) = self.projection_inputs(call, public)?;
@@ -57,7 +59,13 @@ impl<'a> Typer<'a> {
             // DeferredMember keep the fact and check its category later.
             let guarded = matches!(&read, MemberName::Field(field)
                 if base.ty == Type::Unknown && self.payload_proven(&base, field));
+            let unsettled = self.modes.graph()
+                && base.ty == Type::Unknown
+                && !matches!(base.kind, ExprKind::Unread)
+                && generics.is_none()
+                && matches!(&read, MemberName::Field(_));
             if !guarded
+                && !unsettled
                 && !language_member(&base.ty, &read)
                 && !self.generic_struct(owner_shape(&base.ty), &read)
             {
@@ -70,7 +78,7 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-            return Some(self.projected_member(call, base, name, read, types));
+            return Some(self.projected_member(call, base, name, read, types, expected));
         }
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
@@ -107,6 +115,7 @@ impl<'a> Typer<'a> {
         name: Written<'_>,
         read: MemberName,
         types: Option<[Option<Type>; 2]>,
+        expected: Option<&Type>,
     ) -> (ExprKind, Type) {
         let at = name.at();
         // GEN-7: each instance reads the body again, where the name is
@@ -125,7 +134,8 @@ impl<'a> Typer<'a> {
             MemberName::Field(field) => field,
             MemberName::Instance(selector) => return self.awaited_member(base, name, selector),
         };
-        let (kind, ty) = self.member_of(base, &field, at, Some((call.owner, call.used)));
+        let origin = Some((call.owner, call.used));
+        let (kind, ty) = self.member_of(base, &field, at, origin, expected);
         // GEN-8: V is the type of the field. The read stays as the dot
         // gives it, for its own checks in a hook (TIME-1, FN-16).
         self.written_result(field_type, kind, ty, call.at())
@@ -219,7 +229,7 @@ impl<'a> Typer<'a> {
                 return None;
             }
             let types = self.written_types(call, callee, public, generics);
-            return Some(self.projected_member(call, base.clone(), name, member, types));
+            return Some(self.projected_member(call, base.clone(), name, member, types, None));
         }
         let (public, container, key) = self.projection_operands(call, CoreName::GetItem, found)?;
         let base = read(container)?.0.value.clone();
@@ -550,6 +560,9 @@ impl<'a> Typer<'a> {
                     value: selector,
                 }),
                 at,
+                expected: None,
+                lifted_call: None,
+                writing: false,
                 variant_proven: false,
             },
             Type::Unknown,
@@ -659,17 +672,6 @@ fn bytes_member(ty: &Type, name: &MemberName) -> bool {
             MemberName::Field(name) => name == hir::IS_CONTIGUOUS,
             MemberName::Instance(_) => true,
         }
-}
-
-/// GEN-19e: what a member or an element of a value of `ty` is read of,
-/// through a `T?`, a result and an `atomic<S>`.
-fn owner_shape(ty: &Type) -> &Type {
-    match ty {
-        Type::Nullable(inner) | Type::Atomic(inner) | Type::Result { value: inner, .. } => {
-            owner_shape(inner)
-        }
-        ty => ty,
-    }
 }
 
 /// GEN-7e: a wrapped parameter can gain members or brackets in an instance.

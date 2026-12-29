@@ -627,9 +627,11 @@ fn category_with_functions(
             .and_then(|reached| reached.category(id))
             .unwrap_or_else(|| locals.get(id).map_or(Value, |local| local.category))
     };
+    // EXPR-6, EXPR-20: a configured link is a call. Its configuration
+    // and right operand both count even when the left is known.
     if let Some(known) = evaluated
-        && let Some((operator, left, _)) = value.kind.binary()
-        && skips_right(operator, left, known)
+        && let ExprKind::Binary { operator, left, .. } = &value.kind
+        && skips_right(*operator, left, known)
     {
         return category(left);
     }
@@ -706,7 +708,7 @@ fn category_with_functions(
                     ..
                 } if matches!(
                     program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Dispatch
+                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Mesh | DeclarationKind::Dispatch
                         | DeclarationKind::NativeFunction(Role::Temporal)
                         | DeclarationKind::Interface(_)
                 ) =>
@@ -1103,11 +1105,21 @@ pub(super) fn record_with(
                         at,
                         variant_proven,
                         instance_name: None,
+                        expected,
+                        lifted_call,
+                        writing,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
                     {
                         let member = typer.with_graph_locals(locals, |typer| {
-                            typer.settle_member(base, name, *at, *variant_proven)
+                            typer.settle_member(
+                                base,
+                                name,
+                                *at,
+                                *variant_proven,
+                                (expected.as_deref(), *writing),
+                                *lifted_call,
+                            )
                         });
                         if let Some((kind, ty)) = member {
                             value.kind = kind;
@@ -1277,7 +1289,18 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
                 element: inferred,
                 size: inferred_size,
             },
-        ) if *size == inferred_size => fill_type(current, *inferred),
+        ) => {
+            // EXPR-9, GEN-7: a provisional list can learn its length
+            // together with its element type when an entry settles as
+            // a connection. Keep a size already fixed by the place.
+            if size.is_none() && inferred_size.is_some() && !whole(current) {
+                *size = inferred_size;
+                fill_type(current, *inferred);
+                true
+            } else {
+                *size == inferred_size && fill_type(current, *inferred)
+            }
+        }
         (Type::Tuple(current), Type::Tuple(inferred)) if current.len() == inferred.len() => {
             let mut changed = false;
             for (current, inferred) in current.iter_mut().zip(inferred) {
@@ -1546,7 +1569,18 @@ fn settled_type(
         ),
         ExprKind::Sequence(_) | ExprKind::Pairs(_) => {
             let mut typer = typer;
-            let inferred = contextual_type(value, typer.as_deref())?;
+            let mut inferred = contextual_type(value, typer.as_deref())?;
+            // EXPR-9: a list read before selection can acquire a
+            // connected entry only now. Count every position as at source.
+            if let (Type::List { size, .. }, ExprKind::Sequence(entries)) =
+                (&mut inferred, &value.kind)
+                && size.is_none()
+                && entries
+                    .iter()
+                    .any(|entry| category(program, locals, entry) == ValueCategory::Connection)
+            {
+                *size = super::fit::entry_count(entries.len());
+            }
             match (&inferred, &mut value.kind) {
                 (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
                     resolve_entries(&mut entries.iter_mut(), element, typer);

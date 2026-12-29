@@ -7,7 +7,7 @@
 # root with its private children.
 
 # Files that hold their private children: one unit each.
-families = ["hgl_program", "values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
+families = ["hgl_program", "values/candidates", "values/inference", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
 # R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
@@ -110,7 +110,7 @@ functions_over_400 = 2
 largest_cycle = 103
 largest_cycle_without_doors = 54
 modes_writers = 1
-program_writers = 22
+program_writers = 21
 results_writers = 1
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
@@ -166,7 +166,6 @@ results_writers = 1
 "values/member_calls" = 8
 "values/lifting" = 8
 "values/capabilities" = 8
-"values/type_queries" = 8
 "values/constants" = 8
 "values/places" = 8
 "values/invalidated" = 8
@@ -176,9 +175,10 @@ results_writers = 1
 "values/unification" = 8
 "values/call_terms" = 8
 "values/provisional_types" = 8
-"values/null_tests" = 8
 "values/slice_walks" = 8
 "values/pack_slices" = 8
+"values/null_tests" = 8
+"values/type_queries" = 8
 # 9 Typing: generic selection
 "values/inference" = 9
 "values/requirements" = 9
@@ -249,6 +249,7 @@ results_writers = 1
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
+"denied" = 15
 "values/dispatch" = 15
 "values/dispatch/rounds" = 15
 "channel_sites" = 15

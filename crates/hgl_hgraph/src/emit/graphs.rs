@@ -1146,6 +1146,14 @@ impl<'a> Printer<'a> {
                 };
                 Some(format!("::{}::{field}({boundary})", runtime::NAMESPACE))
             }
+            Wired::Ask { ask, .. } => {
+                let refused = emitter.missing_reason(ask.site, &reasons::MESH_ASK);
+                // EXPR-2: what the inputs refuse is reported too.
+                for input in ask.evaluation_order() {
+                    self.supply(emitter, scope, &input.from);
+                }
+                Some(refused)
+            }
             Wired::Call { call, .. } => {
                 let form = if let Some(read) = call.publishes.first() {
                     let (form, reason) = match read.kind {

@@ -7,7 +7,7 @@ use hgl_source::Span;
 
 use super::{Name, NameClass, OriginId, OwnerBody, Term, TokenRole, WrittenForm};
 use crate::body::{OwnerId, TokenSite};
-use crate::hir::{self, Callee, ExprKind};
+use crate::hir;
 use crate::{Declaration, Program};
 
 /// EXPR-9, TYPE-5: use the existing typed reading of constants and
@@ -40,7 +40,11 @@ pub(super) fn constructions(
     };
     let constant = module.constants.get(index).and_then(Option::as_ref);
     let defaults = module.defaults.get(index).into_iter().flatten().flatten();
-    let mut visit = |expr: &hir::Expr| collect_constructions(expr, &mut spans);
+    let mut visit = |expr: &hir::Expr| {
+        hir::constructions_at(expr, &mut |at| {
+            spans.insert(at.span);
+        });
+    };
     for value in constant
         .into_iter()
         .chain(defaults)
@@ -62,26 +66,20 @@ pub(super) fn constructions(
     spans
 }
 
-// FN-14, FN-17: the expression walk visits a call or static callback
-// but leaves its anonymous body's statements to the callee.
-fn collect_constructions(expr: &hir::Expr, spans: &mut HashSet<Span>) {
-    let callee = match &expr.kind {
-        ExprKind::Construct { .. } => {
-            spans.insert(expr.at.span);
-            return;
-        }
-        ExprKind::StaticCallable(callee) => callee.as_ref(),
-        ExprKind::Call { callee, .. } => callee,
-        _ => return,
-    };
-    if let Callee::Anonymous(function) = callee {
-        hir::walk_statements(&function.body.statements, &mut |inner| {
-            collect_constructions(inner, spans);
-        });
-    }
+/// The SDOC-4 header, from its first token up to the first excluded byte,
+/// for a view that asks for no names.
+pub(super) fn span(body: &OwnerBody, at: OriginId, end: u32) -> Span {
+    let start = body
+        .written_subtree(at)
+        .take_while(|(_, origin)| origin.span.start < end)
+        .flat_map(|(_, origin)| origin.tokens.iter())
+        .map(|(_, token)| token.span.start)
+        .min()
+        .map_or(end, |start| start.min(end));
+    Span::new(start, end)
 }
 
-/// Collect SDOC-4 name sites up to the first excluded byte.
+/// The span [`span`] gives, and the SDOC-4 name sites in it.
 pub(super) fn header(
     body: &OwnerBody,
     at: OriginId,

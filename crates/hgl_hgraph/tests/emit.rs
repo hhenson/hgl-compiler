@@ -76,6 +76,8 @@ mod loop_captures;
 mod losses;
 #[path = "emit/made.rs"]
 mod made;
+#[path = "emit/meshes.rs"]
+mod meshes;
 #[path = "emit/negative_indices.rs"]
 mod negative_indices;
 #[path = "emit/no_result_maps.rs"]
@@ -118,6 +120,8 @@ mod unlisted_natives;
 mod whole_forms;
 #[path = "emit/whole_windows.rs"]
 mod whole_windows;
+#[path = "emit/window_elements.rs"]
+mod window_elements;
 #[path = "emit/windows.rs"]
 mod windows;
 
@@ -179,6 +183,18 @@ fn module(text: &str) -> String {
         .find(|file| file.path == "modules/mod-m.cpp")
         .expect("the module is written")
         .text
+}
+
+/// Asserts that `text` holds each of `parts`, in this order.
+#[track_caller]
+fn in_order(text: &str, parts: &[&str]) {
+    let mut from = 0;
+    for part in parts {
+        let at = text[from..]
+            .find(part)
+            .unwrap_or_else(|| panic!("no `{part}` after the ones before it in\n{text}"));
+        from += at + part.len();
+    }
 }
 
 /// CTRL-1 and SVC-11 item 7: the emitted adaptor only needs the channel
@@ -2197,10 +2213,10 @@ fn a_held_list_literal_port_names_its_type() {
 /// `values[index]`, is a node of its own (`element_port` of the index's
 /// port), which a reader follows as the index ticks (TIME-10). Where the
 /// list and the index may both fail, the list is wired first, held as a
-/// port (EXPR-2). A child of a growing list at a live index is the
-/// #1096 lane's, and stays reported.
+/// port (EXPR-2). A growing list's child at a live index is a node that
+/// resolves the index against the current length (GEN-21, #2171).
 #[test]
-fn a_live_index_selects_a_fixed_lists_child() {
+fn a_live_index_selects_a_lists_child() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -2222,12 +2238,7 @@ fn a_live_index_selects_a_fixed_lists_child() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:11:57 the hgraph target does not write a child of a connection at a connection yet"
-        ]
-    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
     let unit = &emitted
         .output
         .files
@@ -2243,6 +2254,9 @@ fn a_live_index_selects_a_fixed_lists_child() {
         "const auto port_00_ = ::hgl::m_hgl::m_::w_::keep_hgl(wiring_, values_hgl);",
         "const auto port_01_ = ::hgl::m_hgl::m_::w_::pick_hgl(wiring_, index_hgl);",
         "return ::hglrt::element_port(port_00_, port_01_);",
+        // The growing list's child, by a node on the list and the index.
+        "::hglrt::select_element(list_, index_, out_);",
+        "(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }

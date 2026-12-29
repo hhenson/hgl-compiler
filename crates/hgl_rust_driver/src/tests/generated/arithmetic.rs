@@ -25,6 +25,7 @@ fn transpiled_program() -> Output {
         &parsed.files,
         &parsed.diagnostics,
         &Selection::default(),
+        &[],
     );
     let mut diagnostics = Diagnostics::new();
     let output = transpiled(&prepared.program.unwrap(), &mut diagnostics);

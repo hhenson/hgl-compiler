@@ -94,16 +94,19 @@ impl ServedArguments {
     }
 }
 
-/// The signature of `interface` with the generic arguments of one of its
-/// instances in place (SVC-3b): what a call of that instance takes and
-/// gives. `None` where it is no interface that was read.
+/// The signature of `interface`, or of a mesh (MESH-9), with the generic
+/// arguments of one of its instances in place (SVC-3b): what a call of that
+/// instance takes and gives. `None` where it is neither, or was not read.
 pub fn interface_signature(
     program: &Program,
     interface: Id,
     generics: &[Argument],
     type_packs: &[TypePackArgument],
 ) -> Option<Signature> {
-    kind_of(program, interface)?;
+    let kind = program.modules[interface.0].declarations[interface.1].kind;
+    if kind.interface().is_none() && kind != DeclarationKind::Mesh {
+        return None;
+    }
     let mut signature = signature_of(program, interface)?.clone();
     if signature.generics.is_empty() {
         return Some(signature);
@@ -607,7 +610,8 @@ impl<'a> Typer<'a> {
         let Some(signature) = selected.signature else {
             return;
         };
-        if kind_of(self.env.program, id).is_none() {
+        let mesh = self.env.program.modules[id.0].declarations[id.1].kind == DeclarationKind::Mesh;
+        if !mesh && kind_of(self.env.program, id).is_none() {
             return;
         }
         for (index, argument) in selected.arguments.iter().enumerate() {
@@ -618,7 +622,9 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if let Some(node) = self.checked_operand(sites, index) {
+            if (!mesh || parameter.name == INTERFACE_PATH)
+                && let Some(node) = self.checked_operand(sites, index)
+            {
                 self.service_option(parameter, &argument.value, &node);
             }
         }
@@ -748,6 +754,7 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         name: &TokenSite,
         signature: &Signature,
+        mesh: bool,
     ) -> Option<Option<Box<ServiceOptions>>> {
         let reported = self.results.diagnostics.len();
         let mut given: Vec<(String, Location)> = Vec::new();
@@ -795,12 +802,18 @@ impl<'a> Typer<'a> {
                          is a connection",
                         name.text
                     ),
-                    if word == INTERFACE_PATH {
+                    if mesh {
+                        "MESH-9"
+                    } else if word == INTERFACE_PATH {
                         "SVC-3"
                     } else {
                         "SVC-7"
                     },
                 ));
+                continue;
+            }
+            if mesh && word != INTERFACE_PATH {
+                options.mesh.push((word.to_string(), read));
                 continue;
             }
             self.service_option(parameter, &read, &value);
@@ -836,6 +849,9 @@ impl<'a> Typer<'a> {
         };
         let kind_at = |index: usize| program.modules[module].declarations[index].kind;
         let mut kinds = declarations.iter().map(|&index| kind_at(index));
+        if kinds.clone().any(|kind| kind == DeclarationKind::Mesh) {
+            return false;
+        }
         let (code, message, rule) = if kinds.clone().any(DeclarationKind::is_adaptor) {
             (
                 codes::local::ADAPTOR_USE,
@@ -873,7 +889,7 @@ impl<'a> Typer<'a> {
             codes::local::SERVICE_REFERENCE,
             node.at(),
             format!(
-                "`{}` is no service, and only one is given with options",
+                "`{}` is neither a service nor a mesh, so it takes no options here",
                 name.text
             ),
             "SVC-3a",

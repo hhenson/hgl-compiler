@@ -17,10 +17,13 @@ reader may also want to know which reading left.
   ([TYPE-11][types]).
 - A node that publishes to a window: each value it returns is an arrival
   ([TYPE-11][types]).
+- A window of values that can be null ([TYPE-11][types]).
 - A dictionary with a separate rolling window for each sensor
   ([TYPE-11][types], [TYPE-12][types]).
 - A value function over a window's values, lifted, and given them only
   once the window holds its minimum ([FN-12][functions]).
+- A value function given the window that an operator's call gives
+  ([GEN-5c][generics]).
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`
   ([END-9][core-endpoints]).
@@ -78,6 +81,28 @@ test the_average_waits_for_two_readings {
 }
 ```
 
+An operator can give the window too, here for a feed of ordinary values
+([GEN-5c][generics]):
+
+```hgl
+operator recent<V>(value: V) -> rolling_window<V, 3, 2>
+
+impl fn recent<V>(value: V) -> rolling_window<V, 3, 2> {
+    when { return value }
+}
+```
+
+`mean_of` takes the window as the list it holds here too
+([FN-12][functions]):
+
+```hgl
+fn recent_mean(reading: f64) -> f64 => mean_of(recent(reading))
+
+test an_operators_window_is_averaged {
+    assert eval recent_mean(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
+}
+```
+
 `len` counts the held readings once the window reaches its minimum. The
 `?` lets the caller omit the window ([TYPE-14][types], [FN-12][functions]).
 
@@ -86,6 +111,34 @@ fn sample_count(readings: rolling_window<f64, 3, 2>?) -> i64 => len(readings)
 
 test the_count_starts_when_the_window_is_ready {
     assert eval sample_count(readings: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+}
+```
+
+A feed can say that it has no price. A window of `f64?` holds that null
+as it holds any price: it arrives, counts, and pushes out the oldest
+([TYPE-11][types]).
+
+```hgl
+fn last_three_quoted(price: f64?) -> rolling_window<f64?, 3, 1> {
+    when { return price }
+}
+```
+
+`count_quoted` counts the prices that are there:
+
+```hgl
+const fn count_quoted(prices: list<f64?>) -> i64 {
+    var count = 0
+    for price in prices {
+        if price != null { count += 1 }
+    }
+    return count
+}
+
+fn quoted(price: f64?) -> i64 => count_quoted(last_three_quoted(price))
+
+test a_missing_price_takes_its_place_in_the_window {
+    assert eval quoted(price: [1.0, null, 2.0, null]) == [1, 1, 2, 1]
 }
 ```
 
@@ -227,6 +280,8 @@ From this directory, run the tests on the hgraph target:
 ```console
 $ hgl test . --target hgraph
 passed   executable  examples.rolling_average::the_count_starts_when_the_window_is_ready
+passed   executable  examples.rolling_average::a_missing_price_takes_its_place_in_the_window
+passed   executable  examples.rolling_average::an_operators_window_is_averaged
 passed   executable  examples.rolling_average::the_average_waits_for_two_readings
 passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
 passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_oldest
@@ -234,7 +289,7 @@ passed   executable  examples.rolling_average::the_reader_says_how_many_readings
 passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
 passed   executable  examples.rolling_average::each_sensor_warms_up_independently
 rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+executable cases: 9 passed, 0 failed, 0 not run
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts

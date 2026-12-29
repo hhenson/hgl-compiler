@@ -372,7 +372,9 @@ impl Typer<'_> {
                 // GEN-6: the operator can bound a candidate's pack further.
                 occurs: matches!(
                     self.env.declaration.kind,
-                    DeclarationKind::Function(_) | DeclarationKind::Dispatch
+                    DeclarationKind::Function(_)
+                        | DeclarationKind::Mesh
+                        | DeclarationKind::Dispatch
                 ),
             }
         })

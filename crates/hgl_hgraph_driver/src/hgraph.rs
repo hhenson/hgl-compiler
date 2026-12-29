@@ -15,6 +15,7 @@ mod prepare;
 mod providers;
 mod sdk;
 mod stamp;
+mod timing;
 
 use std::collections::BTreeSet;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
+use hgl_analyser::denied::Denied;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_hgraph::Output;
 use hgl_hgraph::provider::ProviderFiles;
@@ -202,7 +204,8 @@ impl BuildSession {
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
         let workspace = workspace.protect(paths)?;
-        let previous = PreviousBuild::read(&workspace);
+        let previous =
+            PreviousBuild::read_checked(&workspace.directory).map_err(|error| error.to_string())?;
         let previous = if clean {
             clean::workspace(&workspace, previous.as_ref())?;
             None
@@ -222,7 +225,10 @@ impl BuildSession {
             eprintln!("hgl: {warning}");
         }
         let found = Toolchain::from_hgraph(hgraph, debug, no_pch, interrupt);
-        interrupt.check()?;
+        if let Err(reason) = interrupt.check() {
+            PreviousBuild::invalidate(&workspace, previous.as_ref())?;
+            return Err(reason);
+        }
         let (toolchain, toolchain_key) = match found.and_then(|toolchain| {
             let key = toolchain.try_key(&workspace.cache)?;
             Ok((toolchain, key))
@@ -255,6 +261,7 @@ impl BuildSession {
         &mut self,
         sources: &ProgramSources,
         limits: LimitArgs,
+        denied: &[Denied],
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
         self.inputs = sources.trees.clone();
@@ -267,6 +274,7 @@ impl BuildSession {
                 providers::roots(&sources.trees),
                 &self.files,
                 limits,
+                denied,
                 &self.toolchain_key,
                 &self.workspace.cache,
                 self.debug,
@@ -279,11 +287,10 @@ impl BuildSession {
         key
     }
 
-    fn reused(&mut self, key: &str, request: Request<'_>) -> Option<BuiltProgram> {
-        if !self
-            .previous
-            .as_ref()?
-            .reusable(&self.workspace, key, request)
+    fn reused(&mut self, key: &str, request: Request<'_>, export: bool) -> Option<BuiltProgram> {
+        let previous = self.previous.as_ref()?;
+        if !previous.reusable(&self.workspace, key, request)
+            || (export && !previous.can_export(&self.workspace))
         {
             return None;
         }
@@ -306,7 +313,7 @@ impl BuildSession {
         let previous = PreviousBuild::read(&other)?;
         let production = std::mem::replace(&mut self.workspace, other);
         let original = self.previous.replace(previous);
-        let reused = self.reused(key, request);
+        let reused = self.reused(key, request, false);
         if reused.is_none() {
             self.workspace = production;
             self.previous = original;
@@ -387,17 +394,9 @@ impl BuildSession {
             &description,
             program.tests.is_some(),
         )?;
-        let debug_sources: Vec<String> = output
-            .files
-            .iter()
-            .filter(|file| Path::new(&file.path).starts_with(DEBUG_SOURCES))
-            .map(|file| file.path.clone())
-            .collect();
-        if !debug_sources.is_empty() {
-            Stamp::record_previous_optional(&self.workspace, &debug_sources)?;
-        }
         let previous = self.previous.as_ref().map(|previous| &previous.stamp);
         let jobs = self.jobs.as_deref();
+        let core_wrapper = plan.core_wrapper();
         let artifacts = self
             .workspace
             .build(ninja, plan, providers, jobs, previous, interrupt);
@@ -405,7 +404,13 @@ impl BuildSession {
         let (mut artifacts, coverage) = artifacts?;
         // A reusable debug launch needs the sources from its line tables
         // as well as the executable.
-        artifacts.extend(debug_sources);
+        artifacts.extend(
+            output
+                .files
+                .iter()
+                .filter(|file| Path::new(&file.path).starts_with(DEBUG_SOURCES))
+                .map(|file| file.path.clone()),
+        );
         if self.toolchain.try_key(&self.workspace.cache)? != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
@@ -421,6 +426,8 @@ impl BuildSession {
             &coverage,
             previous,
             history.as_ref().or(self.previous.as_ref()),
+            output,
+            core_wrapper,
         )?;
         interrupt.finish()?;
         Stamp::save(&self.workspace, &stamp)?;
@@ -476,7 +483,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
-    let prepared = hgl_runner::prepare_all(&sources, &files, &diagnostics, selection);
+    let prepared =
+        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };

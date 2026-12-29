@@ -22,6 +22,7 @@ enum Item {
     Use,
     Function,
     Dispatch,
+    Mesh,
     Struct,
     Enum,
     Operator,
@@ -192,9 +193,7 @@ impl Parser<'_> {
     /// before the item.
     fn end_of_item(&mut self, errors: usize, in_test: bool) {
         if self.errors != errors {
-            // The item is broken; what is left of its line follows from
-            // that and is not reported again.
-            self.skip_line(false);
+            self.recover_item_tail(in_test);
         } else if !(self.at(Eof) || self.at_line_start() || (in_test && self.at(RBrace))) {
             // LEX-5: a line break separates declarations.
             self.expected_rule("a line break", "LEX-5");
@@ -251,6 +250,7 @@ impl Parser<'_> {
             KwOperator => Item::Operator,
             // LEX-10, GEN-39a: only before a declaration's name.
             Ident if self.nth_word(n, "dispatch") && self.named_at(n + 1) => Item::Dispatch,
+            Ident if self.nth_word(n, "mesh") && self.named_at(n + 1) => Item::Mesh,
             KwInstantiate => Item::Instantiate,
             KwTest if self.nth(n + 1) == LBrace => Item::TestContext,
             KwTest => Item::Test,
@@ -299,12 +299,16 @@ impl Parser<'_> {
             Item::Module => self.module_decl(),
             Item::Use => self.use_decl(),
             Item::Function => self.function_decl(),
-            Item::Dispatch => {
-                // GEN-39 (GEN-39a): a graph signature with an optional default body.
+            Item::Dispatch | Item::Mesh => {
+                // GEN-39a, MESH-1: a graph signature with an optional default body.
                 self.start(FnDecl);
                 self.eat(KwExport);
                 self.bump();
-                self.expect_name("a dispatch name");
+                self.expect_name(if item == Item::Mesh {
+                    "a mesh name"
+                } else {
+                    "a dispatch name"
+                });
                 self.callable_header();
                 self.function_body(false);
                 self.finish();
@@ -1486,6 +1490,7 @@ impl Parser<'_> {
             | Item::Enum
             | Item::Operator
             | Item::Dispatch
+            | Item::Mesh
             | Item::Adaptor
             | Item::Use
             | Item::NativeType

@@ -103,6 +103,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidate_contracts/dispatch.rs",
     "values/candidate_contracts/ties.rs",
     "values/inference.rs",
+    "values/inference/call_packs.rs",
+    "values/inference/placing.rs",
     "values/forwarded_packs.rs",
     "values/pack_slices.rs",
     "values/slice_constants.rs",
@@ -127,6 +129,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/part_equalities.rs",
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
+    "values/requirements/applied.rs",
     "values/requirements/deferred.rs",
     "values/requirements/branch_types.rs",
     "values/requirements/categories.rs",
@@ -265,7 +268,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/scan.rs", 5),
     ("hgl_program/types.rs", 0),
     ("constant.rs", 49),
-    ("constant/parts.rs", 18),
+    ("constant/parts.rs", 17),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
     ("values.rs", 0),
@@ -320,6 +323,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts/dispatch.rs", 0),
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
+    ("values/inference/call_packs.rs", 0),
+    ("values/inference/placing.rs", 0),
     ("values/forwarded_packs.rs", 0),
     ("values/pack_slices.rs", 0),
     ("values/slice_constants.rs", 0),
@@ -345,6 +350,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/part_equalities.rs", 0),
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 0),
+    ("values/requirements/applied.rs", 0),
     ("values/requirements/deferred.rs", 0),
     ("values/requirements/branch_types.rs", 0),
     ("values/requirements/categories.rs", 0),
@@ -579,6 +585,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/format_calls.rs", [0, 1, 0, 0]),
     ("values/graph_instance.rs", [1, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
+    ("values/members.rs", [1, 0, 0, 0]),
     ("values/operators.rs", [2, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
@@ -1416,6 +1423,9 @@ mod tests {
                         "bindings"
                         | "decided"
                         | "uses"
+                        // Keep the GEN-14 publication list with its keyed table
+                        // when freezing and installing a core scope (#3221).
+                        | "decisions"
                         | "written"
                         | "call_arguments"
                         | "annotation_slots"

@@ -60,11 +60,12 @@ sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 
 # --- Checks of the source ---
 
-# The tester's source pack has no merge base, so check release notes here.
+# The tester's source pack has no merge base, so check release notes here. The check takes
+# the release paths from `[release]` of tests.toml; `paths` has each of them (#4046).
 [[step]]
 name = "check-release-notes"
 on = ["pull-request"]
-paths = ["Cargo.toml", "Cargo.lock", "docs/releases/**", "docs/release-note-corrections.txt", "crates/hgl_release_notes/**"]
+paths = ["Cargo.toml", "Cargo.lock", "docs/releases/**", "docs/release-note-corrections.txt", "crates/hgl_release_notes/**", "tests.toml"]
 env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
 run = 'cargo run --locked --quiet -p hgl_release_notes -- "$HGL_AI_BASE_SHA"'
 cargo_group = "check-release-notes"

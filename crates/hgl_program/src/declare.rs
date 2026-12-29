@@ -840,6 +840,7 @@ fn declaration(body: &OwnerBody) -> Option<(&TokenSite, DeclarationKind, Option<
         OwnerRole::Function if descriptor.implementation => {
             DeclarationKind::Implementation(role(), None)
         }
+        OwnerRole::Function if descriptor.mesh => DeclarationKind::Mesh,
         OwnerRole::Function if descriptor.dispatch => DeclarationKind::Dispatch,
         OwnerRole::Function => DeclarationKind::Function(role()),
         // NATIVE-3: a body makes an implementation; none, a
@@ -1013,11 +1014,11 @@ pub(crate) fn bind_test_declarations(
 /// unless they are a temporal function and a value function (FN-4). An
 /// interface is neither, and takes a name alone (SVC-2 item 6).
 fn clashes(first: DeclarationKind, later: DeclarationKind) -> bool {
-    // GEN-39a: a dispatch cannot form an FN-4 pair either.
-    if [first, later]
-        .iter()
-        .any(|kind| kind.interface().is_some() || *kind == DeclarationKind::Dispatch)
-    {
+    // GEN-39a, MESH-1: a dispatch or mesh cannot form an FN-4 pair either.
+    if [first, later].iter().any(|kind| {
+        kind.interface().is_some()
+            || matches!(kind, DeclarationKind::Dispatch | DeclarationKind::Mesh)
+    }) {
         return true;
     }
     match (first.binding_role(), later.binding_role()) {
@@ -1044,6 +1045,12 @@ fn duplicate(
         (
             format!("test declaration `{name}` takes a name module `{module}` already declares"),
             "TST-2",
+        )
+    } else if first.kind == DeclarationKind::Mesh || later.kind == DeclarationKind::Mesh {
+        // MESH-1.3: the mesh owns its name across both roles.
+        (
+            format!("mesh `{name}` needs a name of its own in module `{module}`"),
+            "UNIT-5",
         )
     } else if first.kind == DeclarationKind::Dispatch || later.kind == DeclarationKind::Dispatch {
         // GEN-39a.5: no declaration shares the name of a dispatch.
@@ -1101,19 +1108,54 @@ fn completed_kind(kind: DeclarationKind) -> Option<DeclarationKind> {
     }
 }
 
+/// Records resolved native completions for one module (NATIVE-2).
+#[derive(Default)]
+pub struct NativeCompletions(HashMap<(usize, usize), Location>);
+
+impl NativeCompletions {
+    /// Records an implementation and reports a second completion in the same part.
+    pub fn record(
+        &mut self,
+        declaration: usize,
+        implementation: &Declaration,
+        diagnostics: &mut Diagnostics,
+    ) {
+        use std::collections::hash_map::Entry;
+
+        match self.0.entry((declaration, implementation.file)) {
+            Entry::Occupied(first) => {
+                let what = match implementation.kind {
+                    DeclarationKind::NativeAdaptorImplementation => "native adaptor",
+                    DeclarationKind::NativeCandidateImplementation(_) => "native candidate",
+                    _ => "native function",
+                };
+                let name = &implementation.name;
+                diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::NAME_DUPLICATE,
+                        implementation.at,
+                        format!("{what} `{name}` is implemented twice in one part"),
+                        "NATIVE-2",
+                    )
+                    .with_related(*first.get(), "first implemented here"),
+                );
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(implementation.at);
+            }
+        }
+    }
+}
+
 /// NATIVE-2, SVC-30 item 4: a native implementation completes exactly one
 /// declaration, that of its name and role, and a part implements it once.
 fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostics) {
-    // For each declaration completed, the files that implement it.
-    let mut implemented: HashMap<usize, Vec<(usize, Location)>> = HashMap::new();
+    let mut implemented = NativeCompletions::default();
     for index in 0..module.declarations.len() {
         let implementation = &module.declarations[index];
         let Some(wanted) = completed_kind(implementation.kind) else {
             continue;
-        };
-        let what = match wanted {
-            DeclarationKind::NativeAdaptor => "native adaptor",
-            _ => "native function",
         };
         let name = &implementation.name;
         let bound = module.scope.get(name).map(Vec::as_slice).unwrap_or(&[]);
@@ -1123,26 +1165,7 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
             .copied()
             .find(|&other| module.declarations[other].kind == wanted);
         if let Some(declaration) = completes {
-            let files = implemented.entry(declaration).or_default();
-            // Two implementations in one part would both be selected
-            // with it.
-            let earlier = files
-                .iter()
-                .find(|(file, _)| *file == implementation.file)
-                .map(|&(_, at)| at);
-            match earlier {
-                Some(earlier) => diagnostics.emit(
-                    error(
-                        Category::Name,
-                        codes::NAME_DUPLICATE,
-                        implementation.at,
-                        format!("{what} `{name}` is implemented twice in one part"),
-                        "NATIVE-2",
-                    )
-                    .with_related(earlier, "first implemented here"),
-                ),
-                None => files.push((implementation.file, implementation.at)),
-            }
+            implemented.record(declaration, implementation, diagnostics);
             continue;
         }
         // Something else has the name in this role, or nothing has.
@@ -1150,8 +1173,13 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
             .iter()
             .map(|&other| &module.declarations[other])
             .find(|other| clashes(other.kind, wanted));
-        let diagnostic = match other {
-            Some(first) => error(
+        let imported = module
+            .files
+            .iter()
+            .flat_map(|file| &file.imports)
+            .find(|import| import.name == *name);
+        let diagnostic = match (other, imported) {
+            (Some(first), _) => error(
                 Category::Name,
                 codes::NAME_DUPLICATE,
                 implementation.at,
@@ -1162,7 +1190,15 @@ fn bind_native_implementations(module: &mut Module, diagnostics: &mut Diagnostic
                 "NATIVE-2",
             )
             .with_related(first.at, "declared here"),
-            None => error(
+            (None, Some(import)) => error(
+                Category::Name,
+                codes::NAME_DUPLICATE,
+                implementation.at,
+                format!("native implementation `{name}` takes an imported name"),
+                "NATIVE-2",
+            )
+            .with_related(import.at, "imported here"),
+            (None, None) => error(
                 Category::Name,
                 codes::NATIVE_MISSING_DECLARATION,
                 implementation.at,

@@ -19,6 +19,16 @@ impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
 impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
     sample.factor * magnitude(not_null(sample.source_reading))
 
+# MESH-1, GEN-40. The type of the key chooses who writes a row's heading.
+mesh heading<T>(row: T) -> result<str, error> => ok("batch")
+impl fn heading(row: str) -> result<str, error> => ok(row)
+
+/** The heading of a book's row is its name. The candidate for `str` gives it. */
+fn book_heading(book: str) -> result<str, error> => heading(book)
+
+/** A numbered batch has no candidate, so the block gives its heading. */
+fn batch_heading(number: i64) -> result<str, error> => heading(number)
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
@@ -117,6 +127,13 @@ impl const fn batch_total(values: list<f64>?) -> f64 {
     return batch_total(present)
 }
 
+/** Count one observation of a Boolean flag. */
+operator observations<T>(flag: T) -> i64
+
+# GEN-3d, TYPE-16a: the delta of the non-null flag has type bool.
+impl const fn observations<T>(flag: T) -> i64
+    requires T == delta<strip_null(bool?)> => 1
+
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
@@ -154,6 +171,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -164,6 +183,7 @@ test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert observations(true) + observations(false) == 2
 }
 
 test changed_fields_compares_each_field_by_name {
@@ -455,4 +475,32 @@ test audits_only_the_chosen_amount_field {
     let after = Money(currency: "GBP", minor: 250)
     assert amount_field_changed<"minor">(before, after)
     assert !amount_field_changed<"currency">(before, after)
+}
+
+/** Whether the cells of an audit row are filled in, whatever their types. */
+operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
+
+/** Apply a check to the cells of an amount's audit row. */
+const fn row_passes(check: const fn(tuple<str, i64>) -> bool, row: AuditRow<str, i64>) -> bool =>
+    check(audit_cells(row.cells))
+
+test an_audit_row_passes_a_check_of_its_cells {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let unnamed = Money(currency: "", minor: 250)
+    assert row_passes(complete<str, i64>, audit_row(before, after))
+    assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
+
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
 }
