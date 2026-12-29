@@ -302,9 +302,9 @@ impl<'a> Typer<'a> {
     /// The field names that an instance's struct layout will supply (CTRL-16).
     pub(super) fn pending_field_names(&self) -> impl Iterator<Item = Location> + '_ {
         self.flow
-            .field_names()
+            .fields()
             .iter()
-            .map(|(name, ..)| self.flow.locals()[*name].at)
+            .map(|field| self.flow.locals()[field.name].at)
     }
 
     pub(super) fn typed_in_scope(
@@ -612,7 +612,7 @@ impl Program {
     pub(crate) fn applied_field_default(
         &self,
         field: FieldRef,
-        arguments: &[Argument],
+        (arguments, widths): (&[Argument], Option<&[usize]>),
         expected: &Type,
         key_default: bool,
         diagnostics: &mut Diagnostics,
@@ -624,8 +624,8 @@ impl Program {
         };
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
-        let map = read.single_arguments(arguments);
-        let type_packs = crate::key_types::struct_packs(read, arguments);
+        let map = read.single_arguments_in(arguments, widths);
+        let type_packs = crate::key_types::applied_packs(read, arguments, widths);
         let packs = PackTypes::new(&read.generics, &type_packs);
         // GEN-13: the type of a generic value parameter can name another.
         let mut signature = Signature::of_struct(read);
@@ -682,7 +682,7 @@ impl Program {
         &self,
         field: FieldRef,
         structure: &Type,
-    ) -> Option<Vec<Argument>> {
+    ) -> Option<(Vec<Argument>, Option<crate::types::StructWidths>)> {
         let mut current = structure.clone();
         let mut budget = crate::INSTANCES;
         // A cycle of inheritance, which has been reported, ends here.
@@ -692,13 +692,14 @@ impl Program {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             } = current
             else {
                 return None;
             };
             if (module, declaration) == (field.module, field.declaration) {
-                return Some(arguments);
+                return Some((arguments, widths));
             }
             if !seen.insert((module, declaration)) {
                 return None;
@@ -707,13 +708,16 @@ impl Program {
                 return None;
             };
             budget = budget.checked_sub(1)?;
-            let bindings = read.single_arguments(&arguments);
+
             // The last parent whose members take this default gives it. A
             // parent that gives another default, or none, does not.
-            let supplier = read.parents.iter().rev().find(|parent| {
+            let mut parents = read.parents.iter().rev().filter_map(|parent| {
+                self.checked_struct_type_in(read, &arguments, widths.as_deref(), parent)
+            });
+            let supplier = parents.find(|parent| {
                 let Type::Named {
                     module, declaration, ..
-                } = self.checked_layout_type(parent, &bindings)
+                } = *parent
                 else {
                     return false;
                 };
@@ -724,7 +728,7 @@ impl Program {
                         matches!(detail, Detail::Struct(read) if read.members.iter().any(|member| member.default == Some(field)))
                     })
             })?;
-            current = self.checked_layout_type(supplier, &bindings);
+            current = supplier;
         }
     }
 }
@@ -1027,6 +1031,9 @@ impl<'a> Typer<'a> {
         let Type::Parameter { at, .. } = ty else {
             return None;
         };
+        if let Some(field) = self.flow.fields().iter().find(|field| field.at == *at) {
+            return field.choices.clone();
+        }
         let own = self.env.generic_locations();
         if !own.contains(at) {
             return None;
@@ -1050,7 +1057,7 @@ impl<'a> Typer<'a> {
             Some(
                 Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual,
             ) => {
-                let (at, members) = self.stated_membership(condition, own, false)?;
+                let (at, members) = self.stated_membership(condition, own, false, None)?;
                 if at != parameter {
                     return None;
                 }
@@ -1115,18 +1122,19 @@ impl<'a> Typer<'a> {
         relation: &SourceUse,
         own: &[Location],
         dependent_types: bool,
+        quantified: Option<Location>,
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
         let Binding::Local { at, .. } = left.named_type().then(|| self.binding(&left)).flatten()?
         else {
             return None;
         };
-        let generic = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .find(|generic| generic.at == *at)?;
+        let kind = if quantified == Some(*at) {
+            &GenericKind::Type
+        } else {
+            let generics = &self.env.signature.generics;
+            &generics.iter().find(|generic| generic.at == *at)?.kind
+        };
         let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
         // A set can name other ordinary parameters, alone or in a type
         // written with them, `list<U>`. Its alternatives are supplied by
@@ -1140,7 +1148,7 @@ impl<'a> Typer<'a> {
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
         let equal = relation.predicate() == Some(Predicate::Equal);
-        let members: Vec<Argument> = match &generic.kind {
+        let members: Vec<Argument> = match kind {
             GenericKind::Type | GenericKind::Plain if within => right
                 .parts()
                 .map(|member| type_at(&member).map(Argument::Type))
@@ -1162,7 +1170,7 @@ impl<'a> Typer<'a> {
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
-        (!members.is_empty()).then_some((generic.at, members))
+        (!members.is_empty()).then_some((*at, members))
     }
 }
 

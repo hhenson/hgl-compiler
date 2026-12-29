@@ -12,7 +12,7 @@ use crate::program::{
     Binding, Decision, Declaration, DeclarationKind, HiddenDeclaration, Module, NameUse,
     PairedDefaultName, PatternKey, PendingPattern, Phase, PreludeName, Program, Test,
 };
-use crate::types::{Argument, WrittenType};
+use crate::types::{Argument, WrittenType, slot_of};
 
 /// The results of declaration, GEN-4 binding, UNIT-10 resolution, GEN-14
 /// decisions and FN-2 classification for a single import-free core.
@@ -252,12 +252,19 @@ impl Program {
         module: usize,
         declaration: usize,
         arguments: &mut [Argument],
+        widths: Option<&[usize]>,
     ) {
         let count = arguments.len();
         for (index, argument) in arguments.iter_mut().enumerate() {
             if let Argument::Type(ty) = argument
                 && ty.any_part(&|part| matches!(part, crate::Type::Keyed(..)), &|_| false)
-                && !self.parameter_in_key(module, declaration, index, count)
+                && !match widths {
+                    // GEN-10d: an inferred split names each argument's parameter.
+                    Some(widths) => slot_of(widths, index).is_some_and(|slot| {
+                        self.parameter_in_key(module, declaration, slot, widths.len())
+                    }),
+                    None => self.parameter_in_key(module, declaration, index, count),
+                }
             {
                 *ty = ty.without_key_parts();
             }
@@ -272,7 +279,7 @@ impl Program {
         arguments: &mut [Argument],
         packs: &mut [crate::hir::TypePackArgument],
     ) {
-        self.normalize_key_arguments(module, declaration, arguments);
+        self.normalize_key_arguments(module, declaration, arguments, None);
         for pack in packs {
             if pack
                 .types

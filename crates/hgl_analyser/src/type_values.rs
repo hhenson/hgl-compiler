@@ -365,6 +365,7 @@ impl StoredTypes {
                 result.keys.extend(key_parameters(&key.value));
             }
             Type::Named {
+                widths,
                 module,
                 declaration,
                 arguments,
@@ -383,7 +384,7 @@ impl StoredTypes {
                 for key in &info.keys {
                     if let Some(slot) = read.generics.iter().position(|generic| generic.at == *key)
                         && let [Argument::Constant(argument)] =
-                            &arguments[read.taken(slot, arguments.len())]
+                            read.taken_in(slot, arguments, widths.as_deref())
                     {
                         result.keys.extend(key_parameters(&argument.value));
                     }
@@ -392,7 +393,7 @@ impl StoredTypes {
                     let Some(slot) = read.generics.iter().position(|p| p.at == *at) else {
                         continue;
                     };
-                    for argument in &arguments[read.taken(slot, arguments.len())] {
+                    for argument in read.taken_in(slot, arguments, widths.as_deref()) {
                         if let Argument::Type(ty) = argument {
                             result.include(Self::of(ty, program, structs));
                         }
@@ -481,6 +482,7 @@ impl TypeStorage {
             }
             match ty {
                 Type::Named {
+                    widths,
                     name,
                     module,
                     declaration,
@@ -515,6 +517,7 @@ impl TypeStorage {
                     )
                     .ok_or(TypeStorageLimit)?;
                     let state = Type::Named {
+                        widths: widths.clone(),
                         name,
                         module,
                         declaration,
@@ -522,7 +525,7 @@ impl TypeStorage {
                         kind: NamedKind::Struct,
                     };
                     if state.identity().is_some() {
-                        if !seen.insert(key) {
+                        if !seen.insert((key, widths.clone())) {
                             continue;
                         }
                     } else if !unbound.insert((module, declaration)) {
@@ -534,7 +537,7 @@ impl TypeStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    for projected in program.project_storage(read, &arguments) {
+                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
                         pending.push_back(projected.ok_or(TypeStorageLimit)?);
                     }
                 }

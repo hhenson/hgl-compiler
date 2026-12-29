@@ -1,7 +1,8 @@
 //! Members that select from a dictionary around them, for the counts and the
 //! bench: `map(fn(k) => item(d[k]), who)`.
 
-use hgl_engine::{Cx, Dict, Fault, Join, NodeDesc, Out, Piece, Wakes, Wire, Wiring, stored};
+use hgl_engine::types::Str;
+use hgl_engine::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wakes, Wire, Wiring, stored};
 
 use super::members::{INNER, MAP};
 use super::refs::{Item, desc};
@@ -100,6 +101,95 @@ pub fn chosen(
     d: Wire<Dict<i64, i64>>,
 ) -> Wire<Dict<i64, i64>> {
     wiring.map(MAP, Join::Inner, (who,), |inner, (key,)| {
+        let d = inner.outer_dict(d);
+        let selected = inner.select(d, key);
+        inner.node::<Item>((), (selected,))
+    })
+}
+
+/// The text that stands for a number. Each second one is longer than a `Str` keeps
+/// in its own bytes.
+fn name(number: i64) -> Str {
+    let long = "a name that has an allocation of its own ";
+    let first = if number % 2 == 0 { long } else { "" };
+    format!("{first}{number}").as_str().into()
+}
+
+stored! {
+    /// The text of a number, as a node.
+    pub struct Name {}
+}
+impl Piece for Name {
+    const DESC: &'static NodeDesc = &desc("name", 41);
+    type Consts = ();
+    type In = (i64,);
+    type Out = Str;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(Name {})
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (number,): (In<'_, i64>,),
+        out: &mut Out<'_, Str>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if let Some(number) = number.value() {
+            out.write(name(*number));
+        }
+        Ok(())
+    }
+}
+
+stored! {
+    /// A dictionary with the texts of its keys as the keys. It has so many texts,
+    /// made at its start, and goes round. So it allocates nothing itself.
+    pub struct Names { names: Box<[Str]> }
+}
+impl Piece for Names {
+    const DESC: &'static NodeDesc = &desc("names", 42);
+    type Consts = i64;
+    type In = (Dict<i64, i64>,);
+    type Out = Dict<Str, i64>;
+
+    fn init(names: &i64) -> Result<Self, Fault> {
+        let names = (0..*names).map(name).collect();
+        Ok(Names { names })
+    }
+
+    fn run(
+        &mut self,
+        names: &i64,
+        (d,): (In<'_, Dict<i64, i64>>,),
+        out: &mut Out<'_, Dict<Str, i64>>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let name = |key: i64| self.names[(key % names) as usize].clone();
+        for key in d.removed() {
+            out.remove(name(key));
+        }
+        for (key, entry) in d.updated() {
+            if let Some(value) = entry.value() {
+                out.set(name(key), *value);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// [`chosen`] from a dictionary with keys of text: `map(fn(k) => item(d[str(k)]),
+/// who)`, with so many keys at most.
+pub fn chosen_by_name(
+    wiring: &mut Wiring,
+    who: Wire<Dict<i64, i64>>,
+    d: Wire<Dict<i64, i64>>,
+    names: i64,
+) -> Wire<Dict<i64, i64>> {
+    let d = wiring.node::<Names>(names, (d,));
+    wiring.map(MAP, Join::Inner, (who,), |inner, (number,)| {
+        let key = inner.node::<Name>((), (number,));
         let d = inner.outer_dict(d);
         let selected = inner.select(d, key);
         inner.node::<Item>((), (selected,))

@@ -178,57 +178,76 @@ fn substitute_in(
                 })
         }
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
-        } => Type::Named {
-            name: name.clone(),
-            module: *module,
-            declaration: *declaration,
-            kind: *kind,
-            arguments: arguments
-                .iter()
-                .flat_map(|argument| {
-                    let expanded = match argument {
-                        Argument::Type(Type::Parameter { at, .. }) if single != Some(*at) => {
-                            pack(*at).map(|types| spread(types, true))
-                        }
-                        // GEN-30: a pattern is written once for each type.
-                        Argument::Type(Type::Expansion { pack: at, pattern }) => {
-                            pack(*at).map(|types| {
-                                types
-                                    .iter()
-                                    .map(|ty| {
-                                        expanded_each(
-                                            pattern,
-                                            (*at, true),
-                                            ty,
-                                            map,
-                                            member,
-                                            pack,
-                                            resolve,
-                                        )
-                                    })
-                                    .collect()
-                            })
-                        }
-                        _ => None,
-                    };
-                    let single = expanded.is_none().then(|| match argument {
-                        Argument::Type(argument) => Argument::Type(*key_part(argument)),
-                        Argument::Constant(argument) => Argument::Constant(constant(argument)),
-                        Argument::NoResult => Argument::NoResult,
-                    });
-                    // The ordinary single item needs no per-argument vector;
-                    // only a supplied pack contributes an expanded sequence.
-                    single
-                        .into_iter()
-                        .chain(expanded.into_iter().flatten().map(Argument::Type))
-                })
-                .collect(),
-        },
+        } => {
+            let expand = |argument: &Argument| {
+                let expanded = match argument {
+                    Argument::Type(Type::Parameter { at, .. }) if single != Some(*at) => {
+                        pack(*at).map(|types| spread(types, true))
+                    }
+                    // GEN-30: a pattern is written once for each type.
+                    Argument::Type(Type::Expansion { pack: at, pattern }) => {
+                        pack(*at).map(|types| {
+                            types
+                                .iter()
+                                .map(|ty| {
+                                    expanded_each(
+                                        pattern,
+                                        (*at, true),
+                                        ty,
+                                        map,
+                                        member,
+                                        pack,
+                                        resolve,
+                                    )
+                                })
+                                .collect()
+                        })
+                    }
+                    _ => None,
+                };
+                let single = expanded.is_none().then(|| match argument {
+                    Argument::Type(argument) => Argument::Type(*key_part(argument)),
+                    Argument::Constant(argument) => Argument::Constant(constant(argument)),
+                    Argument::NoResult => Argument::NoResult,
+                });
+                // The ordinary single item needs no per-argument vector;
+                // only a supplied pack contributes an expanded sequence.
+                single
+                    .into_iter()
+                    .chain(expanded.into_iter().flatten().map(Argument::Type))
+            };
+            // GEN-10d: a forwarded expansion can change the width of
+            // its own pack without moving any types into a sibling.
+            let (arguments, widths) = if let Some(widths) = widths {
+                let mut placed = Vec::new();
+                let lengths = arguments
+                    .iter()
+                    .map(|argument| {
+                        let start = placed.len();
+                        placed.extend(expand(argument));
+                        placed.len() - start
+                    })
+                    .collect::<Vec<_>>();
+                let widths = widths.expanded(lengths.into_iter(), &placed);
+                (placed, widths)
+            } else {
+                (arguments.iter().flat_map(expand).collect(), None)
+            };
+            Type::Named {
+                widths,
+                name: name.clone(),
+                module: *module,
+                declaration: *declaration,
+                kind: *kind,
+                arguments,
+            }
+        }
         Type::Tuple(elements) => Type::Tuple(sequence_of(elements)),
         Type::List { element, size } => Type::list(inside(element), size.as_ref().map(constant)),
         Type::Set(inner) => Type::Set(key_part(inner)),
@@ -752,9 +771,10 @@ fn normalize_named_keys(program: &Program, ty: &mut Type) {
             module,
             declaration,
             arguments,
+            widths,
             ..
         } => {
-            program.normalize_key_arguments(*module, *declaration, arguments);
+            program.normalize_key_arguments(*module, *declaration, arguments, widths.as_deref());
             for argument in arguments {
                 if let Argument::Type(ty) = argument {
                     normalize_named_keys(program, ty);
@@ -1870,7 +1890,58 @@ mod tests {
     use hgl_source::{SourceMap, Span};
 
     use super::*;
-    use crate::types::{MemberOf, NamedKind, Scalar};
+    use crate::types::{MemberOf, NamedKind, Scalar, StructWidths};
+
+    /// GEN-10d: expanding the last slot can introduce a split or restore
+    /// the flat application's canonical identity.
+    #[test]
+    fn substitution_recounts_and_normalizes_a_forwarded_pack() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "Us").unwrap();
+        let at = Location::new(file, Span::new(0, 2));
+        let forwarded = Type::Parameter {
+            name: "Us".into(),
+            at,
+        };
+        let boolean = Type::Scalar(Scalar::Bool);
+        let integer = Type::Scalar(Scalar::I64);
+        let named = |widths, types: Vec<Type>| Type::Named {
+            name: "S".into(),
+            module: 0,
+            declaration: 0,
+            kind: NamedKind::Struct,
+            arguments: types.into_iter().map(Argument::Type).collect(),
+            widths,
+        };
+        let split = |last| Some(StructWidths::inferred(0, Box::new([1, last])));
+        let project = |ty: &Type, types: Vec<Type>| {
+            substitute_with_packs(
+                ty,
+                &[],
+                &|_, _, _| None,
+                &|source| (source == at).then(|| types.clone()),
+                1,
+            )
+        };
+        let single = named(split(1), vec![boolean.clone(), forwarded.clone()]);
+        assert_eq!(
+            project(&single, vec![]),
+            named(split(0), vec![boolean.clone()])
+        );
+        let pair = vec![integer.clone(), boolean.clone()];
+        assert_eq!(
+            project(&single, pair),
+            named(
+                split(2),
+                vec![boolean.clone(), integer.clone(), boolean.clone()]
+            )
+        );
+        let prefixed = named(split(2), vec![boolean.clone(), integer.clone(), forwarded]);
+        let flat = named(None, vec![boolean, integer]);
+        let result = project(&prefixed, vec![]);
+        assert_eq!(result, flat);
+        assert_eq!(result.identity(), flat.identity());
+    }
 
     /// A parameter declared at the byte `start` of one short file.
     fn parameter(name: &str, start: u32) -> ConstantValue {
@@ -1989,6 +2060,7 @@ mod tests {
     /// `Tag<value>`, of a struct that takes one constant.
     fn tag(value: ConstantValue) -> Type {
         Type::Named {
+            widths: None,
             name: "Tag".to_string(),
             module: 0,
             declaration: 0,
@@ -2192,6 +2264,7 @@ mod key_tests {
         let file = SourceMap::new().add("pack.hgl", "Ts").unwrap();
         let at = Location::new(file, Span::new(0, 2));
         let plain = Type::Named {
+            widths: None,
             name: "Bond".into(),
             module: 0,
             declaration: 0,
@@ -2257,6 +2330,7 @@ mod key_tests {
             Location::new(file, Span::new(3, 4)),
         );
         let bond = Type::Named {
+            widths: None,
             name: "Bond".into(),
             module: 0,
             declaration: 0,

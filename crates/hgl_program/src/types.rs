@@ -144,6 +144,72 @@ pub enum NamedKind {
     Native,
 }
 
+/// GEN-10d: the split of an inferred application. The first pack can
+/// absorb any width in an ordinary flat application. Later packs cannot.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct StructWidths {
+    first: usize,
+    counts: Box<[usize]>,
+}
+
+impl std::ops::Deref for StructWidths {
+    type Target = [usize];
+
+    fn deref(&self) -> &[usize] {
+        &self.counts
+    }
+}
+
+impl fmt::Debug for StructWidths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.counts, f)
+    }
+}
+
+impl StructWidths {
+    /// Keep a later pack's boundary until its forwarded types settle.
+    pub fn inferred(first: usize, counts: Box<[usize]>) -> Self {
+        Self { first, counts }
+    }
+
+    /// Recount each slot separately, including zero-width slots. Once
+    /// every later slot holds one fixed argument the flat form is unique.
+    pub fn expanded(
+        &self,
+        lengths: impl Iterator<Item = usize>,
+        arguments: &[Argument],
+    ) -> Option<Self> {
+        let mut lengths = lengths;
+        let counts: Box<[usize]> = self
+            .counts
+            .iter()
+            .map(|&count| lengths.by_ref().take(count).sum::<usize>())
+            .collect();
+        let after = self.first + 1;
+        if counts[after..].iter().all(|&count| count == 1) {
+            let start: usize = counts[..after].iter().sum();
+            if !arguments[start..].iter().any(|arg| {
+                matches!(
+                    arg,
+                    Argument::Type(Type::Parameter { .. } | Type::Expansion { .. })
+                )
+            }) {
+                return None;
+            }
+        }
+        Some(Self::inferred(self.first, counts))
+    }
+}
+
+/// GEN-10d: the parameter that takes the argument at `index` of a split.
+pub(crate) fn slot_of(widths: &[usize], index: usize) -> Option<usize> {
+    let mut end = 0;
+    widths.iter().position(|width| {
+        end += *width;
+        index < end
+    })
+}
+
 /// What a written type means.
 ///
 /// `Box<Type>` is a `Type` stored elsewhere and pointed to: a type that
@@ -158,6 +224,10 @@ pub enum Type {
     /// A struct, an enum or a native type: `Quote`, `pc::Curve`,
     /// `Box<i64>`.
     Named {
+        /// GEN-10d: inferred argument count per parameter when several
+        /// packs split differently from a written application. None uses
+        /// the ordinary ranges from [`StructType::taken`].
+        widths: Option<StructWidths>,
         /// The declared name, for messages. Identity is the two
         /// positions below (UNIT-4).
         name: String,
@@ -320,12 +390,14 @@ impl Clone for Type {
             Self::TypeValue => Self::TypeValue,
             Self::Scalar(scalar) => Self::Scalar(*scalar),
             Self::Named {
+                widths,
                 name,
                 module,
                 declaration,
                 arguments,
                 kind,
             } => Self::Named {
+                widths: widths.clone(),
                 name: name.clone(),
                 module: *module,
                 declaration: *declaration,
@@ -1580,11 +1652,88 @@ impl StructType {
         }
     }
 
+    /// GEN-10d: arguments of one parameter, using the constructor's
+    /// split when it retained one. A missing range gives no arguments.
+    pub fn taken_in<'a>(
+        &self,
+        slot: usize,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> &'a [Argument] {
+        let Some(widths) = widths else {
+            return &arguments[self.taken(slot, arguments.len())];
+        };
+        if slot >= widths.len() {
+            return &[];
+        }
+        let start: usize = widths[..slot].iter().sum();
+        arguments
+            .get(start..start + widths[slot])
+            .unwrap_or_default()
+    }
+
+    /// Ordinary parameters alongside the packs of an inferred application.
+    pub fn single_arguments_in<'a>(
+        &self,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> Vec<(Location, &'a Argument)> {
+        self.generics
+            .iter()
+            .enumerate()
+            .filter(|(_, generic)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter_map(|(slot, generic)| {
+                Some((generic.at, self.taken_in(slot, arguments, widths).first()?))
+            })
+            .collect()
+    }
+
+    /// Recover an inferred split carried by an instance's positional packs.
+    /// A written application has no separately recorded packs.
+    pub fn pack_widths(&self, packs: &[crate::hir::TypePackArgument]) -> Option<StructWidths> {
+        if packs.is_empty() {
+            return None;
+        }
+        let first = self
+            .generics
+            .iter()
+            .position(|p| matches!(p.kind, GenericKind::Pack { .. }))?;
+        let mut counts = vec![1; self.generics.len()];
+        for pack in packs {
+            *counts.get_mut(pack.parameter)? = pack.types.len();
+        }
+        Some(StructWidths::inferred(first, counts.into_boxed_slice()))
+    }
+
+    /// GEN-10d: locate an argument even when adjacent packs are empty.
+    pub fn slot_in(&self, index: usize, count: usize, widths: Option<&[usize]>) -> Option<usize> {
+        if let Some(widths) = widths {
+            return slot_of(widths, index);
+        }
+        (0..self.generics.len()).find(|&slot| self.taken(slot, count).contains(&index))
+    }
+
+    /// TYPE-18: the parameter and preceding ordinary bindings for a query.
+    pub fn query_slot<'a>(
+        &self,
+        first: &'a [Argument],
+        count: usize,
+        widths: Option<&[usize]>,
+    ) -> (Option<&GenericParameter>, Vec<(Location, &'a Argument)>) {
+        let generic = self
+            .slot_in(first.len(), count, widths)
+            .and_then(|slot| self.generics.get(slot));
+        let map = match widths {
+            Some(_) => self.single_arguments_in(first, widths),
+            None => self.first_arguments(first, count),
+        };
+        (generic, map)
+    }
+
     /// The parameter that takes the argument at `index` of the `count` of
     /// an application ([`Self::taken`]).
     pub fn taker(&self, index: usize, count: usize) -> Option<&GenericParameter> {
-        (0..self.generics.len())
-            .find(|&slot| self.taken(slot, count).contains(&index))
+        self.slot_in(index, count, None)
             .map(|slot| &self.generics[slot])
     }
 
@@ -1614,6 +1763,15 @@ impl StructType {
     /// The arguments of an application with one for each parameter, as a
     /// call holds them. What a pack takes is no one argument, and unknown.
     pub fn slotted<'a>(&self, arguments: &'a [Argument]) -> Cow<'a, [Argument]> {
+        self.slotted_in(arguments, None)
+    }
+
+    /// Like [`Self::slotted`], retaining an inferred split.
+    pub fn slotted_in<'a>(
+        &self,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> Cow<'a, [Argument]> {
         if !self
             .generics
             .iter()
@@ -1626,7 +1784,8 @@ impl StructType {
             .enumerate()
             .map(|(slot, generic)| match generic.kind {
                 GenericKind::Pack { .. } => Argument::Type(Type::Unknown),
-                _ => arguments[self.taken(slot, arguments.len())]
+                _ => self
+                    .taken_in(slot, arguments, widths)
                     .first()
                     .cloned()
                     .unwrap_or(Argument::Type(Type::Unknown)),

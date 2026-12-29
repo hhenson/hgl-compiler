@@ -666,8 +666,9 @@ impl Reader<'_> {
                 // TYPE-25.8: a struct's parameter matters to key identity
                 // only if the struct uses it in a collection key.
                 self.program
-                    .normalize_key_arguments(*module, index, &mut arguments);
+                    .normalize_key_arguments(*module, index, &mut arguments, None);
                 let ty = Type::Named {
+                    widths: None,
                     name: declaration.name.clone(),
                     module: *module,
                     declaration: index,

@@ -103,6 +103,7 @@ impl Program {
             Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 kind: NamedKind::Struct,
                 ..
@@ -115,7 +116,7 @@ impl Program {
                 // arguments in place, as a field read has it.
                 let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
                 let types = self
-                    .specialized_members(read, arguments)
+                    .specialized_members(read, arguments, widths.as_deref())
                     .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]);
                 let mut properties: Vec<_> = read
                     .members

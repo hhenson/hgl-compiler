@@ -106,6 +106,7 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             module,
             declaration,
             arguments,
+            widths,
             ..
         } => {
             let unit = &program.modules[*module];
@@ -120,6 +121,11 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
                     write_canonical_argument(program, argument, out)
                 })?;
                 out.push('>');
+            }
+            // GEN-10d: equal flat lists can describe different field types.
+            if let Some(widths) = widths {
+                use std::fmt::Write;
+                write!(out, "{widths:?}").ok()?;
             }
         }
         Type::Tuple(elements) => {
@@ -233,7 +239,12 @@ pub fn key_path(
     base: &Type,
     path: &str,
     order: &mut Vec<usize>,
-    mut member: impl FnMut(&crate::StructType, &[GenericArgument], usize) -> Option<Type>,
+    mut member: impl FnMut(
+        &crate::StructType,
+        &[GenericArgument],
+        Option<&[usize]>,
+        usize,
+    ) -> Option<Type>,
 ) -> Result<Option<Type>, KeyPathError> {
     let mut current = base.clone();
     let mut names = path.split('.').skip(1).peekable();
@@ -246,6 +257,7 @@ pub fn key_path(
             declaration,
             kind: crate::NamedKind::Struct,
             ref arguments,
+            ref widths,
             ..
         } = current
         else {
@@ -267,7 +279,7 @@ pub fn key_path(
             .position(|field| field.name == name)
             .ok_or_else(|| KeyPathError::Missing(name.to_string()))?;
         order.push(index);
-        let Some(field) = member(read, arguments, index) else {
+        let Some(field) = member(read, arguments, widths.as_deref(), index) else {
             return Ok(None);
         };
         if names.peek().is_none() {
@@ -290,7 +302,7 @@ fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
             return order;
         }
         let mut order = Vec::new();
-        let _ = key_path(program, base, path, &mut order, |read, _, index| {
+        let _ = key_path(program, base, path, &mut order, |read, _, _, index| {
             Some(read.members[index].ty.clone())
         });
         order

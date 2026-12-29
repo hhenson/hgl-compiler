@@ -578,6 +578,13 @@ const LIST: list<tuple<any, i64>> = [(NONE_I, 0), (NONE_S, 0)]
 const BOXES: list<any> = [NONE_I, NONE_S]
 const TABLE: dict<str, tuple<any, i64>> = {"i": (NONE_I, 0), "s": (NONE_S, 0)}
 const NEST: tuple<dict<str, any>, i64> = ({"i": NONE_I, "s": NONE_S}, 0)
+const PLACES: dict<tuple<i64, i64>, tuple<any, i64>> = {(1, 2): (NONE_I, 0), (2, 1): (NONE_S, 0)}
+const MIXED: dict<any, any> = {1: NONE_I, 1.0: NONE_S}
+struct Spot { x: i64
+ note: str }
+const S1: Spot = Spot(x: 1, note: "a")
+const WHOLE: dict<Spot, any> = {S1: NONE_I, Spot(x: 1, note: "b"): NONE_S}
+const PARTS: dict<Spot with key {.x}, any> = {S1: NONE_I, Spot(x: 2, note: "a"): NONE_S}
 struct Pair { id: tuple<any, i64> = (NONE_I, 0) }
 struct Named { id: tuple<any, i64> = PAIR }
 struct Items { id: list<any> = [NONE_I, 1] }
@@ -625,6 +632,15 @@ struct Plain { id: set<i64> = {1, 2} }
         ("Read", "BOXES[-1]", false),
         ("Read", "NEST[-2][\"i\"]", true),
         ("Read", "NEST[-2][\"s\"]", false),
+        // TYPE-25, TYPE-8: an index is compared as the dictionary's keys are.
+        ("Pair", "PLACES[(1, 2)]", true),
+        ("Pair", "PLACES[(2, 1)]", false),
+        ("Read", "MIXED[1]", true),
+        ("Read", "MIXED[1.0]", false),
+        ("Read", "WHOLE[Spot(x: 1, note: \"a\")]", true),
+        ("Read", "WHOLE[Spot(x: 1, note: \"b\")]", false),
+        ("Read", "PARTS[Spot(x: 1, note: \"z\")]", true),
+        ("Read", "PARTS[Spot(x: 2, note: \"z\")]", false),
         ("Inner", "Box(v: NONE_I)", true),
         ("Inner", "Box(v: NONE_S)", false),
         ("Outcome", "ok(NONE_I)", true),

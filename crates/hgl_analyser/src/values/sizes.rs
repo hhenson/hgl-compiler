@@ -399,6 +399,10 @@ impl<'a> Typer<'a> {
             } => true,
             _ => false,
         };
+        // UNIT-13: `read` has reported a size with a call written in it.
+        if crate::read::writes_call(size.body(), size.used) {
+            return None;
+        }
         if size.null() || (contextual && size.used.at == size.body().term_site(size.used.term)) {
             return None;
         }
@@ -503,6 +507,10 @@ impl<'a> Typer<'a> {
             let Some(size) = ty.extents().next() else {
                 continue;
             };
+            // UNIT-13: `read` has reported a size with a call written in it.
+            if crate::read::writes_call(size.body(), size.used) {
+                continue;
+            }
             if !matches!(
                 self.read_value(size, Some(&count)),
                 Err(crate::constant::Fault::NotConstant)
@@ -859,6 +867,7 @@ fn struct_fault(
         module,
         declaration,
         arguments,
+        widths,
         kind: NamedKind::Struct,
         ..
     } = application
@@ -882,7 +891,7 @@ fn struct_fault(
     };
     // A pack takes a sequence of the arguments, which is not put in place
     // here.
-    let map = read.single_arguments(arguments);
+    let map = read.single_arguments_in(arguments, widths.as_deref());
     let own: Vec<Location> = map.iter().map(|(at, _)| *at).collect();
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();

@@ -1075,6 +1075,7 @@ impl GraphDestinations {
             module,
             declaration,
             arguments: generic_arguments,
+            widths,
             ..
         } = ty
         else {
@@ -1136,7 +1137,13 @@ impl GraphDestinations {
                 at,
                 typer.results.diagnostics,
             );
-            typer.requires_met(at, (*module, *declaration), generic_arguments);
+            typer.struct_requires_met(
+                at,
+                (*module, *declaration),
+                generic_arguments,
+                widths.as_deref(),
+                infer_types,
+            );
         }
     }
 

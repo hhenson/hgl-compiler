@@ -832,6 +832,7 @@ impl<'a> Cover<'a> {
                     && !s.parents.is_empty()
                 {
                     cover.record(&Type::Named {
+                        widths: None,
                         module: m,
                         declaration: i,
                         name: decl.name.clone(),
@@ -916,6 +917,7 @@ impl<'a> Cover<'a> {
             let Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 ..
             } = &ty
@@ -947,12 +949,12 @@ impl<'a> Cover<'a> {
             }
             for field in self
                 .program
-                .specialized_members(read, arguments)
+                .specialized_members(read, arguments, widths.as_deref())
                 .into_iter()
                 .flatten()
                 .chain(
                     self.program
-                        .specialized_parents(read, arguments)
+                        .specialized_parents(read, arguments, widths.as_deref())
                         .into_iter()
                         .flatten(),
                 )

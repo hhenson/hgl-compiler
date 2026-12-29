@@ -863,11 +863,15 @@ impl Type {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             } => {
                 let arguments = arguments.iter().map(argument).collect::<Option<Vec<_>>>()?;
+                let split = widths
+                    .as_ref()
+                    .map_or_else(String::new, |w| format!("{w:?}"));
                 format!(
-                    "declaration({module},{declaration})<{}>",
+                    "declaration({module},{declaration}){split}<{}>",
                     arguments.join(",")
                 )
             }

@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use super::Typer;
 use crate::constant::{ConstantParts, Typed, non_null};
-use crate::types::{ConstantValue, Detail, Scalar, Type};
+use crate::types::{ConstantValue, Detail, Scalar, StructWidths, Type};
 use crate::values::operands::SourceOperands;
 use crate::{codes, error};
 
@@ -52,7 +52,7 @@ struct KeyRead<'a> {
     pool: &'a mut KeyPool,
     remaining: usize,
     // A composite initializer can itself contain generic scalar operands.
-    initializer: Option<(FieldRef, Vec<Argument>)>,
+    initializer: Option<(FieldRef, Vec<Argument>, Option<StructWidths>)>,
     constants: HashMap<(usize, usize), Option<Rc<KeyValue>>>,
 }
 
@@ -381,25 +381,40 @@ impl Typer<'_> {
             (ExprKind::Field { member, .. }, KeyValue::Record(_, fields, _)) => {
                 fields.get(*member).map(|(_, value)| value.clone())
             }
-            (ExprKind::Index { index, .. }, _) => {
+            // EXPR-7: a position below zero counts from the end.
+            (
+                ExprKind::Index { index, .. },
+                KeyValue::Tuple(items) | KeyValue::Sequence(Type::List { .. }, items),
+            ) => {
                 let (_, index) =
                     self.key_scalar(source.operand(Operand::Key)?, &index.ty, state)?;
-                match (base.as_ref(), index) {
-                    // EXPR-7: a position below zero counts from the end.
-                    (
-                        KeyValue::Tuple(items) | KeyValue::Sequence(Type::List { .. }, items),
-                        ConstantValue::Int(index),
-                    ) => items
-                        .get(crate::hir::resolve_index(index, items.len())?)
-                        .cloned(),
-                    (KeyValue::Pairs(_, entries), index) => entries
-                        .iter()
-                        .find(|(key, _)| {
-                            matches!(key.as_ref(), KeyValue::Leaf(key) if key.same(&index) == Some(true))
-                        })
-                        .map(|(_, value)| value.clone()),
-                    _ => None,
+                let ConstantValue::Int(index) = index else {
+                    return None;
+                };
+                items
+                    .get(crate::hir::resolve_index(index, items.len())?)
+                    .cloned()
+            }
+            // EXPR-9, TYPE-25: an index names the entry whose key equals it,
+            // by the parts that the dictionary's own key type has.
+            (
+                ExprKind::Index { index, .. },
+                KeyValue::Pairs(Type::Dict { key: ty, .. }, entries),
+            ) => {
+                let index = self
+                    .key_at(index, source.operand(Operand::Key), ty, depth, state)?
+                    .project(Some(ty), state)?;
+                for (key, value) in entries {
+                    let key = key.project(Some(ty), state)?;
+                    let same = match (key.key(), index.key()) {
+                        (Some(key), Some(index)) => key == index,
+                        _ => key.same(&index) == Some(true),
+                    };
+                    if same {
+                        return Some(value.clone());
+                    }
                 }
+                None
             }
             _ => None,
         }
@@ -426,12 +441,14 @@ impl Typer<'_> {
         let mut fields = Vec::new();
         for (index, field) in read.members.iter().enumerate() {
             let Type::Named {
-                arguments: given, ..
+                arguments: given,
+                widths,
+                ..
             } = &applied
             else {
                 return None;
             };
-            let expected = program.specialized_member(read, given, index)?;
+            let expected = program.specialized_member(read, given, widths.as_deref(), index)?;
             let value = if let Some((i, arg)) = arguments
                 .iter()
                 .enumerate()
@@ -493,7 +510,7 @@ impl Typer<'_> {
     }
 
     fn key_operand_type(&self, ty: &Type, state: &KeyRead<'_>) -> Option<Type> {
-        let Some((field, applied)) = &state.initializer else {
+        let Some((field, applied, widths)) = &state.initializer else {
             return Some(ty.clone());
         };
         let Detail::Struct(origin) = self.env.program.modules[field.module]
@@ -504,7 +521,7 @@ impl Typer<'_> {
         };
         Some(crate::declared::substitute_within(
             ty,
-            &origin.single_arguments(applied),
+            &origin.single_arguments_in(applied, widths.as_deref()),
         ))
     }
 
@@ -514,7 +531,7 @@ impl Typer<'_> {
         ty: &Type,
         state: &KeyRead<'_>,
     ) -> Option<(Option<String>, ConstantValue)> {
-        let Some((field, applied)) = &state.initializer else {
+        let Some((field, applied, widths)) = &state.initializer else {
             return self.plain_key(source, ty);
         };
         let program = self.env.program;
@@ -524,7 +541,7 @@ impl Typer<'_> {
         else {
             return None;
         };
-        let map = origin.single_arguments(applied);
+        let map = origin.single_arguments_in(applied, widths.as_deref());
         let expected = crate::declared::substitute_within(ty, &map);
         let read = self
             .typed_field_initializer(source, &expected, &origin.generics, &map)
@@ -545,7 +562,7 @@ impl Typer<'_> {
         state: &mut KeyRead<'_>,
     ) -> Option<Rc<KeyValue>> {
         let program = self.env.program;
-        let applied = program.field_arguments(default, structure)?;
+        let (applied, widths) = program.field_arguments(default, structure)?;
         let module = &program.modules[default.module];
         let Detail::Struct(origin) = module.details.get(default.declaration)? else {
             return None;
@@ -555,7 +572,7 @@ impl Typer<'_> {
             &module.declarations[default.declaration],
             origin.fields.get(default.field)?,
         )?;
-        let map = origin.single_arguments(&applied);
+        let map = origin.single_arguments_in(&applied, widths.as_deref());
         if let Ok(read) = self.typed_field_initializer(node, expected, &origin.generics, &map) {
             let contained = read.contained_at(expected);
             if let Ok(value) = crate::constant::fit(read, Some(expected), program)
@@ -577,7 +594,13 @@ impl Typer<'_> {
                         let _apart = program.read_apart();
                         let mut silent = Diagnostics::new();
                         program
-                            .applied_field_default(default, &applied, expected, true, &mut silent)
+                            .applied_field_default(
+                                default,
+                                (&applied, widths.as_deref()),
+                                expected,
+                                true,
+                                &mut silent,
+                            )
                             .filter(|_| !silent.has_errors())
                             .map(Rc::new)
                     })
@@ -585,7 +608,7 @@ impl Typer<'_> {
                 &read
             }
         };
-        let previous = state.initializer.replace((default, applied));
+        let previous = state.initializer.replace((default, applied, widths));
         let result = self.key_at(&value.value, Some(node), expected, depth, state);
         state.initializer = previous;
         result
