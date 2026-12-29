@@ -2011,3 +2011,27 @@ fn a_branch_takes_the_connections_of_a_capture() {
         "{body}"
     );
 }
+
+/// TIME-9a.1, ERR-7: branches that keep the struct a connection was given take
+/// a capture's connection too, in the order of their parameters.
+#[test]
+fn a_branch_takes_an_abstract_struct_beside_a_capture() {
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let source =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.graphs.hgl");
+    let unit = emitted_once(&CPP, "given.graphs.hgl", source);
+    let body = namespace_body(unit, "namespace n_::beside_a_capture_hgl\n");
+    let (_, taken) = body
+        .split_once("::hglrt::GivenBranches<")
+        .expect("branches");
+    let (taken, _) = taken.split_once("};").expect("the inputs' end");
+    assert!(
+        taken.contains("{wiring_, shape_hgl, ::hgraph::Port<void>{wiring_, field_"),
+        "{body}"
+    );
+    assert_eq!(
+        body.matches("::hglrt::captured_value(seen_hgl)").count(),
+        1,
+        "{body}"
+    );
+}

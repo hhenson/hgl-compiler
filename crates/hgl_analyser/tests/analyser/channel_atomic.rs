@@ -1,8 +1,7 @@
 //! Analyser checks for nullable channel parameters whose atomic payload
 //! depends on a type argument (SVC-41, TYPE-9, TYPE-12, TYPE-14).
 
-#[path = "analyser/common/mod.rs"]
-mod common;
+use crate::common;
 
 /// SVC-41, TYPE-9, TYPE-14: only the composite instance retains the atomic
 /// wrapper, so only its `serves` sees an omittable parameter.

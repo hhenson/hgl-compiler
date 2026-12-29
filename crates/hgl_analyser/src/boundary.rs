@@ -86,6 +86,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/pack_lengths.rs",
     "values/selected_calls.rs",
     "values/candidates.rs",
+    "values/candidates/listed.rs",
     "values/candidates/success.rs",
     "values/candidates/trial_values.rs",
     "values/candidates/unselected.rs",
@@ -104,6 +105,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidate_contracts/ties.rs",
     "values/inference.rs",
     "values/inference/call_packs.rs",
+    "values/inference/packs.rs",
     "values/inference/placing.rs",
     "values/forwarded_packs.rs",
     "values/pack_slices.rs",
@@ -306,6 +308,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/pack_lengths.rs", 0),
     ("values/selected_calls.rs", 0),
     ("values/candidates.rs", 0),
+    ("values/candidates/listed.rs", 0),
     ("values/candidates/success.rs", 0),
     ("values/candidates/trial_values.rs", 0),
     ("values/candidates/unselected.rs", 0),
@@ -324,6 +327,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
     ("values/inference/call_packs.rs", 0),
+    ("values/inference/packs.rs", 0),
     ("values/inference/placing.rs", 0),
     ("values/forwarded_packs.rs", 0),
     ("values/pack_slices.rs", 0),
@@ -1423,6 +1427,9 @@ mod tests {
                         "bindings"
                         | "decided"
                         | "uses"
+                        // Keep the GEN-14 publication list with its keyed table
+                        // when freezing and installing a core scope (#3221).
+                        | "decisions"
                         | "written"
                         | "call_arguments"
                         | "annotation_slots"

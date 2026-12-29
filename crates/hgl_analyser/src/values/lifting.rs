@@ -549,7 +549,9 @@ pub(super) fn report_instance_checks(
     message: &str,
 ) {
     for report in reports.as_slice() {
-        if diagnostics.as_slice().contains(report) {
+        if diagnostics.as_slice().contains(report)
+            || crate::key_types::call_key_already_reported(report, diagnostics)
+        {
             continue;
         }
         for &root in from {
@@ -627,9 +629,11 @@ fn category_with_functions(
             .and_then(|reached| reached.category(id))
             .unwrap_or_else(|| locals.get(id).map_or(Value, |local| local.category))
     };
+    // EXPR-6, EXPR-20: a configured link is a call. Its configuration
+    // and right operand both count even when the left is known.
     if let Some(known) = evaluated
-        && let Some((operator, left, _)) = value.kind.binary()
-        && skips_right(operator, left, known)
+        && let ExprKind::Binary { operator, left, .. } = &value.kind
+        && skips_right(*operator, left, known)
     {
         return category(left);
     }
@@ -1003,10 +1007,13 @@ pub(super) fn record_with(
                 {
                     if let ExprKind::DeferredEnumFrom(value) = kind
                         && let Some(typer) = typer.as_deref_mut()
-                        && let Some(constructor) = typer.settle_enum_from(ty, value)
                     {
-                        *kind = constructor;
-                        settling = true;
+                        let constructor = typer
+                            .with_graph_locals(locals, |typer| typer.settle_enum_from(ty, value));
+                        if let Some(constructor) = constructor {
+                            *kind = constructor;
+                            settling = true;
+                        }
                     }
                     return;
                 }
@@ -1104,6 +1111,7 @@ pub(super) fn record_with(
                         variant_proven,
                         instance_name: None,
                         expected,
+                        lifted_call,
                         writing,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
@@ -1115,6 +1123,7 @@ pub(super) fn record_with(
                                 *at,
                                 *variant_proven,
                                 (expected.as_deref(), *writing),
+                                *lifted_call,
                             )
                         });
                         if let Some((kind, ty)) = member {
@@ -1690,7 +1699,8 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
 
 /// A function given as an argument contributes runtime parameters only for
 /// what it carries: the captures of an anonymous function (FN-14), and the
-/// `timeout` a service is given with (SVC-3a item 3). Reserve their slots
+/// options a service or mesh is given with (SVC-3a item 3, MESH-9, FN-17).
+/// Reserve their slots
 /// in declaration order and pass their values alongside the static argument
 /// in source order, so that each is evaluated once, where the function is
 /// given.
@@ -1757,7 +1767,7 @@ fn carried(locals: &[Local], argument: &crate::hir::Argument) -> Option<Vec<Expr
         );
     }
     let options = callee.service_options()?;
-    Some(options.timeout.iter().cloned().collect())
+    Some(options.captured_values().cloned().collect())
 }
 
 /// Where the form a place in a graph's body takes of `value` is made

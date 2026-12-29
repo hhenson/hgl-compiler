@@ -25,7 +25,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance; `!=` too | `0.0`: exact | [NUM-4][num] |
-| `impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool`, `live &&{lenient: true} (bid // size > 1)` | A link with an option of your own candidate, in value code and a graph; <code>&#124;&#124;</code> too. Both sides are always evaluated and the left guards nothing on the right: write a guard with a plain `&&` or an `if` | a plain `&&` stops at a false left side in value code | [EXPR-20][expr], [EXPR-6][expr] |
+| `impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool`, `live &&{lenient: true} (bid // size > 1)` | Configured `&&` and <code>&#124;&#124;</code> evaluate the left side, the settings, then the right side. The left side guards nothing. Use a plain `&&` or an `if` to guard the division. | a plain `&&` stops at a false left side in value code | [EXPR-20][expr], [EXPR-6][expr], [EXPR-13][expr] |
 | `requires eq_{abs: f64}(T, T) -> bool` | A generic body may use `==` with `abs` | a warning at a use whose options it leaves out | [GEN-16][gen] |
 | `requires convert{invalid: STRICT}(T) -> i64` | A module constant supplies a generic value option | The candidate’s default when omitted | [GEN-16][gen] |
 | `london =={utc: true} utc` | The same instant, whatever the zone | `false` | [TYPE-2][types] |
@@ -84,9 +84,13 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type. | [EXPR-19][expr], [TYPE-5][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
+| `shapes: dict<str, atomic<Shape>>`, `sample: atomic<ShapeSample>` with `shape: Shape` | On hgraph, a dictionary entry carries a whole descendant, and a whole sample carries its shape together with its other fields. Read the declared fields with `shapes["main"].area` or `sample.shape.area`. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for an empty `[]`, `{:}` or `{,}` beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
+| `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
+| `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
+| `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
@@ -116,7 +120,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value | [EXPR-33][expr] |
-| `Side(n)`, `Side(name)` | In a graph, of a connection: the member with that number or name | [TYPE-7][types] |
+| `Side(n)`, `Side(name)` | The member with that number or name. An ordinary nullable or result argument reads its payload. | [TYPE-7][types] |
 | `levels[at]`, `levels[-1]` | In a graph, of a connection `levels: list<T>`: the connection at that position, which moves with a connected `at` and with the length. Below zero counts from the end. Outside the list it has no value; of a `list<T, N>` that raises `value.index_out_of_range` | [EXPR-7][expr], [GEN-21][gen] |
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
@@ -124,12 +128,13 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `delta<Quote>(bid: 1, removed: ["ask"])`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: [1])` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
 | `delta_value(pair).updated[0]` | The change of a tuple's first position; null where it has none | [TYPE-16][types], [END-3][end] |
 | `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`; the rest do not tick | [FILT-1][filt] |
+| `let tag: any = if chosen { value }` | A missing branch gives `any?` when `value` is `any`. Reading it as `any` raises `value.null` when `chosen` is false | [TYPE-8][types], [CTRL-10][ctrl], [ERR-12][err] |
 | `let r: result<i64, error> = ok(3)`<br>`r == ok(3)` | Both `ok` and `err` need the complete result type. The comparison gets it from `r`. An `any` annotation leaves it unspecified | [ERR-2][err] |
 | `if is_err(r) { return 0 }`<br>`return r.value` | The read is valid when every path reaching it proves success, including guards inside separate branches | [ERR-3][err] |
 | `let n: i64 = lots(300)`, `let p: i64? = lots(250)` | A `result` in value code: a failure is raised for `T`, `null` for `T?` | [ERR-15][err] |
 | `get(prices, "b", 0)` | The entry or `0`; without the `0`, a `result` | [IDX-4][idx] |
 | `prices["b"]` | The entry; in value code, a missing one raises `value.missing_key` | [IDX-4][idx] |
-| `when all_valid(prices) { let r: result<i64, error> = prices["b"]` | In a hook, a missing one is an `err`; for `T?`, `null`; for `T`, it fails with `value.unset_read` | [ERR-14][err] |
+| `when all_valid(prices) { let r: result<i64, error> = prices["b"]`<br>`let r: result<i64, error>? = prices["b"]` | In a hook, a missing entry gives an `err` in either result slot. A nullable payload gets `null`. A plain payload read fails with `value.unset_read`. | [ERR-14][err] |
 | `book: dict<Side, i64>`, `book[Side.buy]` | The entry of an enum. A struct, a tuple or a list may be a key too; a `subscribe` takes a struct as an `atomic` | [TYPE-1][types], [SVC-42][svc] |
 
 ## Time
@@ -146,6 +151,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
+| `let window = convert<rolling_window<f64, 3>>(price)` | A window of the written sizes, by your own `impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min>` | [GEN-8][gen], [TYPE-11][types] |
 | `rolling_window<f64?, 3, 1>`, `rolling_window<set<i64>, 3, 1>` | A price that can be null: a null takes its place and counts. A set, list, dictionary or tuple is held whole | [TYPE-11][types] |
 | `fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)` | Count the held readings once the window reaches its minimum. An omitted window gives no count | [TYPE-11][types], [TYPE-14][types], [FN-12][fn] |
 | `const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])` | Pass a dictionary of windows to a value function. Each valid window must reach its minimum before the function receives the lists | [TYPE-11][types], [FN-12][fn] |
@@ -175,6 +181,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `fn ack(x: tuple<>?) -> bool => x != null` | A presence-only nullable connection: `()` is present, `null` is absent | [TYPE-14][types] |
 | `if open { return }`<br>`return x` | In a graph with a result, a bare `return` publishes nothing while that path runs; reaching the end with no value is `return.missing` | [CTRL-14][ctrl], [FN-7][fn] |
 | `switch side { case .buy: { return a } default: { return b } }` | The matching arm runs. If a temporal selector loses its value, the arm stops. Even the same value starts a fresh arm when it returns. | [CTRL-2][ctrl], [CTRL-6][ctrl] |
+| `switch b { case true: return 1 case false: return -1 }` | An ordinary nullable or result selector reads its payload. | [CTRL-12][ctrl] |
 | `switch muted { case true: return default: return x }` | The next label can follow a bare `return` on the same line. This graph publishes nothing while muted. | [LEX-6][lex], [CTRL-6][ctrl], [CTRL-14][ctrl] |
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case` | [CTRL-6][ctrl] |
@@ -355,17 +362,20 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. The selector alone ranks candidates. On a round, pass a part such as `label(not_null(what.on))` from the candidate or default. Execution is pending ([#3848][i3848]) | `dispatch_` | [GEN-39][gen] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
 | `kind(Square(name: "b", sides: 4))`, with candidates for `Flat` and `Shape` | When `Square` inherits from `Flat` and `Flat` inherits from `Shape`, the call takes the `Flat` candidate | The selected candidate | [GEN-41][gen] |
+| `extent([1, 2])`, with candidates for `list<i64, 2>` and `list<i64, n>` | The call takes the candidate that writes the size. `n` takes a list of any other size. A struct’s written argument, `Sc<1>` beside `Sc<k>`, ranks so too | The selected candidate | [GEN-5][gen], [GEN-12][gen] |
 | `fn measured(reading: f64) -> f64 => calibrated(reading)` | The lifted candidate takes the operator’s default `[1]` as a `list<f64>` for its omitted `factors: list<U>` | none | [GEN-6g][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `const offset: tuple<...Ts> = (0, 0)`, `origin(point)` | When `point` binds `Ts` to two `f64` types, the lifted call takes `(0.0, 0.0)` for `offset` | none | [GEN-10d][gen], [UNIT-8][unit], [EXPR-5][expr], [FN-6][fn] |
 | `fixed_origin<Saved>((1, "east"))` | The point gives the receiving slot type `tuple<i64, str>`, which admits `Saved` declared with that type | none | [GEN-10][gen], [GEN-13a][gen], [EXPR-5][expr] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
+| `requires T == delta<strip_null(bool?)>` | A candidate with this requirement accepts `bool` because stripping the outer `?` gives `bool`, whose delta is itself | none | [GEN-3d][gen], [TYPE-16a][types] |
 | `requires N in {-1, -2}`, `from_end<-1>([3.0, 5.0])` | The negative numbers make `N` a value parameter. Here `-1` selects the last reading | none | [GEN-13a][gen], [EXPR-7][expr] |
 | `type(U) == any`, `x: any = U`, `held<type(1)>()` | The query requires `U` itself to have type `any`, which conflicts with `U in {i64, f64}`. The default can box a descriptor while `U` still has type `Type` | none | [GEN-13b][gen], [GEN-5d][gen], [TYPE-8][types], [TYPE-18][types] |
 | `const fn none<P>() -> P requires P == i64? => null` | `none()` returns a null `i64?`. For a membership, every remaining type must admit `null` and at least one must remain | none | [GEN-3b][gen], [GEN-7d][gen], [TYPE-14][types] |
 | `const fn as_number<T>(x: T) -> i64 requires T is i64 => x`, `applied(s, stamp_of)` | A generic body gives a value, or a named function, where every type its `requires` leaves for `T` fits. `T in {i64, str} && T != str` leaves `i64` alone | none | [GEN-3b][gen], [GEN-3e][gen], [GEN-7d][gen], [FN-17][fn] |
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
+| `requires posts == gaps + 1`, `list<i64, gaps + 1>`, `posts_for(widths)` | One size computed from another. In the body a `list<i64, posts>` is a `list<i64, gaps + 1>`. A call that gives only `gaps` binds `posts`; it does not work `gaps` out from `posts` | none | [GEN-3c][gen], [GEN-7][gen] |
 | `instantiate same<i64>`, `instantiate same<_>` | The concrete instance is made without a call. `_` keeps its slot open. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
@@ -390,6 +400,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `sizes + more`, `sizes + 3`, `book + late`, `book - late`, `marks + gone`, `marks - gone` | Lists joined; an entry added at the end; dictionaries, the right one's entry kept for a key of both; the keys of `late` left out; sets, or a set and a member, together and apart | `add_`, `sub_` | [COLL-8][coll], [COLL-9][coll] |
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
+| `marks * {4,}`, `marks * {,}` | Your own `mul_` for a set and for a member: braces select the one for a set, as `mul_(marks, {4,})` does | none | [EXPR-9][expr], [EXPR-19][expr] |
 | `point += ({x: 1.0})` | A keyed right operand takes its struct type from the operator candidate | none | [EXPR-10][expr], [EXPR-18][expr] |
 | `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `map(mul_, sizes, 2)`, `reduce(add_, sizes, 0)` | In value code, the list or the value itself | none | [MAP-11][map], [RED-8][map] |
@@ -420,8 +431,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
-| `let round = shape as Round`, `if round != null { return round.radius }` | Gives a `Round?`, null for another shape. On hgl-rust a graph casts a plain connection, and the test for null picks a branch as the graph is built. Running any other cast is **not yet** supported ([3967][i3967]) | [EXPR-34][expr] |
-| `if shape is Round { shape.radius } else { 0 }`, `if shape is Round { return shape.radius }` | A test of the struct held, which `shape` then is. Either form runs on hgl-rust in a graph, on a plain connection. In a `const fn` or a node, on an `atomic` or on hgraph, its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
+| `next[symbol] = price`, `next[0] = price` | In a graph, an entry of a dictionary or of a list that grows, given another connection; its run is **not yet** ([4054][i4054]) | [GEN-21g][gen] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | A temporal struct that holds a window of a nullable, a collection or a tuple: **not yet** ([4092][i4092]) | [TYPE-11][types] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
@@ -473,8 +483,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i2499]: https://github.com/hhenson/hgl-compiler/issues/2499
-[i3967]: https://github.com/hhenson/hgl-compiler/issues/3967
-[i2779]: https://github.com/hhenson/hgl-compiler/issues/2779
+[i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
+[i4054]: https://github.com/hhenson/hgl-compiler/issues/4054
 [i3905]: https://github.com/hhenson/hgl-compiler/issues/3905
 [i3848]: https://github.com/hhenson/hgl-compiler/issues/3848
 [i4092]: https://github.com/hhenson/hgl-compiler/issues/4092

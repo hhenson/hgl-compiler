@@ -165,8 +165,10 @@ SDK with Arrow and `graph_wiring.h`, as before):
 | Whole suite on a four-core CI runner, estimated | about 100 s |
 
 The driver compiles production module units in an ordinary build and adds
-test units and entries when requested. It builds `libhglrt` and core's
-instances once for an SDK and precompiles the fixed include set. A test
+test units and entries when requested. It builds `libhglrt` for the SDK
+and precompiles the fixed include set. Each project compiles the Core
+and library definitions it reaches. The [build plan](architecture/hgraph.md)
+also considers precompiling the generated Core header for that project. A test
 executable runs the cases requested for its module. `ninja` rebuilds changed
 inputs, and `lld` links on Linux. A rejection case never
 builds. A unit with no precompiled header still takes about twice as long

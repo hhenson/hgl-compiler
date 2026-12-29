@@ -267,6 +267,7 @@ analyser: partial
 - Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets, `{:}` and `{,}` leave nested collection types to nonempty entries or branches beside them, in either order (#3080, #4068). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
 - Bracketed colon entries in an ordinary list abbreviate ordered tuples, including repeated first elements. A dictionary context reads each key and value as its declared type.
 - Braces give a set or dictionary its kind. Their contents and the surrounding type determine the member, key and value types. An empty set or dictionary requires these types from its context.
+- A generic call reports an invalid collection key once, including when a nested brace literal already reported the same fault in its argument. A braced dictionary in an incompatible pack position reports the type mismatch (ERR-9, GEN-7).
 - A keyed brace can construct a known concrete struct with bare field names, with the same field defaults, validation and written evaluation order as a named construction. A dictionary evaluates bare keys as expressions.
 - A named function's empty sequence argument takes the parameter type when another argument supplies the missing type in a graph instance (GEN-2, GEN-7).
 - An inline operator argument uses a list reading before an admitted set reading (GEN-5). The public parameter can supply a set directly, including through a written type argument.
@@ -335,7 +336,7 @@ hgraph: partial
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
   and of eval configuration before target arguments and defaults.
-- Configured `&&` and `||` are written as the call of their candidate, which evaluates both operands (EXPR-20). Tests: emit `checked_calls`, `operator_symbols`.
+- Configured `&&` and `||` call their candidate, evaluating the left operand, the settings in written order and the right operand (EXPR-20). Tests: emit `checked_calls`, `operator_symbols`, `examples.configured_values`.
 
 ## EXPR-14
 
@@ -467,7 +468,8 @@ analyser: partial
 - Named calls and symbols give a keyed literal the struct type on which viable candidates agree from the other operands (GEN-5d, TYPE-5, #2265). A dictionary or set with a known type can supply that evidence. A struct used as a dictionary key leaves the literal a dictionary. Tested in `comparison_struct_literals` and `var_parameters`.
 - `==` and `!=` with a nullable operand are the call of `eq_` and `ne_` where a program declares a candidate that takes the pair whole, or the pair is no values of one type: selected as the named call is, ties reported (`operator.ambiguous`), contextual operands read as its parameters (#1748, #1749). Tests: `nullable_comparisons`, SDK `part_equality`.
 - A written `null` stands as it is only in a presence check, a `==` or `!=` with no configuration beside a value that may be null. Elsewhere it is an argument typed by the candidate's parameter, as a `T?` beside it in a configured `==` is (TYPE-14, #2303). Tests: `nullable_comparisons`.
-- Left: the other symbols, and `==` and `!=` of two values of one type where no candidate a program declares takes them, are not yet checked against this rule.
+- A brace operand of `+`, `*`, `/` or `%` is left to selection, as the named call's argument is, where a candidate whose place stays generic takes it: `marks * {,}` at `set<T>` (EXPR-9, #3666). Tests: `comparison_struct_literals`.
+- Left: beyond the literal operands above, the other symbols, and `==` and `!=` of two values of one type where no candidate a program declares takes them, are not yet checked against this rule.
 
 ## EXPR-20
 
@@ -475,7 +477,7 @@ analyser: partial
 
 - Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
 - In graph composition a configured link selects its own `and_` or `or_` call. Adjacent unconfigured links can still form a chain (hgl_spec#640).
-- In value code a configured link is that call too, with both operands evaluated (#4095).
+- In value code a configured link is that call too, with both operands evaluated (#4095). An immediate anonymous call counts reads and writes in the settings and right operand even when the left operand is known (#3886). Tests: `constant_values`, `is_tests` and emit `checked_calls`. The latter two check the rejections and emission of `examples.configured_values` without the SDK.
 
 ## EXPR-21
 
@@ -584,8 +586,13 @@ analyser: partial
 
 lowering: partial
 
-- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. A condition that asks a connection for its struct is a form of its own (`hgl_lower::wire::condition`).
-- Left: the hgraph target (#3967).
+- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. A test of a plain connection, or of a cast of one, is an entry of the value code it stands in (`Inside`), which wires what is asked (condition 8, #3967).
+
+hgraph: partial
+
+- Tests, casts and proved reads of a value, in a value function and a hook, a nullable and an unrelated abstract struct among them (#2779). Tests: `fixtures/struct_connections`, `examples.is_test`.
+- A lifted test and cast, and a test, a cast and a proof of a plain connection as the graph is built.
+- Left: a cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (#4055).
 
 hgl-rust: partial
 

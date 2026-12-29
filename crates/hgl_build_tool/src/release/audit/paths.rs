@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
@@ -36,7 +36,7 @@ static SCRATCH: LazyLock<Regex> = LazyLock::new(|| {
         .expect("absolute build path pattern")
 });
 static ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?-u:(?:file://)?(/[A-Za-z0-9._~-]+(?:/[^\s"'\[\]{}()>;\x00,]*)*))"#)
+    Regex::new(r#"(?-u:(?:file://)?(/[A-Za-z0-9._~-]+(?:/[^\s"'\[\]{}()>;:\x00,]*)*))"#)
         .expect("absolute metadata path pattern")
 });
 static ELF_DEBUG: LazyLock<Regex> =
@@ -114,7 +114,16 @@ fn metadata_paths(bundle: &Path, data: &[u8]) -> Result<bool> {
         let found = captured.get(0).expect("whole match");
         let start = found.start();
         // Match the delimiting characters used for paths in release metadata.
-        if start > 0 && !b"=:\"';, (\t\n".contains(&data[start - 1]) {
+        let prefix = &data[..start];
+        let option = [b"-I".as_slice(), b"-L", b"-isystem", b"-iquote"]
+            .iter()
+            .filter_map(|option| prefix.strip_suffix(*option))
+            .any(|before| {
+                before
+                    .last()
+                    .is_none_or(|byte| b"=:\"';, (\t\n".contains(byte))
+            });
+        if !option && start > 0 && !b"=:\"';, (\t\n".contains(&data[start - 1]) {
             next = start + 1;
             continue;
         }
@@ -134,6 +143,38 @@ fn metadata_paths(bundle: &Path, data: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
+// Resolve each hop before interpreting the following component, and refuse
+// to step out of the archive even if later components would return to it.
+fn local_link(
+    bundle: &Path,
+    current: &mut PathBuf,
+    target: &Path,
+    hops: &mut usize,
+) -> io::Result<()> {
+    for component in target.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if current.as_path() != bundle => {
+                current.pop();
+            }
+            Component::Normal(name) => {
+                current.push(name);
+                if current.symlink_metadata()?.is_symlink() {
+                    *hops += 1;
+                    if *hops > 40 {
+                        return Err(io::Error::other("too many symlinks"));
+                    }
+                    let target = current.read_link()?;
+                    current.pop();
+                    local_link(bundle, current, &target, hops)?;
+                }
+            }
+            _ => return Err(io::Error::other("target leaves bundle")),
+        }
+    }
+    Ok(())
+}
+
 /// Reject external links, build paths and external paths in release metadata.
 pub(super) fn verify_paths(
     bundle: &Path,
@@ -147,10 +188,21 @@ pub(super) fn verify_paths(
         let path = entry.path();
         let relative = path.strip_prefix(bundle)?;
         if entry.file_type().is_symlink() {
-            if fs::read_link(path)?.is_absolute() || !path.canonicalize()?.starts_with(bundle) {
-                failures.push(format!("link escapes the bundle: {}", relative.display()));
+            let mut parent = path.parent().ok_or("link has no parent")?.to_path_buf();
+            let target = path.read_link()?;
+            if local_link(bundle, &mut parent, &target, &mut 0).is_err()
+                || !path
+                    .canonicalize()
+                    .is_ok_and(|destination| destination.starts_with(bundle))
+            {
+                failures.push(format!(
+                    "link escapes the bundle or is dangling: {}",
+                    relative.display()
+                ));
+                continue;
             }
-        } else if entry.file_type().is_file() {
+        }
+        if entry.file_type().is_file() || (entry.file_type().is_symlink() && path.is_file()) {
             let data = debug_bytes(path)?;
             let found = scratch_path(&data).or_else(|| forbidden.as_ref()?.captures(&data)?.get(1));
             if let Some(found) = found {

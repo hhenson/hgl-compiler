@@ -96,6 +96,12 @@ pub(super) struct Scope<'b> {
     /// Uses of branch locals, including through wiring-time choices and
     /// every branch output (CTRL-1, CTRL-4, EXPR-7, TIME-10).
     pub(super) demands: hgl_lower::references::RouteDemands,
+    /// The names a loop binds to an entry or an element that has no whole
+    /// value: each is the child's own view (TIME-9a.3).
+    pub(super) shown: Vec<LocalId>,
+    /// The `let`s of a graph that hold a cast of a plain connection: each is a
+    /// connection or none, and no connection of a nullable (EXPR-34.9).
+    pub(super) casts: std::collections::BTreeSet<LocalId>,
 }
 
 impl<'b> Scope<'b> {
@@ -162,6 +168,8 @@ impl<'b> Scope<'b> {
             local_names,
             ref_ports: std::collections::BTreeMap::new(),
             captured_fields: std::collections::BTreeMap::new(),
+            shown: Vec::new(),
+            casts: std::collections::BTreeSet::new(),
             demands: Default::default(),
         }
     }
@@ -171,7 +179,9 @@ impl<'b> Scope<'b> {
     /// enclosing reference-route parameters, so `ref_ports` starts empty
     /// (CTRL-2).
     pub(super) fn child(program: &Program, parent: &Scope<'b>) -> Scope<'b> {
-        Self::with_names(program, parent.body, parent.local_names.clone())
+        let mut scope = Self::with_names(program, parent.body, parent.local_names.clone());
+        scope.casts.clone_from(&parent.casts);
+        scope
     }
 
     /// Whether some connection here has its designation on a port of its own

@@ -8,6 +8,7 @@ use hgl_diagnostics::Location;
 use crate::declared::{expand_pattern, substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
+use crate::substitution::{TypePart, for_each_part};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     Type,
@@ -443,93 +444,32 @@ pub(crate) fn normalize_type_pack_members(
     ty: &mut Type,
     lookup: &dyn Fn(Location) -> Option<(bool, Option<usize>)>,
 ) {
-    match ty {
-        Type::PackMember {
-            pack,
-            key,
-            by_position,
-            sequence,
-            ..
-        } => {
-            normalize_constant_pack_members(&mut key.value, lookup);
-            if let Some(sequence) = sequence {
-                for element in sequence {
-                    normalize_type_pack_members(element, lookup);
-                }
-                return;
-            }
-            if let Some((keyed_by_name, fixed_len)) = lookup(*pack) {
-                if !keyed_by_name {
-                    *by_position = false;
-                }
-                if (*by_position || !keyed_by_name)
-                    && let Some(len) = fixed_len
-                    && let ConstantValue::Int(index) = key.value
-                    && index < 0
-                    && let Some(resolved) = crate::hir::resolve_index(index, len)
-                    && let Ok(resolved) = i64::try_from(resolved)
-                {
-                    key.value = ConstantValue::Int(resolved);
-                }
-            }
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(inner) => normalize_type_pack_members(inner, lookup),
+        TypePart::Constant(constant) => {
+            normalize_constant_pack_members(&mut constant.value, lookup);
         }
-        Type::Named { arguments, .. } => {
-            for argument in arguments {
-                normalize_argument_pack_members(argument, lookup);
-            }
+    });
+    if let Type::PackMember {
+        pack,
+        key,
+        by_position,
+        sequence: None,
+        ..
+    } = ty
+        && let Some((keyed_by_name, fixed_len)) = lookup(*pack)
+    {
+        if !keyed_by_name {
+            *by_position = false;
         }
-        Type::Tuple(elements) => {
-            for element in elements {
-                normalize_type_pack_members(element, lookup);
-            }
+        if (*by_position || !keyed_by_name)
+            && let Some(len) = fixed_len
+            && let ConstantValue::Int(index) = key.value
+            && index < 0
+            && let Some(resolved) = crate::hir::resolve_index(index, len)
+            && let Ok(resolved) = i64::try_from(resolved)
+        {
+            key.value = ConstantValue::Int(resolved);
         }
-        Type::Expansion { pattern, .. } => normalize_type_pack_members(pattern, lookup),
-        Type::List { element, size } => {
-            normalize_type_pack_members(element, lookup);
-            if let Some(size) = size {
-                normalize_constant_pack_members(&mut size.value, lookup);
-            }
-        }
-        Type::RollingWindow {
-            value,
-            maximum,
-            minimum,
-        } => {
-            normalize_type_pack_members(value, lookup);
-            normalize_constant_pack_members(&mut maximum.value, lookup);
-            if let Some(minimum) = minimum {
-                normalize_constant_pack_members(&mut minimum.value, lookup);
-            }
-        }
-        Type::Set(inner)
-        | Type::Endpoint(inner)
-        | Type::Atomic(inner)
-        | Type::Delta(inner)
-        | Type::Nullable(inner)
-        | Type::StripNull(inner)
-        | Type::Trace { cell: inner, .. } => normalize_type_pack_members(inner, lookup),
-        Type::Dict { key, value }
-        | Type::Result {
-            value: key,
-            error: value,
-        } => {
-            normalize_type_pack_members(key, lookup);
-            normalize_type_pack_members(value, lookup);
-        }
-        Type::Function(function) => {
-            for parameter in &mut function.parameters {
-                normalize_type_pack_members(parameter.ty_mut(), lookup);
-            }
-            if let Some(result) = &mut function.result {
-                normalize_type_pack_members(result, lookup);
-            }
-        }
-        Type::TypeValue
-        | Type::Scalar(_)
-        | Type::Parameter { .. }
-        | Type::Signal
-        | Type::Error
-        | Type::ErrorContext
-        | Type::Unknown => {}
     }
 }

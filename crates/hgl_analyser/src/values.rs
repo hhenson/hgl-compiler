@@ -151,6 +151,7 @@ mod inference;
 mod shared_packs;
 // Per-program implementation choices and coverage (GEN-39c, GEN-39d).
 pub(crate) mod dispatch;
+pub use dispatch::entry_name;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
@@ -178,7 +179,7 @@ mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;
-pub use services::{interface_signature, interface_value, response_reply};
+pub use services::{dispatch_signature, interface_signature, interface_value, response_reply};
 mod written;
 pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};

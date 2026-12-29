@@ -29,8 +29,8 @@ use hgl_analyser::hir::{
     Body, Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
 };
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
-    Type,
+    Argument as GenericArgument, DeclarationKind, Detail, INTERFACE_PATH, Injectable, LocalKind,
+    Program, Role, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -942,9 +942,16 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         || callee.declaration().is_some_and(|(module, declaration)| {
             matches!(
                 program.modules[module].declarations[declaration].kind,
-                DeclarationKind::Function(Role::Temporal) | DeclarationKind::Interface(_)
+                DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
+                    | DeclarationKind::Interface(_)
+                    | DeclarationKind::Mesh
             )
         });
+    let instances_by_path = callee.declaration().is_some_and(|(module, declaration)| {
+        let kind = program.modules[module].declarations[declaration].kind;
+        kind.interface().is_some() || kind == DeclarationKind::Mesh
+    });
     // The defaults of the `const` parameters the call leaves out, which
     // are evaluated after the arguments written (EXPR-2); of a value
     // function, which is lifted, of every parameter it leaves out, which
@@ -1002,11 +1009,16 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
     for (position, argument) in runtime_arguments(arguments) {
         let at = argument.value.at;
         if !matches!(argument.value.ty, Type::Trace { .. }) {
-            let constant = argument
+            let parameter = argument
                 .parameter
-                .and_then(|index| signature?.parameters.get(index))
-                .is_some_and(|parameter| parameter.constant);
-            if sequenced && constant {
+                .and_then(|index| signature?.parameters.get(index));
+            let constant = parameter.is_some_and(|parameter| parameter.constant);
+            // SVC-3, MESH-9: a `path` says which instance the call names, and
+            // is no input of it.
+            let path = instances_by_path
+                && parameter
+                    .is_some_and(|given| given.configuration && given.name == INTERFACE_PATH);
+            if sequenced && constant && !path {
                 given.push(Given::Held {
                     value: Operand::Value {
                         value: held(&argument.value),

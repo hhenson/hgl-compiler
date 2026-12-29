@@ -1529,6 +1529,22 @@ pub(super) fn check_instances(
                     let Some(child) = ForwardingInstance::for_check(program, value) else {
                         return;
                     };
+                    // GEN-3, ERR-9: match the rejection at the written call
+                    // before forwarding the child under the outer caller's
+                    // location, where the two can no longer be matched.
+                    // A body reused without rereading has its rejection
+                    // in the declaration's diagnostics instead.
+                    let rejected_here = |reports: &Diagnostics| {
+                        rejected_instance(
+                            program,
+                            (child.declaration, value.at),
+                            (&child.generics, &child.type_packs),
+                            reports,
+                        )
+                    };
+                    if rejected_here(&graph_reports) || rejected_here(diagnostics) {
+                        return;
+                    }
                     // GEN-13: a const input that grows past its budget
                     // ends the walk, as one past the instance bound does.
                     if child.outgrew_its_inputs() {
@@ -1608,6 +1624,45 @@ mod tests {
     use super::{ForwardingInstance, PACK_GROWTH, PackInput, PackKey, PackShape, Scalar, Type};
     use crate::hir::{ReflectedInputs, TypePackArgument};
     use crate::{Argument, Constant, ConstantValue};
+
+    /// FN-4, GEN-3, ERR-9: binding a live callback selects the graph
+    /// overload. Its failed requirement stops the walk before the nested
+    /// function can apply the constrained struct.
+    #[test]
+    fn a_rejected_callback_consumer_makes_no_body_instances() {
+        use super::{Code, codes};
+
+        let common = r#"
+struct Number<T> requires T == i64 { value: i64 }
+const fn number<T>() -> i64 requires T == i64 => Number<T>(value: 17).value
+"#;
+        // The binding selects the rejected call during the graph reread.
+        let selected = r#"
+const fn pick<T>(x: T) -> i64 => 2
+fn pick<T>(x: T) -> i64 requires T == i64 => number<T>()
+fn apply(f: const fn(i64) -> str, t: i64) -> i64 => t + pick(f(1))
+fn live(t: str) -> i64 => apply(fn(n) => t, 2)
+"#;
+        // Here apply already rejects pick at declaration time. Binding
+        // the callback changes the child without rereading apply.
+        let declared = r#"
+const fn choose(x: i64) -> i64 => 2
+fn choose(x: i64) -> i64 => x
+fn pick<T>(x: T, f: const fn(i64) -> i64) -> i64 requires T == i64 =>
+    number<T>() + choose(f(1))
+fn apply(f: const fn(i64) -> i64) -> i64 => pick("text", f)
+fn live(t: i64) -> i64 => apply(fn(n) => t + n)
+"#;
+        for body in [selected, declared] {
+            let source = format!("{common}{body}");
+            let (diagnostics, ()) = crate::tests::analyse_with_core(&source, || {}, || {});
+            let [report] = diagnostics.as_slice() else {
+                panic!("{diagnostics:?}");
+            };
+            assert_eq!(report.code, Code::Catalogued(codes::REQUIRES_UNMET));
+            assert!(report.message.contains("of `pick`"), "{report:?}");
+        }
+    }
 
     /// FN-19: a reference in a pack entry can name a type or read a
     /// value. Only the latter is subject to the pack value check.

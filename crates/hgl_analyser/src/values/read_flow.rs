@@ -13,6 +13,7 @@ use crate::{
     declared::same_type,
     hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
     program::LocalKind,
+    substitution::EqualConstants,
     types::{Argument, Type},
 };
 
@@ -110,10 +111,9 @@ pub(super) struct Flow {
     /// one unresolved generic from known data"): `M` of `requires M ==
     /// .slow` is `.slow` where the body gives it to an option.
     bound: Vec<(Location, Argument)>,
-    /// The generic value parameters its `requires` says are the same
-    /// constant as another or as one written, each with that one, which
-    /// is what it stands for in a type (GEN-7, D1). No chain comes back.
-    equated: Vec<(Location, Argument)>,
+    /// The constants its `requires` says are the same: a generic value
+    /// parameter and what it stands for in a type (GEN-7, D1).
+    equated: EqualConstants,
     /// The structs its `requires` says a type is, or inherits from (GEN-3e,
     /// GEN-7d).
     stated_structs: Vec<(StatedOf, Type)>,
@@ -298,8 +298,8 @@ impl Flow {
         &self.bound
     }
 
-    /// The generic value parameters that stand for another (GEN-7, D1).
-    pub(super) fn equated(&self) -> &[(Location, Argument)] {
+    /// The constants that the `requires` says are the same (GEN-7, D1).
+    pub(super) fn equated(&self) -> &EqualConstants {
         &self.equated
     }
 
@@ -661,7 +661,7 @@ impl Flow {
     pub(super) fn bind_generics(
         &mut self,
         bound: Vec<(Location, Argument)>,
-        equated: Vec<(Location, Argument)>,
+        equated: EqualConstants,
     ) {
         self.bound = bound;
         self.equated = equated;
@@ -803,9 +803,14 @@ impl Flow {
 
 /// ERR-12, TYPE-9: proving the payload present leaves an atomic connection
 /// atomic. TYPE-14: an input's omission suffix says nothing about its value.
-/// Borrow the ordinary payload, rebuilding only the atomic wrapper.
 pub(crate) fn non_null_read(ty: &Type) -> Option<Cow<'_, Type>> {
-    match ty.omission_removed() {
+    nullable_payload(ty.omission_removed())
+}
+
+/// Given a type with any omission marker removed, borrow the ordinary
+/// payload or rebuild the atomic wrapper around its non-null payload.
+pub(super) fn nullable_payload(ty: &Type) -> Option<Cow<'_, Type>> {
+    match ty {
         Type::Nullable(inner) => Some(Cow::Borrowed(inner)),
         Type::Atomic(payload) => match payload.as_ref() {
             Type::Nullable(inner) => Some(Cow::Owned(Type::atomic((**inner).clone()))),
@@ -816,17 +821,10 @@ pub(crate) fn non_null_read(ty: &Type) -> Option<Cow<'_, Type>> {
 }
 
 impl Flow {
-    /// ERR-12: the type visible at this read and whether the path proves
-    /// presence. A generic graph can have that proof before it knows the type.
-    pub(super) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
+    /// ERR-12: whether the path proves the local is present.
+    pub(super) fn proves_presence(&self, local: LocalId) -> bool {
         // EXPR-34: "A null is no S".
-        let present =
-            self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some();
-        let ty = &self.locals[local].ty;
-        if present && let Some(read) = non_null_read(ty) {
-            return (read, true);
-        }
-        (Cow::Borrowed(ty), present)
+        self.present.contains(&Fact::Present(local)) || self.proved_struct(local).is_some()
     }
 
     /// EXPR-34: the struct that tests have proved `local` holds here.
