@@ -1346,14 +1346,7 @@ impl<'a> Typer<'a> {
             ..
         } = call;
         let requested = output.requested.as_ref();
-        // True where the output requested is the type the call writes
-        // for the operator's result that is a type parameter and nothing
-        // more: the `i64?` of `get<i64?>(global_state, key)` for core's
-        // `operator get<V, S, K>(store: S, key: K) -> V` (GEN-8).
-        let result_parameter = bare_result_parameter(public);
-        let result_written = requested.is_some()
-            && result_parameter
-                .is_some_and(|index| matches!(explicit[index], Some(Argument::Type(_))));
+        let result_written = requested.is_some() && writes_result_type(public, &explicit);
         // GEN-5: "the requested output before inputs". EXPR-5: an
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
@@ -3743,6 +3736,13 @@ pub(super) fn has_generic_configuration_default(public: &Signature) -> bool {
             .parameters
             .iter()
             .any(|parameter| parameter.configuration && parameter.has_default)
+}
+
+/// GEN-8. In `get<i64?>(global_state, key)` the call writes the type
+/// of the bare result parameter of `get<V, S, K>(store: S, key: K) -> V`.
+fn writes_result_type(public: &Signature, explicit: &[Option<Argument>]) -> bool {
+    bare_result_parameter(public)
+        .is_some_and(|index| matches!(explicit[index], Some(Argument::Type(_))))
 }
 
 /// The public generic named by a bare result or bare fallible success.

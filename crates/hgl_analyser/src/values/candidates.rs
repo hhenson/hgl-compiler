@@ -35,6 +35,7 @@ use exact::callback_input_from_arguments;
 mod listed;
 use listed::enum_conversion_destination;
 mod literals;
+mod packs;
 mod parent_order;
 use parent_order::parent_order;
 mod public_conditions;
@@ -2668,6 +2669,54 @@ impl<'a> Typer<'a> {
             )
     }
 
+    /// GEN-5i, GEN-5j. An option or quantified guard can reject an
+    /// otherwise fitting literal reading.
+    fn has_value_guard(
+        &self,
+        signature: &Signature,
+        condition: &SourceUse,
+        has_packs: bool,
+    ) -> bool {
+        let option_guard = signature.generics.iter().any(|generic| {
+            matches!(generic.kind, GenericKind::Value(_))
+                && condition
+                    .generic_reads(self.env.program)
+                    .any(|at| at == generic.at)
+        });
+        let pack_operand = |node: SourceUse| match node.term() {
+            Term::Iterate {
+                collect: CollectionMode::All | CollectionMode::Any,
+                ..
+            }
+            | Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::PackMember)),
+                ..
+            } => true,
+            // A bare member in a constraint can also be an index.
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem),
+                ..
+            } => self
+                .env
+                .program
+                .written_of(node.owner, node.used)
+                .is_some_and(|read| matches!(read.ty, Type::PackMember { .. })),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => super::requirements::pack_view(node)
+                .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys")),
+            _ => false,
+        };
+        // GEN-10: the `field_types(S)` view is read of the candidate's
+        // generic arguments, a pack or none.
+        let quantified = (has_packs && condition.operations().any(pack_operand))
+            || condition
+                .operations()
+                .any(|node| super::requirements::over_fields(&node));
+        option_guard || quantified
+    }
+
     /// True when the candidate `signature`, of an operator whose public
     /// signature is `public`, admits a call that gives it `given` and of
     /// which `wanted` is expected (GEN-5). With `widening`, an integer
@@ -2721,43 +2770,7 @@ impl<'a> Typer<'a> {
             return if counted { Admits::Yes } else { Admits::No };
         }
         self.solver.testing_candidate(options.frame, id);
-        let option_guard = signature.generics.iter().any(|generic| {
-            matches!(generic.kind, GenericKind::Value(_))
-                && condition
-                    .generic_reads(self.env.program)
-                    .any(|at| at == generic.at)
-        });
-        let pack_operand = |node: SourceUse| match node.term() {
-            Term::Iterate {
-                collect: CollectionMode::All | CollectionMode::Any,
-                ..
-            }
-            | Term::Apply {
-                head: Head::Primitive(Primitive::Type(TypeConstructor::PackMember)),
-                ..
-            } => true,
-            // A bare member in a constraint can also be an index.
-            Term::Apply {
-                head: Head::Identity(CoreName::GetItem),
-                ..
-            } => self
-                .env
-                .program
-                .written_of(node.owner, node.used)
-                .is_some_and(|read| matches!(read.ty, Type::PackMember { .. })),
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } => super::requirements::pack_view(node)
-                .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys")),
-            _ => false,
-        };
-        // GEN-10: the `field_types(S)` view is read of the candidate's
-        // generic arguments, a pack or none.
-        let quantified = (!type_packs.is_empty() && condition.operations().any(pack_operand))
-            || condition
-                .operations()
-                .any(|node| super::requirements::over_fields(&node));
+        let guarded = self.has_value_guard(signature, &condition, !type_packs.is_empty());
         let facts = self.guard_facts(
             (candidate, signature, (module, declaration)),
             (operator, public),
@@ -2796,7 +2809,7 @@ impl<'a> Typer<'a> {
                 }
                 Admits::Yes
             }
-            Some(false) if option_guard || quantified => {
+            Some(false) if guarded => {
                 // GEN-5i, GEN-5j: a failed guard can settle R3 only if
                 // the types alone do not rule out the integer reading.
                 // The written signature distinguishes sizes from options.
@@ -5142,49 +5155,18 @@ fn candidate_bindings(
     let decides = |slot: usize| !reflected_slots.contains(&slot);
     let inputs = || pack_inputs.iter().map(|(of, given)| (of, given)).collect();
     reopen_where(generics, &mut found, decides, inputs, infer_whole_packs);
-    for mut pack in
+    for pack in
         super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
     {
-        if !super::inference::tuple_pack_fits(
-            &pack,
-            &generics[pack.parameter],
-            &typer.env.signature.generics,
-            typer.env.program,
-        ) {
-            return None;
-        }
-        // GEN-32, GEN-17a. The tuple supplies types. The arguments
-        // supply keys unless a callback names the pack.
-        if let Some(slot) = signature.parameters.iter().position(|parameter| {
-            parameter.pack == Some(Pack::Named)
-                && type_pack(parameter, generics) == Some(pack.parameter)
-        }) {
-            let entries = given
-                .iter()
-                .zip(bound)
-                .filter(|(_, place)| place.parameter() == Some(slot))
-                .map(|(argument, _)| argument.key.name());
-            let count = entries.clone().count() as u64;
-            let (low, high) =
-                tuple_pack_cardinality(&pack, &typer.env.signature.generics, typer.env.program);
-            if let Some(source) = wanted.named_spread {
-                if count != 0
-                    || pack.tuple_sources.as_slice() != [source]
-                    || !matches!(pack.types.as_slice(), [Type::Parameter { at, .. }] if *at == source)
-                    || !typer.candidate_spread_fits(source, signature, bound, slot)
-                {
-                    return None;
-                }
-                pack.keys_forwarded = true;
-            } else {
-                if low != count || high != Some(count) {
-                    return None;
-                }
-                if !reflected_slots.contains(&pack.parameter) {
-                    super::arguments::capture_named_pack_keys(&mut pack, entries);
-                }
-            }
-        }
+        let reflected = reflected_slots.contains(&pack.parameter);
+        let pack = packs::bind_tuple_pack(
+            typer,
+            signature,
+            (given, bound),
+            wanted.named_spread,
+            reflected,
+            pack,
+        )?;
         type_packs.retain(|other| other.parameter != pack.parameter);
         type_packs.push(pack);
     }
