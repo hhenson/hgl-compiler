@@ -167,14 +167,7 @@ fn a_computed_pack_spread_emits_selected_key_captures() {
 fn assert_hgraph_emits(file: &str, root: &Path) {
     let out = root.join("out");
     let emitted = hgl_in(
-        &[
-            "emit",
-            file,
-            "--target",
-            "hgraph",
-            "--out",
-            &argument(&out),
-        ],
+        &["emit", file, "--target", "hgraph", "--out", &argument(&out)],
         &[],
         &[],
     );
