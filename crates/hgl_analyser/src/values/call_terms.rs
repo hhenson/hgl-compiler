@@ -263,6 +263,7 @@ impl Given {
             explicit: None,
             retried: false,
             spelled: None,
+            symbolic_place: None,
         }
     }
 }

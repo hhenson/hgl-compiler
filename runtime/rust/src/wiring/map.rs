@@ -21,12 +21,12 @@ use super::{
     Wired, Wiring,
 };
 use crate::flow::{Flow, Job};
-use crate::host::{ByKey, Find, Host, Join, State, Template, find_split};
+use crate::host::{ByKey, Find, Host, Join, State, Template, Wanted, find_split};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
 use crate::outer::{MOST_SPLITS, Source, Tell, tell};
 use crate::piece::{NodeDesc, Place};
 use crate::plan;
-use crate::refs::Ref;
+use crate::refs::Name;
 use crate::table::endpoint::{Dict, Key};
 
 /// What the wiring of a member has of the one around.
@@ -100,7 +100,7 @@ enum To {
     Split(Box<dyn Any>),
     Whole(Tell),
     /// A dictionary that is also looked at by key.
-    Dict(Tell, Find<i64>),
+    Dict(Tell, Box<dyn Wanted>),
 }
 
 fn lead_split<K: Key, V: Stored>(
@@ -119,18 +119,17 @@ fn lead_split<K: Key, V: Stored>(
     }
 }
 
-/// For a dictionary that is read by key. What a reference names by key has keys
-/// of `i64` yet (#3724).
-fn lead_dict<V: Stored>(
+/// For a dictionary that is read by key.
+fn lead_dict<K: Key, V: Stored>(
     _: usize,
     around: &mut Sources<'_>,
     inner: &mut Kinds,
     node: &Wired,
 ) -> Led {
-    let dict = around.next::<Dict<i64, V>>();
+    let dict = around.next::<Dict<K, V>>();
     inner.lead(node, dict.inner());
     Led {
-        to: To::Dict(tell(dict), find_split(dict)),
+        to: To::Dict(tell(dict), Box::new(dict)),
         seen: seen(dict.inner()),
     }
 }
@@ -312,10 +311,10 @@ impl Map {
                     splits.push(*find.expect("the split has the keys of the `map`"));
                 }
                 To::Whole(tell) => wholes.push(tell),
-                To::Dict(tell, find) => {
+                To::Dict(tell, dict) => {
                     wholes.push(tell);
                     if inner.graph.refs.by_key(port.node).is_some() {
-                        by_key.push(ByKey { find, up });
+                        by_key.push(ByKey { dict, up });
                     }
                 }
             }
@@ -548,8 +547,14 @@ impl Wiring {
     /// wakes for the keys that its references name, and not for the others.
     ///
     /// Panics as [`outer`](Self::outer) does.
-    pub fn outer_dict<T: Stored>(&mut self, dict: Wire<Dict<i64, T>>) -> Wire<Dict<i64, T>> {
-        self.port(dict.node, Through::ByKey, lead_dict::<T>)
+    pub fn outer_dict<K: Key, T: Stored>(&mut self, dict: Wire<Dict<K, T>>) -> Wire<Dict<K, T>> {
+        self.port(dict.node, Through::ByKey, lead_dict::<K, T>)
+    }
+
+    /// A dictionary reached through a reference is an implicit input.
+    pub(super) fn reference_dict<K: Key, T: Stored>(&mut self, node: NodeId) -> u32 {
+        let port = self.import::<Dict<K, T>>(node, Through::ByKey, lead_dict::<K, T>, false);
+        port.node.index
     }
 
     /// What a reference leads to in the graph around, for the `ref` parameters
@@ -572,16 +577,14 @@ impl Wiring {
                 index: candidate.node,
                 ..wire.node
             };
-            let port = if candidate.keyed {
-                self.import::<Dict<i64, T>>(node, Through::ByKey, lead_dict::<T>, false)
-                    .node
+            candidate.node = if let Some(dict) = candidate.keyed {
+                (dict.port)(self, node)
             } else {
-                self.import::<T>(node, Through::Whole, lead_whole::<T>, false)
-                    .node
+                let port = self.import::<T>(node, Through::Whole, lead_whole::<T>, false);
+                port.node.index
             };
-            candidate.node = port.index;
         }
-        let name = self.port::<Ref<T>>(wire.node, Through::Name, lead_whole::<Ref<T>>);
+        let name = self.port::<Name<T>>(wire.node, Through::Name, lead_whole::<Name<T>>);
         self.graph.refs.leads.insert(name.node.index, leads);
         self.wire(name.node.index)
     }

@@ -7,32 +7,86 @@
 //! See `crate::refs` for what it does then.
 
 use std::any::{Any, TypeId};
+use std::cmp::Ordering;
 
 use super::{Edge, Edges, Heard, Hooks, Kind, NodeId, Sources, Wire, Wiring};
 use crate::memory::{Layout, Link, Off, Records, Room, Stored};
 use crate::numbers::ByNumber;
-use crate::refs::{self, Follower, KeyedLink, NamedLink, Ref, Resolver, Selected, Source};
-use crate::table::endpoint::Dict;
+use crate::refs::{
+    self, Entries, FindKey, Follower, KeyedLink, Name, NamedLink, Ref, Resolver, Selected, Source,
+};
+use crate::table::endpoint::{Dict, Key};
 
 /// One endpoint, or one dictionary of endpoints, that a reference may name.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy)]
 pub(super) struct Candidate {
     pub(super) node: u32,
-    /// Whether it is a dictionary, by its entries.
-    pub(super) keyed: bool,
+    /// For a dictionary, by its entries, what knows the type of its keys.
+    pub(super) keyed: Option<KeyedBy>,
     /// The type of the endpoints.
     of: TypeId,
 }
 
+/// What wires a dictionary for code that does not know the type of its keys.
+#[derive(Clone, Copy)]
+pub(super) struct KeyedBy {
+    /// Takes it into a graph inside its own. Gives the node of the port.
+    pub(super) port: fn(&mut Wiring, NodeId) -> u32,
+    /// Finds it as the next input. Gives a `Box<dyn Entries<T>>`, for the type of
+    /// its entries.
+    next: fn(&mut Sources<'_>) -> Box<dyn Any>,
+}
+
 impl Candidate {
-    fn new<T: Stored>(node: u32, keyed: bool) -> Self {
+    /// An endpoint itself.
+    fn whole<T: Stored>(node: u32) -> Self {
         let of = TypeId::of::<T>();
+        let keyed = None;
         Candidate { node, keyed, of }
+    }
+
+    /// The entries of a dictionary.
+    fn entries<K: Key, T: Stored>(node: u32) -> Self {
+        let keyed = KeyedBy {
+            port: Wiring::reference_dict::<K, T>,
+            next: |from| {
+                let entries: Box<dyn Entries<T>> = Box::new(from.next::<Dict<K, T>>());
+                Box::new(entries)
+            },
+        };
+        Candidate {
+            keyed: Some(keyed),
+            ..Candidate::whole::<T>(node)
+        }
+    }
+
+    /// What it is told apart by. The node has one output, so this says the type of
+    /// its keys too.
+    fn identity(&self) -> (u32, bool, TypeId) {
+        (self.node, self.keyed.is_some(), self.of)
     }
 
     /// Whether a `Ref<T>` may name it.
     fn is<T: Stored>(&self) -> bool {
         self.of == TypeId::of::<T>()
+    }
+}
+
+// By hand: two pointers to one function need not be equal.
+impl PartialEq for Candidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+impl Eq for Candidate {}
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.identity().cmp(&other.identity())
     }
 }
 
@@ -103,16 +157,16 @@ impl Edges<'_> {
             // parameter is passive by declaration, the start does not either
             // (TIME-3), also where the node may switch it: it cannot do that before
             // its first evaluation (TIME-5).
-            self.candidates.push(Some(Candidate::new::<T>(node, false)));
+            self.candidates.push(Some(Candidate::whole::<T>(node)));
             self.begins |= self.passive & 1 == 0;
             self.add_edge(Edge::new(node, Edge::PASSIVE));
         }
     }
 
     /// Adds a dictionary whose entries the node may name.
-    pub(crate) fn add_keyed<T: Stored>(&mut self, dict: Wire<Dict<i64, T>>) {
+    pub(crate) fn add_keyed<K: Key, T: Stored>(&mut self, dict: Wire<Dict<K, T>>) {
         let node = dict.node.of(self.wiring);
-        self.candidates.push(Some(Candidate::new::<T>(node, true)));
+        self.candidates.push(Some(Candidate::entries::<K, T>(node)));
         self.add(dict);
     }
 }
@@ -134,18 +188,18 @@ impl Sources<'_> {
                 indices,
             }
         } else {
-            let at = refs.number(self.node, &Some(Candidate::new::<T>(node, false)));
+            let at = refs.number(self.node, &Some(Candidate::whole::<T>(node)));
             NamedLink::Direct(at)
         }
     }
 
     /// Where the next input is found, if it is a dictionary with entries to name.
-    pub(crate) fn keyed<T: Stored>(&mut self) -> KeyedLink<T> {
+    pub(crate) fn keyed<K: Key, T: Stored>(&mut self) -> KeyedLink<K, T> {
         let node = self.next_edge().node();
         let base = self
             .graph
             .refs
-            .number(self.node, &Some(Candidate::new::<T>(node, true)));
+            .number(self.node, &Some(Candidate::entries::<K, T>(node)));
         KeyedLink {
             base,
             dict: self.link(node),
@@ -168,11 +222,12 @@ impl Sources<'_> {
                 return refs::Candidate::Other;
             };
             let by_key = self.next_by_key();
-            if candidate.keyed {
-                refs::Candidate::Dict(self.next(), by_key)
-            } else {
-                refs::Candidate::At(self.next())
-            }
+            let Some(dict) = candidate.keyed else {
+                return refs::Candidate::At(self.next());
+            };
+            let entries = (dict.next)(self).downcast::<Box<dyn Entries<T>>>();
+            let entries = entries.expect("a candidate has entries of its type");
+            refs::Candidate::Dict(*entries, by_key)
         });
         candidates.collect()
     }
@@ -182,8 +237,8 @@ impl Sources<'_> {
 struct ResolversOf<T: Stored>(Vec<ResolverOf<T>>);
 
 struct ResolverOf<T: Stored> {
-    /// Whether its source is a key, and not a reference.
-    selects: bool,
+    /// Finds its source as the next input, if that is a key and not a reference.
+    key: Option<fn(&mut Sources<'_>) -> FindKey>,
     /// Its place, once it has one.
     at: Option<Off<crate::memory::Node<T, Follower<T>>>>,
 }
@@ -209,17 +264,17 @@ impl<T: Selected> Kind for ResolversOf<T> {
         let at = self.0[node as usize].at;
         if let Some(into) = into.downcast_mut::<Option<Link<T>>>() {
             *into = at.map(Off::link);
-        } else if let Some(into) = into.downcast_mut::<Option<Link<Ref<T>>>>() {
-            *into = at.map(|at| at.resolution().0);
-        } else if let Some(into) = into.downcast_mut::<Option<(Link<Ref<T>>, Link<()>)>>() {
+        } else if let Some(into) = into.downcast_mut::<Option<Link<Name<T>>>>() {
+            *into = at.map(|at| at.second());
+        } else if let Some(into) = into.downcast_mut::<Option<(Link<()>, Link<()>)>>() {
             *into = at.map(Off::resolution);
         }
     }
 
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
-        let ResolverOf { selects, at } = self.0[node as usize];
-        let source = if selects {
-            Source::Key(from.next())
+        let ResolverOf { key, at } = self.0[node as usize];
+        let source = if let Some(key) = key {
+            Source::Key(key(from))
         } else {
             Source::Named(from.next())
         };
@@ -247,7 +302,7 @@ impl Wiring {
         let candidates = self.graph.refs.results.get(&source);
         // Without any, it can only name nothing.
         let candidates = candidates.cloned().unwrap_or_default();
-        let resolver = self.resolver(wire.node, candidates, false);
+        let resolver = self.resolver(wire.node, candidates, None);
         let refs = &mut self.graph.refs;
         refs.follows.insert(source, resolver.node.index);
         resolver
@@ -257,10 +312,11 @@ impl Wiring {
     /// in each cycle, and nothing while it has none (TIME-10).
     ///
     /// Panics if a wire is of another `Wiring`.
-    pub fn select<T: Selected>(&mut self, dict: Wire<Dict<i64, T>>, key: Wire<i64>) -> Wire<T> {
+    pub fn select<K: Key, T: Selected>(&mut self, dict: Wire<Dict<K, T>>, key: Wire<K>) -> Wire<T> {
         let dict = dict.node.of(self.layout.id());
-        let candidates = vec![Some(Candidate::new::<T>(dict, true))];
-        let resolver = self.resolver(key.node, candidates, true);
+        let candidates = vec![Some(Candidate::entries::<K, T>(dict))];
+        let find: fn(&mut Sources<'_>) -> FindKey = |from| refs::find_key(from.next::<K>());
+        let resolver = self.resolver(key.node, candidates, Some(find));
         // It designates something from the first cycle on, if only nothing.
         self.begins.push(resolver.node.index);
         resolver
@@ -270,7 +326,7 @@ impl Wiring {
         &mut self,
         source: NodeId,
         mut candidates: Vec<Option<Candidate>>,
-        selects: bool,
+        key: Option<fn(&mut Sources<'_>) -> FindKey>,
     ) -> Wire<T> {
         let source = source.of(self.layout.id());
         for candidate in &mut candidates {
@@ -279,22 +335,22 @@ impl Wiring {
         let mut edges = vec![Edge::new(source, 0)];
         for candidate in candidates.iter().flatten() {
             let marks = match candidate.keyed {
-                false => 0,
-                true if self.is_by_key(candidate.node) => Edge::PASSIVE | Edge::BY_KEY,
+                None => 0,
+                Some(_) if self.is_by_key(candidate.node) => Edge::PASSIVE | Edge::BY_KEY,
                 // An entry may come or go without a value.
-                true => Edge::KEYS,
+                Some(_) => Edge::KEYS,
             };
             edges.push(Edge::new(candidate.node, marks));
         }
         let (kind, ResolversOf(resolvers)) = self.kinds.of::<ResolversOf<T>>();
         let of_kind = resolvers.len() as u32;
-        resolvers.push(ResolverOf { selects, at: None });
+        resolvers.push(ResolverOf { key, at: None });
         let wire = self.add(kind, of_kind, [0; 2], |to| {
             edges.into_iter().for_each(|edge| to.add_edge(edge));
             // TIME-2, TIME-10. A selection produces a designation itself.
             // Following a ref just completes its producer. Wiring order
             // puts this record after its inputs within their highest rank.
-            if !selects {
+            if key.is_none() {
                 to.rank -= 1;
             }
         });

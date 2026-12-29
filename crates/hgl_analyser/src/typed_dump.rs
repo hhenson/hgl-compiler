@@ -329,7 +329,10 @@ pub fn dump_payload(label: &str, value: &dyn Debug) -> String {
 
 /// One labelled payload of an owner, laid out under its label.
 fn field(out: &mut String, label: &str, value: &dyn Debug) {
-    let text = shorten_locations(&format!("{value:?}"));
+    // Keep ordinary named types in their existing dump form. The opening
+    // quote of the name would be escaped inside a string literal.
+    let text = shorten_locations(&format!("{value:?}"))
+        .replace(r#"Named { widths: None, name: ""#, r#"Named { name: ""#);
     let _ = writeln!(out, "  {label}:");
     layout(out, 2 * INDENT, &text);
     out.push('\n');

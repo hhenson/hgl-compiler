@@ -1284,6 +1284,178 @@ fn a_field_of_a_second_pack_has_its_argument() {
     }
 }
 
+/// GEN-2e, GEN-10d, TYPE-4: the same flat arguments have two different
+/// splits. Only the first pack contributes to `left`.
+#[test]
+fn constructor_fields_keep_the_inferred_pack_split() {
+    let source = |left: &str, expected: &str| {
+        format!(
+            "struct S<...As, ...Ps> {{
+                left: tuple<...As>
+                a: list<tuple<...As, ...Ps>>
+            }}
+            const fn direct() -> bool {{
+                let s = S(left: {left}, a: [(true, 1, 1.5)])
+                let l: {expected} = s.left
+                let middle: i64 = s.a[0][1]
+                return true
+            }}\n"
+        )
+    };
+    for (left, right, wrong) in [
+        ("(true,)", "tuple<bool>", "tuple<bool, i64>"),
+        ("(true, 1)", "tuple<bool, i64>", "tuple<bool>"),
+    ] {
+        assert_eq!(faults(&source(left, right)), NONE, "{left}");
+        for expected in [wrong, "str"] {
+            let checked = common::module(&source(left, expected));
+            assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+            let finding = &checked.findings[0];
+            assert_eq!(finding.code, "type/type.mismatch");
+            assert_eq!(finding.primary, "s.left");
+            assert!(finding.message.contains(right), "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-10d: the second pack itself expands to all its types, or none.
+#[test]
+fn later_struct_pack_keeps_its_own_width() {
+    let text = "struct S<...As, ...Ps> {
+        left: tuple<...As>
+        right: tuple<...Ps>
+    }
+    const fn f() -> bool {
+        let wide = S(left: (true,), right: (1, 1.5))
+        let narrow = S(left: (true, 1, 1.5), right: ())
+        let pair: tuple<i64, f64> = wide.right
+        let empty: tuple<> = narrow.right
+        return true
+    }\n";
+    assert_eq!(faults(text), NONE);
+}
+
+/// GEN-10d: a single forwarded parameter in the later pack can still
+/// expand to zero or several types at the making call.
+#[test]
+fn a_forwarded_later_pack_keeps_its_boundary() {
+    use hgl_analyser::Type;
+    let checked = common::module(
+        "struct S<...As, ...Ps> {
+            left: tuple<...As>
+            right: tuple<...Ps>
+        }
+        const fn make<...Us>(u: tuple<...Us>) -> tuple<bool> {
+            let s = S(left: (true,), right: u)
+            return s.left
+        }
+        const fn caller() -> bool {
+            let empty = make(())
+            let wide = make((1, 1.5))
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let local = common::body(&checked, "make")
+        .locals
+        .iter()
+        .find(|local| local.name == "s")
+        .unwrap();
+    let Type::Named { widths, .. } = &local.ty else {
+        panic!("expected the inferred struct")
+    };
+    assert_eq!(widths.as_deref(), Some(&[1, 1][..]));
+}
+
+/// GEN-10d, TYPE-1: the list belongs to the second pack, outside the key.
+#[test]
+fn a_key_uses_only_the_pack_in_its_field() {
+    let checked = common::module(
+        "struct S<...As, ...Ps> {
+            left: dict<tuple<...As>, i64>
+            a: list<tuple<...As, ...Ps>>
+        }
+        const fn direct() -> bool {
+            let s = S(left: [(true,): 1], a: [(true, [1], 1.5)])
+            let keys: dict<tuple<bool>, i64> = s.left
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// UNIT-7, TYPE-5, GEN-10d: a default inherited through an ordinary
+/// parameter between two packs uses that parameter's actual argument.
+#[test]
+fn an_inherited_default_uses_the_slot_between_packs() {
+    let checked = common::module(
+        "abstract struct Base<T> { copy: T = 1 }
+        struct S<...As, T, ...Ps> : Base<T> {
+            left: tuple<...As>
+            middle: T
+            right: tuple<...Ps>
+        }
+        const fn direct() -> bool {
+            let s = S(left: (true,), middle: 2, right: (false, 1.5))
+            let copied: i64 = s.copy
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// TYPE-9, TYPE-16, GEN-10d: an atomic in the second pack belongs to
+/// the delta even when it is not the last argument.
+#[test]
+fn held_values_use_the_pack_that_owns_each_argument() {
+    use hgl_analyser::hir::TypePackArgument;
+    use hgl_analyser::{Argument, Detail, NamedKind, Scalar, Type, held_type};
+
+    let checked = common::module(
+        "struct S<...As, ...Ps> {
+            first: tuple<...As>
+            changes: delta<tuple<...Ps>>
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let program = &checked.program;
+    let module = program.module_index("m").unwrap();
+    let unit = &program.modules[module];
+    let declaration = unit
+        .declarations
+        .iter()
+        .position(|d| d.name == "S")
+        .unwrap();
+    let Detail::Struct(read) = &unit.details[declaration] else {
+        panic!("expected S")
+    };
+    let payload = Type::Tuple(vec![Type::Scalar(Scalar::Bool)]);
+    let atomic = Type::atomic(payload.clone());
+    let packs = [
+        TypePackArgument::positional(0, vec![atomic.clone()]),
+        TypePackArgument::positional(1, vec![atomic.clone(), atomic.clone()]),
+    ];
+    let ty = Type::Named {
+        module,
+        declaration,
+        name: "S".into(),
+        kind: NamedKind::Struct,
+        arguments: vec![Argument::Type(atomic.clone()); 3],
+        widths: read.pack_widths(&packs),
+    };
+    let Type::Named { arguments, .. } = held_type(program, &ty) else {
+        panic!("expected S")
+    };
+    assert_eq!(
+        arguments,
+        [
+            Argument::Type(payload),
+            Argument::Type(atomic.clone()),
+            Argument::Type(atomic)
+        ]
+    );
+}
+
 /// Each text of `clean` reports nothing, and each of `faulty` just what is
 /// beside it, both after `declared`.
 #[track_caller]
@@ -1633,6 +1805,76 @@ fn a_structs_requires_reads_the_types_of_its_pack() {
             format!("{declared}const fn e() -> bool {{ let s = {body}\n    return true\n}}\n");
         assert_eq!(codes_by_line(&source), expected, "{body}");
     }
+}
+
+/// GEN-3, GEN-10d: identical flat arguments can put a different type
+/// between the packs. An empty last pack still has its own slot.
+#[test]
+fn a_struct_requirement_reads_the_slot_between_inferred_packs() {
+    let declared = "struct S<...As, T, ...Ps> requires T in {str} {
+        left: tuple<...As>
+        middle: T
+        right: tuple<...Ps>
+    }\n";
+    let check = |fields: &str| {
+        codes_by_line(&format!(
+            "{declared}const fn f() -> bool {{ let s = S({fields})\n return true\n}}\n"
+        ))
+    };
+    assert_eq!(check(r#"left: (1,), middle: "s", right: (true, 2)"#), NONE);
+    assert_eq!(
+        check(r#"left: (1, "s"), middle: true, right: (2,)"#),
+        ["7 constraint/requires.unmet"]
+    );
+    assert_eq!(
+        check(r#"left: (1, "s"), middle: true, right: ()"#),
+        ["7 constraint/requires.unmet"]
+    );
+}
+
+/// GEN-7c.6, GEN-10d: the named operation for the middle type is
+/// selected at the outer call. Neither adjacent pack supplies that type.
+#[test]
+fn an_instance_checks_the_requirement_between_inferred_packs() {
+    let declared = r#"operator shown<T>(x: T) -> str
+impl const fn shown<T>(x: T) -> str requires T == str => "s"
+struct S<...As, B, ...Ps> requires shown(B) -> str {
+    left: tuple<...As>
+    middle: B
+    right: tuple<...Ps>
+}
+const fn wrap<U>(x: U) -> bool {
+    let s = S(left: (1,), middle: x, right: ("a", true))
+    return true
+}
+"#;
+    let check = |value: &str| {
+        codes_by_line(&format!(
+            "{declared}const fn f() -> bool => wrap({value})\n"
+        ))
+    };
+    assert_eq!(check(r#""yes""#), NONE);
+    assert_eq!(check("1"), ["13 constraint/requires.unmet"]);
+}
+
+/// GEN-7, GEN-10d: a provisional result cannot postpone a failure
+/// decided entirely by the second pack.
+#[test]
+fn a_provisional_field_keeps_an_independent_pack_rejection() {
+    let source = r#"operator items_of<T, C>(value: T) -> C
+impl const fn items_of<T>(value: T) -> list<i64, 2> => [1, 2]
+impl const fn items_of(value: i64) -> list<i64, 3> => [1, 2, 3]
+struct S<...As, B, ...Ps> requires each P in types(Ps) { P == i64 } {
+    left: tuple<...As>
+    middle: B
+    right: tuple<...Ps>
+}
+export const fn wrong<T>(value: T) -> i64 {
+    let values = items_of(value)
+    return S(left: (true,), middle: values, right: ("x", 1)).middle[0]
+}
+"#;
+    assert_eq!(codes_by_line(source), ["12 constraint/requires.unmet"]);
 }
 
 /// GEN-3, GEN-7, GEN-10d: a struct applied to a pack of the body is judged in

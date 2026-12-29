@@ -468,9 +468,11 @@ impl Parser<'_> {
                 // LEX-17: `::` is one token, and leaves the end out.
                 let end = parser.at(Colon);
                 parser.bump();
-                parser.slice_part();
-                if end && parser.eat(Colon) {
+                if end {
                     parser.slice_part();
+                }
+                if !end || parser.eat(Colon) {
+                    parser.slice_step(Self::slice_part);
                 }
                 if matches!(parser.current(), Colon | ColonColon) {
                     parser.expected_with("`]`", Some("EXPR-35"), Some(SLICE_PARTS));
@@ -491,6 +493,13 @@ impl Parser<'_> {
             // so no comparison trial here may expose a `::` at this level.
             self.restrict_runs(mark, false);
         }
+    }
+
+    /// Runs `parse` on the step of a slice. No `::` of the slice's can
+    /// follow its step (EXPR-35), so `a::b` there is a qualified name,
+    /// whatever `a` is (UNIT-2).
+    fn slice_step(&mut self, parse: impl FnOnce(&mut Self)) {
+        self.nested(self.context.within_slice_part(), parse);
     }
 
     /// `member_suffix = ".", member_name ;` with the cursor on the `.`.
@@ -978,7 +987,7 @@ impl Parser<'_> {
             // whether the head names a generic declaration, so keep
             // `Both` when attached and retain the slice comparison trial.
             self.bump();
-            self.expression();
+            self.slice_step(Self::expression);
             slice_split = true;
         }
         // Errors past `end` are in what follows, under either reading.

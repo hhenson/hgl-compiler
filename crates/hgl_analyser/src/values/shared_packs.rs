@@ -2943,6 +2943,7 @@ impl Typer<'_> {
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             ..
         } = place
@@ -2957,7 +2958,7 @@ impl Typer<'_> {
         if owner != *module || !named.contains(declaration) {
             return None;
         }
-        let types = program.specialized_members(read, arguments)?;
+        let types = program.specialized_members(read, arguments, widths.as_deref())?;
         Some(
             node.view()
                 .arguments()
@@ -3733,6 +3734,7 @@ pub(super) fn contextual_inputs<'a>(
             Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 ..
             },
@@ -3744,7 +3746,8 @@ pub(super) fn contextual_inputs<'a>(
             },
         ) if (module, declaration) == (m, d)
             && let Detail::Struct(read) = &program.modules[*module].details[*declaration]
-            && let Some(types) = program.specialized_members(read, arguments) =>
+            && let Some(types) =
+                program.specialized_members(read, arguments, widths.as_deref()) =>
         {
             for field in fields {
                 if let Some(ty) = field.parameter.and_then(|slot| types.get(slot)) {
