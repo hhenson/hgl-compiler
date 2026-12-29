@@ -634,17 +634,15 @@ impl<'a> Typer<'a> {
     /// `requires` of its declaration in place as [`Typer::as_required`] puts
     /// it in a type: 3 for `n + 1` under `requires n == 2`.
     pub(super) fn required_size(&self, size: &Constant) -> ConstantValue {
-        if self.flow.equated().is_empty() {
-            return size.value.clone();
+        let mut sized = Type::list(Type::Unknown, Some(size.clone()));
+        // As in [`Typer::admits`], until no equality applies.
+        while let Some((placed, _)) = self.as_required(&sized, &Type::Unknown) {
+            sized = placed;
         }
-        let sized = Type::list(Type::Unknown, Some(size.clone()));
-        match self.as_required(&sized, &Type::Unknown) {
-            Some((
-                Type::List {
-                    size: Some(size), ..
-                },
-                _,
-            )) => size.value,
+        match sized {
+            Type::List {
+                size: Some(size), ..
+            } => size.value,
             _ => size.value.clone(),
         }
     }

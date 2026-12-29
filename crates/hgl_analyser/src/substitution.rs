@@ -565,8 +565,12 @@ fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
     match argument {
         Argument::Type(ty) => weight_with(ty, sizes),
         Argument::Constant(constant) => {
-            let text = if sizes { text_weight(&constant.text) } else { 0 };
-            constant_weight_with(&constant.value, sizes) + text
+            let own = constant_weight_with(&constant.value, sizes);
+            if sizes {
+                own + text_weight(&constant.text)
+            } else {
+                own
+            }
         }
         Argument::NoResult => 1,
     }

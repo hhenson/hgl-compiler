@@ -143,6 +143,31 @@ fn texts_the_requires_doubles_stay_bounded() {
     }
 }
 
+/// TYPE-10, GEN-7, D1: a list literal is counted against the size that several
+/// equalities give together, on either side of a computed one.
+#[test]
+fn a_literal_is_counted_against_the_size_the_requires_computes() {
+    for (size, entries, fits) in [
+        ("n", "x, x", true),
+        ("m + 1", "x, x", true),
+        ("n", "x, x, x", false),
+        ("m + 1", "x, x, x", false),
+    ] {
+        let checked = module(&format!(
+            "const fn f<const n: i64, const m: i64>(x: i64) -> list<i64, {size}> requires n == m + 1 && m == 1 => [{entries}]\n"
+        ));
+        let summary = checked.summary();
+        assert_eq!(summary.len(), usize::from(!fits), "{}", checked.report);
+        assert!(
+            summary
+                .iter()
+                .all(|line| line.contains("type/type.mismatch")),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// `terms` joined by `&&` in pairs of pairs, since the parser limits how deep
 /// a condition nests.
 fn joined(mut terms: Vec<String>) -> String {
