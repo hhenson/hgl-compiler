@@ -247,11 +247,10 @@ pub enum CaseSelection {
 /// The result of a run.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    /// What stopped the run. When this or `surviving` is not empty, no
-    /// case was checked (TST-14).
+    /// Problems that prevent any case from being checked (TST-14).
     pub problems: Vec<Problem>,
-    /// The errors of the surviving source: everything but the owners of
-    /// rejection cases. It must be accepted before any case is checked.
+    /// Diagnostics of the surviving source, with rejection owners omitted.
+    /// Errors prevent case checking under TST-14, and warnings are reported.
     pub surviving: Diagnostics,
     /// The selected cases, rejection cases first, each in source order.
     pub cases: Vec<Case>,
@@ -260,7 +259,7 @@ pub struct Report {
 impl Report {
     /// True when the run was stopped before any case was checked.
     pub fn prevented(&self) -> bool {
-        !self.problems.is_empty() || !self.surviving.is_empty()
+        !self.problems.is_empty() || self.surviving.has_errors()
     }
 
     /// How many cases of `kind` have an outcome that `test` accepts.
@@ -385,7 +384,7 @@ fn prepare_cases(
         problems: discovery.problems.clone(),
         ..Report::default()
     };
-    for diagnostic in errors(&discovery.surviving_front_end) {
+    for diagnostic in discovery.surviving_front_end.as_slice() {
         report.surviving.emit(diagnostic.clone());
     }
 
@@ -398,7 +397,7 @@ fn prepare_cases(
         .extend(discovery.unaccepted_codes(files, &program));
     // Asked whatever else is wrong, so that every call is reported.
     denied::check(&program, denied, &mut surviving);
-    for diagnostic in errors(&surviving) {
+    for diagnostic in surviving.as_slice() {
         report.surviving.emit(diagnostic.clone());
     }
 
@@ -503,8 +502,7 @@ fn prepare_cases(
     }
 }
 
-/// The errors among `diagnostics`. A warning does not reject source
-/// (ERR-1), so it is no part of a rejection.
+/// TST-13, ERR-1: only errors take part in rejection-case matching.
 fn errors(diagnostics: &Diagnostics) -> impl Iterator<Item = &Diagnostic> {
     diagnostics
         .as_slice()

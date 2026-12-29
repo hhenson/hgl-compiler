@@ -64,10 +64,12 @@ needs = ["step:check-lists", "tool:tar", "tool:git"]
 # out. `test-full` runs them again: its programs have other features.
 # The slow ones are `ignored` here and run in `test-full`. Both have the documentation
 # tests. v2's own command for Windows is gone: v3 has no Windows host.
+# A change on its own is compiled and its lists are checked; this step runs on the landing
+# stack (`train`), as the SDK step does.
 [[step]]
 name = "test"
 env = { HGL_AI_RETRY_PROGRAMS = "1" }
-on = ["main", "pull-request", "workflow-dispatch"]
+on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed all --lists-passed"
 parallel_safe = true
 memory_per_job_mib = 448
