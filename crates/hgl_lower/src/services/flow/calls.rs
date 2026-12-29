@@ -453,7 +453,11 @@ impl<'a> Flows<'a> {
     /// RED-5: a fold over a growing list, whose accumulator is what the
     /// combiner gave the member before.
     fn reduce(&mut self, fold: &OrderedReduction, given: &[Given], path: &mut Path) -> Shape {
-        let [list, seed] = fold.inputs.map(|position| given[position].shape.whole());
+        let list = given[fold.items].shape.whole();
+        let seed = fold
+            .zero
+            .map(|position| given[position].shape.whole())
+            .unwrap_or_default();
         node(list.clone(), path);
         let mut folded = seed.clone().with(&list);
         loop {
