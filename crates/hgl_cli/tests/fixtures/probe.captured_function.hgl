@@ -1,6 +1,6 @@
 module probe.captured_function
 
-# eval-run: compiler, 23 tests: capture lowering with the pinned Core and specification helpers
+# eval-run: compiler, 24 tests: capture lowering with the pinned Core and specification helpers
 # ERR-7, FN-17, FN-14: a captured callable fails on 0 and then succeeds.
 # Its value is silent on the failure cycle and its error ticks.
 
@@ -85,6 +85,51 @@ test nested_operator_operands {
     assert eval plain_operands(a: [3], flag: [true], x: [7]) == [37]
     assert eval literal_operand(flag: [true], x: [7]) == [17]
     assert eval required_operand(a: [3], flag: [true], x: [7]) == [37]
+}
+
+# ERR-7, FN-6, GEN-7: chosen's type waits for the instance to select
+# capture_predicate. The operators consuming chosen must replay.
+operator capture_predicate<T>(input: T) -> bool
+impl const fn capture_predicate<T>(input: T) -> bool => true
+impl fn capture_predicate(input: i64) -> bool { when { return input > 0 } }
+
+operator covered_combine(x: i64, y: i64?) -> i64
+impl fn covered_combine(x: i64, y: i64?) -> i64 {
+    when { return x * 10 + (if y != null { y } else { 0 }) }
+}
+
+fn sink_on(tick: i64, v: i64) -> i64 { when { return v + tick * 0 } }
+
+fn watch_deferred<T>(a: i64, const input: T) -> i64 {
+    let chosen = if capture_predicate(input) { 7 }
+    return capture(sink, combine(a, chosen)).value
+}
+
+fn watch_deferred_literal<T>(tick: i64, const input: T) -> i64 {
+    let chosen = if capture_predicate(input) { 7 }
+    return capture(sink_on, tick, combine(1, chosen)).value
+}
+
+fn watch_deferred_required<T>(a: i64, const input: T) -> i64 {
+    let chosen = if capture_predicate(input) { 7 }
+    return capture(sink, combine_required(a, chosen)).value
+}
+
+fn watch_deferred_direct<T>(a: i64, const input: T) -> i64 {
+    let chosen = if capture_predicate(input) { 7 }
+    return capture(covered_combine, a, chosen).value
+}
+
+fn run_deferred(a: i64) -> i64 => watch_deferred(a, "s")
+fn run_deferred_literal(tick: i64) -> i64 => watch_deferred_literal(tick, "s")
+fn run_deferred_required(a: i64) -> i64 => watch_deferred_required(a, "s")
+fn run_deferred_direct(a: i64) -> i64 => watch_deferred_direct(a, "s")
+
+test replayed_capture_operands {
+    assert eval run_deferred([3]) == [37]
+    assert eval run_deferred_literal([3]) == [17]
+    assert eval run_deferred_required([3]) == [37]
+    assert eval run_deferred_direct([3]) == [37]
 }
 
 # FN-14, FN-17: an anonymous function, and what it captures of the graph it

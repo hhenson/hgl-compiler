@@ -1707,6 +1707,144 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
     );
 }
 
+/// ERR-7, ERR-8, GEN-7: an open no-else conditional forces operator replay.
+/// Both nested and directly captured operators receive the settled operand.
+#[test]
+fn deferred_operators_replay_both_operands_under_capture() {
+    fn operator(body: &hgl_analyser::hir::Body, direct: bool) -> &hgl_analyser::hir::Expr {
+        let Some(Stmt::Declare {
+            value: Some(seen), ..
+        }) = body.statements.get(1)
+        else {
+            panic!("expected the capture declaration after chosen");
+        };
+        let ExprKind::Capture { call, .. } = &seen.kind else {
+            panic!("expected capture, got {:?}", seen.kind);
+        };
+        if direct {
+            return call;
+        }
+        let ExprKind::Call { arguments, .. } = &call.kind else {
+            panic!("expected the sink call, got {:?}", call.kind);
+        };
+        &arguments.last().expect("sink's value operand").value
+    }
+
+    for (application, direct) in [
+        ("capture(sink, combine(a, chosen))", false),
+        ("capture(sink_on, a, combine(1, chosen))", false),
+        ("capture(sink, combine_required(a, chosen))", false),
+        ("capture(covered, a, chosen)", true),
+    ] {
+        let checked = module(&format!(
+            "operator predicate<T>(input: T) -> bool\n\
+             impl const fn predicate<T>(input: T) -> bool => true\n\
+             impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+             operator combine(x: i64, y: i64? = null) -> i64\n\
+             impl const fn combine(x: i64, y: i64? = null) -> i64\n\
+                 => x * 10 + (if y != null {{ y }} else {{ 0 }})\n\
+             operator combine_required(x: i64, y: i64?) -> i64\n\
+             impl const fn combine_required(x: i64, y: i64?) -> i64\n\
+                 => x * 10 + (if y != null {{ y }} else {{ 0 }})\n\
+             operator covered(x: i64, y: i64?) -> i64\n\
+             impl fn covered(x: i64, y: i64?) -> i64 {{ when {{ return x }} }}\n\
+             fn sink(v: i64) -> i64 {{ when {{ return v }} }}\n\
+             fn sink_on(tick: i64, v: i64) -> i64 {{ when {{ return v + tick * 0 }} }}\n\
+             fn watch<T>(a: i64, const input: T) -> i64 {{\n\
+                 let chosen = if predicate(input) {{ 7 }}\n\
+                 let seen = {application}\n\
+                 return seen.value\n\
+             }}\n\
+             fn run(a: i64) -> i64 => watch(a, \"s\")\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{application}: {}", checked.report);
+        let pending = operator(body(&checked, "watch"), direct);
+        let ExprKind::Call {
+            callee: Callee::DeferredOperator(deferred),
+            ..
+        } = &pending.kind
+        else {
+            panic!("{application} must defer, got {:?}", pending.kind);
+        };
+        assert_eq!(deferred.captured, direct);
+
+        let Some(Stmt::Return {
+            value: Some(call), ..
+        }) = body(&checked, "run").statements.first()
+        else {
+            panic!("expected a return of the concrete graph call");
+        };
+        let ExprKind::Call {
+            callee:
+                Callee::Function {
+                    module,
+                    declaration,
+                    generics,
+                    requirements,
+                    ..
+                },
+            ..
+        } = &call.kind
+        else {
+            panic!("expected a concrete graph call");
+        };
+        let program = &checked.program;
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        hgl_analyser::monomorphise(
+            program,
+            hgl_analyser::CallableLimits {
+                size: 200_000,
+                depth: 512,
+                growth: 64,
+            },
+            &mut diagnostics,
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "{application} reported instance diagnostics"
+        );
+        let key = program.instance_key(
+            (*module, *declaration),
+            generics,
+            requirements,
+            hgl_analyser::InstanceInputs::default(),
+        );
+        let made = program.instance(
+            program
+                .instances()
+                .find(&key)
+                .expect("a settled instance"),
+        );
+        let instance = made.body();
+        let settled = operator(instance, direct);
+        let ExprKind::Call {
+            callee: Callee::Candidate { .. },
+            arguments,
+            ..
+        } = &settled.kind
+        else {
+            panic!(
+                "{application} must select a candidate, got {:?}",
+                settled.kind
+            );
+        };
+        assert_eq!(arguments.len(), 2, "{application}");
+        let chosen = instance
+            .locals
+            .iter()
+            .position(|local| local.name == "chosen")
+            .expect("the instance has a chosen local");
+        let mut reads_chosen = false;
+        arguments[1].value.walk(&mut |value| {
+            reads_chosen |= value.local_read() == Some(chosen);
+        });
+        assert!(
+            reads_chosen,
+            "{application} must pass chosen as its second operand"
+        );
+    }
+}
+
 /// ERR-7, GEN-5: a capture checked only in an instance names what it
 /// covers, a statement of its own or an argument alike (#1617).
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
