@@ -21,6 +21,7 @@
 
 use super::pack_keys::{exact, takes_names};
 use super::{RequirementSource, Told};
+use crate::declared::MemberTypes;
 use crate::hir::{PackKey, TypePackArgument};
 use crate::pack_types::pack_name;
 use crate::program::{Binding, LocalKind, Program};
@@ -224,15 +225,16 @@ fn with_lengths(pack: &TypePackArgument, sources: &[Source]) -> TypePackArgument
 /// The most entries that a pack is read with, and the most passes that all the
 /// lengths together take. Past either the condition is not told.
 const ENTRIES: u64 = crate::INSTANCES as u64;
-const PASSES: u64 = 1 << 16;
+const PASSES: u64 = 1 << 14;
 
 /// The fewest and the most types to read each of `sources` with. `None` where
 /// that would take too many entries or passes, which is known before one is
 /// made, or where no length is far enough ([`reach`]).
 ///
 /// The fewest is the pack's own: two packs differ in length by what their
-/// bounds say. A pack may be compared with all the others together, so the most
-/// is the reach past the fewest types that all of them have.
+/// bounds say. A pack may be compared with all the others together, each as
+/// often as the call and the condition write it, so the most is the reach past
+/// the fewest types that all those places have.
 fn lengths(
     program: &Program,
     condition: &SourceUse,
@@ -243,8 +245,25 @@ fn lengths(
     let bounds: Vec<_> = (sources.iter())
         .map(|at| (*at, (place.caller_pack)(*at).lengths()))
         .collect();
-    let fewest = (bounds.iter()).fold(0u64, |sum, (_, (low, _))| sum.saturating_add(*low));
-    let furthest = fewest.saturating_add(reach(program, condition, generics, place)?);
+    let read = |pack: &&TypePackArgument| varied.contains(&pack.parameter);
+    // One pack may stand in several places, and each counts.
+    let low = |at: Location| {
+        let of = bounds.iter().find(|(source, _)| *source == at);
+        of.map_or(0, |(_, (low, _))| *low)
+    };
+    let fewest = (place.type_packs.iter().filter(read))
+        .flat_map(sources_of)
+        .fold(0u64, |sum, at| sum.saturating_add(low(at)));
+    let repeats = (place.type_packs.iter().filter(read))
+        .flat_map(|pack| {
+            let own: Vec<_> = sources_of(pack).collect();
+            let times = |at: &Location| own.iter().filter(|other| *other == at).count();
+            own.iter().map(times).collect::<Vec<_>>()
+        })
+        .max()
+        .unwrap_or(1) as u64;
+    let reach = reach(program, condition, generics, place)?.saturating_mul(repeats);
+    let furthest = (fewest.saturating_add(reach)).saturating_mul(expansions(program, condition));
     let lengths: Vec<_> = (bounds.iter())
         .map(|&(at, (low, high))| (at, low, high.map_or(furthest, |high| high.min(furthest))))
         .map(|(at, low, high)| (at, low, high.max(low)))
@@ -254,7 +273,7 @@ fn lengths(
         of.map_or(0, |(_, _, high)| *high)
     };
     let entries = (place.type_packs.iter())
-        .filter(|pack| varied.contains(&pack.parameter))
+        .filter(read)
         .map(|pack| {
             (pack.types.iter()).fold(0u64, |sum, ty| {
                 sum.saturating_add(pack.element_source(ty).0.map_or(1, most))
@@ -275,6 +294,34 @@ fn lengths(
         .unwrap_or(0);
     let passes = (0..deepest).fold(instances, |all, _| all.saturating_mul(entries.max(1)));
     (entries <= ENTRIES && passes <= PASSES).then_some(lengths)
+}
+
+/// The most packs that one type written in `condition` expands, `2` of
+/// `tuple<...Ts, ...Ts>`, and `1` where none does.
+fn expansions(program: &Program, condition: &SourceUse) -> u64 {
+    let expanded = |ty: &Type| {
+        let count = Cell::new(0u64);
+        ty.any_part_within(
+            &|part| {
+                let expands = match part {
+                    Type::Expansion { .. } => true,
+                    Type::Parameter { at, .. } => program.is_type_pack(*at),
+                    _ => false,
+                };
+                count.set(count.get() + u64::from(expands));
+                false
+            },
+            &|_| false,
+            &|part| !matches!(part, Type::Expansion { .. }),
+        );
+        count.get()
+    };
+    (condition.operations())
+        .filter_map(|node| program.written_of(node.owner, node.used))
+        .map(|written| expanded(&written.ty))
+        .max()
+        .unwrap_or(1)
+        .max(1)
 }
 
 /// How far past its fewest types a pack need be read: past each number and each length that

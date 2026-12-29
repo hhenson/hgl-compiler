@@ -85,7 +85,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
-| `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for empty brackets beside them | [EXPR-9][expr], [GEN-2][gen] |
+| `spread([1, 2])`, `Limits(sizes: ["a": 1])` | Brackets are what the parameter or the field is, a `set<T>` or a `dict<K, T>`, and say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for an empty `[]`, `{:}` or `{,}` beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
@@ -93,6 +93,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R` | [FN-17][fn] |
 | `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
 | `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
+| `passes(filled<i64, str>, (3, "east"))` | An operator as a callback with the types of its pack written. They stand where its input spreads the pack, here `cells: tuple<...Ts>` | [FN-17][fn], [GEN-8][gen], [GEN-10][gen] |
 | `let adjusted = transform(fn(n) => n + 1, lots)` | The body supplies the callback's result type when its template leaves the result open. A part that still needs a type, such as `[]` in `fn(n) => ([], n)`, is rejected where written | [FN-17c][fn], [GEN-2b][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
@@ -144,6 +145,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `rolling_window<f64?, 3, 1>`, `rolling_window<set<i64>, 3, 1>` | A price that can be null: a null takes its place and counts. A set, list, dictionary or tuple is held whole | [TYPE-11][types] |
 | `fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)` | Count the held readings once the window reaches its minimum. An omitted window gives no count | [TYPE-11][types], [TYPE-14][types], [FN-12][fn] |
 | `const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])` | Pass a dictionary of windows to a value function. Each valid window must reach its minimum before the function receives the lists | [TYPE-11][types], [FN-12][fn] |
+| `fn sum_recent(price: f64) -> f64 => total(recent(price))` | Pass the window that an operator gives to a value function that takes a list. It waits for the window's minimum | [GEN-5c][gen], [FN-12][fn] |
 | `from_two(price)[-1]` | The newest value of a window, in a graph too; `[0]` the oldest. Waits for its minimum. Read the same way of a `rolling_window<...>?` parameter, `prices[-1]`: never, if it is left out | [TYPE-11][types], [GEN-21][gen] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
 | `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field | [TIME-7][time] |
@@ -264,7 +266,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `capture{restart: false}(attempt_number, value)` | `restart` is `true` unless written. With `false` the first failure is the last: no new instance starts, `seen.error` ticks once, and `seen.value` keeps its last value. | none | [ERR-8][err] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |
-| `ok(attempt)` | The value of a `result` | none | [ERR-2][err] |
+| `ok(attempt)`, `ok(quote)` | A success that holds the value. Of a connection, as `quote` is, it waits until the value is whole, each required field valid, and is cleared, with no failure, once it no longer is | none | [ERR-2][err], [ERR-15][err] |
 | `err(error(message: "negative input", code: "lots.negative"))` | The failure of one. By itself it stops nothing | none | [ERR-2][err], [ERR-4][err] |
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
@@ -344,6 +346,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `application sheet.backtest` | Before the final run, use `bind`, `inject run_config`, `inject global_state` and `put` on the store. A `let`, an assignment or a call such as `bind<i64>{limit: 2}(1)` reports `application.statement`. | `evaluate_graph` | [UNIT-14][unit] |
 | `mesh price(id: str) -> result<f64, error>`, `price{path: "b"}(id)` | Ask for a result by key in composition. Pass `price` to `map` or supply options in braces. Execution is pending ([#3905][i3905]) | `mesh_` | [MESH-1][mesh], [MESH-9][mesh] |
+| `impl fn latest_of(id: str) -> result<f64, error>`, for `mesh latest_of<T>(id: str) -> result<T, error>` | An implementation of a mesh for one set of generic arguments. Each set that the program asks for needs exactly one, or the mesh's own body. A key that is the `atomic` of an abstract struct chooses by its struct, as a `dispatch` does. Execution is pending ([#3905][i3905]) | `mesh_` | [GEN-40][gen] |
 | `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. The selector alone ranks candidates. On a round, pass a part such as `label(not_null(what.on))` from the candidate or default. Execution is pending ([#3848][i3848]) | `dispatch_` | [GEN-39][gen] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
 | `kind(Square(name: "b", sides: 4))`, with candidates for `Flat` and `Shape` | When `Square` inherits from `Flat` and `Flat` inherits from `Shape`, the call takes the `Flat` candidate | The selected candidate | [GEN-41][gen] |
@@ -412,8 +415,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
-| `shape as Round` | Gives a `Round?`, null for another shape. Running the cast is **not yet** supported ([3967][i3967]) | [EXPR-34][expr] |
-| `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is; its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
+| `let round = shape as Round`, `if round != null { return round.radius }` | Gives a `Round?`, null for another shape. On hgl-rust a graph casts a plain connection, and the test for null picks a branch as the graph is built. Running any other cast is **not yet** supported ([3967][i3967]) | [EXPR-34][expr] |
+| `if shape is Round { shape.radius } else { 0 }`, `if shape is Round { return shape.radius }` | A test of the struct held, which `shape` then is. Either form runs on hgl-rust in a graph, on a plain connection. In a `const fn` or a node, on an `atomic` or on hgraph, its run is **not yet** ([2779][i2779]) | [ERR-12][err] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | A temporal struct that holds a window of a nullable, a collection or a tuple: **not yet** ([4092][i4092]) | [TYPE-11][types] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |

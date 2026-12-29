@@ -1555,6 +1555,55 @@ fn a_generic_the_call_leaves_out_does_not_hide_what_else_is_required() {
 }
 
 #[test]
+fn only_what_can_bind_a_generic_keeps_it_from_its_default() {
+    // GEN-2d, GEN-10b: an inequality offers no binding, so `N` is 1, and an
+    // empty pack has no witness.
+    let source = |asked: &str, bounds: &str| {
+        format!(
+            "module m\nconst fn need<...Ts, const N: i64 = 1>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us{bounds}>(xs: ...Us) -> i64 => need(...xs)\n"
+        )
+    };
+    for (asked, bounds, holds) in [
+        ("any k in arg_keys(Ts) { k != N }", "", false),
+        ("any k in arg_keys(Ts) { k != N }", "{1:*}", true),
+        ("any k in arg_keys(Ts) { k == N }", "{1:*}", true),
+        ("N != 2", "", true),
+    ] {
+        let read = check(&[("m.hgl", &source(asked, bounds))]);
+        assert_eq!(!read.rejected, holds, "{asked}: {}", read.report);
+    }
+}
+
+#[test]
+fn a_call_that_gives_a_pack_on_leaves_no_unstated_law_to_a_default() {
+    // GEN-18b condition 5, GEN-8: with a `requires` or none, and once (ERR-9).
+    let source = |asked: &str, stated: &str, call: &str, used: &str| {
+        let shape = "(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R";
+        format!(
+            "{LAWS}const fn need<R, ...Ps, ...As, const law: bool = associative(f)>{shape}{asked} => f(...args)\n\
+             const fn relay<R, ...Ps, ...As>{shape}{stated} => {call}\n{used}"
+        )
+    };
+    let plain = "need(f, ...args)";
+    let used = "const fn used() -> i64 => relay(plus<i64>, 1, 2)\n";
+    for asked in ["", " requires law != false"] {
+        for used in ["", used] {
+            let read = check(&[("m.hgl", &source(asked, "", plain, used))]);
+            let unresolved = ["type/generic.unresolved"];
+            assert_eq!(codes(&read), unresolved, "{asked}: {}", read.report);
+        }
+        for (stated, call) in [
+            (" requires associative(f)", plain),
+            ("", "need{law: true}(f, ...args)"),
+        ] {
+            let read = check(&[("m.hgl", &source(asked, stated, call, used))]);
+            assert_eq!(codes(&read), NONE, "{asked} {call}: {}", read.report);
+        }
+    }
+}
+
+#[test]
 fn a_call_rejected_where_declared_is_not_reported_again_in_an_instance() {
     // ERR-9: both calls of `relay` make an instance of its body.
     let relay = pack_relay("const fn", "associative(f)", "");

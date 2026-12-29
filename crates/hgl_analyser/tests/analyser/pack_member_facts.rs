@@ -947,6 +947,14 @@ fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
             "...Us",
             "...Ws",
         ),
+        // A pack that stands twice counts twice, in the call or the condition.
+        (has, "...Us{6}, ...Ws", "...Ws", "...Us, ...Us"),
+        (
+            "!(tuple<...Ts, ...Ts> == tuple<...Vs>)",
+            "...Us{6}, ...Ws",
+            "...Us",
+            "...Ws",
+        ),
         ("k != 200000000", "...Us{200000001}", "...Us", "...Us"),
         ("k != 200000000", "...Us{200000000:*}", "...Us", "...Us"),
     ] {
@@ -961,6 +969,7 @@ fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
             "...Us",
             "...Ws",
         ),
+        (has, "...Us{6}, ...Ws{0:12}", "...Ws", "...Us, ...Us"),
         ("list<Vs[k]> != i64", "...Us{40}", "...Us", "...Us"),
     ] {
         accepts(&program(asked, packs, x, y));
@@ -971,15 +980,28 @@ fn a_pack_passed_on_keeps_the_lengths_its_bounds_say() {
 /// not fix the length of that one, and which names it has is not known.
 #[test]
 fn a_named_pack_passed_on_hides_nothing_of_a_positional_one() {
-    let both = |bounds: &str| {
+    let both = |asked: &str, bounds: &str| {
         format!(
             "module m\nconst fn inspect<...As, ...Ks>(args: ...As, kwargs: ...{{Ks}}) -> i64 \
-             requires each k in arg_keys(As) {{ k != 1 }} && each j in arg_keys(Ks) {{ j == j }} => 1\n\
+             requires {asked} => 1\n\
              const fn pass<...As{bounds}, ...Ks>(args: ...As, kwargs: ...{{Ks}}) -> i64 => inspect(...args, ...kwargs)\n"
         )
     };
-    rejects(&both(""), "constraint/requires.unmet");
-    accepts(&both("{0:1}"));
+    let apart = "each k in arg_keys(As) { k != 1 } && each j in arg_keys(Ks) { j == j }";
+    rejects(&both(apart, ""), "constraint/requires.unmet");
+    accepts(&both(apart, "{0:1}"));
+    // GEN-17a, conditions 3 and 4: a name is no position, whatever name it is.
+    let shared = "each k in arg_keys(Ks) { k in arg_keys(As) }";
+    rejects(&both(shared, "{1}"), "constraint/requires.unmet");
+    accepts(&both("each k in arg_keys(Ks) { k in arg_keys(Ks) }", "{1}"));
+    accepts(&both(
+        "each k in arg_keys(Ks) { !(k in arg_keys(As)) }",
+        "{1}",
+    ));
+    accepts(&both(
+        "each k in arg_keys(As) { !(k in arg_keys(Ks)) }",
+        "{2}",
+    ));
     let named = |asked: &str, stated: &str| {
         format!(
             "module m\nstruct Tag<const s: str> {{ x: i64 }}\n\
@@ -989,7 +1011,7 @@ fn a_named_pack_passed_on_hides_nothing_of_a_positional_one() {
     };
     for asked in [
         "k in {0, 1}",
-        "!(k in {0, 1})",
+        "!(k in {0, \"b\"})",
         "!(k in {\"a\", \"b\"})",
         "k != \"a\"",
         "Tag<k> != Tag<\"a\">",
@@ -997,7 +1019,33 @@ fn a_named_pack_passed_on_hides_nothing_of_a_positional_one() {
     ] {
         rejects(&named(asked, ""), "constraint/requires.unmet");
     }
-    accepts(&named("k == k && k in {k}", ""));
+    for asked in ["k == k && k in {k}", "!(k in {0, 1})", "k != 1"] {
+        accepts(&named(asked, ""));
+    }
+    // A tuple of the types, or a function that takes them, may give a position.
+    let mixed = |asked: &str| {
+        format!(
+            "module m\nconst fn take<...Ts>(t: tuple<...Ts>, args: ...{{Ts}}) -> i64 \
+             requires each k in arg_keys(Ts) {{ {asked} }} => 1\n\
+             const fn pass<...Us>(t: tuple<...Us>, args: ...{{Us}}) -> i64 => take(t, ...args)\n"
+        )
+    };
+    rejects(&mixed("!(k in {0, 1})"), "constraint/requires.unmet");
+    let callback = |asked: &str| {
+        let shape = "<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R";
+        format!(
+            "module m\nconst fn need{shape} requires {asked} => f(...args)\n\
+             const fn relay{shape} => need(f, ...args)\n"
+        )
+    };
+    // FN-8b: the arguments of `f` are among its inputs, and not all of them.
+    accepts(&callback("each k in arg_keys(As) { k in arg_keys(Ps) }"));
+    for asked in [
+        "each k in arg_keys(Ps) { k in arg_keys(As) }",
+        "each k in arg_keys(As) { !(k in {0, 1}) }",
+    ] {
+        rejects(&callback(asked), "constraint/requires.unmet");
+    }
     accepts(&named(
         "k in {0, 1}",
         " requires each k in arg_keys(Us) { k in {0, 1} }",

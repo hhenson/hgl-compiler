@@ -3,14 +3,15 @@
 //! that holds a pack of the caller's, by its bounds and by what the
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
-use super::{conjoined_terms, guaranteed_member, pack_view};
+use super::constants::one_of;
+use super::{ConstraintKey, conjoined_terms, guaranteed_member, pack_view};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CoreName, Head, Operand, Predicate, Term};
 use crate::body::walk;
-use crate::declared::same_type;
+use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, TypePackArgument};
-use crate::program::{Binding, Program};
-use crate::types::{ConstantValue, Pack, Signature, Type};
+use crate::program::{Binding, Module, Program};
+use crate::types::{ConstantValue, Detail, Pack, Signature, Type};
 use crate::values::dependent_packs::reads_names;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -61,9 +62,162 @@ pub(super) fn takes_names(signature: &Signature, pack: Location) -> bool {
     })
 }
 
+/// The callable that declares the generic parameter at `pack`, with its module.
+fn callable_of(program: &Program, pack: Location) -> Option<(&Module, &Signature)> {
+    (program.modules.iter()).find_map(|module| {
+        module.details.iter().find_map(|detail| match detail {
+            Detail::Callable(signature) => (signature.generics.iter())
+                .any(|generic| generic.at == pack)
+                .then_some((module, signature)),
+            _ => None,
+        })
+    })
+}
+
+/// FN-8, condition 3, GEN-17a, condition 3: whether each entry of the type pack
+/// at `pack` has a name, as those of an ordinary named pack have. Another use of
+/// it, as a tuple's types or a function's inputs, may give an entry a position.
+pub(super) fn only_names(program: &Program, pack: Location) -> bool {
+    let Some((module, signature)) = callable_of(program, pack) else {
+        return false;
+    };
+    let mut uses = (signature.parameters.iter()).filter(|one| mentions(&one.ty, &[pack]));
+    let ordinary = uses.next().is_some_and(|parameter| {
+        parameter.pack == Some(Pack::Named)
+            && !module.dependent_packs.contains_key(&parameter.at)
+            && (parameter.type_pack(&signature.generics))
+                .is_some_and(|slot| signature.generics[slot].at == pack)
+    });
+    ordinary
+        && uses.next().is_none()
+        && !(signature.result.as_ref()).is_some_and(|result| mentions(result, &[pack]))
+}
+
+/// Whether each key of the caller's pack at `pack` is one of that at `other`.
+/// FN-8b: what `args: ...{As for f}` takes are inputs of `f`, so with
+/// `f: const fn(...{Ps})` each key of `As` is one of `Ps`.
+pub(super) fn keys_within(program: &Program, pack: Location, other: Location) -> bool {
+    if pack == other {
+        return true;
+    }
+    let Some((module, signature)) = callable_of(program, pack) else {
+        return false;
+    };
+    signature.parameters.iter().any(|parameter| {
+        let takes = (parameter.type_pack(&signature.generics))
+            .is_some_and(|slot| signature.generics[slot].at == pack);
+        let function = (module.dependent_packs.get(&parameter.at))
+            .and_then(|dependent| {
+                (signature.parameters.iter()).find(|one| one.at == dependent.function)
+            })
+            .map(|function| &function.ty);
+        takes
+            && matches!(function, Some(Type::Function(template))
+                if template.named_pack.as_ref().is_some_and(|pack| pack.at == other)
+                    && template.ordinary_parameters().next().is_none())
+    })
+}
+
+/// A key that a quantifier binds to each name in a named pack of the caller's.
+/// Which name it is only an instance says (GEN-17a).
+#[derive(Clone, Copy)]
+pub(super) struct NameKey {
+    /// The callee's pack that it is a key of.
+    pack: Location,
+    /// The caller's pack that has the same keys.
+    source: Option<Location>,
+    /// Whether it is known to be a `str` ([`only_names`]).
+    text: bool,
+}
+
+impl NameKey {
+    /// The key of a pass over `pack`, that of the callee's at `at`.
+    pub(super) fn of(program: &Program, at: Location, pack: &TypePackArgument) -> Self {
+        Self {
+            pack: at,
+            source: pack.forwarded_from.filter(|_| pack.keys_forwarded),
+            text: only_names(program, at),
+        }
+    }
+
+    /// Whether it is `constant`. GEN-17a, condition 4: a `str` is no `i64`.
+    pub(super) fn is(&self, constant: &ConstantValue) -> Option<bool> {
+        (self.text && matches!(constant, ConstantValue::Int(_))).then_some(false)
+    }
+
+    /// GEN-17c: whether `pack`, the callee's at `at`, has it. `names` is whether
+    /// the entries of that pack may be under names.
+    pub(super) fn within(
+        &self,
+        program: &Program,
+        (at, pack): (Location, &TypePackArgument),
+        names: bool,
+    ) -> Option<bool> {
+        let same = pack.forwarded_from.filter(|_| pack.keys_forwarded);
+        if at == self.pack
+            || (self.source.zip(same)).is_some_and(|(own, other)| keys_within(program, own, other))
+        {
+            return Some(true);
+        }
+        let positions = if exact(pack) {
+            (pack.keys.iter()).all(|key| matches!(key, PackKey::Position(_)))
+        } else {
+            !names
+        };
+        (pack.types.is_empty() || self.text && positions).then_some(false)
+    }
+}
+
+/// The key of a named pack of the caller's that `operand` names, and where the
+/// quantifier binds it.
+pub(super) fn name_key(
+    operand: &SourceUse,
+    keys: &[ConstraintKey<'_>],
+) -> Option<(Location, NameKey)> {
+    let name = operand.bare_name()?;
+    let key = keys.iter().rev().find(|key| key.name == name)?;
+    Some((key.at, key.named?))
+}
+
+/// What the relation `node` of `left` and `right` comes to where either reads
+/// such a key. `None` where neither does, or where it asks for a key of a pack.
+/// One key is itself. Another constant may be it or not, where it is of the same
+/// type, and what is written with a key is not told.
+pub(super) fn name_relation(
+    program: &Program,
+    node: &SourceUse,
+    (left, right): (&SourceUse, &SourceUse),
+    keys: &[ConstraintKey<'_>],
+    constant: &dyn Fn(&SourceUse) -> Option<ConstantValue>,
+) -> Option<Option<bool>> {
+    let unnamed: Vec<_> = (keys.iter().filter(|key| key.named.is_some()))
+        .map(|key| key.at)
+        .collect();
+    if unnamed.is_empty() || pack_view(right.clone()).is_some() {
+        return None;
+    }
+    let others: Vec<_> = if right.constraint_set() {
+        right.parts().map(|part| part.ungrouped()).collect()
+    } else {
+        vec![right.clone()]
+    };
+    let reads = |operand: &SourceUse| reads_key(program, operand, &unnamed);
+    if !reads(left) && !others.iter().any(reads) {
+        return None;
+    }
+    let same = |other: &SourceUse| match (name_key(left, keys), name_key(other, keys)) {
+        (Some((at, _)), Some((other, _))) => (at == other).then_some(true),
+        (Some((_, key)), None) if !reads(other) => key.is(&constant(other)?),
+        (None, Some((_, key))) if !reads(left) => key.is(&constant(left)?),
+        _ => None,
+    };
+    let negated = node.predicate() == Some(Predicate::NotEqual);
+    Some(one_of(others.iter().map(same)).map(|held| held != negated))
+}
+
 /// Whether `operand` reads one of the keys that quantifiers bind at `keys`,
 /// other than to name a member with it, `Ps[k]`.
-pub(super) fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool {
+fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool {
     if let Some(written) = program.written_of(operand.owner, operand.used) {
         return written.ty.any_part_within(
             &|part| matches!(part, Type::Parameter { at, .. } if keys.contains(at)),

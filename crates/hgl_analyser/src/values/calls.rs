@@ -37,6 +37,7 @@ use super::inference::{
     tuple_pack_bindings, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, settle_type};
+use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
 use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
@@ -330,7 +331,7 @@ impl<'a> Typer<'a> {
         // GEN-7c: the body is judged where it is declared, not in an instance.
         if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
             let place = (given, expected);
-            self.pending_call_requires(list.at(), (module, declaration), list, place);
+            self.pending_call_requires(name, (module, declaration), list, place);
         }
         Some(call)
     }
@@ -448,6 +449,9 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
+        let expected = self.binding_place(call, given, &found);
+        let call = FunctionCall { expected, ..call };
+
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
@@ -527,6 +531,45 @@ impl<'a> Typer<'a> {
             return self.rejected_function_call(call, read, computed, rejected_generics);
         }
         self.judge_function_call(call, read)
+    }
+
+    /// The place of `call`, where it can bind the result. GEN-11a, condition
+    /// 2: where the `requires` lists the type the call writes, one of `found`,
+    /// and not the value that lifting passes of it, the place binds nothing
+    /// and takes the result as an argument (FN-12).
+    ///
+    /// Where the list names a type that only the arguments say, the call is
+    /// read on trial with no place for that alone.
+    fn binding_place<'c>(
+        &mut self,
+        call: FunctionCall<'c, 'a>,
+        given: Option<&CallArguments>,
+        found: &[Option<Argument>],
+    ) -> Option<&'c Type> {
+        let place = call.expected?;
+        if !self.modes.lifts_call(call.list.at()) {
+            return Some(place);
+        }
+        let (module, declaration) = call.callee;
+        let callee = crate::program::OperatorRef {
+            module,
+            declaration,
+        };
+        let mut binding = self.place_binding(callee, call.signature, (found, found), place);
+        if binding == PlaceBinding::Waits && self.may_reread() {
+            let mark = self.mark();
+            let flags = (false, false);
+            let (kind, _) =
+                self.call_function_with(call.name, call.list, call.callee, None, given, flags);
+            self.take_back(mark, false);
+            if let ExprKind::Call { callee: read, .. } = &kind
+                && read.generics().len() == found.len()
+            {
+                let known: Vec<_> = read.generics().iter().cloned().map(Some).collect();
+                binding = self.place_binding(callee, call.signature, (found, &known), place);
+            }
+        }
+        (binding != PlaceBinding::Open).then_some(place)
     }
 
     /// FN-4, GEN-29: whether the selected member of a pair, `callee`,
@@ -2853,7 +2896,12 @@ impl<'a> Typer<'a> {
     /// GEN-8: a call of the function `name` leaves the generic parameters
     /// `unresolved` without a value. `laws` has a note for each that is left
     /// so for want of a law.
-    fn report_unresolved(&mut self, name: &TokenSite, unresolved: &[&str], laws: Vec<String>) {
+    pub(super) fn report_unresolved(
+        &mut self,
+        name: &TokenSite,
+        unresolved: &[&str],
+        laws: Vec<String>,
+    ) {
         let names: Vec<String> = unresolved.iter().map(|name| format!("`{name}`")).collect();
         let report = error(
             Category::Type,

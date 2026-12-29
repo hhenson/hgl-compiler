@@ -424,20 +424,35 @@ impl Typer<'_> {
         index: usize,
         argument: &dyn Fn(usize) -> Option<&'e Expr>,
     ) -> bool {
-        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
-        let Some(default) =
-            generic_default(self.env.program, declaration, &signature.generics[index])
-        else {
-            return false;
-        };
         let formal = |slot: usize| {
             argument(slot).is_some_and(|value| {
                 matches!(&value.kind, ExprKind::StaticCallable(callback)
                     if matches!(callback.as_ref(), Callee::Parameter { .. }))
             })
         };
+        self.law_default_unstated(callee, signature, index, &formal, &|typer, slot, law| {
+            argument(slot).and_then(|value| typer.law_value(law, value))
+        })
+    }
+
+    /// [`Self::default_unstated`] by whether the argument for a parameter is one
+    /// of the body's own function parameters, and by what is known of its laws.
+    pub(super) fn law_default_unstated(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        index: usize,
+        formal: &dyn Fn(usize) -> bool,
+        answer: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
+    ) -> bool {
+        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
+        let Some(default) =
+            generic_default(self.env.program, declaration, &signature.generics[index])
+        else {
+            return false;
+        };
         crate::laws::default_parameter(signature, default.body(), default.used).is_some_and(formal)
-            && self.law_call(callee, signature, &default, argument) == Some(None)
+            && self.law_answer(callee, signature, &default, answer) == Some(None)
     }
 
     /// The note of [`unstated_note`] for an operator call that gives `given`,

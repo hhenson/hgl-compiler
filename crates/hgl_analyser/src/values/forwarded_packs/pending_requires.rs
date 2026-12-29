@@ -5,18 +5,19 @@
 //!
 //! [`crate::values::calls`] asks this for each call it leaves to the instances.
 
-use crate::body::terms::{CollectionMode, Predicate};
+use crate::body::TokenSite;
+use crate::body::terms::Predicate;
 use crate::declared::names_parameter;
 use crate::hir::{Expr, TypePackArgument};
 use crate::laws::Law;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, Pack, Signature, Type,
 };
-use crate::values::dependent_packs::{given_generic, pack_and_callback};
+use crate::values::dependent_packs::{WrittenEntries, given_generic, pack_and_callback};
 use crate::values::fit::whole;
 use crate::values::inference::{mentions, unsaid};
-use crate::values::law_calls::verdicts;
-use crate::values::operands::{DeclarationOperands, SourceOperands};
+use crate::values::law_calls::{unstated_note, verdicts};
+use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
 use crate::values::pack_entries::spread_operands;
 use crate::values::requirements::conjoined_terms;
 use crate::values::unification::{infer, infer_from_place, type_pack};
@@ -30,6 +31,9 @@ struct Pending {
     type_packs: Vec<TypePackArgument>,
     /// The generic parameters of the callee it leaves unsaid.
     open: Vec<Location>,
+    /// Which it leaves to a default that asks a law of the body's own function,
+    /// which the body does not state, by position.
+    unstated: Vec<usize>,
 }
 
 /// One pack of the body, given on whole.
@@ -37,18 +41,6 @@ struct GivenOn {
     kind: Pack,
     /// The type pack its entries' types are, with its name.
     types: Option<(Location, String)>,
-}
-
-/// What the entries that a call writes are given to (FN-18, FN-19b).
-struct Written {
-    /// The value written for each parameter of the callee.
-    inputs: Vec<Option<SourceUse>>,
-    /// Whether an entry with a name, and one with none, is left for a pack.
-    named_left: bool,
-    positional_left: bool,
-    /// Whether each entry a pack gives is the function's that the callee's pack
-    /// is declared for, so that none fills a fixed parameter.
-    functions_own: bool,
 }
 
 /// What a call writes for one parameter of its callee.
@@ -70,11 +62,12 @@ fn whole_pack(slot: usize, (at, name): (Location, String), named: bool) -> TypeP
 }
 
 impl Typer<'_> {
-    /// GEN-7c, GEN-18b, FN-19b: the `requires` of `callee` at a call, at
-    /// `at`, whose arguments `list` give a pack of the body on.
+    /// GEN-7c, GEN-18b, FN-19b: the `requires` of `callee`, named `name`, at a
+    /// call whose arguments `list` give a pack of the body on, and the laws its
+    /// defaults ask.
     pub(in crate::values) fn pending_call_requires(
         &mut self,
-        at: Location,
+        name: &TokenSite,
         callee: (usize, usize),
         list: &SourceUse,
         (given, expected): (Option<&CallArguments>, Option<&Type>),
@@ -84,13 +77,46 @@ impl Typer<'_> {
         let Detail::Callable(signature) = &unit.details[callee.1] else {
             return;
         };
-        let Some(condition) = unit.declarations[callee.1].requirement(program) else {
-            return;
+        let declared = &unit.declarations[callee.1];
+        let condition = declared.requirement(program);
+        let default = |index: usize| {
+            let generic = &signature.generics[index];
+            Some((generic, generic_default(program, declared, generic)?))
         };
-        let entries = self.written_entries(callee, signature, list);
+        if condition.is_none() && (0..signature.generics.len()).all(|one| default(one).is_none()) {
+            return;
+        }
+        let at = list.at();
+        let entries = self.written_entries(unit, signature, list);
         let inputs: Vec<_> = (entries.inputs.iter())
             .map(|value| self.written_input(value.as_ref()?))
             .collect();
+        let call = self.pending_arguments(
+            (callee, signature),
+            list,
+            (&entries, &inputs),
+            (given, expected),
+        );
+        // GEN-18b, condition 5: no entry gives such a law a value.
+        if !call.unstated.is_empty() {
+            let left: Vec<_> = call
+                .unstated
+                .iter()
+                .filter_map(|&one| default(one))
+                .collect();
+            let names: Vec<_> = left
+                .iter()
+                .map(|(generic, _)| generic.name.as_str())
+                .collect();
+            let notes = left
+                .iter()
+                .map(|(generic, law)| unstated_note(&generic.name, law));
+            self.report_unresolved(name, &names, notes.collect());
+            return;
+        }
+        let Some(condition) = condition else {
+            return;
+        };
         let laws = verdicts(&condition, &|node| {
             self.law_answer(callee, signature, node, &|typer, slot, law| {
                 typer.pending_law(law, inputs[slot].as_ref())
@@ -108,12 +134,6 @@ impl Typer<'_> {
         .filter(|((_, own), (_, answer))| *own == Some(false) && answer.is_none())
         .map(|((site, _), _)| site)
         .collect();
-        let call = self.pending_arguments(
-            (callee, signature),
-            list,
-            (&entries, &inputs),
-            (given, expected),
-        );
         let given = (&call.generics[..], &call.type_packs[..]);
         // GEN-7c: each conjunct is judged by what it names. One of a parameter
         // that only an entry can say is the instance's.
@@ -140,54 +160,6 @@ impl Typer<'_> {
         self.leaving_to_instance(left.iter().map(SourceUse::site).collect(), |typer| {
             typer.pack_requires_met_with_laws(at, callee, given.0, given.1, &laws);
         });
-    }
-
-    /// Gives each entry the call writes to its parameter. Those are bound
-    /// before a pack's entries (FN-19b). FN-18: "every argument in the
-    /// parentheses after that function is the function's own".
-    fn written_entries(
-        &self,
-        callee: (usize, usize),
-        signature: &Signature,
-        list: &SourceUse,
-    ) -> Written {
-        let unit = &self.env.program.modules[callee.0];
-        let dependent = pack_and_callback(unit, signature);
-        let function = dependent.and_then(|(_, function)| function);
-        let mut written = Written {
-            inputs: vec![None; signature.parameters.len()],
-            named_left: false,
-            positional_left: false,
-            functions_own: false,
-        };
-        for (brace, name, value) in self.call_entries(list) {
-            let slot = match &name {
-                _ if written.functions_own && !brace => None,
-                Some(name) => {
-                    let name = name.text.as_ref();
-                    if given_generic(signature, (brace, name), dependent.is_some()).is_some() {
-                        continue;
-                    }
-                    signature.parameters.iter().position(|parameter| {
-                        parameter.pack.is_none()
-                            && (brace || !parameter.configuration)
-                            && parameter.name == name
-                    })
-                }
-                None => (signature.positional_parameters())
-                    .map(|(slot, _)| slot)
-                    .find(|&slot| written.inputs[slot].is_none()),
-            };
-            match slot {
-                Some(slot) => {
-                    written.inputs[slot] = Some(value);
-                    written.functions_own |= !brace && function == Some(slot);
-                }
-                None if name.is_some() => written.named_left = true,
-                None => written.positional_left = true,
-            }
-        }
-        written
     }
 
     /// What `value`, written for a parameter, is. Nothing it reports is kept:
@@ -221,7 +193,7 @@ impl Typer<'_> {
         &mut self,
         (callee, signature): ((usize, usize), &Signature),
         list: &SourceUse,
-        (entries, inputs): (&Written, &[Option<WrittenInput>]),
+        (entries, inputs): (&WrittenEntries, &[Option<WrittenInput>]),
         (given, expected): (Option<&CallArguments>, Option<&Type>),
     ) -> Pending {
         let generics = &signature.generics;
@@ -273,7 +245,7 @@ impl Typer<'_> {
             }
         }
         self.bind_given_packs(signature, list, entries, (&mut found, &mut packs));
-        self.settle_unwritten((callee, signature), inputs, &mut found);
+        let unstated = self.settle_unwritten((callee, signature), inputs, (&mut found, &packs));
         let mut open = Vec::new();
         for (slot, generic) in generics.iter().enumerate() {
             let said = match &found[slot] {
@@ -299,56 +271,58 @@ impl Typer<'_> {
                 .collect(),
             type_packs: packs.into_iter().flatten().collect(),
             open,
+            unstated,
         }
     }
 
     /// GEN-2d: gives what the call leaves out its binding by the `requires`, or
     /// else its default. What an entry, the place of the result or a witness
-    /// among the entries may still say is left open.
+    /// among the entries may still say is left open. Gives those left to a law
+    /// that the body does not state.
     fn settle_unwritten(
         &self,
         (callee, signature): ((usize, usize), &Signature),
         inputs: &[Option<WrittenInput>],
-        found: &mut [Option<Argument>],
-    ) {
+        (found, packs): (&mut [Option<Argument>], &[Option<TypePackArgument>]),
+    ) -> Vec<usize> {
         let program = self.env.program;
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
         let types = (signature.parameters.iter().map(|parameter| &parameter.ty))
             .chain(&signature.result)
             .collect::<Vec<_>>();
-        let mut awaited: HashSet<Location> = (generics.iter().zip(&*found))
-            .filter(|(generic, found)| {
-                matches!(generic.kind, GenericKind::Pack { .. })
-                    || found.is_none() && types.iter().any(|ty| mentions(ty, &[generic.at]))
-            })
-            .map(|(generic, _)| generic.at)
+        let is_pack = |slot: usize| matches!(generics[slot].kind, GenericKind::Pack { .. });
+        let bound: Vec<_> = (found.iter().zip(packs))
+            .map(|(found, pack)| found.is_some() || pack.is_some())
             .collect();
-        // GEN-3c, GEN-10b: a relation binds one side by the other, and an `any`
-        // what its body names.
-        let binding: Vec<Vec<Location>> = (declared.requirement(program).iter())
-            .flat_map(|condition| condition.operations().collect::<Vec<_>>())
-            .filter(|node| {
-                matches!(
-                    node.predicate(),
-                    Some(Predicate::Equal | Predicate::Membership)
-                ) || node.quantifier() == Some(CollectionMode::Any)
+        // A pack that holds one of the body's is known, but not its entries.
+        let fixed: Vec<_> = (found.iter().zip(packs))
+            .map(|(found, pack)| match pack {
+                Some(pack) => pack.forwarded_from.is_none(),
+                None => found.is_some(),
             })
-            .map(|node| node.generic_reads(program).collect())
+            .collect();
+        let known: Vec<_> = packs.iter().flatten().cloned().collect();
+        // GEN-3c, GEN-10b: an equality binds one side by the other, and an `any`
+        // of one, or of a set of types, by its witness. No other form binds.
+        let sources = self.binding_sources(declared, generics, (&bound, &fixed), found, &known);
+        // What an entry or the place may give, and what that may bind in turn.
+        let mut awaited: Vec<_> = (0..generics.len())
+            .map(|slot| {
+                let named = || types.iter().any(|ty| mentions(ty, &[generics[slot].at]));
+                is_pack(slot) && !fixed[slot] || !bound[slot] && named()
+            })
             .collect();
         loop {
-            let before = awaited.len();
-            for reads in &binding {
-                if reads.iter().any(|at| awaited.contains(at)) {
-                    let unknown = (generics.iter().zip(&*found))
-                        .filter(|(generic, found)| found.is_none() && reads.contains(&generic.at));
-                    awaited.extend(unknown.map(|(generic, _)| generic.at));
-                }
-            }
-            if awaited.len() == before {
-                break;
-            }
+            let next = sources.iter().find(|(slot, needs)| {
+                !bound[*slot] && !awaited[*slot] && needs.iter().any(|&need| awaited[need])
+            });
+            let Some(&(slot, _)) = next else { break };
+            awaited[slot] = true;
         }
+        let awaited: HashSet<Location> = (generics.iter().zip(awaited))
+            .filter_map(|(generic, awaited)| awaited.then_some(generic.at))
+            .collect();
         let defaults: Vec<_> = (generics.iter().zip(&*found))
             .map(|(generic, found)| {
                 let left = found.is_none() && !awaited.contains(&generic.at);
@@ -366,6 +340,14 @@ impl Typer<'_> {
             found,
             &|typer, slot, law| typer.pending_law(law, inputs[slot].as_ref()),
         );
+        let own = |slot: usize| matches!(inputs[slot], Some(WrittenInput::Own(_)));
+        let unstated = (omitted.defaults().into_iter())
+            .filter(|&index| {
+                self.law_default_unstated(callee, signature, index, &own, &|typer, slot, law| {
+                    typer.pending_law(law, inputs[slot].as_ref())
+                })
+            })
+            .collect();
         // GEN-18: a law that is known now may complete what waited for it.
         for (value, &resolved) in found.iter_mut().zip(&omitted.resolved) {
             if resolved
@@ -376,6 +358,7 @@ impl Typer<'_> {
             }
         }
         settle(found);
+        unstated
     }
 
     /// FN-19b: a pack given on fills the fixed parameters the call leaves,
@@ -384,7 +367,7 @@ impl Typer<'_> {
         &self,
         signature: &Signature,
         list: &SourceUse,
-        entries: &Written,
+        entries: &WrittenEntries,
         (found, packs): (&mut [Option<Argument>], &mut [Option<TypePackArgument>]),
     ) {
         let generics = &signature.generics;
