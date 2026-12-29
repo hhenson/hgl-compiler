@@ -39,6 +39,8 @@
 //!   adaptor. A subscription gathers one set of keys across the root and
 //!   its members, with [`Wiring::feedback_subscription`] for a delayed input.
 //! - [`Source`] drives a source body from one [`Yield`] to the next.
+//! - [`StructWire`] is a connection of a struct while a graph is built (`shape`):
+//!   it keeps the leaf under an abstract parent, and is no node.
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
 //!   of a list, each at its time (`replay`). A test gives its traces so.
 //!
@@ -97,6 +99,7 @@ mod run;
 mod sched;
 mod scheduler;
 mod services;
+mod shape;
 mod source;
 mod store;
 #[allow(unsafe_code, reason = "establishes which types may lie in a frame")]
@@ -130,6 +133,7 @@ pub use run::{ClockSource, Run};
 pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
 pub use services::{Feed, Subscription};
+pub use shape::{StructPart, StructType, StructWire, UnknownStruct};
 pub use source::{Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Key};

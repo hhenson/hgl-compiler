@@ -27,7 +27,7 @@ use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
-    agree, agree_with_input_pattern, names_one_of, same_type, substitute_within,
+    agree, agree_with_input_pattern, mentions, names_one_of, same_type, substitute_within,
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
@@ -69,6 +69,15 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
         at: value.at,
         category: value.category,
         widened: false,
+    })
+}
+
+/// The number of entries written out, as a list's size (TYPE-10).
+pub(super) fn entry_count(length: usize) -> Option<Constant> {
+    let count = i64::try_from(length).ok()?;
+    Some(Constant {
+        text: count.to_string(),
+        value: ConstantValue::Int(count),
     })
 }
 
@@ -221,14 +230,12 @@ impl<'a> Typer<'a> {
         // `type(N) in {i64, str}` lists, the place admits every one.
         if value.ty == Type::Unknown
             && let Some(at) = self.untyped_parameter(&value)
-            && let Some(outside) = self
+            && let Some(report) = self
                 .untyped_parameter_types(at)
-                .into_iter()
-                .find(|ty| !self.admits(expected, ty))
+                .iter()
+                .find_map(|ty| self.conformance_fault(ty, expected, value.at, what))
         {
-            if let Some(report) = self.conformance_fault(&outside, expected, value.at, what) {
-                self.report_branch_admission(report);
-            }
+            self.report_branch_admission(report);
             return value;
         }
         // TYPE-9: an ordinary value is held to the V of each atomic in the
@@ -241,7 +248,7 @@ impl<'a> Typer<'a> {
         // ERR-12, ERR-15: try the type as written before its singleton bound.
         let bound = (!self.admits(expected, &value.ty)
             && self.taken(expected, &value.ty).is_none())
-        .then(|| self.singleton_type_bound(expected))
+        .then(|| self.destination_bound(expected))
         .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
         let payload = self.wired_atomic(expected, &value);
@@ -262,6 +269,14 @@ impl<'a> Typer<'a> {
             // TYPE-14: the `f64` it becomes may itself be taken by an `f64?`.
             mark_widened(&mut widened, expected);
             return widened;
+        }
+        // GEN-7d.2: the literal is an `f64` for one listed type and an `i64`
+        // for another. Each instance widens its own.
+        if is_integer_literal(&value)
+            && !self.admits(expected, &value.ty)
+            && self.literal_fits_as_listed(expected)
+        {
+            return value;
         }
         // EXPR-5: "Two are the exception, read by the place and not
         // converted: a `result<T, error>`, a call's or a binding's, takes
@@ -538,7 +553,7 @@ impl<'a> Typer<'a> {
         at: Location,
         what: &str,
     ) -> Option<Diagnostic> {
-        if self.admits(expected, ty) {
+        if self.admits(expected, ty) || self.converts_as_listed(expected, ty) {
             return None;
         }
         let shown_actual = display_sized_type(ty);
@@ -635,6 +650,25 @@ impl<'a> Typer<'a> {
         Some((expected, ty))
     }
 
+    /// What the list size `size` is in the body being read, with the
+    /// `requires` of its declaration in place as [`Typer::as_required`] puts
+    /// it in a type: 3 for `n + 1` under `requires n == 2`.
+    pub(super) fn required_size(&self, size: &Constant) -> ConstantValue {
+        if self.flow.equated().is_empty() {
+            return size.value.clone();
+        }
+        let sized = Type::list(Type::Unknown, Some(size.clone()));
+        match self.as_required(&sized, &Type::Unknown) {
+            Some((
+                Type::List {
+                    size: Some(size), ..
+                },
+                _,
+            )) => size.value,
+            _ => size.value.clone(),
+        }
+    }
+
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
     /// (TYPE-14: "either a T or null"); a struct where an abstract struct it
@@ -709,6 +743,80 @@ impl<'a> Typer<'a> {
             },
             _ => false,
         }
+    }
+
+    /// The one type that the `requires` leaves for a place whose type is a
+    /// parameter. `None` where it leaves several, or nothing (GEN-3b.5).
+    fn destination_bound(&self, expected: &Type) -> Option<Type> {
+        let Type::Parameter { at, .. } = expected else {
+            return None;
+        };
+        if self.flow.nothing_left() {
+            return None;
+        }
+        self.flow
+            .only_type_left(*at)
+            .or_else(|| self.singleton_type_bound(expected))
+    }
+
+    /// EXPR-5, GEN-7d.2: whether an integer literal is a value of `expected`
+    /// with each type that the `requires` leaves, widened or not.
+    fn literal_fits_as_listed(&self, expected: &Type) -> bool {
+        self.holds_as_listed([expected, expected], |map| {
+            let expected = substitute_within(expected, map);
+            accepts_float(&expected) || self.admits(&expected, &Type::Scalar(Scalar::I64))
+        })
+    }
+
+    /// GEN-7d, D4: whether a place of type `expected` takes a `ty` with each
+    /// type that the `requires` leaves written for the parameters the two
+    /// name. Each instance then fits its own (GEN-7e, I1).
+    fn converts_as_listed(&self, expected: &Type, ty: &Type) -> bool {
+        self.holds_as_listed([expected, ty], |map| {
+            self.admits(
+                &substitute_within(expected, map),
+                &substitute_within(ty, map),
+            )
+        })
+    }
+
+    /// GEN-7d, D4, FN-17: [`matches_template`], or the same with each type
+    /// that the `requires` leaves written for the parameters the two name.
+    pub(super) fn fits_template(&self, expected: &FunctionType, actual: &FunctionType) -> bool {
+        if matches_template(self.env.program, expected, actual) {
+            return true;
+        }
+        let of = |function: &FunctionType| Type::Function(Box::new(function.clone()));
+        let (expected, actual) = (of(expected), of(actual));
+        self.holds_as_listed([&expected, &actual], |map| {
+            matches!(
+                (substitute_within(&expected, map), substitute_within(&actual, map)),
+                (Type::Function(expected), Type::Function(actual))
+                    if matches_template(self.env.program, &expected, &actual)
+            )
+        })
+    }
+
+    /// Whether `holds` with each combination that the `requires` leaves for
+    /// the parameters of the declaration that `types` name. Where it does, the
+    /// body is read again in an instance.
+    fn holds_as_listed(
+        &self,
+        types: [&Type; 2],
+        holds: impl Fn(&[(Location, &Argument)]) -> bool,
+    ) -> bool {
+        let mut named = self.env.generic_locations();
+        named.retain(|at| types.iter().any(|ty| mentions(ty, &[*at])));
+        let holds = self.flow.stated_trials(&named).is_some_and(|trials| {
+            trials.iter().all(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
+                holds(&map)
+            })
+        });
+        if holds {
+            self.results.defer_type_fit();
+        }
+        holds
     }
 
     /// True when the struct type `ty` inherits from `expected`, through

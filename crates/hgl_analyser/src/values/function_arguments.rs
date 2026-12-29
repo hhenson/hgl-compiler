@@ -141,7 +141,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let actual = function_type(&taken, value);
-        let matched = matches_template(program, template, &actual);
+        let matched = self.fits_template(template, &actual);
         let reported = self.results.diagnostics.len();
         // Whether the callback's `requires` was tested here.
         let mut tested = false;
@@ -360,6 +360,7 @@ impl<'a> Typer<'a> {
                 (self.env.file, operands),
                 template.result.as_ref(),
                 node,
+                None,
             ) == Some(true)
     }
 
@@ -663,15 +664,13 @@ impl<'a> Typer<'a> {
                 .role()
                 == Some(Role::Value);
             let actual = operator_callback_type(public, taken, value);
-            let requirements = self.answers_at(
-                module,
-                declaration,
-                &chosen.generics,
-                &[],
-                self.results
-                    .reports()
-                    .map(|_| Location::new(self.env.file, name.span)),
-            );
+            let site = self
+                .results
+                .reports()
+                .map(|_| Location::new(self.env.file, name.span));
+            let requirements = self.answers_under(chosen.test.as_deref(), |typer| {
+                typer.answers_at(module, declaration, &chosen.generics, &[], site)
+            });
             // OPS-2, GEN-5: a callback that selects core's structural
             // `==`, or a candidate whose requirement it answers, has an
             // equality for each part, as a written `==` of the pair has.
@@ -850,6 +849,7 @@ impl<'a> Typer<'a> {
             place,
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
+            lifted: None,
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
                 open_result,
                 values: &requested_values,
@@ -1956,6 +1956,7 @@ fn reflected_arguments<'a>(
                 place: place.filter(|_| !open_result),
                 among: None,
                 explicit_result: false,
+                lifted: None,
                 callback: Some(CallbackRequest {
                     open_result,
                     values: &[],

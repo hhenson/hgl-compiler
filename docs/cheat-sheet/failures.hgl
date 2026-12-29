@@ -157,6 +157,24 @@ test a_capture_and_a_map {
     assert eval each_error(book: [["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1])]) == [_, delta<dict<str, error>>(updated: ["a": negative])]
 }
 
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+# ERR-15: a success of a connection holds a whole value, or is not valid.
+fn quoted(pulse: i64, quote: result<Quote, error>) -> bool {
+    when modified(pulse) && valid(pulse) { return valid(quote) }
+}
+fn both_sides(pulse: i64, quote: Quote) -> bool => quoted(pulse, ok(quote))
+
+test a_success_waits_for_a_whole_value {
+    assert eval both_sides(
+        pulse: [1, 2, 3],
+        quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2), delta<Quote>(removed: ["ask"])],
+    ) == [false, true, false]
+}
+
 # A failure is raised where a value is taken from an `err`.
 const fn doubled(value: i64) -> i64 {
     let checked_value: i64 = checked(value, value)
