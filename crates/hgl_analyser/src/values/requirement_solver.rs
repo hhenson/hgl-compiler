@@ -2044,18 +2044,33 @@ mod tests {
         assert_eq!(solver.known_answer(&key(0), false), None);
     }
 
-    // GEN-13c–d, GEN-16d: solving a smaller candidate set costs no
-    // instance. A different operand at the same operator still costs one.
+    // GEN-7e, GEN-13c–d, GEN-16d: prefill the instance stack so the
+    // fallback can spend the last slot on a changed operand. Recording
+    // the selected candidates must leave the same room as admission.
     #[test]
     fn only_changing_inputs_spend_the_instance_budget_on_a_direct_path() {
         let mut solver = Solver::default();
         let mut parent = testing(0);
-        for _ in 0..REQUIRING {
+        for _ in 0..REQUIRING - 2 {
             parent.operands.push(Type::Error);
             solver.push_key(parent.key());
         }
-        let frame = solver.push_test(parent.clone());
-        solver.testing_candidate(Some(frame), (0, 1));
+        parent.operands.push(Type::Error);
+        solver.push_test(parent.clone());
+        assert!(solver.push_selected(parent.key(), (0, 1)));
+        let fallback = solver.push_test(parent.clone());
+        assert_eq!(solver.known_answer(&parent.key(), false), None);
+        let repeated = solver.begin_admission(Some(&parent.key()), None);
+        assert_eq!(solver.depth(), REQUIRING - 1);
+        solver.end_admission(repeated);
+        assert!(!solver.push_selected(parent.key(), (0, 2)));
+        assert!(solver.candidate_test(Some(fallback), (0, 2)).is_some());
+
+        parent.operands.push(Type::Error);
+        solver.push_test(parent.clone());
+        assert_eq!(solver.known_answer(&parent.key(), false), None);
+        assert!(solver.push_selected(parent.key(), (0, 3)));
+        assert_eq!(solver.depth(), REQUIRING);
         solver.push_test(parent.clone());
         assert_eq!(solver.known_answer(&parent.key(), false), None);
         let repeated = solver.begin_admission(Some(&parent.key()), None);
