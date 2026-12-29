@@ -850,6 +850,7 @@ impl<'a> Typer<'a> {
             place,
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
+            lifted: None,
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
                 open_result,
                 values: &requested_values,
@@ -1956,6 +1957,7 @@ fn reflected_arguments<'a>(
                 place: place.filter(|_| !open_result),
                 among: None,
                 explicit_result: false,
+                lifted: None,
                 callback: Some(CallbackRequest {
                     open_result,
                     values: &[],
