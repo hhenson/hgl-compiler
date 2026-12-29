@@ -444,23 +444,21 @@ consteval bool check_arguments() {
     };
 }
 
+// TYPE-6: a single derived element initializes the whole aggregate by
+// copying its base. No field defaults or conversions from a list of
+// fields participate. Only use this for non-final aggregate classes,
+// which cannot have virtual functions (including a final destructor).
+template <class T>
+struct aggregate_operand : T {};
+
 template <class T>
 consteval bool check_free() {
-    if constexpr (std::is_aggregate_v<T>) {
-        // TYPE-6: an inherited member pointer names its declaring base.
-        // As in member_edges, deduce that class independently of T.
-        return []<class Owner, class First, class... Rest>(
-                   const std::tuple<First Owner::*, Rest Owner::*...>&) {
-            if constexpr (check_arguments<T, First, Rest...>()) {
-                return true;
-            } else if constexpr (sizeof...(Rest) != 0 && requires(const First& field) { T{field}; }) {
-                // The full list may also construct an unrelated type such
-                // as a pair. A shorter initializer that still constructs T
-                // can rule out that overload without selecting T's operator.
-                return check_arguments<T, First>();
-            } else {
-                return false;
-            }
+    if constexpr (std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T>) {
+        return check_arguments<T, aggregate_operand<T>>();
+    } else if constexpr (std::is_aggregate_v<T>) {
+        // Supply every reflected field, including inherited ones.
+        return []<class Owner, class... Fields>(const std::tuple<Fields Owner::*...>&) {
+            return check_arguments<T, Fields...>();
         }(fields<T>::members);
     } else {
         // Non-aggregates need no constructor accepting their fields.

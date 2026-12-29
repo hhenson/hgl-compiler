@@ -157,6 +157,11 @@ using InnerPair = std::pair<int, hglrt::recursive<Outer<unsigned short>>>;
     return a.id == b.first;
 }
 
+// TYPE-8: neither the short nor the complete initializer identifies
+// same-type equality when both sets of unrelated overloads exist.
+[[maybe_unused]] bool operator==(int id, const Inner<unsigned short>& b) { return id == b.id; }
+[[maybe_unused]] bool operator==(const Inner<unsigned short>& a, int id) { return a.id == id; }
+
 template <>
 struct Inner<short> {
     int id{};
@@ -176,6 +181,19 @@ struct ByValueInner;
 template <class T>
 struct ByValueOuter {
     hglrt::recursive<ByValueInner<T>> value;
+
+    friend bool operator==(ByValueOuter a, const ByValueOuter& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct ByValueOuter<std::pair<T, T>> {
+    hglrt::recursive<ByValueInner<std::pair<T, T>>> value;
+
+    static auto default_id() { return T::default_id; }
+    int id = default_id();
 
     friend bool operator==(ByValueOuter a, const ByValueOuter& b)
         noexcept(noexcept(*a.value == *b.value)) {
@@ -508,6 +526,12 @@ struct hglrt::fields<ByValueOuter<T>> {
 };
 
 template <class T>
+struct hglrt::fields<ByValueOuter<std::pair<T, T>>> {
+    using Wrapper = ByValueOuter<std::pair<T, T>>;
+    static constexpr auto members = std::tuple{&Wrapper::value, &Wrapper::id};
+};
+
+template <class T>
 struct hglrt::fields<ByValueInner<T>> {
     static constexpr auto members = std::tuple{&ByValueInner<T>::back};
 };
@@ -813,9 +837,13 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     check_missing_equality(Outer<f64>{Inner<f64>{}});
     check_missing_equality(Outer<int>{Inner<int>{}});
     check_missing_equality(Outer<unsigned>{Inner<unsigned>{}});
-    // Enter through the peer before the by-value wrapper's dependent noexcept.
     check_missing_equality(ByValueInner<i64>{});
     check_missing_equality(ByValueOuter<i64>{ByValueInner<i64>{}});
+    // TYPE-6, TYPE-8: the empty link never requests the wrapper's default
+    // id. Even a populated link can supply the id explicitly.
+    using IdPeer = ByValueInner<std::pair<i64, i64>>;
+    check_missing_equality(IdPeer{});
+    check_missing_equality(ByValueOuter<std::pair<i64, i64>>{IdPeer{}, 7});
     // TYPE-6, TYPE-8: copying a non-aggregate wrapper needs no field constructor.
     using NonAggregate = ByValueOuter<std::array<i64, 1>>;
     static_assert(!std::is_aggregate_v<NonAggregate>);
