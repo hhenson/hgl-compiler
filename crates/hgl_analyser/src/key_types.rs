@@ -492,6 +492,7 @@ pub(crate) fn check_instantiations(
                 (check.at, &callee.name),
                 signature,
                 (&fixed_own, fixed_args, &type_packs),
+                &[],
                 &mut report,
             );
             if let Some(first) = report.as_slice().first() {
@@ -581,6 +582,7 @@ pub(crate) fn call_keys(
     (at, callee): (Location, &str),
     signature: &Signature,
     (own, given, type_packs): (&[Location], &[Argument], &[crate::hir::TypePackArgument]),
+    arguments: &[crate::hir::Argument],
     diagnostics: &mut Diagnostics,
 ) {
     if signature.generics.is_empty() {
@@ -589,10 +591,12 @@ pub(crate) fn call_keys(
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(given).collect();
     let packs = PackTypes::new(&signature.generics, type_packs);
     let what = format!("this call of `{callee}`");
-    for parameter in &signature.parameters {
+    for (slot, parameter) in signature.parameters.iter().enumerate() {
         if let Some(fault) = signature_key_fault(program, &parameter.ty, own, (&map, &packs)) {
-            let place = format!("its parameter `{}`", parameter.name);
-            diagnostics.emit(fault.report(at, &what, Some(&place)));
+            if !fault.reported_in_argument(slot, arguments, diagnostics) {
+                let place = format!("its parameter `{}`", parameter.name);
+                diagnostics.emit(fault.report(at, &what, Some(&place)));
+            }
             return;
         }
     }
@@ -601,6 +605,28 @@ pub(crate) fn call_keys(
     {
         diagnostics.emit(fault.report(at, &what, Some("its result")));
     }
+}
+
+/// ERR-9, GEN-7: an instance's call check can find a key fault that the
+/// source reading already reported inside that call.
+pub(crate) fn call_key_already_reported(report: &Diagnostic, diagnostics: &Diagnostics) -> bool {
+    if !matches!(
+        report.code.as_str(),
+        codes::KEY_UNSTABLE | codes::NULLABLE_KEY
+    ) || !report.message.starts_with("this call of ")
+    {
+        return false;
+    }
+    diagnostics.as_slice().iter().any(|previous| {
+        previous.code == report.code
+            && previous.primary.file == report.primary.file
+            && report.primary.span.start <= previous.primary.span.start
+            && previous.primary.span.end <= report.primary.span.end
+            && report
+                .message
+                .strip_suffix(&previous.message)
+                .is_some_and(|prefix| prefix.ends_with(": "))
+    })
 }
 
 /// Generic declarations whose body (or forwarded signature) forms a `set` or
@@ -814,6 +840,35 @@ enum KeyFault {
 }
 
 impl KeyFault {
+    /// ERR-9: a literal can establish the same invalid key before selection.
+    fn reported_in_argument(
+        &self,
+        slot: usize,
+        arguments: &[crate::hir::Argument],
+        diagnostics: &Diagnostics,
+    ) -> bool {
+        let Self::Invalid {
+            detail, problem, ..
+        } = self
+        else {
+            return false;
+        };
+        let (code, _) = problem.code();
+        arguments
+            .iter()
+            .filter(|argument| argument.parameter == Some(slot))
+            .any(|argument| {
+                let at = argument.value.at;
+                diagnostics.as_slice().iter().any(|report| {
+                    report.code.as_str() == code
+                        && report.message == *detail
+                        && report.primary.file == at.file
+                        && at.span.start <= report.primary.span.start
+                        && report.primary.span.end <= at.span.end
+                })
+            })
+    }
+
     fn report(&self, at: Location, what: &str, place: Option<&str>) -> Diagnostic {
         let Self::Invalid {
             path,

@@ -255,29 +255,6 @@ fn a_constant_named_many_times_is_read_once() {
     );
 }
 
-/// CTRL-6, CTRL-12 and GEN-13: a generic value parameter is a label
-/// (CTRL-12); an instance gives it the value the call passes (GEN-13),
-/// and two labels of one value reject there, at the call that makes the
-/// instance (GEN-7p, #1355), with the repeated label as a note
-/// (issue 982).
-#[test]
-fn an_instance_value_argument_repeating_a_label_rejects() {
-    let checked = module(concat!(
-        "const fn pick<const Key: i64>(choice: i64) -> i64 {\n",
-        "    switch choice {\n",
-        "        case Key: return 10\n",
-        "        case 1: return 20\n",
-        "        default: return 30\n",
-        "    }\n",
-        "}\n",
-        "test made { assert pick<1>(1) == 10 }\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:9:20 type/switch.duplicate_label CTRL-6"]
-    );
-}
-
 /// CTRL-6, CTRL-12 and GEN-13 in a graph: the same switch, in a
 /// function an `eval` over a connection makes temporal, rejects at that
 /// call (GEN-7p; issue 982).
@@ -446,10 +423,11 @@ fn a_line_read_in_the_instance_leaves_the_labels_reported_once() {
     );
 }
 
-/// CTRL-6, GEN-7: the check reports an instance's repeated labels once,
-/// and the monomorphisation pass that makes the program's instances for a
-/// target reads that instance from the table and reports nothing again
-/// (hgl-compiler#1040: no diagnostic repeated between check and emit).
+/// A generic label (CTRL-12) takes the call's value (GEN-13). If it
+/// repeats another label, the check reports CTRL-6 once (#982) at the
+/// call, with the repeated label as a note (GEN-7p, #1355).
+/// Monomorphisation for a target reuses the instance without reporting
+/// the fault again (GEN-7, #1040).
 #[test]
 fn an_instance_fault_is_not_reported_again_for_a_target() {
     let checked = module(concat!(

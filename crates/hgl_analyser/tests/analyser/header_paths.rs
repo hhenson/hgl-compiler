@@ -1,9 +1,6 @@
 //! UNIT-1, UNIT-14: only complete header paths take part in assembly.
 
-#[path = "analyser/common/mod.rs"]
-mod common;
-
-use common::{check, check_broken};
+use crate::common::{check, check_broken};
 
 /// UNIT-1, UNIT-14: a missing identifier after a dot leaves the prefix
 /// available to another file. Its declarations stay in their own scope.

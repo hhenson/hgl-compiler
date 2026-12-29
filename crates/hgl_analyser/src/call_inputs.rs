@@ -190,7 +190,8 @@ pub struct KeyedMap<'e> {
     pub target: &'e Callee,
     /// The callback applied to this child's bindings.
     pub callback: Expr,
-    /// Each bound argument's source, in the callback call's argument order.
+    /// Each bound argument's source, in the callback call's argument order. The
+    /// `path` of a service and the options of a mesh follow with none.
     pub inputs: Vec<KeyedMapInput>,
 }
 
@@ -210,8 +211,6 @@ pub enum KeyedMapInput {
 
 /// A checked keyed map form whose callback cannot be bound by this adapter.
 pub enum KeyedMapProblem {
-    /// MESH-1.5: each member asks the mesh named at this reference.
-    MeshAsk(Location),
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
     /// A dependent argument supplies the child with a static callable.
@@ -357,13 +356,6 @@ pub fn keyed_map_call<'e>(
     }
     let (signature, callback, target) =
         native_collection_callback(program, callee, arguments, "map")?;
-    // MESH-1.5: a mapped ask needs a mesh member. Keep its site
-    // before binding the hidden arguments of an ordinary child call.
-    if let Some((module, declaration)) = target.declaration()
-        && program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
-    {
-        return Some(Err(KeyedMapProblem::MeshAsk(callback.at)));
-    }
     let position = |name: &str| {
         signature
             .parameters
@@ -534,15 +526,19 @@ pub fn keyed_map_call<'e>(
     // SVC-3a items 2 and 3: each child's call is a client, with the
     // options the service was given with. The `timeout` is evaluated where
     // the service is given, as an argument of its own of the map's call.
+    // MESH-1.5: each child's call of a mesh is an ask with the options that the
+    // mesh was given with. They come after the arguments that `inputs` has a
+    // source for, and are values of the graph around the map.
     let mut callee = target.clone();
     if let Some((module, declaration)) = target.declaration()
         && let Detail::Callable(own) = &program.modules[module].details[declaration]
     {
+        let mesh = program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh;
         for option in callee.take_service_options(own) {
             let handed = arguments
                 .iter()
                 .position(|argument| argument.parameter == Some(signature.parameters.len()));
-            if own.parameters[option.parameter?].name != crate::program::INTERFACE_PATH {
+            if own.parameters[option.parameter?].name != crate::program::INTERFACE_PATH && !mesh {
                 inputs.push(KeyedMapInput::Configuration(handed?));
             }
             bound.push(option);
