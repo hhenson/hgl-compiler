@@ -502,8 +502,9 @@ impl<'a> Site<'a> {
                 Some(&declaration.interface),
             );
         } else {
-            generic_table(output, &declaration.interface, level + 1, None, |_| None);
-            parameter_tables(output, &declaration.interface, level + 1, None, |_| None);
+            let no_links = |_: &str| Vec::new();
+            generic_table(output, &declaration.interface, level + 1, None, no_links);
+            parameter_tables(output, &declaration.interface, level + 1, None, no_links);
         }
         for (label, nested) in [
             ("Candidates", &declaration.candidates),
