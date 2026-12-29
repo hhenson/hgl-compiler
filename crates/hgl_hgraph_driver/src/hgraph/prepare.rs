@@ -9,6 +9,7 @@
 //! compiler and no SDK is needed.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -131,7 +132,7 @@ pub(super) fn run(
         cache,
     };
     if !mine.is_empty() && can_write {
-        failed |= !write(project, &mine);
+        failed |= !write(project, &mine, &mut Spellings::default());
     } else if !failed {
         println!("nothing to prepare for {}", hgl_hgraph::TARGET);
     }
@@ -173,7 +174,7 @@ fn prefixes(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Writes `providers` under `project`, and says whether each could be.
-fn write(project: &Project<'_>, providers: &[Provider]) -> bool {
+fn write(project: &Project<'_>, providers: &[Provider], entries: &mut Spellings) -> bool {
     // Two names that differ in case alone are one file, or one directory,
     // on macOS. A module's path is ASCII.
     let mut spellings: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
@@ -206,7 +207,7 @@ fn write(project: &Project<'_>, providers: &[Provider]) -> bool {
                     .into(),
             )
         } else {
-            place(project, &provider.header)
+            place(project, entries, &provider.header)
                 .and_then(|path| header(&path, &provider.text))
                 .unwrap_or_else(Outcome::Refused)
         };
@@ -214,7 +215,7 @@ fn write(project: &Project<'_>, providers: &[Provider]) -> bool {
         say(&provider.header, outcome);
         // A source for a header that is not ours would include that one.
         if !refused {
-            let outcome = place(project, &provider.source)
+            let outcome = place(project, entries, &provider.source)
                 .and_then(|path| source(&path, &provider.stub))
                 .unwrap_or_else(Outcome::Refused);
             say(&provider.source, outcome);
@@ -237,18 +238,18 @@ fn slashed(path: &Path) -> String {
 
 /// Where `path` goes under `project`: every directory on the way is the
 /// project's own, and nothing there is spelled in another case.
-fn place(project: &Project<'_>, path: &str) -> Result<PathBuf, String> {
+fn place(project: &Project<'_>, entries: &mut Spellings, path: &str) -> Result<PathBuf, String> {
     let mut at = project.args.directory.clone();
     let parts: Vec<_> = DIRECTORY.into_iter().chain(path.split('/')).collect();
     let (name, directories) = parts.split_last().expect("a provider's file has a name");
     for part in directories {
-        spelled(&at, part)?;
+        entries.check(&at, part)?;
         at.push(part);
         if let Some(why) = foreign(project, &at)? {
             return Err(why);
         }
     }
-    spelled(&at, name)?;
+    entries.check(&at, name)?;
     Ok(at.join(name))
 }
 
@@ -284,7 +285,7 @@ fn split(path: &Path) -> Result<Option<(&Path, &Path)>, String> {
 /// Whether two names lead, or would once made, to one directory. The
 /// names of what exists prove nothing: a casefolded parent or a second
 /// mount gives one directory several. Those of what does not exist yet
-/// are compared by the case rule of [`spelled`].
+/// are compared by the case rule of [`Spellings::check`].
 fn same_place(left: &Path, right: &Path) -> Result<bool, String> {
     let (Some((left, left_missing)), Some((right, right_missing))) = (split(left)?, split(right)?)
     else {
@@ -333,27 +334,60 @@ fn foreign(project: &Project<'_>, directory: &Path) -> Result<Option<String>, St
     Ok(same.then(|| format!("{shown} is the library cache, which is never written here (LIB-11)")))
 }
 
-/// Refuses `name` where `directory` has an entry that differs from it in
-/// case alone. On macOS that entry is what `name` would open, and a tree
-/// committed there has the other spelling, which Linux does not find.
-fn spelled(directory: &Path, name: &str) -> Result<(), String> {
-    let unread = |error| format!("{} cannot be read: {error}", directory.display());
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(unread(error)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(unread)?;
-        if entry.file_name() != name && entry.file_name().eq_ignore_ascii_case(name) {
+type DirectoryNames = BTreeMap<OsString, BTreeSet<OsString>>;
+
+/// Entries found on the first visit to an existing directory in this run.
+/// This run adds only names checked against these entries and against the
+/// other providers' module paths. File creation still checks for clobbering.
+#[derive(Default)]
+struct Spellings {
+    directories: BTreeMap<PathBuf, DirectoryNames>,
+    #[cfg(test)]
+    visited: usize,
+}
+
+impl Spellings {
+    /// Refuses names that differ in ASCII case alone. Such names can open
+    /// the same entry on macOS and name different entries on Linux.
+    fn check(&mut self, directory: &Path, name: &str) -> Result<(), String> {
+        if !self.directories.contains_key(directory) {
+            let unread = |error| format!("{} cannot be read: {error}", directory.display());
+            let entries = match fs::read_dir(directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(unread(error)),
+            };
+            let mut names = DirectoryNames::new();
+            for entry in entries {
+                let spelling = entry.map_err(unread)?.file_name();
+                #[cfg(test)]
+                {
+                    self.visited += 1;
+                }
+                names
+                    .entry(spelling.to_ascii_lowercase())
+                    .or_default()
+                    .insert(spelling);
+            }
+            self.directories.insert(directory.to_path_buf(), names);
+        }
+        let folded = name.to_ascii_lowercase();
+        if let Some(other) = self.directories[directory]
+            .get(OsStr::new(&folded))
+            .and_then(|names| {
+                names
+                    .iter()
+                    .find(|spelling| spelling.as_os_str() != OsStr::new(name))
+            })
+        {
             return Err(format!(
                 "{} differs from it in case alone, and the two are one on some systems. Rename \
                  or remove it, then run `hgl prepare` again",
-                entry.path().display()
+                directory.join(other).display()
             ));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Writes a header where there is none, or where a marked one differs.
@@ -459,12 +493,22 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
         .collect();
     let mut found = Vec::new();
     let mut unread = Vec::new();
+    let mut ownership_errors = Vec::new();
     let entries = WalkDir::new(&root)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|entry| {
-            // The walk itself reports a directory that cannot be read.
-            !entry.file_type().is_dir() || !matches!(foreign(project, entry.path()), Ok(Some(_)))
+            if !entry.file_type().is_dir() {
+                return true;
+            }
+            match foreign(project, entry.path()) {
+                Ok(None) => true,
+                Ok(Some(_)) => false,
+                Err(error) => {
+                    ownership_errors.push(error);
+                    false
+                }
+            }
         });
     for entry in entries {
         let entry = match entry {
@@ -488,17 +532,68 @@ fn unneeded(project: &Project<'_>, written: &[Provider]) -> (Vec<String>, Vec<St
             Err(error) => unread.push(format!("{}: {error}", path.display())),
         }
     }
+    unread.extend(ownership_errors);
     (found, unread)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Restoring stubs visits each original directory entry once (#2488).
+    #[test]
+    fn restoring_sources_scans_siblings_once() {
+        for count in [32, 64] {
+            let scratch = tempfile::tempdir().unwrap();
+            let args = PrepareArgs {
+                directory: scratch.path().to_path_buf(),
+                manifest: "hgl.toml",
+                cache: None,
+            };
+            let project = Project {
+                args: &args,
+                cache: None,
+            };
+            let target = scratch.path().join("native/hgraph");
+            let directory = target.join("demo");
+            fs::create_dir_all(&directory).unwrap();
+            let providers: Vec<_> = (0..count)
+                .map(|i| Provider {
+                    module: format!("demo.m{i}"),
+                    namespace: String::new(),
+                    header: format!("demo/m{i}.hpp"),
+                    text: format!("// header {i}\n"),
+                    source: format!("demo/m{i}.cpp"),
+                    stub: format!("#include \"m{i}.hpp\"\n"),
+                    functions: Vec::new(),
+                })
+                .collect();
+            for provider in &providers {
+                fs::write(target.join(&provider.header), &provider.text).unwrap();
+            }
+
+            let mut entries = Spellings::default();
+            assert!(write(&project, &providers, &mut entries));
+            assert_eq!(entries.visited, count + 3);
+            assert_eq!(fs::read_dir(directory).unwrap().count(), 2 * count);
+            for provider in &providers {
+                assert_eq!(
+                    fs::read(target.join(&provider.header)).unwrap(),
+                    provider.text.as_bytes()
+                );
+                assert_eq!(
+                    fs::read(target.join(&provider.source)).unwrap(),
+                    provider.stub.as_bytes()
+                );
+            }
+        }
+    }
 
     /// A link to the project stands in for the second name that a
     /// casefolded parent or another mount gives it: no lookup turns either
     /// name into the other. Neither file has a place in the cache, whichever
     /// of its directories exist (LIB-11, #3706).
+    #[cfg(unix)]
     #[test]
     fn a_cache_under_a_second_name_of_the_project_is_not_written() {
         let scratch = tempfile::tempdir().unwrap();
@@ -524,7 +619,7 @@ mod tests {
                     cache: Some(cache),
                 };
                 for file in ["demo/text.hpp", "demo/text.cpp"] {
-                    let placed = place(&project, file);
+                    let placed = place(&project, &mut Spellings::default(), file);
                     assert_eq!(placed.is_err(), refused, "{existing}: {placed:?}");
                 }
             }
