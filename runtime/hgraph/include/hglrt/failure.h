@@ -58,6 +58,9 @@ inline constexpr std::string_view null_read = "value.null";
 inline constexpr std::string_view enum_no_member = "enum.no_member";
 /// A `switch` with no `default` whose selector no case has (CTRL-6).
 inline constexpr std::string_view switch_unmatched = "switch.unmatched";
+/// A whole value, a test or a cast of a connection whose struct the graph does
+/// not know (TIME-9a).
+inline constexpr std::string_view struct_unknown = "struct.unknown";
 /// An ordinary list index below the negative of its size or at or past
 /// its size, where a read or assignment evaluates it (EXPR-3, EXPR-7).
 inline constexpr std::string_view index_out_of_range = "value.index_out_of_range";

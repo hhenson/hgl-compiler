@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use hgl_analyser::hir::{ExprKind, Value};
 use hgl_analyser::{Detail, Program};
 use hgl_diagnostics::Diagnostics;
 
@@ -343,6 +344,207 @@ fn given(id: str) -> result<f64, error> => price{path: "b", days: 3}(id)
     });
 }
 
+const CONFIGURED_MESH_CALLBACK: &str = r#"module m
+mesh price{rate: f64 = 0.0, spread: f64 = 0.0}(id: str) -> result<f64, error> =>
+    ok(rate + spread)
+fn ask_once(f: fn(str) -> result<f64, error>, id: str) -> result<f64, error> =>
+    f(id)
+"#;
+
+/// Follow each lowered ask's hidden local back to the call that supplies it.
+fn configured_mesh_options(
+    fixture: &str,
+    call_name: &str,
+    export: &str,
+    expected: &[[ExprKind; 2]],
+) {
+    let text = format!("{fixture}{export}");
+    let checked = program(&[("m.hgl", &text)]);
+    let mut diagnostics = Diagnostics::new();
+    crate::check_program(&checked, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    lowered(&text, |lowered| {
+        let body = |id| {
+            &lowered
+                .graphs
+                .body(id)
+                .expect("a graph")
+                .as_ref()
+                .expect("lowered")
+                .graph
+                .body
+        };
+        let quote = body(BodyId::Declared(id(lowered.program, "quote")));
+        let calls: Vec<_> = quote
+            .iter()
+            .flat_map(|statement| &statement.steps)
+            .filter_map(|step| match step {
+                Step::Wire(wire) => match &wire.what {
+                    Wired::Call { call }
+                        if call.callee.declaration() == Some(id(lowered.program, call_name)) =>
+                    {
+                        Some(call)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), expected.len());
+        for (call, expected) in calls.into_iter().zip(expected) {
+            let instance = call.instance.expect("specialized caller");
+            let steps = body(BodyId::Instance(instance))
+                .iter()
+                .flat_map(|statement| &statement.steps);
+            let asks: Vec<_> = steps
+                .filter_map(|step| match step {
+                    Step::Wire(wire) => match &wire.what {
+                        Wired::Ask { ask } => Some(ask),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let [ask] = asks.as_slice() else {
+                panic!("expected one ask, got {asks:?}");
+            };
+            let signature = super::signature(lowered.program, "m", "price");
+            assert_eq!(ask.options.len(), 2);
+            for ((option, name), expected) in
+                ask.options.iter().zip(["rate", "spread"]).zip(expected)
+            {
+                assert_eq!(signature.parameters[option.parameter].name, name);
+                let actual = match option.from.as_ref().expect("lowered option") {
+                    Operand::Value { value } => {
+                        let ExprKind::Local(slot) = value.value.kind else {
+                            panic!("expected a hidden local for {name}");
+                        };
+                        let (option_type, _) = option.constant.as_ref().expect("constant option");
+                        assert_eq!(&value.value.ty, option_type);
+                        assert!(!value.value.widened);
+                        let capture = call
+                            .inputs
+                            .iter()
+                            .find(|input| input.parameter == slot)
+                            .expect("caller capture");
+                        let (capture_type, _) =
+                            capture.constant.as_ref().expect("constant capture");
+                        assert_eq!(capture_type, option_type);
+                        let Ok(Operand::Value { value }) = &capture.from else {
+                            panic!("expected an ordinary caller value for {name}");
+                        };
+                        &value.value.kind
+                    }
+                    Operand::Default { value, .. } => &value.value.kind,
+                    other => panic!("unexpected operand for {name}: {other:?}"),
+                };
+                assert_eq!(actual, expected, "{name}");
+            }
+        }
+    });
+}
+
+/// MESH-9, FN-17: the caller's local supplies the option in the callee's frame.
+#[test]
+fn a_configured_mesh_callback_captures_a_local() {
+    configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_once",
+        r#"export fn quote(id: str) -> result<f64, error> {
+    let r = 0.02
+    return ask_once(price{rate: r}, id)
+}
+"#,
+        &[[ExprKind::Local(1), ExprKind::Literal(Value::Float(0.0))]],
+    );
+}
+
+/// MESH-9, FN-17: each call supplies its own value for the same option.
+#[test]
+fn configured_mesh_callbacks_keep_distinct_values() {
+    configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_once",
+        r#"export fn quote(id: str) -> tuple<result<f64, error>, result<f64, error>> =>
+    (ask_once(price{rate: 0.02}, id), ask_once(price{rate: 0.50}, id))
+"#,
+        &[
+            [
+                ExprKind::Literal(Value::Float(0.02)),
+                ExprKind::Literal(Value::Float(0.0)),
+            ],
+            [
+                ExprKind::Literal(Value::Float(0.50)),
+                ExprKind::Literal(Value::Float(0.0)),
+            ],
+        ],
+    );
+}
+
+/// MESH-9, FN-18: each option subset leaves the other option at its default.
+#[test]
+fn configured_mesh_callbacks_keep_distinct_subsets() {
+    configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_once",
+        r#"export fn quote(id: str) -> tuple<result<f64, error>, result<f64, error>> =>
+    (ask_once(price{rate: 0.02}, id), ask_once(price{spread: 0.10}, id))
+"#,
+        &[
+            [
+                ExprKind::Literal(Value::Float(0.02)),
+                ExprKind::Literal(Value::Float(0.0)),
+            ],
+            [
+                ExprKind::Literal(Value::Float(0.0)),
+                ExprKind::Literal(Value::Float(0.10)),
+            ],
+        ],
+    );
+}
+
+/// MESH-9, FN-18: a nullable option fixes the type of the shared capture.
+#[test]
+fn configured_mesh_callbacks_use_the_declared_option_type() {
+    let fixture = CONFIGURED_MESH_CALLBACK
+        .replace("rate: f64 = 0.0", "rate: f64? = null")
+        .replace("ok(rate + spread)", "ok(spread)");
+    configured_mesh_options(
+        &fixture,
+        "ask_once",
+        r#"export fn quote(id: str) -> tuple<result<f64, error>, result<f64, error>> =>
+    (ask_once(price{rate: 0.02}, id), ask_once(price{rate: null}, id))
+"#,
+        &[
+            [
+                ExprKind::Literal(Value::Float(0.02)),
+                ExprKind::Literal(Value::Float(0.0)),
+            ],
+            [
+                ExprKind::Literal(Value::Null),
+                ExprKind::Literal(Value::Float(0.0)),
+            ],
+        ],
+    );
+}
+
+/// MESH-9, FN-19: pack expansion keeps the mesh's configured option.
+#[test]
+fn a_pack_forwarded_mesh_callback_keeps_its_option() {
+    configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_forward",
+        r#"fn ask_forward<...Ps, ...As>(f: fn(...{Ps}) -> result<f64, error>, args: ...{As for f})
+    -> result<f64, error> => f(...args)
+export fn quote(id: str) -> result<f64, error> => ask_forward(price{rate: 0.02}, id)
+"#,
+        &[[
+            ExprKind::Literal(Value::Float(0.02)),
+            ExprKind::Literal(Value::Float(0.0)),
+        ]],
+    );
+}
+
 /// MESH-1, condition 5: each child of a `map` of a mesh asks it, with the path
 /// that the mesh was given. An option is a value of the graph around the map,
 /// which crosses to the child after what the map supplies.
@@ -577,6 +779,35 @@ test t { assert eval echo(n: [3]) == [_, ok(3)] }
         };
         assert!(matches!(wire.what, Wired::Ask { .. }));
     });
+}
+
+/// GEN-39e.7, MESH-8: a run asks what the implementations that its call of a
+/// dispatch can take ask. A block that the argument's struct rules out asks
+/// nothing, and is nothing unknown where it has no instance. Its feed
+/// also needs no binding (SVC-11 item 7).
+#[test]
+fn an_implementation_out_of_reach_asks_nothing() {
+    for (generics, argument) in [("", "i64"), ("<T>", "T")] {
+        let text = format!(
+            r#"module m
+abstract struct Instrument {{ id: str }}
+struct Share: Instrument {{}}
+feed missing() -> str
+mesh price(id: str) -> result<f64, error> => ok(1.0)
+mesh other(id: str) -> result<f64, error> => ok(2.0)
+dispatch valued{generics}(what: atomic<Instrument>, v: {argument}, id: str)
+    -> result<f64, error> => other(missing())
+impl fn valued{generics}(what: atomic<Share>, v: {argument}, id: str)
+    -> result<f64, error> => price(id)
+fn a_share(what: atomic<Share>, v: i64, id: str) -> result<f64, error> => valued(what, v, id)
+test t {{ assert eval a_share(what: [Share(id: "a")], v: [1], id: ["a"]) == [_, ok(1.0)] }}
+"#
+        );
+        lowered(&text, |lowered| {
+            assert_eq!(groups(lowered), [[["price"]]], "{generics}");
+            assert!(!lowered.meshes.runs()[0].unknown, "{generics}");
+        });
+    }
 }
 
 /// What `hgl check` says of the application `app`, which calls `items` of the

@@ -213,11 +213,13 @@ fn body_of(target: &DispatchTarget, body: ChosenBody) -> Option<BodyId> {
     match body {
         ChosenBody::Declared => Some(BodyId::Declared(target.declaration)),
         ChosenBody::Instance(position) => Some(BodyId::Instance(position)),
-        ChosenBody::Unmade => None,
+        ChosenBody::Unmade | ChosenBody::Unreached => None,
     }
 }
 
 /// GEN-39c, GEN-40: admission and host layout follow the same choices.
+/// GEN-39e.7 excludes unreachable dispatch targets. A reachable target
+/// without an instance still needs the service check (SVC-11).
 pub(crate) fn choices(
     program: &Program,
     view: View,
@@ -229,6 +231,7 @@ pub(crate) fn choices(
         targets
             .into_iter()
             .zip(&chosen.bodies)
+            .filter(|(_, body)| **body != ChosenBody::Unreached)
             .map(|(target, &body)| (target.declaration, body_of(target, body)))
             .collect(),
     )

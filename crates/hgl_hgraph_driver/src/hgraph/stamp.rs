@@ -12,7 +12,9 @@ use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
 
-use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
+use super::build::{
+    CORE_WRAPPER, Workspace, application_target, test_target_stem, write_if_changed,
+};
 use super::plan::Program;
 use super::providers::{Files, Root};
 use crate::LimitArgs;
@@ -56,10 +58,10 @@ pub(super) struct Stamp {
     version: u32,
     key: String,
     artifacts: Vec<Artifact>,
-    /// Earlier or optional compiler-written files still verified in this
-    /// workspace (prior debug source copies, exported compilation databases,
-    /// and test or application result files). Unlike `artifacts`, deleting or
-    /// editing one never invalidates build reuse.
+    /// Earlier or optional compiler-written files, including debug copies,
+    /// exported compilation databases and results. The fixed Core wrapper
+    /// keeps its original digest even after edits. These records alone
+    /// never authorize reuse.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     retained_artifacts: Vec<Artifact>,
     /// The manifest and generated files verified before a warm export.
@@ -153,6 +155,12 @@ impl PreviousBuild {
             Some(artifact) => artifact.check(directory),
             None => Ok(false),
         }
+    }
+
+    /// A recorded build wrote the fixed Core wrapper. An edit invalidates
+    /// export reuse but does not turn this output into a provider input.
+    pub(super) fn wrote_core_wrapper(&self) -> bool {
+        self.stamps().any(|stamp| stamp.core_wrapper().is_some())
     }
 
     /// A warm export needs the stamped manifest and its generated inputs.
@@ -277,7 +285,17 @@ impl PreviousBuild {
                 .chain(&build.stamp.artifacts)
                 .map(|artifact| artifact.path.as_str())
                 .collect();
+            // Keep the original digest through withdrawal, even if an edit
+            // is what prompted the rebuild. Provider discovery runs again
+            // before generation, when only the previous stamp remains.
             let mut carried = false;
+            if build.stamp.core_wrapper().is_none()
+                && let Some(wrapper) = earlier.retained_core_wrapper(workspace)
+            {
+                merged_retained.push(wrapper);
+                carried = true;
+            }
+            seen.insert(CORE_WRAPPER);
             for artifact in earlier.retained_artifacts.iter().chain(&earlier.artifacts) {
                 if seen.insert(artifact.path.as_str()) && artifact.matches(&workspace.directory) {
                     merged_retained.push(artifact.clone());
@@ -318,6 +336,13 @@ struct Artifact {
 }
 
 impl Artifact {
+    fn snapshot(directory: &Path, path: &str) -> Option<Self> {
+        Some(Self {
+            path: path.to_string(),
+            digest: Self::digest(directory, path)?.to_string(),
+        })
+    }
+
     fn digest(directory: &Path, name: &str) -> Option<blake3::Hash> {
         Self::read_digest(directory, name).ok().flatten()
     }
@@ -396,6 +421,23 @@ fn runnable(_: &Path, _: &str) -> bool {
 }
 
 impl Stamp {
+    /// Only the fixed generated text at the wrapper path proves ownership.
+    fn core_wrapper(&self) -> Option<&Artifact> {
+        let digest = blake3::hash(super::build::core_wrapper_text().as_bytes()).to_hex();
+        self.export_inputs
+            .iter()
+            .chain(&self.retained_artifacts)
+            .find(|input| input.path == CORE_WRAPPER && input.digest == digest.as_str())
+    }
+
+    /// Carry ownership separately from the files needed for a warm export.
+    fn retained_core_wrapper(&self, workspace: &Workspace) -> Option<Artifact> {
+        let wrapper = self.core_wrapper()?;
+        fs::symlink_metadata(workspace.directory.join(CORE_WRAPPER))
+            .is_ok_and(|entry| entry.is_file())
+            .then(|| wrapper.clone())
+    }
+
     fn read(workspace: &Workspace, name: &str) -> Option<Self> {
         Self::read_checked(&workspace.directory, name)
             .ok()
@@ -579,6 +621,9 @@ impl Stamp {
         // `artifacts` and takes precedence for the same path.
         let mut seen: HashSet<&str> = retained.iter().map(|a| a.path.as_str()).collect();
         let mut retained_artifacts = Vec::new();
+        // The wrapper's original digest survives edits. Handle it separately
+        // from artifacts whose current bytes must still match.
+        seen.insert(CORE_WRAPPER);
         for stamp in history.into_iter().flat_map(PreviousBuild::stamps) {
             for artifact in stamp.retained_artifacts.iter().chain(&stamp.artifacts) {
                 if seen.insert(artifact.path.as_str()) && artifact.matches(&workspace.directory) {
@@ -592,17 +637,20 @@ impl Stamp {
             export_inputs = std::iter::once(super::build::MANIFEST)
                 .chain(core_wrapper)
                 .chain(output.files.iter().map(|file| file.path.as_str()))
-                .map(|path| {
-                    let digest = Artifact::digest(&workspace.directory, path)?
-                        .to_hex()
-                        .to_string();
-                    Some(Artifact {
-                        path: path.to_string(),
-                        digest,
-                    })
-                })
+                .map(|path| Artifact::snapshot(&workspace.directory, path))
                 .collect::<Option<Vec<_>>>()
                 .unwrap_or_default();
+        }
+        if let Some(path) = core_wrapper {
+            if export_inputs.is_empty() {
+                retained_artifacts.extend(Artifact::snapshot(&workspace.directory, path));
+            }
+        } else if let Some(history) = history
+            && let Some(wrapper) = history
+                .stamps()
+                .find_map(|stamp| stamp.retained_core_wrapper(workspace))
+        {
+            retained_artifacts.push(wrapper);
         }
         serde_json::to_string(&StampRef {
             version: VERSION,
@@ -815,6 +863,59 @@ pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NATIVE-7, #4210: a partial build owns its wrapper without granting
+    /// a warm export. A later build can leave that wrapper in place.
+    #[test]
+    fn partial_builds_retain_the_core_wrapper_across_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let output = hgl_hgraph::Output {
+            files: vec![],
+            units: vec![],
+            executables: vec![],
+            tests: vec![],
+            applications: vec![],
+            providers: vec![],
+        };
+        let program = Program {
+            units: vec![],
+            applications: vec![],
+            tests: None,
+        };
+        let save = |wrapper: Option<&str>| {
+            let history = PreviousBuild::read(&workspace);
+            let json = Stamp::describe(
+                &workspace,
+                "key",
+                vec![],
+                &program,
+                &Coverage::Applications,
+                None,
+                history.as_ref(),
+                &output,
+                wrapper,
+            )
+            .unwrap();
+            Stamp::save(&workspace, &json).unwrap();
+            let build = PreviousBuild::read(&workspace).unwrap();
+            assert!(!build.can_export(&workspace));
+            build
+        };
+        fs::create_dir(root.join("modules")).unwrap();
+        let path = root.join(CORE_WRAPPER);
+        fs::write(&path, super::super::build::core_wrapper_text()).unwrap();
+        let first = save(Some(CORE_WRAPPER));
+        assert!(first.wrote_core_wrapper());
+        fs::write(&path, "// edited\n").unwrap();
+        PreviousBuild::invalidate(&workspace, Some(&first)).unwrap();
+        let second = save(None);
+        assert!(second.stamp.core_wrapper().is_some());
+        fs::remove_file(path).unwrap();
+        PreviousBuild::invalidate(&workspace, Some(&second)).unwrap();
+        assert!(save(None).stamp.core_wrapper().is_none());
+    }
 
     /// #3476: a replacement input may now name either valid stamp. Only
     /// withdraw the active name when that name is safe to change.

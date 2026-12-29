@@ -356,8 +356,8 @@ pub fn application_path(path: &str) -> String {
 /// write yet is reported to `diagnostics`, and the declaration or the
 /// test it is in is left out of its file, with all that reaches it. The
 /// files are then no whole program; each test says whether it can still
-/// be run. Core is written as any module is; what core holds that the
-/// target does not write is reported only where the program reaches it.
+/// be run. Bundled core contributes only the pieces reached by the
+/// program. Explicit source files, including core itself, stay whole.
 /// `providers` are the files of the providers of the program's own natives.
 pub fn transpile(
     lowered: &Lowered,
@@ -405,15 +405,39 @@ pub fn transpile_entries(
     entries: Entries<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Output {
+    transpile_project(
+        lowered,
+        position,
+        providers,
+        entries,
+        false,
+        &|_| false,
+        diagnostics,
+    )
+}
+
+/// Write a project with its dependencies. The driver identifies declarations
+/// from library trees by source location (LIB-10 to LIB-12). Bundled files
+/// already carry their origin (UNIT-11).
+pub fn transpile_project(
+    lowered: &Lowered,
+    position: SourcePosition,
+    providers: ProviderFiles,
+    entries: Entries<'_>,
+    debugger: bool,
+    library: &dyn Fn(Location) -> bool,
+    diagnostics: &mut Diagnostics,
+) -> Output {
     transpile_with(
         lowered,
         &runtime::provides,
         providers,
         Positions {
             source: Some(position),
-            debugger: false,
+            debugger,
         },
         entries,
+        library,
         diagnostics,
     )
 }
@@ -437,15 +461,13 @@ pub fn transpile_for_debugger(
     providers: ProviderFiles,
     diagnostics: &mut Diagnostics,
 ) -> Output {
-    transpile_with(
+    transpile_project(
         lowered,
-        &runtime::provides,
+        position,
         providers,
-        Positions {
-            source: Some(position),
-            debugger: true,
-        },
         Entries::All,
+        true,
+        &|_| false,
         diagnostics,
     )
 }
@@ -459,15 +481,13 @@ pub fn transpile_production(
     providers: ProviderFiles,
     diagnostics: &mut Diagnostics,
 ) -> Output {
-    transpile_with(
+    transpile_project(
         lowered,
-        &runtime::provides,
+        position,
         providers,
-        Positions {
-            source: Some(position),
-            debugger,
-        },
         Entries::Production,
+        debugger,
+        &|_| false,
         diagnostics,
     )
 }
@@ -501,6 +521,7 @@ pub fn transpile_for(
             debugger: false,
         },
         Entries::All,
+        &|_| false,
         diagnostics,
     )
 }
@@ -517,6 +538,7 @@ fn transpile_with(
     providers: ProviderFiles,
     positions: Positions<'_>,
     entries: Entries<'_>,
+    library: &dyn Fn(Location) -> bool,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     let program = lowered.program;
@@ -539,8 +561,14 @@ fn transpile_with(
             }
         })
         .collect();
-    let (output, blocking) =
-        assemble::output(program, &written, natives, entries, positions.debugger);
+    let (output, blocking) = assemble::output(
+        program,
+        &written,
+        natives,
+        entries,
+        positions.debugger,
+        library,
+    );
     // A piece of the program that reaches a piece of core's that is not
     // written is reported with what that piece lacks, once.
     for diagnostic in blocking {

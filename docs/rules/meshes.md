@@ -76,12 +76,14 @@ lowering: done
 - Condition 2: `ServicePlan::composition` includes hosts. Direct service reads lead to the host and its sends and publications lead to their readers. Feedback breaks these dependencies.
 - Conditions 3 and 4: every implementation laid out must have its services bound. The group calls them as one adaptor. An outside ask counts as a call of a subscribe for cycle detection. Tests in `meshes`, `flow` and `service_timing`.
 - Condition 3: admission checks a selected implementation even when it has no instance. A default block that the choice replaced contributes no calls (GEN-40, SVC-11).
+- A dispatch target ruled out by the selector contributes neither asks nor service calls (GEN-39e.7). The run still checks every implementation laid out for a mesh.
 
 ## MESH-9
 
 analyser: partial
 
 - Check fixed configuration options and supply the implicit `path` on calls and function references. For a generic callback, check each option against its type after substitution. Declaring `path` rejects.
+- A configured mesh passed through a function parameter supplies its written option values as hidden arguments in source order (FN-17, FN-18, #4205). The specialization key records the ordered option names, and the lowered ask takes defaults for omitted options.
 
 lowering: partial
 
