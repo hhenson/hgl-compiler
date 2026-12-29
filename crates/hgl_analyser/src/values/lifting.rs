@@ -545,13 +545,15 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
 
 /// Reports each of `reports`, what an instance's graph is rejected for, at
 /// each call in `from` that makes the instance. `message` labels the place
-/// in the body. ERR-9: a fault that the walk of forwarded instances has
-/// told at that call already is not told there again.
+/// in the body. ERR-9: `told_at` says whether an existing report tells a
+/// fault at a call already, as the walk of forwarded instances may have,
+/// and it is not told there again.
 pub(super) fn report_instance_checks(
     reports: &Diagnostics,
     from: &[Location],
     diagnostics: &mut Diagnostics,
     message: &str,
+    told_at: fn(&Diagnostic, &Diagnostic, Location) -> bool,
 ) {
     for report in reports.as_slice() {
         if diagnostics.as_slice().contains(report)
@@ -560,7 +562,7 @@ pub(super) fn report_instance_checks(
             continue;
         }
         for &root in from {
-            let told = |existing: &Diagnostic| super::requirements::told_at(existing, report, root);
+            let told = |existing: &Diagnostic| told_at(existing, report, root);
             if diagnostics.as_slice().iter().any(told) {
                 continue;
             }

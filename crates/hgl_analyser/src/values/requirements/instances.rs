@@ -902,7 +902,13 @@ pub(in crate::values) fn instances_hold(
                         reports,
                         diagnostics,
                     );
-                    lifting::report_instance_checks(&elsewhere, &from, diagnostics, message);
+                    lifting::report_instance_checks(
+                        &elsewhere,
+                        &from,
+                        diagnostics,
+                        message,
+                        told_at,
+                    );
                 }
             }
             if recheck_endpoints {
@@ -1760,11 +1766,7 @@ pub(in crate::values) fn emit_instance_report(
 
 /// True when `existing` tells this rejection at `innermost`, the call
 /// that makes the instance directly.
-pub(in crate::values) fn told_at(
-    existing: &Diagnostic,
-    report: &Diagnostic,
-    innermost: Location,
-) -> bool {
+fn told_at(existing: &Diagnostic, report: &Diagnostic, innermost: Location) -> bool {
     existing.code == report.code
         && existing.message == report.message
         && existing.primary == innermost
