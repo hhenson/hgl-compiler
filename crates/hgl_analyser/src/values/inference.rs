@@ -61,6 +61,23 @@ enum CallbackOrder {
     Shared { index: usize, input: SourceUse },
 }
 
+/// EXPR-10, GEN-8. A braced configuration entry takes precedence over
+/// a generic value, which in turn takes precedence over an ordinary input.
+pub(super) fn named_value_index(signature: &Signature, name: &str, brace: bool) -> Option<usize> {
+    if brace
+        && signature
+            .parameters
+            .iter()
+            .any(|p| p.configuration && p.name == name)
+    {
+        return None;
+    }
+    signature
+        .generics
+        .iter()
+        .position(|generic| matches!(generic.kind, GenericKind::Value(_)) && generic.name == name)
+}
+
 /// GEN-13: substitute known generics into a value parameter's declared
 /// type. An unresolved parameter leaves its place unknown.
 pub(super) fn generic_value_place(
@@ -454,24 +471,12 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
         braces_only: bool,
     ) -> Vec<(usize, SourceUse)> {
-        let generics = &signature.generics;
         let mut named = Vec::new();
         for (brace, name, value) in self.call_entries(list) {
             let Some(name) = name.filter(|_| brace || !braces_only) else {
                 continue;
             };
-            // EXPR-10: only braces give a configuration parameter.
-            if brace
-                && signature.parameters.iter().any(|parameter| {
-                    parameter.configuration && parameter.name == name.text.as_ref()
-                })
-            {
-                continue;
-            }
-            let index = generics.iter().position(|generic| {
-                matches!(generic.kind, GenericKind::Value(_)) && generic.name == name.text.as_ref()
-            });
-            let Some(index) = index else {
+            let Some(index) = named_value_index(signature, name.text.as_ref(), brace) else {
                 continue;
             };
             // Given among the call's generic arguments too, `f<2>(N:

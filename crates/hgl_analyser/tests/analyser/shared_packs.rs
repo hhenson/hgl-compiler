@@ -2655,22 +2655,16 @@ const fn relay<...Us{{2}}>(rest: tuple<...Us>, named: ...{{Us}}) -> bool
         if name != "rest" {
             exclusions.push_str(r#" && !("rest" in arg_keys(Us))"#);
         }
-        if name == "extra" {
-            let prefixed = source.replace("=> need(", "=> need<0>(");
-            rejects(
-                &prefixed.replace("EXCLUDE", &exclusions),
-                "constraint/requires.unmet",
-            );
-        }
-        rejects(
-            &source.replace("EXCLUDE", &exclusions),
-            "constraint/requires.unmet",
-        );
+        let invalid = source.replace("EXCLUDE", &exclusions);
+        rejects(&invalid, "constraint/requires.unmet");
         exclusions.push_str(&format!(r#" && !("{name}" in arg_keys(Us))"#));
         let valid = source.replace("EXCLUDE", &exclusions);
         accepts(&valid);
         if name == "extra" {
-            accepts(&valid.replace("=> need(", "=> need<0>("));
+            for call in ["need<0>(", "need{extra: 0}("] {
+                rejects(&invalid.replace("need(", call), "constraint/requires.unmet");
+                accepts(&valid.replace("need(", call));
+            }
         }
     }
 }

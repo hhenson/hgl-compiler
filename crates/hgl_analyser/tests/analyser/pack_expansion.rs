@@ -562,6 +562,9 @@ const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
 "#;
     rejects_with(public, "type/generic.argument_constant");
     accepts(&public.replace("const side:", "const mode:"));
+    let braced = public.replace("keyed<0>", "keyed{side: 0}");
+    rejects_with(&braced, "type/generic.argument_constant");
+    accepts(&braced.replace("side:", "mode:"));
 
     let sibling = r#"operator route<T, ...Ks{1}>(tag: T, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
 impl const fn route<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true

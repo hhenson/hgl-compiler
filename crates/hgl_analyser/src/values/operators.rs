@@ -246,14 +246,8 @@ impl<'a> Typer<'a> {
             crate::selections::Form::Named,
             expected,
         );
-        let (result, named_tuple) =
-            match &self.env.program.modules[operator.module].details[operator.declaration] {
-                Detail::Callable(signature) => (
-                    signature.result.as_ref(),
-                    self.named_tuple_spread(list, signature).is_some(),
-                ),
-                _ => (None, false),
-            };
+        let unit = &self.env.program.modules[operator.module];
+        let (result, named_tuple) = self.spread_receiver(list, unit, operator.declaration);
         if let Some(call) =
             self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
                 typer
@@ -330,7 +324,7 @@ impl<'a> Typer<'a> {
         if call.before_spread
             || (request.dependent.is_some()
                 && call.supposed.is_none()
-                && self.named_tuple_spread(list, public).is_some())
+                && self.named_tuple_spread(list, public, true).is_some())
         {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
@@ -1362,7 +1356,7 @@ impl<'a> Typer<'a> {
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
             named_spread: if call.supposed.is_none() {
-                self.named_tuple_spread(list, public)
+                self.named_tuple_spread(list, public, request.dependent.is_some())
             } else {
                 None
             },
@@ -3229,7 +3223,7 @@ impl<'a> Typer<'a> {
             }
             if parameter.pack == Some(Pack::Named)
                 && supposed.is_none()
-                && let Some(source) = self.named_tuple_spread(list, public)
+                && let Some(source) = self.named_tuple_spread(list, public, dependent.is_some())
             {
                 self.check_spread_bounds(list, &parameter.name, bounds, source);
                 // FN-8, FN-18. Only ordinary spreads go through name_key.

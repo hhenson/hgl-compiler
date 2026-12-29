@@ -180,6 +180,22 @@ impl<'a> Typer<'a> {
         .then_some(source)
     }
 
+    /// FN-19. Functions and operators use the same declaration-time
+    /// spread check. Only braces can supply generics beside a dependent pack.
+    pub(super) fn spread_receiver<'s>(
+        &self,
+        list: &SourceUse,
+        unit: &'s crate::Module,
+        declaration: usize,
+    ) -> (Option<&'s Type>, bool) {
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            return (None, false);
+        };
+        let braces_only = super::dependent_packs::dependent_slot(unit, signature).is_some();
+        let spread = self.named_tuple_spread(list, signature, braces_only);
+        (signature.result.as_ref(), spread.is_some())
+    }
+
     /// GEN-7c, GEN-32. Before expansion a tuple and a whole spread can
     /// already identify the same pack. Judge the keys at the declaration
     /// while leaving the actual entries for the instance. GEN-8b excludes
@@ -189,6 +205,7 @@ impl<'a> Typer<'a> {
         &self,
         list: &SourceUse,
         signature: &crate::types::Signature,
+        braces_only: bool,
     ) -> Option<Location> {
         if self.env.inputs.pack_inputs.is_some() {
             return None;
@@ -203,7 +220,15 @@ impl<'a> Typer<'a> {
         let generic = signature.parameters[receiver].type_pack(&signature.generics)?;
         let at = signature.generics[generic].at;
         let mut tuple = false;
-        for (_, name, value) in self.call_entries(list) {
+        for (brace, name, value) in self.call_entries(list) {
+            // GEN-8. A named generic reserves its name without filling a slot.
+            if let Some(name) = &name
+                && (brace || !braces_only)
+                && super::inference::named_value_index(signature, name.text.as_ref(), brace)
+                    .is_some()
+            {
+                continue;
+            }
             let slot = match name {
                 Some(name) => signature
                     .parameters
@@ -820,7 +845,7 @@ impl<'a> Typer<'a> {
         for index in [positional_pack, named_pack].into_iter().flatten() {
             if Some(index) == named_pack
                 && let Some(signature) = signature
-                && let Some(source) = self.named_tuple_spread(list, signature)
+                && let Some(source) = self.named_tuple_spread(list, signature, dependent.is_some())
             {
                 // hold_call_pack checks the type pack's bounds against
                 // the tuple. Check only the value parameter's own bounds here.
