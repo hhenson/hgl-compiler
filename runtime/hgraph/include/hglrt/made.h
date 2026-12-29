@@ -274,6 +274,29 @@ namespace detail {
 template <class S, class Key>
 std::optional<GivenSource> live_part(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key);
 
+/// IDX-6, TIME-10: use the ordinary reader's designation, including
+/// changes of membership that have no value tick. Moving to another
+/// present entry publishes true again, even for the same producer.
+template <class V>
+struct SelectedEntryPresent {
+    static constexpr auto name = "hgl.selected_entry_present";
+
+    static void eval(hgraph::In<"entry", hgraph::REF<V>, hgraph::InputValidity::Unchecked> entry,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        out.set(!designation(entry).is_empty());
+    }
+};
+
+/// TIME-9a.1: keep the reader's declared view and make the concrete
+/// fields follow its actual reference, including a silent key's lifetime.
+template <class V>
+void follow_selected(hgraph::Port<V>& reader, const GivenSource& source) {
+    auto& wiring = reader.checked_wiring();
+    const auto present = hgraph::wire<SelectedEntryPresent<V>>(wiring, reader);
+    reader.set_selected(choose_given(wiring, hgraph::schema_descriptor<V>::ts_meta(),
+                                     {present.erased(), std::nullopt}, std::nullopt, source));
+}
+
 /// A connection that `select` wires, selected from every one of `parts`
 /// (TIME-9a.1).
 template <class V, class S, class Key, class Select>
@@ -286,7 +309,7 @@ hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::P
         }
         if (selected.common()) {
             if (auto source = live_part(collection, key)) {
-                made.set_selected(std::move(*source));
+                follow_selected(made, *source);
             }
         } else {
             made.set_facts({.none = selected.none()});
@@ -339,6 +362,14 @@ hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const h
         return book.facts()->open_parts ? select() : detail::selected_from<V>(book, selector, select);
     }
     if (auto given = detail::given_at(book, *key)) {
+        if constexpr (detail::plain_abstract<V>) {
+            // IDX-7: even a fixed lookup can name a temporary entry.
+            if (book.facts()->lookup && given->own().schema != hgraph::schema_descriptor<V>::ts_meta()) {
+                hgraph::Port<V> reader = select();
+                detail::follow_selected(reader, given->given());
+                return reader;
+            }
+        }
         return *given;
     }
     return select();

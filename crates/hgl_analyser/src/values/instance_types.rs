@@ -24,7 +24,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::Slot;
 use crate::hir::TypePackArgument;
-use crate::key_types::struct_packs;
+use crate::key_types::applied_packs;
 use crate::pack_types::PackTypes;
 use crate::program::{Program, Role};
 use crate::signals::is_signal;
@@ -93,12 +93,19 @@ pub(crate) fn instance_types(
 ) {
     let signature = match program.modules[callee.0].details.get(callee.1) {
         Some(Detail::Callable(signature)) => signature,
-        Some(Detail::Struct(_)) => {
+        Some(Detail::Struct(read)) => {
             // ERR-9: an application that gives another number of arguments
             // has been refused where it is written.
             let mut seen = Vec::new();
             if miscounted(program, callee, given).is_none()
-                && let Some(fault) = field_fault(program, callee, given, (&[], 0), &mut seen)
+                && let Some(fault) = field_fault(
+                    program,
+                    callee,
+                    given,
+                    read.pack_widths(packs_given).as_deref(),
+                    (&[], 0),
+                    &mut seen,
+                )
             {
                 fault.report(fault.field, None, diagnostics);
             }
@@ -464,6 +471,8 @@ pub(super) fn valid_struct_counts(program: &Program, ty: &Type) -> bool {
     application_fault(program, ty, (&[], 0), &mut Vec::new()).is_none()
 }
 
+type SeenApplication = ((usize, usize), Vec<Argument>, Option<Vec<usize>>);
+
 /// The first miscounted struct application in `ty`, a type with the
 /// instance's arguments in place, itself or in the fields of a struct it
 /// applies. `path` is the fields followed to it, and `depth` how many
@@ -474,12 +483,13 @@ fn application_fault(
     program: &Program,
     ty: &Type,
     (path, depth): (&[(String, Location)], usize),
-    seen: &mut Vec<((usize, usize), Vec<Argument>)>,
+    seen: &mut Vec<SeenApplication>,
 ) -> Option<Miscount> {
     if let Type::Named {
         module,
         declaration,
         arguments,
+        widths,
         kind: NamedKind::Struct,
         ..
     } = ty
@@ -494,7 +504,14 @@ fn application_fault(
                 problem,
             });
         }
-        if let Some(fault) = field_fault(program, callee, arguments, (path, depth), seen) {
+        if let Some(fault) = field_fault(
+            program,
+            callee,
+            arguments,
+            widths.as_deref(),
+            (path, depth),
+            seen,
+        ) {
             return Some(fault);
         }
     }
@@ -512,8 +529,9 @@ fn field_fault(
     program: &Program,
     callee: (usize, usize),
     arguments: &[Argument],
+    widths: Option<&[usize]>,
     (path, depth): (&[(String, Location)], usize),
-    seen: &mut Vec<((usize, usize), Vec<Argument>)>,
+    seen: &mut Vec<SeenApplication>,
 ) -> Option<Miscount> {
     let Some(Detail::Struct(read)) = program.modules[callee.0].details.get(callee.1) else {
         return None;
@@ -539,18 +557,18 @@ fn field_fault(
     if depth >= DEPTH
         || seen.len() >= APPLICATIONS
         || arguments.iter().any(unknown)
-        || seen
-            .iter()
-            .any(|(id, given)| *id == callee && given == arguments)
+        || seen.iter().any(|(id, given, split)| {
+            *id == callee && given == arguments && split.as_deref() == widths
+        })
     {
         return None;
     }
-    let given = struct_packs(read, arguments);
+    let given = applied_packs(read, arguments, widths);
     if read.generics.is_empty() || given.len() != packs_of(&read.generics).len() {
         return None;
     }
-    seen.push((callee, arguments.to_vec()));
-    let map = read.single_arguments(arguments);
+    seen.push((callee, arguments.to_vec(), widths.map(<[usize]>::to_vec)));
+    let map = read.single_arguments_in(arguments, widths);
     let packs = PackTypes::new(&read.generics, &given);
     let mut follow = |ty: &Type, path: &[(String, Location)]| {
         // What names no parameter of the struct is told where it is written.

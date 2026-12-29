@@ -152,6 +152,26 @@ fn selected_length(i: i64, first: Round, second: Round) -> i64 {
     return len(book)
 }
 
+# IDX-6, IDX-7, TIME-10: a live read follows the entry created by
+# the write, even when its producer is the same at each position.
+fn written_radius(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return radius(book[key])
+}
+
+fn temporary_radius(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return radius(book["y"])
+}
+
+fn written_position_radius(i: i64, first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [first, first]
+    row[i] = second
+    return radius(row[i])
+}
+
 # IDX-6, IDX-7: compare a live read with an earlier live write.
 fn written_length(i: i64, at: i64, first: Round, second: Round) -> i64 {
     var shapes: list<Shape> = [first, first]
@@ -305,6 +325,23 @@ test shape_held {
 test live_selection_after_writes {
     let a = Round(name: "a", radius: 2.0)
     let b = Round(name: "b", radius: 5.0)
+    # TIME-10: a new designation samples even a silent producer.
+    assert eval written_radius(key: ["y", "z", "z"], first: [a], second: [b]) == [5.0, 5.0, _]
+    assert eval written_position_radius(i: [0, 1, -1, 0, 0], first: [a], second: [b])
+        == [5.0, 5.0, _, 5.0, _]
+    # IDX-6, SET-1: radius alone cannot create a new key. Removing
+    # the declared field withdraws the entry until it is supplied again.
+    assert eval written_radius(
+        key: ["y"], first: [a], second: [
+            delta<Round>(radius: 5.0), delta<Round>(name: "b"), delta<Round>(removed: ["name"]),
+            delta<Round>(radius: 6.0), delta<Round>(name: "c"),
+        ],
+    ) == [_, 5.0, _, _, 6.0]
+    assert eval temporary_radius(
+        key: ["y"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [_, 5.0]
+    # The original owns x even while the replacement has no declared value.
+    assert eval written_radius(key: ["x"], first: [a], second: [delta<Round>(radius: 5.0)]) == [5.0]
     assert eval selected_length(i: [-3, -1], first: [a], second: [b]) == [_, 1]
     assert eval selected_length(i: [-1, _], first: [_, a], second: [_, b]) == [_, 1]
     assert eval written_length(i: [-3, -1], at: [1], first: [a], second: [b]) == [_, 1]

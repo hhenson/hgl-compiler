@@ -218,7 +218,10 @@ struct ChosenLeaf {
             keyed_detail::withdraw_entry(target);
             keyed_detail::drop_left_parts(target);
         } else {
-            write_child(target, fields.base().indexed_child_at(static_cast<std::size_t>(at)), previous.get() != at);
+            // TIME-10: the designation may change without changing sides.
+            // Sample the new entry even when its producer stayed silent.
+            const bool sample = previous.get() != at || (at == 1 && choose.modified());
+            write_child(target, fields.base().indexed_child_at(static_cast<std::size_t>(at)), sample);
         }
         previous.set(at);
     }
