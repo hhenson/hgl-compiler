@@ -53,7 +53,7 @@ fn graph<'a>(lowered: &'a Lowered, name: &str) -> &'a Graph {
     body(lowered, (module, index))
 }
 
-/// The graph of the candidate whose first parameter is an `atomic` of `taken`.
+/// The graph of the candidate whose selector is an `atomic` of `taken`.
 fn candidate<'a>(lowered: &'a Lowered, taken: &str) -> &'a Graph {
     let module = unit(lowered.program);
     let declared = &lowered.program.modules[module];
@@ -64,7 +64,8 @@ fn candidate<'a>(lowered: &'a Lowered, taken: &str) -> &'a Graph {
                 declared.declarations[index].kind,
                 DeclarationKind::Implementation(..)
             ) && matches!(&declared.details[index], Detail::Callable(signature)
-                if signature.parameters[0].ty.to_string() == taken)
+                if signature.positional_parameters().next()
+                    .is_some_and(|(_, parameter)| parameter.ty.to_string() == taken))
         })
         .expect("the candidate");
     body(lowered, (module, index))
@@ -266,6 +267,194 @@ test parts {
         assert_eq!(printed.matches(" switch on a round in [").count(), 2);
         assert_eq!(printed.matches(" switch entering a round in [").count(), 1);
         assert_eq!(printed.matches(" plain in [").count(), 1);
+    });
+}
+
+/// GEN-39g.3–4, 6, TIME-12: a fixed store key is checked in each caller,
+/// but neither a declared body nor a generic instance specializes on it.
+#[test]
+fn a_fixed_store_key_preserves_the_entry_and_the_round() {
+    let source = r#"
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn mark(const key: str, spot: f64) -> f64 {
+    inject global_state
+    when valid(spot) {
+        put(global_state, key, spot)
+        return spot
+    }
+}
+dispatch worth{const key: str = "worth"}(what: atomic<Instrument>, spot: f64) -> f64 {
+    return mark(key, spot)
+}
+impl fn worth{const key: str}(what: atomic<Note>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return worth{key: key}(inner, mark(key, spot)) - 1.0
+}
+fn book{const key: str = "worth"}(what: atomic<Note>, spot: f64) -> f64 =>
+    worth{key: key}(what, mark(key, spot))
+fn priced<T>{const key: str = "worth"}(what: atomic<T>, spot: f64) -> f64
+    requires T == Note => worth{key: key}(what, mark(key, spot))
+test parts {
+    assert eval book(what: [Note(id: "a")], spot: [5.0]) == [5.0]
+    assert eval priced<Note>(what: [Note(id: "b")], spot: [6.0]) == [6.0]
+}
+"#;
+    with_lowered(source, |lowered| {
+        let module = unit(lowered.program);
+        let program = (module, Some(0));
+        let priced = declaration(&lowered.program.modules[module], "priced");
+        let [made] = lowered.instances.declared(module, priced) else {
+            panic!("one instance of priced");
+        };
+        let body = lowered.graphs.body(BodyId::Instance(made.position()));
+        let body = body.expect("a graph").as_ref().expect("a lowered graph");
+        for caller in [graph(lowered, "book"), &body.graph] {
+            let entry = dispatched(lowered, caller);
+            let entry = entry.plan(program).expect("the call into the round");
+            assert_eq!(entry.enters, [program]);
+            assert!(entry.rounds.is_empty());
+            assert!(entry.plain(program).is_some());
+        }
+
+        let inner = dispatched(lowered, candidate(lowered, "Note"));
+        let inner = inner.plan(program).expect("the call on the round");
+        assert_eq!(inner.rounds, [program]);
+        assert!(inner.enters.is_empty());
+        assert!(!inner.chooses && inner.arms.len() == 1);
+        assert!(inner.plain(program).is_none());
+    });
+}
+
+const STORE_ROUND: &str = r#"
+struct Note : Instrument { inner: atomic<Note?> = null }
+dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 => spot
+impl fn worth(what: atomic<Note>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return worth(inner, spot) - 1.0
+}
+
+fn log_spot(const key: str, const pattern: str, spot: f64) -> f64 {
+    inject global_state
+    when valid(spot) {
+        put(global_state, key, format(pattern, spot))
+        return spot
+    }
+}
+operator label<T>{const pattern: str = "{}"}(value: T) -> str
+impl const fn label{const pattern: str}(value: i64) -> str => pattern
+impl const fn label{const pattern: str}(value: f64) -> str => format(pattern, value)
+const fn save<T>(store: GlobalState, const key: str, value: T)
+    requires label{pattern: str}(T) -> str {
+    put(store, key, label{pattern: key}(value))
+}
+fn saved(const key: str, spot: f64) -> f64 {
+    inject global_state
+    when valid(spot) {
+        save(global_state, key, 1)
+        return spot
+    }
+}
+"#;
+
+/// GEN-39g.6, FMT-3, TIME-12: a formatting pattern can have different
+/// store proofs in the two passes. A conditional pattern can be read
+/// solely for its store proof once the i64 implementation is selected.
+#[test]
+fn store_proofs_do_not_change_which_call_enters_a_round() {
+    let source = r#"
+fn mixed{const key: str = "price", const pattern: str = "{}"}(
+    what: atomic<Note>, spot: f64
+) -> f64 => worth(what, log_spot(key, pattern, spot))
+fn selected{const key: str = "count"}(what: atomic<Note>, spot: f64) -> f64 =>
+    worth(what, saved(key, spot))
+test parts {
+    assert eval mixed(what: [Note(id: "a")], spot: [5.0]) == [5.0]
+    assert eval selected(what: [Note(id: "b")], spot: [6.0]) == [6.0]
+}
+"#;
+    with_lowered(&[STORE_ROUND, source].concat(), |lowered| {
+        let module = unit(lowered.program);
+        let program = (module, Some(0));
+        for (name, retained) in [("mixed", 1), ("selected", 0)] {
+            let index = declaration(&lowered.program.modules[module], name);
+            let [made] = lowered.instances.declared(module, index) else {
+                panic!("one instance of {name}");
+            };
+            assert_eq!(made.key().constants.len(), retained);
+            // The checked instance has an extra fixed input. Its store
+            // route proves only the key, never the separate pattern.
+            {
+                let checked = lowered.program.instances();
+                let ids = checked.of_declaration((module, index));
+                assert!(ids.iter().any(|&id| {
+                    let inputs = &checked.get(id).key().constants;
+                    inputs.len() == retained + 1
+                        && inputs.iter().filter(|entry| entry.store_fixed).count() == 1
+                }));
+            }
+            let caller = lowered
+                .program
+                .dispatch_tables
+                .iter()
+                .flat_map(|table| &table.entries)
+                .filter_map(|(key, _)| key.as_ref())
+                .find(|key| key.declaration == (module, index))
+                .expect("the caller in the round table");
+            assert_eq!(caller.constants.len(), retained);
+            if let [pattern] = caller.constants.as_slice() {
+                assert_eq!(pattern.key, "str:2:{}");
+                assert!(!pattern.store_fixed);
+            }
+            let body = lowered.graphs.body(BodyId::Instance(made.position()));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let call = dispatched(lowered, &body.graph);
+            let plan = call.plan(program).expect("a call into the round");
+            assert_eq!(plan.enters, [program], "{name}");
+            assert!(plan.rounds.is_empty() && plan.plain(program).is_some());
+        }
+    });
+}
+
+/// GEN-39b.6, GEN-39g.6, FMT-3, TIME-12: the dispatch formats with
+/// second and stores under first. Its implementation reverses the options
+/// and selects formatting only for first through the f64 use of save.
+#[test]
+fn the_implementation_selects_its_own_const_inputs_on_entry_to_a_round() {
+    let source = r#"
+fn logged(const key: str, spot: f64) -> f64 {
+    inject global_state
+    when valid(spot) {
+        save(global_state, key, spot)
+        return spot
+    }
+}
+dispatch quote{const first: str = "first {}", const second: str = "second {}"}(
+    what: atomic<Instrument>, spot: f64
+) -> f64 => log_spot(first, second, spot)
+impl fn quote{const second: str, const first: str}(what: atomic<Note>, spot: f64) -> f64 =>
+    worth(what, saved(second, logged(first, spot)))
+fn book(what: atomic<Note>, spot: f64) -> f64 => quote(what, spot)
+test parts {
+    assert eval book(what: [Note(id: "a")], spot: [5.0]) == [5.0]
+}
+"#;
+    with_lowered(&[STORE_ROUND, source].concat(), |lowered| {
+        let program = (unit(lowered.program), Some(0));
+        let call = dispatched(lowered, graph(lowered, "book"));
+        let plan = call.plan(program).expect("the call of quote");
+        let arm = plan.plain(program).expect("the Note implementation");
+        let position = arm.instance.expect("the quote instance");
+        let made = lowered.instances.at(position).expect("the implementation");
+        let [pattern] = made.key().constants.as_slice() else {
+            panic!("only the f64 pattern specializes quote");
+        };
+        assert_eq!(made.signature.parameters[pattern.slot].name, "first");
+        let body = lowered.graphs.body(BodyId::Instance(position));
+        let body = body.expect("a graph").as_ref().expect("a lowered graph");
+        let entry = dispatched(lowered, &body.graph);
+        let plan = entry.plan(program).expect("the call of worth");
+        assert_eq!(plan.enters, [program]);
+        assert!(plan.rounds.is_empty() && plan.plain(program).is_some());
     });
 }
 

@@ -51,6 +51,8 @@ pub enum WhyUnmade {
     Limits(CallableLimit),
     /// It is past the instances the compiler follows (GEN-13).
     Followed,
+    /// No body is available for a program-specific choice (GEN-39c, GEN-40).
+    Implementation,
 }
 
 impl From<Missing> for WhyUnmade {
@@ -100,12 +102,18 @@ impl Bodies<'_> {
     /// True where the declared body of `declaration`, or of a graph it
     /// composes at any depth, may call an interface.
     pub(super) fn may_call_a_service(self, declaration: Id) -> bool {
-        may_call_a_service(self.program, declaration)
+        may_call_a_service(self.program, declaration, false)
+    }
+
+    /// The table has selected precisely this block, even where it is
+    /// the public declaration's own default (MESH-8).
+    pub(super) fn implementation_calls_service(self, declaration: Id) -> bool {
+        may_call_a_service(self.program, declaration, true)
     }
 }
 
 /// [`Bodies::may_call_a_service`].
-fn may_call_a_service(program: &Program, declaration: Id) -> bool {
+fn may_call_a_service(program: &Program, declaration: Id, selected: bool) -> bool {
     let mut search = Search {
         program,
         seen: BTreeSet::new(),
@@ -113,7 +121,11 @@ fn may_call_a_service(program: &Program, declaration: Id) -> bool {
         in_core: false,
         found: false,
     };
-    search.declaration(declaration);
+    if selected {
+        search.body(declaration);
+    } else {
+        search.declaration(declaration);
+    }
     while let Some((module, declaration)) = search.waiting.pop() {
         if search.found {
             break;
@@ -144,7 +156,20 @@ struct Search<'a> {
 
 impl Search<'_> {
     /// Meets a call of `declaration`.
-    fn declaration(&mut self, (module, declaration): Id) {
+    fn declaration(&mut self, id: Id) {
+        // SVC-11, MESH-8: inside an unmade graph there may be no
+        // concrete arguments to select a table. Include its candidates,
+        // even for a declaration without a default block.
+        if self.program.modules[id.0].declarations[id.1]
+            .kind
+            .chooses_per_program()
+        {
+            self.operator(id);
+        }
+        self.body(id);
+    }
+
+    fn body(&mut self, (module, declaration): Id) {
         let unit = &self.program.modules[module];
         if unit.declarations[declaration].kind.interface().is_some() {
             self.found = true;
@@ -161,7 +186,7 @@ impl Search<'_> {
             for (position, one) in unit.declarations.iter().enumerate() {
                 let of = one.kind.candidate().and_then(|(_, of)| of);
                 if of.is_some_and(|of| (of.module, of.declaration) == operator) {
-                    self.declaration((module, position));
+                    self.body((module, position));
                 }
             }
         }
