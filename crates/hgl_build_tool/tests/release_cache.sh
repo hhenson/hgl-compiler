@@ -141,7 +141,10 @@ printf '#define FIXTURE_MODE 2\n' > "$root/headers-B/release-config.h"
 
 export HGL_RELEASE_SOURCE_FMT=$root/current
 rm "$root/B/doc-link"
+# Staging adds owner-write permission, so changing 0444 to 0644 alone
+# would reuse the earlier public fixture's staged snapshot.
 chmod 0644 "$root/B/LICENSE"
+printf '%s' 'umask fixture' > "$root/B/LICENSE"
 (
     umask 077
     prepare private-mask miss
