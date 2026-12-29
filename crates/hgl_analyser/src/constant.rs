@@ -774,6 +774,18 @@ fn non_null(ty: &Type) -> &Type {
     }
 }
 
+/// TYPE-3, TYPE-14: a struct or its nullable form. Inheritance applies
+/// at this boundary, never inside a collection's element type.
+pub(crate) fn struct_place(ty: &Type) -> bool {
+    matches!(
+        non_null(ty),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
 /// The enum `ty` is, under any `?`.
 fn enum_place(ty: &Type) -> Option<(usize, usize)> {
     match ty {
@@ -1781,7 +1793,7 @@ fn constant_expression(
 
 /// The type a constant's declaration, or a generic value parameter's,
 /// writes, as far as it can be read before the program's types are:
-/// a scalar, an enum, a generic parameter, and a nullable, list, set
+/// a scalar, an enum, a plain struct, a parameter, and a nullable, list, set
 /// or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
 /// written type: its owner, that owner's body and its use there.
@@ -1870,14 +1882,30 @@ pub(crate) fn written_type(
                 Binding::Declarations {
                     module,
                     declarations,
-                } => declarations
-                    .iter()
-                    .copied()
-                    .find(|&declaration| {
-                        program.modules[*module].declarations[declaration].kind
-                            == DeclarationKind::Enum
-                    })
-                    .map(|declaration| enum_type(program, (*module, declaration))),
+                } => declarations.iter().find_map(|&declaration| {
+                    // GEN-8, EXPR-5: keep the nominal type on both sides of
+                    // a written argument even before signatures are read.
+                    let declared = &program.modules[*module].declarations[declaration];
+                    match declared.kind {
+                        DeclarationKind::Enum => Some(enum_type(program, (*module, declaration))),
+                        DeclarationKind::Struct => {
+                            // A bare application taking defaults still needs
+                            // the full type reader for its arguments.
+                            let body = body_of(program, declared.owner?)?;
+                            if !body.declaration.generics.is_empty() {
+                                return None;
+                            }
+                            Some(Type::Named {
+                                name: declared.name.clone(),
+                                module: *module,
+                                declaration,
+                                arguments: Vec::new(),
+                                kind: NamedKind::Struct,
+                            })
+                        }
+                        _ => None,
+                    }
+                }),
                 Binding::Local { .. } => None,
             }
         }
@@ -2447,8 +2475,8 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // EXPR-6: `!` requires a bool. Its operand's integer type cannot
     // make `!1` an integer expression.
     let not_bool = |ty: &Type| !unknown(ty) && *ty != Type::Scalar(Scalar::Bool);
-    let invalid_operands = read.invalid_operands
-        || (operator == UnaryOperator::Not && read.ty.as_ref().is_some_and(not_bool));
+    let of_no_bool = operator == UnaryOperator::Not && read.ty.as_ref().is_some_and(not_bool);
+    let invalid_operands = read.invalid_operands || of_no_bool;
     // NUM-2: the negation of the least `i64` is no `i64`; OPS-10 and
     // TEN-2 say the same of a duration and a tenor counts.
     let fails = operator == UnaryOperator::Negate
@@ -2467,7 +2495,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         parts: Vec::new(),
         failed: read.failed || fails,
         invalid_operands,
-        mistyped: read.mistyped || invalid_operands,
+        mistyped: read.mistyped || of_no_bool,
     })
 }
 
@@ -2627,10 +2655,18 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
                 | BinaryOperator::Greater
                 | BinaryOperator::GreaterEqual
         );
-    left.mistyped |= compares && differ(&left.ty, &right.ty);
+    // OPS-12: a program may declare a candidate for two such types.
+    let undeclared = || {
+        let followed = scope.constants.left_out.borrow();
+        !followed.declared_for_apart(scope.program, (at.owner, at.used), operator)
+    };
+    left.mistyped |= compares && differ(&left.ty, &right.ty) && undeclared();
     let mistyped = left.mistyped || right.mistyped;
     if !equality && (nullable(&left) || nullable(&right)) {
-        return Ok(Typed::invalid_operation());
+        return Ok(Typed {
+            mistyped: mistyped || undeclared(),
+            ..Typed::invalid_operation()
+        });
     }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
     let boolean = Type::Scalar(Scalar::Bool);
@@ -2694,7 +2730,12 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         };
         return Ok(Typed::of(value, Some(boolean)));
     }
-    Ok(fold_binary(operator, left, right))
+    let invalid = left.invalid_operands || right.invalid_operands;
+    let read = fold_binary(operator, left, right);
+    Ok(Typed {
+        mistyped: mistyped || !invalid && read.invalid_operands && undeclared(),
+        ..read
+    })
 }
 
 /// EXPR-6: whether `left`, the left operand of an `&&` or `||`, may come to a
@@ -2774,7 +2815,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         parts: Vec::new(),
         failed,
         invalid_operands,
-        mistyped: left.mistyped || right.mistyped || invalid_operands,
+        mistyped: left.mistyped || right.mistyped,
     }
 }
 

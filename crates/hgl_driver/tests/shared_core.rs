@@ -92,6 +92,16 @@ fn shared_core_matches_fresh() {
         ],
         Some(("module.duplicate_part", 1)),
     ));
+    // TST-18/20: core supplies the surviving program. The restored file
+    // changes the assembled core and must participate in resolution.
+    cases.push((
+        vec![(
+            "collision.hgl".into(),
+            b"# expect-error(module, \"module.duplicate_unnamed\")\nmodule core\nstruct Added {}\n"
+                .to_vec(),
+        )],
+        Some(("module.duplicate_unnamed", 0)),
+    ));
     eprintln!("comparing {} programs", cases.len());
     // Respect the test runner's configured parallelism. Each worker owns
     // its red trees, diagnostics and program, sharing only the bundled base.
@@ -267,6 +277,27 @@ fn rejection_cases(name: &str, fresh: &Parsed, shared: &Parsed, code: &str, owne
 /// Compare the same deterministic representations as dump-typed-bodies
 /// and dump-lowered. Errors stop lowering on both paths.
 fn outputs(name: &str, a: &Program, b: &Program, reports: &Diagnostics) {
+    // UNIT-10, GEN-4, GEN-14: compare both published names and keyed
+    // lookups. A module sorting before core shifts all its self references.
+    assert_eq!(a.core(), b.core(), "{name}");
+    if let Some(index) = a.core() {
+        let left = &a.modules[index];
+        let right = &b.modules[index];
+        assert_eq!(left.scope, right.scope, "{name}");
+        assert_eq!(left.uses, right.uses, "{name}");
+        assert_eq!(left.bindings, right.bindings, "{name}");
+        assert_eq!(left.decisions, right.decisions, "{name}");
+        assert_eq!(left.decided, right.decided, "{name}");
+        assert_eq!(left.phases, right.phases, "{name}");
+        assert_eq!(left.sources, right.sources, "{name}");
+        assert!(
+            left.declarations
+                .iter()
+                .map(|d| d.kind)
+                .eq(right.declarations.iter().map(|d| d.kind)),
+            "{name}"
+        );
+    }
     same(name, "typed", dump_typed_bodies(a), dump_typed_bodies(b));
     if reports.has_errors() {
         return;
@@ -304,23 +335,12 @@ fn same(name: &str, stage: &str, left: String, right: String) {
     }
 }
 
-/// Keep whole programs that may declare an operator candidate (GEN-4) or
-/// inherit from a core struct (TYPE-3). Search the original text so declarations
-/// in tests, documentation examples and rejection owners count too. A match
-/// may be in a comment, or target a user operator or parent. Resolving either
-/// target would require the analysis this filter is meant to save.
-fn may_extend_core(files: &[(String, Vec<u8>)]) -> bool {
-    files.iter().any(|(_, bytes)| {
-        let text = String::from_utf8_lossy(bytes);
-        text.contains("impl") || (text.contains("struct") && text.contains(':'))
-    })
-}
-
 /// Collect pinned files and fences, preserving companion modules,
 /// conformance parts and application roots. Always include compiler goldens
 /// and lowering fixtures, which exercise the dumps directly.
 fn corpus(cases: &mut Vec<Files>) {
-    let first = cases.len();
+    // UNIT-10: even programs without candidates or derived structs read
+    // the shared scope. Include them in the nightly comparison.
     let samples = common::spec_hgl();
     let modules = common::example_modules();
     let applications = samples
@@ -376,13 +396,6 @@ fn corpus(cases: &mut Vec<Files>) {
         }
     }
     cases.extend(directories.into_values());
-    let total = cases.len() - first;
-    let selected = cases
-        .drain(first..)
-        .filter(|files| may_extend_core(files))
-        .collect::<Vec<_>>();
-    eprintln!("selected {} of {total} corpus programs", selected.len());
-    cases.extend(selected);
 
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for root in [

@@ -163,6 +163,61 @@ pub(super) fn selectable(
     fitting.into_iter().map(|fitting| fitting.id).collect()
 }
 
+/// OPS-12: whether a value candidate that a program declares may take the
+/// operation `used`, of the symbol `name`, whose operands are of two types
+/// known to differ. Core's own order and equality of two types ask for the
+/// `compare_` that a program declares.
+pub(super) fn declared_for_apart(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+    name: BinaryOperator,
+    candidates: &Candidates,
+) -> bool {
+    let core = program.core();
+    let compares = matches!(
+        name,
+        BinaryOperator::Equal
+            | BinaryOperator::NotEqual
+            | BinaryOperator::Less
+            | BinaryOperator::LessEqual
+            | BinaryOperator::Greater
+            | BinaryOperator::GreaterEqual
+    );
+    let compare = (compares.then_some(core).flatten()).and_then(|core| {
+        let module = &program.modules[core];
+        let mut found = module.scope.get("compare_")?.iter();
+        found
+            .find(|&&declaration| {
+                module.declarations[declaration].kind == DeclarationKind::Operator
+            })
+            .map(|&declaration| (core, declaration))
+    });
+    (of_symbol(program, CoreName::Binary(name)).into_iter())
+        .chain(compare)
+        .flat_map(|operator| selectable(program, (owner, used), operator, candidates))
+        .any(|id| Some(id.0) != core && !takes_one_type(program, id))
+}
+
+/// Whether the candidate `id` declares its two operands of one generic
+/// parameter: `<T>(lhs: T, rhs: T)`.
+fn takes_one_type(program: &Program, id: Id) -> bool {
+    let Some(of) = program.modules[id.0].declarations[id.1].owner else {
+        return false;
+    };
+    let body = program.body_tree.owner(of);
+    let parameter = |index: usize| {
+        let annotation = body.declaration.parameters.get(index)?.annotation?;
+        match program.binding_of(of, walk::own(body, annotation))? {
+            Binding::Local {
+                at,
+                kind: LocalKind::GenericParameter,
+            } => Some(*at),
+            _ => None,
+        }
+    };
+    matches!((parameter(0), parameter(1)), (Some(left), Some(right)) if left == right)
+}
+
 /// The operators of core that the symbol `name` may call (GEN-4). `a != b`
 /// is also the negation of `a == b`.
 pub(super) fn of_symbol(program: &Program, name: CoreName) -> Vec<Id> {

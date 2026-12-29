@@ -122,6 +122,20 @@ fn materialize_module(
                     {
                         return Vec::new();
                     }
+                    // GEN-8, TYPE-3: check inheritance and applied structs
+                    // inside this role's trial, before materialization.
+                    let given = signature.written_generics().into_iter().zip(&arguments);
+                    if typer.misforwarded(
+                        &callee_decl.name,
+                        &signature.generics,
+                        given.enumerate().map(|(index, (slot, argument))| {
+                            (slot, argument, move || {
+                                crate::read::generic_location(body, check.request, index, check.at)
+                            })
+                        }),
+                    ) {
+                        return Vec::new();
+                    }
                     match callee_decl.kind {
                         DeclarationKind::Function(_)
                         | DeclarationKind::Mesh

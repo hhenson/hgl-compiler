@@ -834,3 +834,63 @@ fn a_side_that_a_written_operand_skips_is_not_read() {
         );
     }
 }
+
+#[test]
+fn a_skipped_operation_of_two_types_may_have_a_declared_candidate() {
+    // OPS-12, EXPR-6: a program declares what takes a `zoned_datetime` and an
+    // `i64`, so the operation is a checked `bool` that is not evaluated.
+    let equal = "impl const fn eq_(lhs: zoned_datetime, rhs: i64) -> bool => lhs.hour == rhs\n";
+    let order = "impl const fn compare_(lhs: zoned_datetime, rhs: i64) -> CmpResult => \
+                 compare_(lhs.hour, rhs)\n";
+    let sum = "impl const fn add_(lhs: zoned_datetime, rhs: str) -> i64 => lhs.hour\n";
+    let at = "@2026-09-03T09:30[Europe/London]";
+    let default = |declared: &str, value: &str| {
+        format!("{declared}const fn n<const on: bool = {value}>() -> bool => on\n")
+    };
+    for (declared, operation) in [
+        (equal, "== 9"),
+        (equal, "!= 9"),
+        (order, "== 9"),
+        (order, "< 9"),
+        (sum, "+ \"a\" == 9"),
+    ] {
+        for value in [
+            format!("true || ({at} {operation})"),
+            format!("false && !({at} {operation})"),
+        ] {
+            let checked = checked(&default(declared, &value));
+            assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+        }
+        let read = format!("false || ({at} {operation})");
+        says_to_write_the_offset(
+            &default(declared, &read),
+            "m.hgl:3:29 type/generic.argument_constant GEN-8",
+        );
+    }
+    // None that takes the two, though one is declared for others.
+    let other = "impl const fn eq_(lhs: zoned_datetime, rhs: str) -> bool => false\n";
+    for (declared, operation) in [
+        (other, "== 9"),
+        (equal, "< 9"),
+        (equal, "== \"a\""),
+        (sum, "+ 1 == 9"),
+    ] {
+        says_to_write_the_offset(
+            &default(declared, &format!("true || ({at} {operation})")),
+            "m.hgl:3:29 type/generic.argument_constant GEN-8",
+        );
+    }
+    // What a call gives may skip it as well.
+    let given = |flag: bool| {
+        format!(
+            "{equal}const fn n<const flag: bool, const on: bool = flag || {at} == 9>() -> bool => on\n\
+             const fn called() -> bool => n<{flag}>()\n"
+        )
+    };
+    let skips = checked(&given(true));
+    assert_eq!(skips.summary(), NONE, "{}", skips.report);
+    says_to_write_the_offset(
+        &given(false),
+        "m.hgl:4:30 type/generic.argument_constant GEN-8",
+    );
+}

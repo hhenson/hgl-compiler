@@ -11,7 +11,9 @@ use super::selection::{Specific, selector_specificity};
 use super::tables::{BareReaders, BranchTables};
 use super::{ForwardingInstance, InstanceRequests};
 use crate::declared::MemberTypes;
-use crate::hir::{Body, Expr, ExprKind, Stmt};
+use crate::hir::{
+    Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
+};
 use crate::instance_set::{InstanceKey, called_or_referenced, walk_nested_calls};
 use crate::pack_types::PackTypes;
 use crate::services::signature_of;
@@ -784,13 +786,8 @@ impl<'a> Cover<'a> {
             let answers;
             let requirements =
                 if call.instance.requirements.is_empty() && declared.kind.candidate().is_some() {
-                    let readers = BareReaders::new(program, module);
-                    let mut silent = Diagnostics::new();
-                    let mut typer = readers.reader(declared, &mut silent);
-                    std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
-                    typer.constants.see(self.scope);
-                    answers =
-                        typer.pack_answers(id, &call.instance.generics, &call.instance.type_packs);
+                    let given = (&call.instance.generics[..], &call.instance.type_packs[..]);
+                    answers = candidate_answers(program, id, given, self.scope);
                     &answers
                 } else {
                     &call.instance.requirements
@@ -885,6 +882,144 @@ impl<'a> Cover<'a> {
         graph.finish(self);
         Some(reached)
     }
+}
+
+/// GEN-16: what answers each requirement of the candidate `id`, chosen with
+/// these generic arguments and type packs, read in the view `scope`.
+fn candidate_answers(
+    program: &Program,
+    id: Id,
+    (generics, type_packs): (&[Argument], &[TypePackArgument]),
+    scope: Option<TestCandidateScope>,
+) -> Vec<Answer> {
+    let module = &program.modules[id.0];
+    let readers = BareReaders::new(program, module);
+    let mut silent = Diagnostics::new();
+    let mut typer = readers.reader(&module.declarations[id.1], &mut silent);
+    std::rc::Rc::make_mut(&mut typer.env).test_candidates = scope;
+    typer.constants.see(scope);
+    typer.pack_answers(id, generics, type_packs)
+}
+
+/// A call as an implementation takes it: the callee and its arguments.
+pub(crate) type ImplementationCall = (Callee, Vec<CallArgument>);
+
+/// GEN-39c, GEN-40: for each table that can answer a call of a dispatch or a
+/// mesh with these generic arguments, its place among the program's, and the
+/// call that each of its implementations is, in the order of
+/// [`DispatchTable::implementations`]. A table answers a call in the view that
+/// it was made for. Several tests can share one view.
+///
+/// A mesh given as a function has its options among the arguments here
+/// (MESH-1, condition 5).
+pub(crate) fn implementations(
+    program: &Program,
+    callee: &Callee,
+    arguments: &[CallArgument],
+) -> Vec<(usize, Vec<ImplementationCall>)> {
+    let Some(id) = callee.declaration() else {
+        return Vec::new();
+    };
+    let kind = program.modules[id.0].declarations[id.1].kind;
+    let Some(public) = signature_of(program, id).filter(|_| kind.chooses_per_program()) else {
+        return Vec::new();
+    };
+    // GEN-39d.4: the key that `Cover::choose` made the table for.
+    let key = |generics: &[Argument], type_packs: &[TypePackArgument]| {
+        let inputs = crate::InstanceInputs {
+            type_packs,
+            ..Default::default()
+        };
+        program.instance_key(id, generics, &[], inputs)
+    };
+    let asked = key(callee.generics(), callee.type_packs());
+    let scope = callee.test_candidates();
+    let mut called = callee.clone();
+    let mut given = called.take_service_options(public);
+    given.extend_from_slice(arguments);
+    let mut found = Vec::new();
+    for (place, table) in program.dispatch_tables.iter().enumerate() {
+        let (module, test) = table.program;
+        let dispatch = &table.dispatch;
+        if dispatch.declaration != id
+            || TestCandidateScope::of(program, &program.modules[module], test.is_some()) != scope
+            || key(&dispatch.generics, &dispatch.type_packs) != asked
+        {
+            continue;
+        }
+        let calls = table
+            .implementations()
+            .into_iter()
+            .map(|target| implementation_call(program, (&called, public), &given, target))
+            .collect();
+        found.push((place, calls));
+    }
+    found
+}
+
+/// The call of `target` that a call of the dispatch or mesh `callee`, of the
+/// signature `public`, is.
+fn implementation_call(
+    program: &Program,
+    (callee, public): (&Callee, &Signature),
+    arguments: &[CallArgument],
+    target: &DispatchTarget,
+) -> ImplementationCall {
+    let (module, declaration) = target.declaration;
+    // The default block has the public signature.
+    let own = callee.declaration() == Some(target.declaration);
+    let Some(candidate) = signature_of(program, target.declaration).filter(|_| !own) else {
+        return (callee.clone(), arguments.to_vec());
+    };
+    // GEN-39b.6, FN-18: options are matched by name. MESH-9: the `path` of a
+    // mesh has no slot in a candidate.
+    let slots: Vec<_> = public.candidate_parameters(candidate).collect();
+    let taken = arguments.iter().filter_map(|argument| {
+        let slot = slots.get(argument.parameter?).copied().flatten()?;
+        Some(CallArgument {
+            parameter: Some(slot),
+            ..argument.clone()
+        })
+    });
+    let scope = callee.test_candidates();
+    let requirements = if target.generics.is_empty() {
+        Vec::new()
+    } else {
+        let given = (&target.generics[..], &target.type_packs[..]);
+        candidate_answers(program, target.declaration, given, scope)
+    };
+    // GEN-6g: `generics` of the callee are those of the dispatch or mesh, and so
+    // are the slots that it left to their defaults.
+    let operator_defaulted = match callee {
+        Callee::Function { defaulted, .. } | Callee::Candidate { defaulted, .. } => {
+            defaulted.clone().into_boxed_slice()
+        }
+        // Nothing else has a declaration, so none comes here.
+        _ => Box::default(),
+    };
+    let call = Callee::Candidate {
+        operator: callee.declaration().unwrap_or(target.declaration),
+        operator_generics: callee.generics().to_vec(),
+        operator_type_packs: callee.type_packs().to_vec(),
+        module,
+        declaration,
+        generics: target.generics.clone(),
+        type_packs: target.type_packs.clone(),
+        defaulted: Vec::new(),
+        operator_defaulted,
+        requirements,
+        test_candidates: scope,
+    };
+    (call, taken.collect())
+}
+
+/// MESH-10, GEN-42: the name of the function that the run statement of
+/// `module` takes. `None` where it has none.
+pub fn entry_name(program: &Program, module: usize) -> Option<Location> {
+    let module = &program.modules[module];
+    let call = &module.run_body.as_ref()?.call;
+    let id = called_or_referenced(call)?.declaration()?;
+    Some(name_at(module, call.at, id))
 }
 
 /// GEN-39d.5: keep a separate reporting site for each program entry.
