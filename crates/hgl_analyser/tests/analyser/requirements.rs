@@ -1087,10 +1087,13 @@ fn reflected_contradictions_follow_the_pack_and_resolved_key() {
 #[test]
 fn disjunctions_bound_every_member_of_the_same_pack() {
     let left = "(U in {i64} && each k in arg_keys(Ps) { Ps[k] in {U} })";
+    let intersected =
+        "(U in {i64, str} && U in {i64, f64} && each k in arg_keys(Ps) { Ps[k] in {U} })";
     let right = "each other in arg_keys(Ps) { Ps[other] == i64 }";
     for (condition, admitted) in [
         (format!("{left} || {right}"), true),
         (format!("{right} || {left}"), true),
+        (format!("{intersected} || {right}"), true),
         (
             format!("{left} || each k in arg_keys(Ps) {{ Ps[k] == str }}"),
             false,

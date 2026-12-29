@@ -1854,7 +1854,7 @@ fn a_value_function_selects_among_the_value_candidates() {
     );
 }
 
-/// GEN-7c, RED-8: a sized reduction can omit its initial value when the
+/// GEN-7b, RED-3: a sized reduction can omit its initial value when the
 /// generic body states the candidate's nonempty size requirement (#778).
 #[test]
 fn a_generic_reduction_can_use_its_stated_nonempty_size() {

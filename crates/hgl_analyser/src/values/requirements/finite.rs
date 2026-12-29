@@ -138,10 +138,21 @@ impl Typer<'_> {
     }
 
     fn domains(&self, exact: bool) -> FiniteDomains {
-        let mut domains = FiniteDomains::default();
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return domains;
+            return FiniteDomains::default();
         };
+        self.domains_in(&condition, exact, None)
+    }
+
+    /// Read one condition. A disjunction branch supplies the pack bounds
+    /// it has already collected, so named keys use evidence from that branch.
+    fn domains_in(
+        &self,
+        condition: &SourceUse,
+        exact: bool,
+        members: Option<&[StatedPackMember]>,
+    ) -> FiniteDomains {
+        let mut domains = FiniteDomains::default();
         let own: Vec<_> = self
             .env
             .signature
@@ -150,7 +161,7 @@ impl Typer<'_> {
             .map(|generic| generic.at)
             .collect();
         let mut relations = Vec::new();
-        implied_terms(&condition, true, &|term| term.relation(), &mut relations);
+        implied_terms(condition, true, &|term| term.relation(), &mut relations);
         let mut present = Vec::new();
         let mut dependent = Vec::new();
         // Each `T is S` whose S names a parameter: what is left for that one
@@ -243,7 +254,15 @@ impl Typer<'_> {
             }
         }
         if !present.is_empty() {
-            self.apply_present_member_bounds(&mut domains, &present, &own);
+            let collected;
+            let members = match members {
+                Some(members) => members,
+                None => {
+                    collected = self.stated_pack_members();
+                    &collected
+                }
+            };
+            self.apply_present_member_bounds(&mut domains, &present, &own, members);
         }
         // GEN-3e.3: `T is U` leaves the types of U once each that is left is
         // known to be no abstract struct. One such bound can settle another.
@@ -252,7 +271,7 @@ impl Typer<'_> {
             bounded.add_dependent_memberships(dependent.clone());
             let waiting = open_exact.len();
             open_exact.retain(|(at, only)| {
-                let alone = self.exact_as_left(&condition, &bounded, only);
+                let alone = self.exact_as_left(condition, &bounded, only);
                 if alone {
                     let only = Argument::Type(only.clone());
                     dependent.push((*at, vec![TypeAlternative::of(&only, &own)]));
@@ -429,30 +448,17 @@ impl Typer<'_> {
     /// Closed types can be compared even when the quantified keys have
     /// different binding sites.
     fn closed_pack_bounds(&self, condition: &SourceUse) -> Vec<(Location, Location, Vec<Type>)> {
-        let own = self.env.generic_locations();
-        let mut relations = Vec::new();
-        conjoined_relations(condition, &mut relations);
-        let bindings: Vec<_> = relations
-            .iter()
-            .filter(|relation| {
-                matches!(
-                    relation.predicate(),
-                    Some(Predicate::Equal | Predicate::Membership)
-                )
-            })
-            .filter_map(|relation| {
-                let (at, choices) = self.stated_membership(relation, &own, false)?;
-                match choices.as_slice() {
-                    [Argument::Type(ty)] if type_tests::closed(ty) => {
-                        Some((at, Argument::Type(ty.clone())))
-                    }
-                    _ => None,
-                }
+        let members = self.pack_members_in(condition);
+        let domains = self.domains_in(condition, false, Some(&members));
+        let given: Vec<_> = domains
+            .parameter_memberships()
+            .filter_map(|(at, choices)| match choices {
+                [one @ Argument::Type(ty)] if type_tests::closed(ty) => Some((at, one)),
+                _ => None,
             })
             .collect();
-        let given: Vec<_> = bindings.iter().map(|(at, ty)| (*at, ty)).collect();
         let mut bounds: Vec<(Location, Location, Vec<Type>)> = Vec::new();
-        for member in self.pack_members_in(condition) {
+        for member in members {
             let StatedPackKey::Every(key) = member.key else {
                 continue;
             };
@@ -577,8 +583,9 @@ impl Typer<'_> {
         domains: &mut FiniteDomains,
         present: &[(Location, Constant)],
         own: &[Location],
+        members: &[StatedPackMember],
     ) {
-        for member in self.stated_pack_members() {
+        for member in members {
             let StatedPackKey::Every(bound) = member.key else {
                 continue;
             };

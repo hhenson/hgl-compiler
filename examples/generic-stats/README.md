@@ -58,7 +58,7 @@ function compares two values of any struct field by field.
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
-  supplies the batch size with `fill_total<3>` ([GEN-7c][generics]).
+  supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).

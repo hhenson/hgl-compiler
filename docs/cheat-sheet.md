@@ -20,8 +20,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |
-| `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary. Of a `list<T, 0>`, the start value where given, else no value | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map] |
-| `reduce(digits, items, 0)`, `reduce(add_, items)` in `added<const N: i64>` | Reduce in order from a start value. A generic fixed-size list with `requires N != 0` can supply its first value as the start for `add_` | | [RED-5][map], [GEN-7c][gen] |
+| `reduce{associative: true}(plus, items)`, `reduce(add_, items)` in `added<const N: i64>` | Any grouping for an associative reduction. A generic fixed-size list with `requires N != 0` can be reduced without a start value. For `list<T, 0>`, the result is the start value where given, else no value. A set or dictionary also requires `commutative: true` and permits any order | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map], [GEN-7b][gen] |
+| `reduce(digits, items, 0)` | Reduce in order from a start value | | [RED-5][map] |
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance; `!=` too | `0.0`: exact | [NUM-4][num] |

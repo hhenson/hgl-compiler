@@ -43,7 +43,7 @@ test maps {
 const fn plus(total: i64, item: i64) -> i64 => total + item
 const fn digits(total: i64, item: i64) -> i64 => total * 10 + item
 
-# GEN-7c: the size requirement supplies the fact the reduction needs.
+# GEN-7b, RED-3: the size requirement admits the reduction without a start value.
 fn added<const N: i64>(items: list<i64, N>) -> i64 requires N != 0 => reduce(add_, items)
 fn stated(items: list<i64, 3>) -> i64 => reduce{associative: true}(plus, items)
 fn in_order(items: list<i64>) -> i64 => reduce(digits, items, 0)
