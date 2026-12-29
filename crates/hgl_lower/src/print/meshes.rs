@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use hgl_analyser::Program;
 use hgl_analyser::canonical::canonical;
+use hgl_analyser::{Program, ServiceInstances};
 
 use super::at;
 use crate::Lowered;

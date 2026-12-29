@@ -355,7 +355,7 @@ impl Laying<'_> {
         }
         // MESH-2, condition 4: each implementation that a key can take is laid
         // out, whichever keys come.
-        let mut in_line = BTreeMap::new();
+        let mut in_line: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         let mut waiting = outside.clone();
         while let Some(number) = waiting.pop_first() {
             let mut asked = BTreeSet::new();

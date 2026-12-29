@@ -77,7 +77,7 @@ fn sites<'l>(lowered: &'l Lowered, name: &str) -> &'l [AskSite] {
 }
 
 /// The names of the meshes of each group of each run, in order.
-fn groups(lowered: &Lowered) -> Vec<Vec<Vec<&str>>> {
+fn groups<'l>(lowered: &'l Lowered) -> Vec<Vec<Vec<&'l str>>> {
     let name = |&(module, declaration): &Id| {
         let unit = &lowered.program.modules[module];
         unit.declarations[declaration].name.as_str()
