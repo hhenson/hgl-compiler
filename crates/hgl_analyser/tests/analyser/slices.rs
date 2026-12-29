@@ -419,8 +419,9 @@ const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:]
 #[test]
 fn candidates_for_a_wrapped_list_are_rejected() {
     // The pinned core has no setitem_ identity. Supply it in its own core part.
+    // FN-15: the value candidate marks the place `var`.
     let identity = "module core part test_index_write\n\
-                    export operator setitem_<C, K, V>(var container: C, key: K, value: V)\n";
+                    export operator setitem_<C, K, V>(container: C, key: K, value: V)\n";
     for ty in [
         "list<i64>?",
         "atomic<list<i64>>",
