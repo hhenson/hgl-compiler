@@ -419,9 +419,9 @@ const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:]
 #[test]
 fn candidates_for_a_wrapped_list_are_rejected() {
     // The pinned core has no setitem_ identity. Supply it in its own core part.
-    // FN-15: the value candidate marks the place `var`.
     let identity = "module core part test_index_write\n\
                     export operator setitem_<C, K, V>(container: C, key: K, value: V)\n";
+    // FN-1: atomic parameters are admitted in temporal candidates.
     for ty in [
         "list<i64>?",
         "atomic<list<i64>>",
@@ -431,8 +431,8 @@ fn candidates_for_a_wrapped_list_are_rejected() {
         let source = format!(
             r#"module m
 impl fn slice{{closed: ClosedEnds = .begin}}(sequence: {ty}, begin: i64? = null, end: i64? = null, step: i64 = 1) -> list<i64> {{ when {{ return [] }} }} #! operator/impl.index GEN-38
-impl const fn getitem_(container: {ty}, key: i64?) -> i64 => 0 #! operator/impl.index GEN-38
-impl const fn setitem_(var container: {ty}, key: i64?, value: i64?) {{ container = container }} #! operator/impl.index GEN-38
+impl fn getitem_(container: {ty}, key: i64?) -> i64 {{ when {{ return 0 }} }} #! operator/impl.index GEN-38
+impl fn setitem_(container: {ty}, key: i64?, value: i64?) {{ when {{}} }} #! operator/impl.index GEN-38
 "#,
         );
         let mut files = vec![
