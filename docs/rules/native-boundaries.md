@@ -98,6 +98,7 @@ analyser: done
 lowering: partial
 
 - Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core.
+- Matches the listed type parameters of generic `get`, `put`, `len`, `has`, `remove`, `keys`, `reduce` and `eq_` candidates by position (GEN-8). The provider lookup test checks that renamed declarations keep their rows and runtime names.
 - Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`).
 
 hgraph: partial
