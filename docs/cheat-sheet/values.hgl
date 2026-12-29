@@ -64,12 +64,18 @@ test brackets_say_the_types {
     assert prices["a"] == 1.0
 }
 
-# GEN-2: the operand before a constructor says what its types are.
+# GEN-2: the operand or argument before a constructor says what its types are.
 const fn only_a(limits: Limits<str, f64>) -> bool => limits == Limits(sizes: ["a": 1])
+const fn newer<T>(before: T, after: T) -> T => after
+const fn only_a_now(limits: Limits<str, f64>) -> Limits<str, f64> {
+    let now = newer(limits, Limits(sizes: ["a": 1]))
+    return now
+}
 
-test a_constructor_takes_the_types_beside_it {
+test a_constructor_takes_the_types_before_it {
     assert only_a(Limits(sizes: ["a": 1.0]))
     assert !only_a(Limits(sizes: ["a": 1.5]))
+    assert only_a(only_a_now(Limits(sizes: ["b": 2.5])))
 }
 
 # EXPR-9, GEN-2: the nonempty branch supplies the nested collection types.

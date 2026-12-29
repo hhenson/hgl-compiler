@@ -1658,6 +1658,20 @@ pub(super) fn supplies_pack(
     }
 }
 
+/// GEN-10d: whether `offer` gives the pack at `at` a range of its own in
+/// `pattern`, though a type in it may be missing. A tuple that spreads two
+/// open packs gives neither one: nothing says where the first ends.
+pub(super) fn places_pack(
+    pattern: &Type,
+    offer: &Type,
+    at: Location,
+    generics: &[GenericParameter],
+) -> bool {
+    let mut parts = Vec::new();
+    pack_parts(pattern, offer, (at, generics), &mut parts);
+    parts.iter().any(|(_, alone)| *alone)
+}
+
 /// The parts of `offer` that settle the pack at `at` in `pattern`, each
 /// with whether it is the range that a tuple spreading that pack beside no
 /// other captures (GEN-30); the types written beside it are judged apart.

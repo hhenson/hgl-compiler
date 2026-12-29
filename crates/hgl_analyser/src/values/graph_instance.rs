@@ -27,7 +27,8 @@ use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
 use super::results::error_fields;
 use super::shared_packs::{
-    bind_packs, is_pack, offered_fields, settled_packs, spreads_two_packs, waiting_for_input,
+    bind_packs, is_pack, offered_fields, places_pack, settled_packs, spreads_two_packs,
+    waiting_for_input,
 };
 use super::slots::Takes;
 use super::statements::{missing_return, place_assignment_category, required};
@@ -1020,7 +1021,14 @@ impl GraphDestinations {
         let unresolved: Vec<_> = (generics.iter())
             .filter(|generic| unbound.contains(&generic.at))
             .filter(|generic| {
-                (inputs.iter()).all(|(ty, offer)| !mentions(ty, &[generic.at]) || silent(offer))
+                (inputs.iter()).all(|(ty, offer)| {
+                    let place = bind_packs(ty, generics, &bound);
+                    !mentions(ty, &[generic.at])
+                        || silent(offer)
+                        // GEN-10d: a width that two open packs share.
+                        || spreads_two_packs(&place, generics)
+                            && !places_pack(&place, offer, generic.at, generics)
+                })
             })
             .map(|generic| format!("`{}`", generic.name))
             .collect();

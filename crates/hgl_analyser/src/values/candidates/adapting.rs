@@ -8,14 +8,15 @@
 //! that, and is read again as the candidate's parameter where it does not
 //! (GEN-5d), as a tuple written out is (GEN-5h, GEN-5l).
 
-use super::{GivenOperands, Place};
+use super::exact::widening_order;
+use super::{GivenOperands, Place, Specific};
 use crate::body::terms::Role;
 use crate::declared::{agree, mentions};
 use crate::hir::{self, Callee, Expr, ExprKind};
 use crate::program::Program;
 use crate::program_tables::Given;
 use crate::types::{Argument, Detail, GenericParameter, Scalar, Type};
-use crate::values::fit::{open, whole};
+use crate::values::fit::{not_null, open, whole};
 use crate::values::operands::{SourceOperands, has_ordered_block};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -121,17 +122,17 @@ pub(super) fn writes_generics(node: &SourceUse) -> Vec<Location> {
 }
 
 /// The arguments of `value`, a construction or a function's call, whose
-/// literals its place can widen (GEN-5h): the type declared for each names a
-/// generic parameter. One its result does not name counts too, as a callback
-/// can lead from the place to it: the `3` of `apply(fn(x) => x, 3)`. The
-/// literal of `scale: f64` is an `f64` in every place, and is left out.
+/// literals its place can widen (GEN-5h.2): the type declared for each names a
+/// generic parameter that the place reaches. The literal of `scale: f64` is an
+/// `f64` in every place, and those of a call that gives a `bool` whatever its
+/// arguments are widened by that call alone: both are left out.
 pub(super) fn placed_arguments<'e>(
     program: &Program,
     value: &'e Expr,
 ) -> impl Iterator<Item = &'e Expr> {
     let parts = generic_parts(program, value);
     parts.into_iter().flat_map(|parts| {
-        let own: Vec<_> = parts.generics.iter().map(|own| own.at).collect();
+        let own = parts.reached();
         parts
             .arguments
             .iter()
@@ -162,6 +163,25 @@ impl<'p> GenericParts<'p, '_> {
             .map(|own| own.at)
             .filter(|at| self.result.is_none_or(|result| mentions(result, &[*at])))
             .collect()
+    }
+
+    /// The generic parameters that the type of the whole can decide: those it
+    /// names, and those a callback leads to from them, the `A` of
+    /// `apply<A, B>(f: const fn(A) -> B, a: A) -> B`.
+    fn reached(&self) -> Vec<Location> {
+        let mut reached = self.decided();
+        loop {
+            let led = (self.places.iter())
+                .filter(|place| matches!(place, Type::Function(_)) && mentions(place, &reached));
+            let more: Vec<_> = (self.generics.iter().map(|own| own.at))
+                .filter(|at| !reached.contains(at))
+                .filter(|at| led.clone().any(|place| mentions(place, &[*at])))
+                .collect();
+            if more.is_empty() {
+                return reached;
+            }
+            reached.extend(more);
+        }
     }
 
     fn place(&self, argument: &hir::Argument) -> Option<&'p Type> {
@@ -335,6 +355,22 @@ fn apart(alone: &Type, place: &Type) -> bool {
 /// R3 has settled those. `None` where `alone` is not known.
 pub(super) fn adapted_widening(alone: &Type, place: &Type) -> Option<bool> {
     (whole(alone) && same_outer(alone, place)).then(|| !literals_alone(alone, place))
+}
+
+/// GEN-5l.2, GEN-5e.3: which of two places takes each part of a value of type
+/// `alone` as it is where the other widens it. Two that each widen another
+/// part are not ordered.
+pub(super) fn alone_match(alone: &Type, left: &Type, right: &Type) -> Specific {
+    let parts = |place| parts_alike(alone, not_null(Some(place)).unwrap_or(place));
+    let (Some(lefts), Some(rights)) = (parts(left), parts(right)) else {
+        return Specific::Same;
+    };
+    (lefts.into_iter().zip(rights)).fold(Specific::Same, |order, ((alone, left), (_, right))| {
+        let widens = |place| adapted_widening(alone, place);
+        order
+            .and(widening_order(widens(left), widens(right)))
+            .and(alone_match(alone, left, right))
+    })
 }
 
 /// Whether a value of type `alone` is one of `place` by its integer literals

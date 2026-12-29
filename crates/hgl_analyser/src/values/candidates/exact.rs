@@ -2,9 +2,10 @@
 //! and which of two candidates that prefers (GEN-5l, R5). Part of
 //! [`super`], whose ranking asks it after the reads (R1, R4).
 
-use super::adapting::{adapted_widening, adapts};
+use super::adapting::{adapted_widening, adapts, alone_match};
 use super::*;
 use crate::body::terms::Operand;
+use crate::layout_queries::LayoutChecks;
 use crate::values::Written;
 use crate::values::operands::SourceOperands;
 use crate::values::shared_packs::dictionary_entries;
@@ -58,13 +59,26 @@ impl<'a> Typer<'a> {
                                     Specific::Same if lifted(right, left) => Specific::Less,
                                     outer => outer,
                                 };
-                            outer.and(self.aggregate_entry_match(
-                                &argument.value,
-                                argument.node.as_ref().map(SourceUse::view),
-                                left_payload,
-                                right_payload,
-                                widening && argument.explicit.is_none(),
-                            ))
+                            let entries = match &argument.alone {
+                                // GEN-7: an instance reads what the body's
+                                // candidate took it as, so the type it has
+                                // alone tells the entries.
+                                Some(alone) if !self.env.instance().is_empty() => {
+                                    if constructed(&argument.value) {
+                                        alone_match(alone, left_payload, right_payload)
+                                    } else {
+                                        Specific::Same
+                                    }
+                                }
+                                _ => self.aggregate_entry_match(
+                                    &argument.value,
+                                    argument.node.as_ref().map(SourceUse::view),
+                                    left_payload,
+                                    right_payload,
+                                    widening && argument.explicit.is_none(),
+                                ),
+                            };
+                            outer.and(entries)
                         }
                     }
                 } else {
@@ -76,8 +90,10 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-5l.2, GEN-5l.6 and GEN-5e.3: compare written aggregate entries
-    /// in their own places. Keep the source alongside the first reading
-    /// for contextual members whose type has yet to be read.
+    /// in their own places. A constructor's entries are the values its
+    /// fields are given, each compared as the type of its field in either
+    /// struct. Keep the source alongside the first reading for contextual
+    /// members whose type has yet to be read.
     fn aggregate_entry_match(
         &self,
         value: &Expr,
@@ -86,12 +102,12 @@ impl<'a> Typer<'a> {
         right: &Type,
         widening: bool,
     ) -> Specific {
+        let node = node.map(Written::ungrouped);
         let mut written = node
-            .map(Written::ungrouped)
             .filter(|node| node.aggregate().is_some())
             .into_iter()
             .flat_map(Written::entries);
-        let compare = |entry: &Expr, node: Option<Written<'_>>, left, right| {
+        let compare = |entry: &Expr, node: Option<Written<'_>>, left: &Type, right: &Type| {
             let member = node.is_some_and(writes_member);
             let widens = |expected| {
                 self.placed_widening(entry, expected, widening, member)
@@ -159,6 +175,50 @@ impl<'a> Typer<'a> {
                             right_value,
                         ))
                 })
+            }
+            // GEN-2e: one read for a place no longer infers its types, and its
+            // entries do not tell what they were alone.
+            (
+                ExprKind::Construct {
+                    arguments,
+                    infer_types: true,
+                    ..
+                },
+                Some(left),
+                Some(right),
+            ) if same_struct(&value.ty, left) && same_struct(&value.ty, right) => {
+                let program = self.env.program;
+                let (Some(lefts), Some(rights)) =
+                    (program.field_types(left), program.field_types(right))
+                else {
+                    // GEN-10d: the arguments alone do not split two packs.
+                    return alone_match(&value.ty, left, right);
+                };
+                let nodes: Vec<_> = node
+                    .into_iter()
+                    .flat_map(Written::arguments)
+                    .map(|(_, node)| node)
+                    .collect();
+                let aligned = nodes.len() == arguments.len();
+                (arguments.iter().enumerate()).fold(Specific::Same, |order, (index, argument)| {
+                    let field = |types: &'_ [Type]| types.get(argument.parameter?).cloned();
+                    let (Some(left), Some(right)) = (field(&lefts), field(&rights)) else {
+                        return order;
+                    };
+                    let node = nodes.get(index).copied().filter(|_| aligned);
+                    order.and(compare(&argument.value, node, &left, &right))
+                })
+            }
+            // CTRL-10: a block and an `if` come to the constructors they hold.
+            (ExprKind::Block { .. } | ExprKind::If { .. }, Some(left), Some(right))
+                if constructed(value) =>
+            {
+                (value.kind.branch_values().into_iter().flatten()).fold(
+                    Specific::Same,
+                    |order, branch| {
+                        order.and(self.aggregate_entry_match(branch, None, left, right, widening))
+                    },
+                )
             }
             _ => Specific::Same,
         }
@@ -308,8 +368,32 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// Whether `value` is a constructor written out, or a block or an `if` that
+/// comes to one (CTRL-10).
+fn constructed(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Construct { .. } => true,
+        kind => kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(constructed)),
+    }
+}
+
+/// Whether both are the same struct, whatever its generic arguments.
+fn same_struct(ty: &Type, other: &Type) -> bool {
+    let named = |ty: &Type| match ty {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => Some((*module, *declaration)),
+        _ => None,
+    };
+    named(ty).is_some_and(|ty| named(other) == Some(ty))
+}
+
 /// GEN-5l: the exact place outranks a widening of the same operand.
-fn widening_order(left: Option<bool>, right: Option<bool>) -> Specific {
+pub(super) fn widening_order(left: Option<bool>, right: Option<bool>) -> Specific {
     match (left, right) {
         (Some(false), Some(true)) => Specific::More,
         (Some(true), Some(false)) => Specific::Less,

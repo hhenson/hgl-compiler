@@ -2473,6 +2473,26 @@ fn a_construction_of_two_packs_settles() {
     );
 }
 
+/// GEN-2e, GEN-8, GEN-10d: a tuple that spreads two packs gives a width and no
+/// split, so it decides neither, in a graph as in a direct call. A part that
+/// lacks a type is told alone (ERR-9).
+#[test]
+fn a_tuple_of_two_packs_alone_decides_neither() {
+    const UNRESOLVED: &str = "type/generic.unresolved";
+    let plain = "struct S<...As, ...Ps> { a: tuple<...As, ...Ps> }";
+    let listed = "struct S<...As, ...Ps> { a: list<tuple<...As, ...Ps>> }";
+    let split = "struct S<...As, ...Ps> { left: tuple<...As>\n a: tuple<...As, ...Ps> }";
+    for (declaration, fields, codes) in [
+        (plain, "a: (chosen, 2)", &[UNRESOLVED][..]),
+        (listed, "a: [(true, chosen)]", &[UNRESOLVED]),
+        (plain, "a: (chosen, [])", &[EMPTY]),
+        (split, "left: (true,), a: (true, chosen)", &[]),
+        (split, "left: (), a: (true, chosen)", &[]),
+    ] {
+        check_both_codes(declaration, &[("1", &constructed(fields), codes)]);
+    }
+}
+
 /// GEN-2b, GEN-2e: in a graph too, a constructor given to a `T` that an earlier
 /// argument decided takes that struct (#2277).
 #[test]
