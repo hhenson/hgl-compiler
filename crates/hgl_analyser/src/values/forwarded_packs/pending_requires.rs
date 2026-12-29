@@ -5,16 +5,18 @@
 //!
 //! [`crate::values::calls`] asks this for each call it leaves to the instances.
 
+use crate::Module;
 use crate::body::terms::Predicate;
 use crate::body::{Site, TokenSite};
 use crate::declared::names_parameter;
-use crate::hir::{Expr, TypePackArgument};
+use crate::hir::{Expr, PackKey, TypePackArgument};
 use crate::laws::Law;
+use crate::program::Role;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, Pack, Signature, Type,
 };
 use crate::values::dependent_packs::{
-    WrittenEntries, given_generic, names_pack, pack_and_callback,
+    WrittenEntries, dependent_slot, given_generic, names_pack, pack_and_callback,
 };
 use crate::values::fit::whole;
 use crate::values::inference::{mentions, unsaid};
@@ -22,8 +24,9 @@ use crate::values::law_calls::{unstated_note, verdicts};
 use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
 use crate::values::pack_entries::spread_operands;
 use crate::values::quantifiers::positive_anys;
-use crate::values::requirements::{LawAnswer, conjoined_terms};
+use crate::values::requirements::{LawAnswer, conjoined_terms, without_empty};
 use crate::values::shared_packs::waiting_for_part;
+use crate::values::slots::Takes;
 use crate::values::unification::{infer, infer_from_place, type_pack};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -112,13 +115,24 @@ enum WrittenInput {
     Value(Box<Expr>),
 }
 
-/// The callee's pack at `slot` where it is the body's pack `source`, whole.
-/// `named` is whether its keys are names, the same as that one's (GEN-17a).
-fn whole_pack(slot: usize, (at, name): (Location, String), named: bool) -> TypePackArgument {
-    let mut pack = TypePackArgument::positional(slot, vec![Type::Parameter { name, at }]);
-    pack.forwarded_from = Some(at);
-    pack.tuple_sources = vec![at];
-    pack.keys_forwarded = named;
+/// The callee's pack at `slot` that has the entries `written`, each with its name
+/// where it has one, and then those of the body's packs `sources`. `named` is
+/// whether the keys of those are names, which they keep (GEN-17a).
+fn given_pack(
+    slot: usize,
+    written: Vec<(Option<PackKey>, Type)>,
+    sources: Vec<(Location, String)>,
+    named: bool,
+) -> TypePackArgument {
+    let tuple_sources: Vec<_> = sources.iter().map(|(at, _)| *at).collect();
+    let markers = (sources.into_iter()).map(|(at, name)| (None, Type::Parameter { name, at }));
+    let entries = (written.into_iter().chain(markers).enumerate())
+        .map(|(index, (key, ty))| (key.unwrap_or(PackKey::Position(index)), ty))
+        .collect();
+    let mut pack = TypePackArgument::keyed(slot, entries);
+    pack.forwarded_from = tuple_sources.first().copied();
+    pack.keys_forwarded = named && tuple_sources.len() == 1;
+    pack.tuple_sources = tuple_sources;
     pack
 }
 
@@ -232,13 +246,9 @@ impl Typer<'_> {
                     .any(|node| asked.unread.contains(&node.site()))
         });
         // GEN-10a: an `any` has no witness in an empty pack, whatever it binds.
+        let empty = |at| self.given_pack(at).fewest == 0;
         let emptied: Vec<_> = (packs.iter())
-            .map(|pack| match pack.forwarded_from {
-                Some(source) if self.given_pack(source).fewest == 0 => {
-                    TypePackArgument::positional(pack.parameter, Vec::new())
-                }
-                _ => pack.clone(),
-            })
+            .map(|pack| without_empty(pack, &empty).unwrap_or_else(|| pack.clone()))
             .collect();
         for part in &left {
             // GEN-3: what is false whatever the entries are.
@@ -351,11 +361,22 @@ impl Typer<'_> {
                         && !own.parameters[*local].has_default)
                     && inputs_of(signature, pack.at) == Some(index);
                 packs[slot].get_or_insert_with(|| {
-                    whole_pack(slot, (source.at, source.name.clone()), named)
+                    given_pack(
+                        slot,
+                        Vec::new(),
+                        vec![(source.at, source.name.clone())],
+                        named,
+                    )
                 });
             }
         }
-        self.bind_given_packs(signature, list, entries, (&mut found, &mut packs));
+        let role = unit.declarations[callee.1].kind.role();
+        self.bind_given_packs(
+            (unit, signature, role),
+            list,
+            entries,
+            (&mut found, &mut packs),
+        );
         let reached = self.reached(signature, list, (entries, inputs), expected);
         let (unwritten, unstated) =
             self.settle_unwritten((callee, signature), inputs, reached, (&mut found, &packs));
@@ -394,8 +415,10 @@ impl Typer<'_> {
         };
         let parameters = (signature.parameters.iter().zip(inputs))
             .filter(|(parameter, input)| match (parameter.pack, input) {
-                (Some(Pack::Named), _) => gives(Pack::Named) || entries.named_left,
-                (Some(Pack::Positional), _) => gives(Pack::Positional) || entries.positional_left,
+                (Some(Pack::Named), _) => gives(Pack::Named) || !entries.named_left.is_empty(),
+                (Some(Pack::Positional), _) => {
+                    gives(Pack::Positional) || !entries.positional_left.is_empty()
+                }
                 (None, Some(WrittenInput::Own(_))) => false,
                 (None, Some(WrittenInput::Value(value))) => {
                     !self.env.signature.generics.is_empty() && waiting_for_part(self, value)
@@ -527,10 +550,10 @@ impl Typer<'_> {
     }
 
     /// FN-19b: a pack given on fills the fixed parameters the call leaves,
-    /// then the pack of its own kind.
+    /// then the pack of its own kind, after the entries that the call writes.
     fn bind_given_packs(
-        &self,
-        signature: &Signature,
+        &mut self,
+        (unit, signature, role): (&Module, &Signature, Option<Role>),
         list: &SourceUse,
         entries: &WrittenEntries,
         (found, packs): (&mut [Option<Argument>], &mut [Option<TypePackArgument>]),
@@ -551,14 +574,14 @@ impl Typer<'_> {
                 types: type_pack(parameter, own).map(|slot| (own[slot].at, own[slot].name.clone())),
             });
         }
-        let only = |kind: Pack| {
-            let mut of = spreads.iter().filter(|spread| spread.kind == kind);
-            of.next().filter(|_| of.next().is_none())
-        };
+        let dependent = dependent_slot(unit, signature);
+        let listed = matches!(role, Some(Role::Value));
         // Whether an entry may have gone to a fixed parameter.
         let mut fills = false;
         let mut position = 0;
-        for (parameter, value) in signature.parameters.iter().zip(&entries.inputs) {
+        for (index, (parameter, value)) in
+            (signature.parameters.iter().zip(&entries.inputs)).enumerate()
+        {
             let Some(kind) = parameter.pack else {
                 if value.is_some() || parameter.configuration || entries.functions_own {
                     continue;
@@ -595,19 +618,53 @@ impl Typer<'_> {
                 continue;
             };
             let named = kind == Pack::Named;
-            let taken = if named {
-                entries.named_left
-            } else {
-                entries.positional_left
-            };
-            if fills || taken {
+            if fills {
                 continue;
             }
-            if spreads.iter().all(|spread| spread.kind != kind) {
-                packs[slot].get_or_insert_with(|| TypePackArgument::positional(slot, Vec::new()));
-            } else if let Some(source) = only(kind).and_then(|source| source.types.clone()) {
-                packs[slot] = Some(whole_pack(slot, source, named));
+            // FN-18: the pack of a function takes entries with no name too. Which
+            // of its inputs each is only the function says.
+            let all = dependent == Some(index);
+            let unnamed = (entries.positional_left.iter())
+                .filter(|_| all || !named)
+                .map(|value| (None, value));
+            let left: Vec<_> = unnamed
+                .chain(
+                    (entries.named_left.iter())
+                        .filter(|_| named)
+                        .map(|(name, value)| (Some(name.clone()), value)),
+                )
+                .collect();
+            // TIME-9: what an endpoint carries is read with the call's inputs.
+            if !left.is_empty() && matches!(parameter.ty, Type::Endpoint(_)) {
+                continue;
             }
+            let mut given = Vec::new();
+            for (name, value) in left {
+                let ty = match self.written_input(value) {
+                    Some(WrittenInput::Own(local)) => self.flow.locals()[local].ty.clone(),
+                    Some(WrittenInput::Value(value)) => {
+                        self.inferred_from(listed, &value, Takes::Parameters)
+                    }
+                    None => Type::Unknown,
+                };
+                given.push((name.map(PackKey::Name), ty));
+            }
+            // FN-19: the names of a pack bind before its positions.
+            let of = |kind: Pack| spreads.iter().filter(move |spread| spread.kind == kind);
+            let sources: Option<Vec<_>> = if all {
+                (of(Pack::Named).chain(of(Pack::Positional)))
+                    .map(|spread| spread.types.clone())
+                    .collect()
+            } else {
+                of(kind).map(|spread| spread.types.clone()).collect()
+            };
+            let keeps = named && !(all && of(Pack::Positional).next().is_some());
+            let Some(sources) = sources else { continue };
+            // One whose type the call does not say yet leaves the pack open.
+            if !given.iter().all(|(_, ty)| whole(ty)) {
+                continue;
+            }
+            packs[slot] = Some(given_pack(slot, given, sources, keeps));
         }
     }
 }

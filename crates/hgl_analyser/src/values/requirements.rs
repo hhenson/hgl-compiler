@@ -53,6 +53,7 @@ pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
+pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::only_names;
 pub(super) use solving::{

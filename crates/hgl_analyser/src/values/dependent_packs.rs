@@ -98,9 +98,10 @@ pub(super) fn given_generic(
 pub(super) struct WrittenEntries {
     /// The value written for each parameter of the callee.
     pub(super) inputs: Vec<Option<SourceUse>>,
-    /// Whether an entry with a name, and one with none, is left for a pack.
-    pub(super) named_left: bool,
-    pub(super) positional_left: bool,
+    /// The entries with a name, and those with none, that are left for a pack.
+    /// Those bind before the entries of a pack that is given on (FN-19).
+    pub(super) named_left: Vec<(String, SourceUse)>,
+    pub(super) positional_left: Vec<SourceUse>,
     /// Whether the parentheses give the function that the callee's pack is
     /// declared for. All that follows, each entry of a pack that is given on
     /// too, is then that function's.
@@ -635,8 +636,8 @@ impl<'a> Typer<'a> {
         let function = dependent.and_then(|(_, function)| function);
         let mut written = WrittenEntries {
             inputs: vec![None; signature.parameters.len()],
-            named_left: false,
-            positional_left: false,
+            named_left: Vec::new(),
+            positional_left: Vec::new(),
             functions_own: false,
         };
         for (brace, name, value) in self.call_entries(list) {
@@ -662,8 +663,10 @@ impl<'a> Typer<'a> {
                     written.inputs[slot] = Some(value);
                     written.functions_own |= !brace && function == Some(slot);
                 }
-                None if name.is_some() => written.named_left = true,
-                None => written.positional_left = true,
+                None => match name {
+                    Some(name) => written.named_left.push((name.text.to_string(), value)),
+                    None => written.positional_left.push(value),
+                },
             }
         }
         written

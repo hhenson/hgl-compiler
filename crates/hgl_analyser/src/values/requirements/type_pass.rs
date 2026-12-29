@@ -184,6 +184,10 @@ fn keys_hold(
     }
     let mut nested = keys.to_vec();
     for (position, key) in pack.keys.iter().enumerate() {
+        // The name of an entry that the call writes beside a pack is known.
+        let source = (pack.types.get(position)).and_then(|ty| pack.element_source(ty).0);
+        let written =
+            source.is_none() && !pack.keys_from_arguments && matches!(key, hir::PackKey::Name(_));
         let value = match key {
             hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
             hir::PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
@@ -203,16 +207,16 @@ fn keys_hold(
                 position,
                 key: Some(key.clone()),
             }),
-            exact,
-            named,
+            exact: exact || written,
+            named: named.filter(|_| !written),
         });
         // GEN-17: written operands such as Field<key> take this
         // pass's key before falling back to an enclosing type binding.
-        let written = |operand: &SourceUse| {
+        let annotation = |operand: &SourceUse| {
             (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
         };
         let here = Condition {
-            annotation: &written,
+            annotation: &annotation,
             ..*of
         };
         let checked = holds_with_packs(&body, &here, Some(scope), &nested);
@@ -220,7 +224,6 @@ fn keys_hold(
         match checked {
             // As for a type: it needs an entry, which a pack may not have.
             Some(value) if value == existential => {
-                let source = (pack.types.get(position)).and_then(|ty| pack.element_source(ty).0);
                 let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
                 if pack.keys_from_arguments || !source.is_some_and(empty) {
                     return Some(value);

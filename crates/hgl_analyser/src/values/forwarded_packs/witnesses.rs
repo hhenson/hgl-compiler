@@ -4,13 +4,14 @@
 //! length the pack can have, is judged here, where the body is declared.
 //!
 //! A value that makes the whole `requires` hold for every length is a witness in
-//! each. So the values that the body knows to be there are tried: a position
-//! below the fewest entries, a stated key, a member at such a position, and what
-//! the body's own `requires` names. [`super::pending_requires`] judges each trial.
+//! each. So the values that the body knows to be there are tried: an entry
+//! that the call writes, a position below the fewest entries, a stated key, a
+//! member at such a position, and what the body's own `requires` names. [`super::pending_requires`] judges each trial.
 
 use super::pending_requires::{Asked, Pending, said};
 use crate::body::terms::{CollectionMode, Operand, Predicate};
-use crate::hir::TypePackArgument;
+use crate::declared::same_type;
+use crate::hir::{PackKey, TypePackArgument};
 use crate::program::Binding;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
 use crate::values::operands::{DeclarationOperands, SourceOperands, pack_view};
@@ -20,8 +21,7 @@ use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use std::cell::RefCell;
 
-/// The most positions of one pack that are tried, and the most trials of a call.
-const POSITIONS: u64 = 8;
+/// The most trials of a call.
 const TRIALS: usize = 256;
 
 impl Typer<'_> {
@@ -101,20 +101,49 @@ impl Typer<'_> {
         packs: &[TypePackArgument],
         slot: usize,
     ) -> Vec<Argument> {
+        let program = self.env.program;
         let own = &self.env.signature.generics;
         let mut found = Vec::new();
         let sources: Vec<_> = (packs.iter())
-            .filter_map(|pack| own.iter().find(|own| Some(own.at) == pack.forwarded_from))
+            .flat_map(|pack| &pack.tuple_sources)
+            .filter_map(|at| own.iter().find(|own| own.at == *at))
             .map(|source| (source, self.given_pack(source.at)))
             .collect();
-        let condition = self.env.declaration.written_condition(self.env.program);
+        let condition = self.env.declaration.written_condition(program);
         let nodes: Vec<_> = (condition.iter())
             .flat_map(|condition| condition.operations())
             .collect();
+        // What the entries that the call writes are known to be.
+        let entries = || {
+            packs.iter().flat_map(|pack| {
+                (pack.keys.iter().zip(&pack.types))
+                    .filter(|(_, ty)| pack.element_source(ty).0.is_none())
+            })
+        };
+        // The types and the constants that the `requires` writes, or a part of
+        // one: the `i64` of `any T in types(Us) { T == list<i64> }`.
+        let parts = RefCell::new(Vec::new());
+        let constants = RefCell::new(Vec::new());
+        for read in (nodes.iter()).filter_map(|node| program.written_of(node.owner, node.used)) {
+            read.ty.any_part(
+                &|part| {
+                    let mut parts = parts.borrow_mut();
+                    if !parts.contains(part) {
+                        parts.push(part.clone());
+                    }
+                    false
+                },
+                &|constant| {
+                    constants.borrow_mut().push(constant.value.clone());
+                    false
+                },
+            );
+        }
         let GenericKind::Value(ty) = &asked.signature.generics[slot].kind else {
+            found.extend(entries().map(|(_, ty)| ty.clone()));
             for (source, given) in &sources {
-                let named = keyed_by_name(self.env.program, source.at);
-                found.extend((0..given.fewest.min(POSITIONS)).map(|index| {
+                let named = keyed_by_name(program, source.at);
+                found.extend((0..given.fewest.min(TRIALS as u64)).map(|index| {
                     let of = (source.at, source.name.clone());
                     indexed_member(of, index.cast_signed(), named, None)
                 }));
@@ -125,44 +154,42 @@ impl Typer<'_> {
                     at: generic.at,
                 });
             }
-            // A type the `requires` writes, or a part of one: the `i64` of
-            // `any T in types(Us) { T == list<i64> }`.
-            let written = RefCell::new(Vec::new());
-            for node in &nodes {
-                if let Some(read) = self.env.program.written_of(node.owner, node.used) {
-                    read.ty.any_part(
-                        &|part| {
-                            let mut written = written.borrow_mut();
-                            if !written.contains(part) {
-                                written.push(part.clone());
-                            }
-                            false
-                        },
-                        &|_| false,
-                    );
-                }
-            }
-            found.extend(written.into_inner());
+            found.extend(parts.into_inner());
             return found.into_iter().map(Argument::Type).collect();
         };
-        let fits = |value: &ConstantValue| match ty {
-            Type::Unknown => true,
-            Type::Scalar(Scalar::I64) => matches!(value, ConstantValue::Int(_)),
-            Type::Scalar(Scalar::Str) => matches!(value, ConstantValue::Str(_)),
-            _ => false,
-        };
         let mut values: Vec<ConstantValue> = Vec::new();
-        for (source, given) in &sources {
-            if !keyed_by_name(self.env.program, source.at) {
-                let positions = 0..given.fewest.min(POSITIONS);
+        for pack in packs {
+            // The keys of a pack that takes entries by position count them.
+            let positional = (asked.signature.parameters.iter()).any(|parameter| {
+                parameter.pack == Some(Pack::Positional)
+                    && parameter.type_pack(&asked.signature.generics) == Some(pack.parameter)
+            });
+            if positional {
+                let fewest = (pack.types.iter()).fold(0u64, |sum, ty| {
+                    let source = pack.element_source(ty).0;
+                    sum.saturating_add(source.map_or(1, |at| self.given_pack(at).fewest))
+                });
+                let positions = 0..fewest.min(TRIALS as u64);
                 values.extend(positions.map(|index| ConstantValue::Int(index.cast_signed())));
             }
-            values.extend(given.keys.iter().cloned());
         }
-        for number in nodes.iter().filter_map(SourceUse::whole_number) {
-            values.extend(i64::try_from(number).ok().map(ConstantValue::Int));
+        values.extend(entries().filter_map(|(key, _)| match key {
+            PackKey::Name(name) => Some(ConstantValue::Str(name.clone())),
+            PackKey::Position(_) => None,
+        }));
+        values.extend(sources.iter().flat_map(|(_, given)| given.keys.clone()));
+        if *ty == Type::Scalar(Scalar::Bool) {
+            values.extend([true, false].map(ConstantValue::Bool));
         }
-        values.retain(fits);
+        values.extend(constants.into_inner());
+        for (left, right) in (nodes.iter()).filter_map(SourceUse::predicate_pair) {
+            let sides = [left.ungrouped(), right.ungrouped()];
+            values.extend((sides.iter()).filter_map(|side| self.source_constant(side, None).ok()));
+        }
+        values.retain(|value| {
+            let of = || crate::constant::given_type(program, value);
+            *ty == Type::Unknown || of().is_some_and(|of| same_type(&of, ty) == Some(true))
+        });
         for generic in own {
             if matches!(&generic.kind, GenericKind::Value(own) if *own == Type::Unknown || own == ty)
             {
@@ -217,9 +244,12 @@ impl Typer<'_> {
         };
         let index = (asked.signature.generics.iter()).position(|generic| generic.at == pack);
         let given = (call.type_packs.iter()).find(|given| Some(given.parameter) == index);
-        let has_entry = given
-            .and_then(|given| given.forwarded_from)
-            .is_some_and(|source| self.given_pack(source).fewest > 0);
+        let has_entry = given.is_some_and(|given| {
+            given.types.iter().any(|ty| {
+                let source = given.element_source(ty).0;
+                source.is_none_or(|at| self.given_pack(at).fewest > 0)
+            })
+        });
         // GEN-17a: a key is a `str` or an `i64` by the pack it is of.
         let positional = (asked.signature.parameters.iter()).any(|parameter| {
             parameter.pack == Some(Pack::Positional)

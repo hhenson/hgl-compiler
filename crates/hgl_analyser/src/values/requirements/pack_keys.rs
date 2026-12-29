@@ -286,6 +286,10 @@ fn has_key(
     if pack.keys_from_arguments {
         return Some(pack.keys.contains(&key));
     }
+    // The call writes this entry, beside a pack that it gives on.
+    if matches!(key, PackKey::Name(_)) && pack.keys.contains(&key) {
+        return Some(true);
+    }
     // A pack with no entry has no key, by name or by position.
     if most == Some(0) {
         return Some(false);

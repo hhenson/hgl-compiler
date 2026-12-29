@@ -861,7 +861,7 @@ passed   executable  examples.generic_stats::an_audit_row_is_led_by_its_first_na
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 23 passed, 0 failed, 0 not run
+executable cases: 24 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

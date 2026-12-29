@@ -157,23 +157,48 @@ fn sources_of(pack: &TypePackArgument) -> impl Iterator<Item = Location> + '_ {
     (pack.types.iter()).filter_map(|ty| pack.element_source(ty).0)
 }
 
+/// `pack` in the instance that gives no type to each pack of the body in it that
+/// may have none, which `empty` says. `None` where it holds no such pack.
+pub(in crate::values) fn without_empty(
+    pack: &TypePackArgument,
+    empty: &dyn Fn(Location) -> bool,
+) -> Option<TypePackArgument> {
+    // GEN-32: keys that the call gives are as many as the types.
+    if pack.reflected.is_some() || pack.keys_from_arguments || !pack.holds_its_source() {
+        return None;
+    }
+    let leaves = |ty: &Type| pack.element_source(ty).0.is_some_and(empty);
+    let entries: Vec<_> = (pack.keys.iter().zip(&pack.types))
+        .filter(|(_, ty)| !leaves(ty))
+        .map(|(key, ty)| (key.clone(), ty.clone()))
+        .collect();
+    if entries.len() == pack.types.len() {
+        return None;
+    }
+    let numbered = (pack.keys.iter()).all(|key| matches!(key, PackKey::Position(_)));
+    let mut left = if numbered {
+        let types = entries.into_iter().map(|(_, ty)| ty).collect();
+        TypePackArgument::positional(pack.parameter, types)
+    } else {
+        TypePackArgument::keyed(pack.parameter, entries)
+    };
+    left.tuple_sources = (left.types.iter())
+        .filter_map(|ty| pack.element_source(ty).0)
+        .collect();
+    left.forwarded_from = left.tuple_sources.first().copied();
+    Some(left)
+}
+
 /// What `judge` makes of the instance that gives no type to each pack of the
 /// body that may have none. The general reader has one type for each.
 fn judge_empty(place: &Told, judge: &dyn Fn(&Told) -> Option<bool>) -> Option<bool> {
     let mut left_out = false;
+    let empty = |at| (place.caller_pack)(at).lengths().0 == 0;
     let packs: Vec<_> = (place.type_packs.iter())
         .map(|pack| {
-            // GEN-32: keys that the call gives are as many as the types.
-            let whole =
-                pack.reflected.is_some() || pack.keys_from_arguments || !pack.holds_its_source();
-            if whole || !sources_of(pack).all(|at| (place.caller_pack)(at).lengths().0 == 0) {
-                return pack.clone();
-            }
-            left_out = true;
-            let entries = pack.keys.iter().zip(&pack.types);
-            let entries = entries.filter(|(_, ty)| pack.element_source(ty).0.is_none());
-            let entries = entries.map(|(key, ty)| (key.clone(), ty.clone()));
-            TypePackArgument::keyed(pack.parameter, entries.collect())
+            let without = without_empty(pack, &empty);
+            left_out |= without.is_some();
+            without.unwrap_or_else(|| pack.clone())
         })
         .collect();
     let fault = RefCell::new(None);
