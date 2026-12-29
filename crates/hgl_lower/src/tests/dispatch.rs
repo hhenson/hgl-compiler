@@ -332,8 +332,10 @@ fn store_proofs_do_not_change_which_call_enters_a_round() {
     let source = r#"
 struct Note : Instrument { inner: atomic<Note?> = null }
 dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 => spot
-impl fn worth(what: atomic<Note>, spot: f64) -> f64 =>
-    worth(not_null(what.inner), spot) - 1.0
+impl fn worth(what: atomic<Note>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return worth(inner, spot) - 1.0
+}
 
 fn log_spot(const key: str, const pattern: str, spot: f64) -> f64 {
     inject global_state
@@ -349,7 +351,8 @@ fn mixed{const key: str = "price", const pattern: str = "{}"}(
 operator label<T>{const pattern: str = "{}"}(value: T) -> str
 impl const fn label{const pattern: str}(value: i64) -> str => pattern
 impl const fn label{const pattern: str}(value: f64) -> str => format(pattern, value)
-const fn save<T>(store: GlobalState, const key: str, value: T) requires label(T) -> str {
+const fn save<T>(store: GlobalState, const key: str, value: T)
+    requires label{pattern: str}(T) -> str {
     put(store, key, label{pattern: key}(value))
 }
 fn saved(const key: str, spot: f64) -> f64 {
