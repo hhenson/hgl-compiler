@@ -4,7 +4,8 @@
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
 use super::braces::{
-    bracket_evidence, contains_braced_literal, contains_field_literal, supplies_field_schema,
+    AsWritten, bracket_evidence, contains_braced_literal, contains_field_literal,
+    supplies_field_schema,
 };
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
@@ -24,7 +25,7 @@ use std::collections::HashSet;
 
 use super::SourceUse;
 use super::operands::Read;
-use crate::body::TokenSite;
+use crate::body::{TokenSite, terms::CoreName};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
 use super::call_terms::Wanted;
@@ -881,36 +882,59 @@ impl<'a> Typer<'a> {
         written: &[(&Key, Written<'_>, Option<&Expr>)],
         expected: Option<&Type>,
     ) -> Option<Type> {
-        let (target, (_, literal, _)) = written
+        let (target, (key, literal, _)) = written
             .iter()
             .enumerate()
             .find(|(_, (key, ..))| key.public_parameter(public) == Some(slot))?;
         if written.len() < 2 || !contains_field_literal(*literal) || !self.may_reread() {
             return None;
         }
-        let mark = self.mark();
-        let mut given: Vec<_> = written
-            .iter()
-            .enumerate()
-            .map(|(at, (key, node, ready))| {
-                let key = (*key).clone();
-                let value = match ready {
-                    _ if at == target => {
-                        Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at())
-                    }
-                    Some(value) => (*value).clone(),
-                    None => return self.give(key, node.retain()),
-                };
-                Given {
-                    node: Some(node.retain()),
-                    ..Given::witness(key, value)
-                }
-            })
-            .collect();
-        if !self.take_back(mark, false) {
+        // Every argument in written order (EXPR-2), the literal as `literal_read`
+        // reads it, so that each sees what those before it assigned.
+        let read_in_order = |typer: &mut Self, literal_read: &dyn Fn(&mut Self) -> Given| {
+            written
+                .iter()
+                .enumerate()
+                .map(|(at, (key, node, ready))| match ready {
+                    _ if at == target => literal_read(typer),
+                    Some(value) => Given {
+                        node: Some(node.retain()),
+                        ..Given::witness((*key).clone(), (*value).clone())
+                    },
+                    None => typer.give((*key).clone(), node.retain()),
+                })
+                .collect::<Vec<_>>()
+        };
+        let unread = |_: &mut Self| Given {
+            node: Some(literal.retain()),
+            ..Given::witness(
+                (*key).clone(),
+                Expr::unsettled(ExprKind::Unread, Type::Unknown, literal.at()),
+            )
+        };
+        let mut mark = self.mark();
+        let mut given = read_in_order(self, &unread);
+        if self.results.diagnostics.len() != mark.results.diagnostics {
+            self.take_back(mark, false);
             return None;
         }
-        let schema = self.candidate_brace_schema(operator, &mut given, target, expected)?;
+        let mut reading = AsWritten::Unasked;
+        let mut schema =
+            self.candidate_brace_schema(operator, &mut given, target, expected, &mut reading);
+        if matches!(reading, AsWritten::Asked) {
+            // Read again with the literal in its own place, not after the
+            // arguments that follow it.
+            self.take_back(mark, false);
+            mark = self.mark();
+            given = read_in_order(self, &|typer| typer.give((*key).clone(), literal.retain()));
+            let placeholder = unread(self);
+            let literal = std::mem::replace(&mut given[target], placeholder);
+            reading = AsWritten::Read(Box::new(literal));
+            schema =
+                self.candidate_brace_schema(operator, &mut given, target, expected, &mut reading);
+        }
+        self.take_back(mark, false);
+        let schema = schema?;
         supplies_field_schema(*literal, &schema).then_some(schema)
     }
 
@@ -1045,7 +1069,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|given| given.by_place || given.by_function)
                 .collect(),
-            captured: self.modes.callable().is_some(),
+            captured: self.names_captured_call(list.view()),
             lifted: self.modes.lifts_call(list.at()),
         };
         let mut kind = self.unselected(given, Form::Named);
@@ -1527,6 +1551,29 @@ impl<'a> Typer<'a> {
             })
     }
 
+    /// GEN-19b: a written call with a constant name reports at that name.
+    fn missing_written_member(
+        &self,
+        call: OperatorCall<'_, 'a>,
+        given: &[Given],
+    ) -> Option<Diagnostic> {
+        let operator = call.operator;
+        let named = [operator.declaration];
+        let (_, _, name) = self.projection_operands(
+            call.list.view(),
+            CoreName::GetAttr,
+            (operator.module, &named),
+        )?;
+        let super::member_calls::MemberName::Field(field) = self.member_name(name)? else {
+            return None;
+        };
+        let base = given
+            .iter()
+            .find(|arg| arg.key.public_parameter(call.public) == Some(0))?;
+        let report = super::places::missing_member(&base.value.ty, &field, name.at())?;
+        (report.code.as_str() == codes::MEMBER_UNKNOWN).then_some(report)
+    }
+
     /// The one candidate of those `selected` that the call takes. None
     /// where there is not one, or it cannot be called, which is reported.
     fn one_candidate(
@@ -1573,12 +1620,19 @@ impl<'a> Typer<'a> {
                 return None;
             }
             self.report_decision((at, None), operator, report, given, &selected, excluded);
-            let diagnostic = self.no_one_candidate(
-                (name.text.as_ref(), at),
-                public,
-                (given, wanted),
-                (!candidates.is_empty(), &selected),
-            );
+            let missing = if selected.is_empty() {
+                self.missing_written_member(call, given)
+            } else {
+                None
+            };
+            let diagnostic = missing.unwrap_or_else(|| {
+                self.no_one_candidate(
+                    (name.text.as_ref(), at),
+                    public,
+                    (given, wanted),
+                    (!candidates.is_empty(), &selected),
+                )
+            });
             let diagnostic = if selected.is_empty() {
                 let operator = (operator.module, operator.declaration);
                 self.with_law_note(diagnostic, operator, public, given)

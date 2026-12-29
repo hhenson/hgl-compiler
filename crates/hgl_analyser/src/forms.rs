@@ -28,61 +28,59 @@ use crate::body::walk::{extras, own, reached, roots, written};
 use crate::body::{
     BodyStore, ForbiddenWord, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
 };
-use crate::program::{DeclarationKind, Program, Role as CallableRole};
+use crate::program::{DeclarationKind, Injectable, Module, Role as CallableRole};
 use crate::{codes, error};
 
-/// Checks every declaration of the program.
-pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
-    for module in &program.modules {
-        for declaration in &module.declarations {
-            let file = module.files[declaration.file].file;
-            // Each declaration a module lists has an owner (#1438).
-            let Some(owner) = declaration.owner else {
-                continue;
-            };
-            let body = store.owner(owner);
-            if matches!(
-                body.declaration.role,
-                OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction
-            ) {
-                packs(body, file, diagnostics);
-            }
-            configuration_parameters(body, file, diagnostics);
-            if let DeclarationKind::NativeImplementation(role)
-            | DeclarationKind::NativeCandidateImplementation(role) = declaration.kind
-            {
-                hooks(body, file, role, diagnostics);
-            }
-            integer_range(body, roots(body), file, diagnostics);
-            cardinalities(body, file, diagnostics);
+/// Checks every declaration of the given module.
+pub(crate) fn check(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) {
+    for declaration in &module.declarations {
+        let file = module.files[declaration.file].file;
+        // Each declaration a module lists has an owner (#1438).
+        let Some(owner) = declaration.owner else {
+            continue;
+        };
+        let body = store.owner(owner);
+        if matches!(
+            body.declaration.role,
+            OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction
+        ) {
+            packs(body, file, diagnostics);
         }
-        for test in &module.tests {
-            let file = module.files[test.file].file;
-            let body = store.owner(test.owner);
-            // The test's statements: its block's.
-            integer_range(body, body.root(Slot::Body), file, diagnostics);
+        configuration_parameters(body, file, diagnostics);
+        if let DeclarationKind::NativeImplementation(role)
+        | DeclarationKind::NativeCandidateImplementation(role) = declaration.kind
+        {
+            hooks(body, file, role, &declaration.name, diagnostics);
         }
-        for (file, owner) in &module.instantiations {
-            let body = store.owner(*owner);
-            let file = module.files[*file].file;
-            integer_range(body, roots(body), file, diagnostics);
-        }
-        // RUN-1: an application's run statement is read as a test's
-        // block is, and its literals are held to the same.
-        if let Some(run) = &module.run {
-            let body = store.owner(run.owner);
-            let file = module.files[run.file].file;
-            integer_range(body, roots(body), file, diagnostics);
-        }
-        // UNIT-14: and so are the statements that set its store.
-        let statements = module.store.iter().map(|store| (store.owner, store.file));
-        // SVC-11: and what a `bind` gives.
-        let binds = module.binds.iter().map(|bind| (bind.owner, bind.file));
-        for (owner, file) in statements.chain(binds) {
-            let body = store.owner(owner);
-            let file = module.files[file].file;
-            integer_range(body, roots(body), file, diagnostics);
-        }
+        integer_range(body, roots(body), file, diagnostics);
+        cardinalities(body, file, diagnostics);
+    }
+    for test in &module.tests {
+        let file = module.files[test.file].file;
+        let body = store.owner(test.owner);
+        // The test's statements: its block's.
+        integer_range(body, body.root(Slot::Body), file, diagnostics);
+    }
+    for (file, owner) in &module.instantiations {
+        let body = store.owner(*owner);
+        let file = module.files[*file].file;
+        integer_range(body, roots(body), file, diagnostics);
+    }
+    // RUN-1: an application's run statement is read as a test's
+    // block is, and its literals are held to the same.
+    if let Some(run) = &module.run {
+        let body = store.owner(run.owner);
+        let file = module.files[run.file].file;
+        integer_range(body, roots(body), file, diagnostics);
+    }
+    // UNIT-14: and so are the statements that set its store.
+    let statements = module.store.iter().map(|store| (store.owner, store.file));
+    // SVC-11: and what a `bind` gives.
+    let binds = module.binds.iter().map(|bind| (bind.owner, bind.file));
+    for (owner, file) in statements.chain(binds) {
+        let body = store.owner(owner);
+        let file = module.files[file].file;
+        integer_range(body, roots(body), file, diagnostics);
     }
 }
 
@@ -485,10 +483,16 @@ fn bare_type_name(body: &OwnerBody, ty: Use) -> Option<&str> {
 /// NATIVE-3: "Start/stop hooks require when and are unique. A native
 /// const implementation stays value-level and admits no temporal
 /// lifecycle hooks."
-fn hooks(body: &OwnerBody, file: FileId, role: CallableRole, diagnostics: &mut Diagnostics) {
-    if body.root(Slot::Contract).is_none() {
+fn hooks(
+    body: &OwnerBody,
+    file: FileId,
+    role: CallableRole,
+    name: &str,
+    diagnostics: &mut Diagnostics,
+) {
+    let Some(contract) = body.root(Slot::Contract) else {
         return;
-    }
+    };
     // Each hook's keyword: `start`, `when` or `stop`.
     let hooks = native_hooks(body);
     let at = |token: &TokenSite| Location::new(file, token.span);
@@ -507,6 +511,48 @@ fn hooks(body: &OwnerBody, file: FileId, role: CallableRole, diagnostics: &mut D
     }
 
     let has_when = hooks.iter().any(|(kind, _)| *kind == Hook::When);
+    for statement in written(body, Some(contract)) {
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Capability),
+            inputs,
+        } = body.term(statement.term)
+        else {
+            continue;
+        };
+        let Some((_, inject)) = body.origin(statement.site).tokens.first() else {
+            continue;
+        };
+        let mut needs_when = false;
+        // The lowering gives each injected name its own binder. Other
+        // inputs are configuration and do not name injected capabilities.
+        let capabilities = inputs
+            .iter()
+            .filter_map(|input| match body.term(input.value.term) {
+                Term::Bind { binder } if binder.policy == Policy::Inject => binder.name.as_ref(),
+                _ => None,
+            });
+        for capability in capabilities {
+            // TIME-7: a native node has the same result contract as an HGL node.
+            let kind = Injectable::of(&capability.text);
+            if kind == Injectable::Out && body.root(Slot::Result).is_none() {
+                crate::phases::out_without_result(at(capability), name, diagnostics);
+            }
+            needs_when |= !matches!(
+                kind,
+                Injectable::GlobalState | Injectable::RunConfig | Injectable::Unknown
+            );
+        }
+        // NATIVE-3, FN-2: without `when` the contract denotes a graph.
+        if !has_when && needs_when {
+            diagnostics.emit(crate::local_error(
+                Category::Phase,
+                codes::local::NATIVE_INJECT_WITHOUT_WHEN,
+                at(inject),
+                "this injection needs a `when` hook".to_string(),
+                "NATIVE-3",
+            ));
+        }
+    }
     for kind in [Hook::Start, Hook::Stop] {
         let mut of_kind = hooks
             .iter()

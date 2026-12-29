@@ -54,6 +54,9 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- An `observations` candidate counts a Boolean flag. Its requirement
+  `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
+  non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
 - A generic loop over a struct's fields, `for name, value in before`, that
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
@@ -356,6 +359,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -377,13 +382,15 @@ const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
 list written in the first call selects the `list<f64>` candidate.
 The `list<f64>?` candidate would widen it ([GEN-5][generics]).
 The second call supplies an optional batch, so the nullable candidate
-handles the missing value ([TYPE-14][types]).
+handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
+`observations` counts as one reading.
 
 ```hgl
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert observations(true) + observations(false) == 2
 }
 ```
 
@@ -780,13 +787,31 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A fill side can expose `is_buy` through a program-defined member
+candidate. Dot syntax and the constant-name call select the same
+candidate ([GEN-19][generics]).
+
+```hgl
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:275 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:285 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -809,8 +834,9 @@ passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_pu
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
+passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 22 passed, 0 failed, 0 not run
+executable cases: 23 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
