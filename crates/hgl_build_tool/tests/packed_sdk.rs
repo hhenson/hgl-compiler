@@ -108,7 +108,7 @@ fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
            test "$2" = 4
            docs_work=$(cat "$FIXTURE/docs-work")
            test ! -d "$docs_work"
-           printf "warning\tworkspace/.ninja_log: missing\nunit\t0\t20\nhit\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
+           printf "runtime-build\nwarning\tworkspace/.ninja_log: missing\nunit\t0\t20\nhit\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
            echo "$TMPDIR" > "$FIXTURE/core-work""#,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
@@ -126,6 +126,7 @@ fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
         .find(|line| line.starts_with("SDK job sdk:"))
         .unwrap();
     assert!(job.contains("s wall") && job.contains("s user CPU") && job.contains("s system CPU"));
+    assert!(log.contains("Driver runtime library builds: 1"));
     assert!(log.contains("SDK timing: workspace/.ninja_log: missing"));
     let unit = log
         .lines()
