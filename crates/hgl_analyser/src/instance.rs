@@ -1398,29 +1398,37 @@ fn inherited_functions(
     let first_local = inputs + function.captures.len();
     let mut added = Vec::new();
     for (_, target) in &mut functions {
-        // SVC-3a item 3: a service's `timeout` is by now a parameter of
-        // the enclosing instance ([`hidden_captures`]).
-        if let Some(timeout) = carried_timeout(target) {
-            let ExprKind::Local(outer) = timeout.kind else {
-                continue;
-            };
-            let position = function
-                .captures
-                .iter()
-                .enumerate()
-                .position(|(index, &local)| {
-                    local == outer && function.capture_pack_key(index).is_none()
+        // SVC-3a item 3 and MESH-9: carried options are now parameters
+        // of the enclosing instance ([`hidden_captures`]).
+        if let Some(options) = target.service_options_mut() {
+            let has_timeout = options.timeout.is_some();
+            for (index, value) in options.captured_values_mut().enumerate() {
+                let prefix = if has_timeout && index == 0 {
+                    "timeout"
+                } else {
+                    "mesh_option"
+                };
+                let ExprKind::Local(outer) = value.kind else {
+                    continue;
+                };
+                let position = function
+                    .captures
+                    .iter()
+                    .enumerate()
+                    .position(|(index, &local)| {
+                        local == outer && function.capture_pack_key(index).is_none()
+                    });
+                let offset = position.unwrap_or_else(|| {
+                    function.captures.push(outer);
+                    let mut name = format!("{prefix}_{outer}");
+                    while function.body.locals.iter().any(|local| local.name == name) {
+                        name.push('_');
+                    }
+                    added.push(carried_local(value, name));
+                    function.captures.len() - 1
                 });
-            let offset = position.unwrap_or_else(|| {
-                function.captures.push(outer);
-                let mut name = format!("timeout_{outer}");
-                while function.body.locals.iter().any(|local| local.name == name) {
-                    name.push('_');
-                }
-                added.push(carried_local(timeout, name));
-                function.captures.len() - 1
-            });
-            timeout.kind = ExprKind::Local(inputs + offset);
+                value.kind = ExprKind::Local(inputs + offset);
+            }
             continue;
         }
         let Callee::Anonymous(target) = target else {
