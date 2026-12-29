@@ -440,9 +440,12 @@ pub(crate) fn weight(ty: &Type) -> usize {
     weight_with(ty, false)
 }
 
-/// [`weight`], and where `sizes` also what the constants weigh that it leaves
-/// out: a list's size, a window's bounds and a pack member's key. That is how
-/// much of a type has to be stored.
+/// The bytes of a `str` that take as much space as one constant.
+const TEXT_UNIT: usize = 64;
+
+/// [`weight`], and where `sizes` also what it leaves out: a list's size, a
+/// window's bounds, a pack member's key and the length of each text. That is
+/// how much of a type has to be stored.
 fn weight_with(ty: &Type, sizes: bool) -> usize {
     let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(1, usize::saturating_add);
     let weight = |ty: &Type| weight_with(ty, sizes);
@@ -547,6 +550,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         | ConstantValue::RangeLength(first, second) => {
             sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
         }
+        ConstantValue::Str(text) if sizes => 1 + text.len() / TEXT_UNIT,
         _ => 1,
     }
 }
@@ -962,7 +966,9 @@ const WORKED_OUT_TEXT: usize = 1024;
 /// other, `n` for `m + 1` and `3` for `n`, wherever it stands in a larger one.
 /// No rule applies to another's sides, so two constants that follow from the
 /// equalities to be one come to the same, in whatever order those are
-/// written, and none comes to a larger one.
+/// written, and none comes to a larger one. Only a rule that would grow past
+/// what all of them may (GEN-10) keeps a side as it is written: `xs[i] == 1`
+/// beside a long `xs`. It still applies to an `xs[i]` written so.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EqualConstants {
     /// Each constant with the simpler one that takes its place.
@@ -992,9 +998,12 @@ impl EqualConstants {
     pub(crate) fn new(equalities: Vec<(ConstantValue, ConstantValue)>) -> Self {
         let mut rules: Vec<(ConstantValue, ConstantValue)> = Vec::new();
         let mut pending = equalities;
+        // One room for all: each `xs[i + 1] == 1`, `xs[i + 2] == 1`, ...
+        // holds the whole of `xs` once that is known.
+        let mut room = WEIGHT;
         while let Some((one, other)) = pending.pop() {
-            let one = simplest(&one, &rules).unwrap_or(one);
-            let other = simplest(&other, &rules).unwrap_or(other);
+            let (one, _) = simplest_side(one, &rules, &mut room);
+            let (other, _) = simplest_side(other, &rules, &mut room);
             if known_same(&one, &other) {
                 continue;
             }
@@ -1010,9 +1019,12 @@ impl EqualConstants {
             // reading makes a side simpler, so this ends.
             let rule = [(from, to)];
             for (from, to) in std::mem::take(&mut rules) {
-                match (simplest(&from, &rule), simplest(&to, &rule)) {
-                    (None, None) => rules.push((from, to)),
-                    (one, other) => pending.push((one.unwrap_or(from), other.unwrap_or(to))),
+                let (from, one) = simplest_side(from, &rule, &mut room);
+                let (to, other) = simplest_side(to, &rule, &mut room);
+                if one || other {
+                    pending.push((from, to));
+                } else {
+                    rules.push((from, to));
                 }
             }
             rules.extend(rule);
@@ -1095,13 +1107,32 @@ fn charge(room: &mut usize, weight: usize) -> Result<(), TooHeavy> {
     Ok(())
 }
 
-/// What the sizes and keys in `ty` weigh, which [`weight`] leaves out.
+/// What the sizes, keys and texts in `ty` weigh, which [`weight`] leaves out.
 fn size_weight(ty: &Type) -> usize {
     weight_with(ty, true).saturating_sub(weight(ty))
 }
 
-/// What `placed` costs in the place of `written`: its weight, and what the
-/// sizes and keys of the types it holds grew by.
+/// A side of an equality as its [`simplest`], and whether that is another
+/// constant than `side`. It stays as it is where it would grow by more than
+/// is left in `room`, which all the equalities share.
+fn simplest_side(
+    side: ConstantValue,
+    rules: &[(ConstantValue, ConstantValue)],
+    room: &mut usize,
+) -> (ConstantValue, bool) {
+    let stored = |value: &ConstantValue| constant_weight_with(value, true);
+    let Some(placed) = simplest(&side, rules) else {
+        return (side, false);
+    };
+    let grown = stored(&placed).saturating_sub(stored(&side));
+    if charge(room, grown).is_err() {
+        return (side, false);
+    }
+    (placed, true)
+}
+
+/// What `placed` costs in the place of `written`: its weight, and what its
+/// texts and the sizes and keys of the types it holds grew by.
 fn placed_cost(placed: &ConstantValue, written: &ConstantValue) -> usize {
     let sizes = |value: &ConstantValue| {
         constant_weight_with(value, true).saturating_sub(constant_weight(value))
@@ -1676,6 +1707,49 @@ mod tests {
             Some(holding(1, &known))
         );
         assert_eq!(equated.placed_in(&holding(5_000, &xs)), None);
+    }
+
+    /// GEN-10: many equalities that each name one long value do not each hold
+    /// a copy of it, in either order, and each still says what it did.
+    #[test]
+    fn many_equalities_of_one_long_value_share_a_bound() {
+        let (xs, i) = (parameter("xs", 0), parameter("i", 1));
+        let stored = |value: &ConstantValue| constant_weight_with(value, true);
+        let one = ConstantValue::Int(1);
+        let names = 200;
+        for known in [
+            ConstantValue::List(vec![one.clone(); 5_000]),
+            ConstantValue::Str("x".repeat(5_000 * TEXT_UNIT)),
+        ] {
+            // `xs[i + 0] == 1`, `xs[i + 1] == 1`, ...
+            let read = |by| {
+                let key = sum(i.clone(), ConstantValue::Int(by));
+                ConstantValue::Entry(Box::new(xs.clone()), Box::new(key))
+            };
+            let mut equal: Vec<_> = (0..names).map(|by| (read(by), one.clone())).collect();
+            // Other names of it: `y0 == xs`, `y1 == xs`, ...
+            let other = |by: i64| parameter("y", 10 + u32::try_from(by).unwrap());
+            equal.extend((0..names).map(|by| (other(by), xs.clone())));
+            equal.push((xs.clone(), known.clone()));
+            for _ in 0..2 {
+                let sides = |pairs: &[(ConstantValue, ConstantValue)]| -> usize {
+                    pairs.iter().map(|(a, b)| stored(a) + stored(b)).sum()
+                };
+                let equated = EqualConstants::new(equal.clone());
+                assert!(sides(&equated.rules) <= sides(&equal) + WEIGHT);
+                for by in 0..names {
+                    let placed = equated.placed_in(&tag(read(by)));
+                    assert_eq!(placed, Some(tag(one.clone())), "{by}");
+                    // `Typer::admits` places again until no rule applies.
+                    let mut named = tag(other(by));
+                    while let Some(placed) = equated.placed_in(&named) {
+                        named = placed;
+                    }
+                    assert_eq!(named, tag(known.clone()), "{by}");
+                }
+                equal.reverse();
+            }
+        }
     }
 
     /// `Ps[key]` of a pack that holds `sequence`.
