@@ -11,8 +11,8 @@ mod common;
 use common::checked::{
     Checked, Document, architecture_stage_links, cheat_sheet, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, run_commands, shown_code, sources_accepted, table_code,
-    unregistered,
+    examples_index, index, links, run_commands, shown_code, shown_places, sources_accepted,
+    table_code, unregistered,
 };
 use common::{scratch, workspace, write};
 
@@ -40,6 +40,11 @@ fn the_workspace_has_checked_documents() {
 #[test]
 fn shown_code_is_in_the_sources() {
     assert_none(every_document(shown_code));
+}
+
+#[test]
+fn listed_rejection_cases_stand_where_shown() {
+    assert_none(every_document(shown_places));
 }
 
 #[test]
@@ -159,6 +164,49 @@ $ hgl test .
         &index(&root.join("README.md"), &[demo]),
         "demo is linked 0 times",
     );
+}
+
+/// TST-15: a listed case is compared with what the runner prints, whose
+/// label leaves out `export` and the indentation in a test context.
+#[test]
+fn a_listed_rejection_case_needs_its_line_and_label() {
+    let demo = scratch("listed-cases");
+    write(
+        &demo,
+        "cases/demo.hgl",
+        r#"module demo
+
+# expect-error(type, "type.mismatch")
+export const fn wrong() -> i64 => "a"
+
+test {
+    # expect-error(type, "type.mismatch")
+    const fn inner() -> i64 => "b"
+}
+"#,
+    );
+    write(
+        &demo,
+        "README.md",
+        "```console
+$ hgl test .
+passed   rejection   ./cases/demo.hgl:4 const fn wrong
+passed   rejection   cases/demo.hgl:8 const fn inner
+passed   rejection   demo::a_named_test
+passed   rejection   ./cases/demo.hgl:3 const fn wrong
+passed   rejection   cases/demo.hgl:7 const fn inner
+passed   rejection   cases/demo.hgl:4 const fn wron
+```
+",
+    );
+    let places = shown_places(&Document::read(&Checked::example(&demo)));
+    rejects(
+        &places,
+        "`./cases/demo.hgl:3 const fn wrong` is no rejection",
+    );
+    rejects(&places, "`cases/demo.hgl:7 const fn inner` is no rejection");
+    rejects(&places, "`cases/demo.hgl:4 const fn wron` is no rejection");
+    assert_eq!(places.len(), 3, "{places:?}");
 }
 
 #[test]
