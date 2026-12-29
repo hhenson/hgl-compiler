@@ -1620,6 +1620,7 @@ fn open_part(expression: &Expr, discarded: bool) -> bool {
                 | Callee::DeferredPackCall
                 | Callee::DeferredValue
                 | Callee::UnreadWithConnection
+                | Callee::UnreadWithoutResult
                 | Callee::Unread
         )
     });
@@ -1895,6 +1896,7 @@ fn place_callee(
         | Callee::DeferredPackCall
         | Callee::DeferredValue
         | Callee::UnreadWithConnection
+        | Callee::UnreadWithoutResult
         | Callee::Unread => {}
     }
 }
