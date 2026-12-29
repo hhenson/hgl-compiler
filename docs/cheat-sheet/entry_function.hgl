@@ -1,0 +1,8 @@
+application sheet.chosen
+
+const fn square(n: i64) -> i64 => n * n
+fn paced(g: const fn(i64) -> i64, const n: i64) -> i64 {
+    yield 1s: g(n)
+}
+
+eval paced(square, 3)
