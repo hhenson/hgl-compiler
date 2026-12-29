@@ -18,6 +18,7 @@ using hglrt::i64;
 using hglrt::list;
 using hglrt::testing::Dense;
 using hglrt_test::replayed;
+using hglrt_test::SelectCollection;
 
 using Window = hgraph::TSW<i64, 3, 1>;
 using Slots = hgraph::TSD<i64, Window>;
