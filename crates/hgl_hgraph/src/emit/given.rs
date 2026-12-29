@@ -76,15 +76,17 @@ impl Emitter<'_> {
         scope: &mut Scope,
         value: &Expr,
     ) -> Option<String> {
-        let ExprKind::CheckedChild {
-            read,
-            result: false,
-            ..
-        } = &value.kind
-        else {
-            return self.structure_view(scope, value);
+        let endpoint = match &value.kind {
+            ExprKind::CheckedChild {
+                read,
+                result: false,
+                ..
+            } => read,
+            _ => value,
         };
-        let view = self.structure_view(scope, read)?;
+        let view = self.structure_view(scope, endpoint)?;
+        scope.read = true;
+        scope.acted = true;
         let at = self.source_location(value.at);
         Some(format!(
             "::{}::checked_structure_view({view}, {at})",

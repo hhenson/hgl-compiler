@@ -22,14 +22,24 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "common/checked.rs"]
+mod checked;
+#[allow(dead_code)]
+#[path = "common/markdown.rs"]
+mod markdown;
+#[allow(dead_code)]
+#[path = "common/rules.rs"]
+mod rules;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use common::checked::{Checked, Document};
-use common::markdown::read_text;
-use common::rules::{rule_parts, rule_shaped, rules_defined};
+use checked::{Checked, Document};
 use common::workspace;
+use markdown::read_text;
+use rules::{rule_parts, rule_shaped, rules_defined};
 use walkdir::WalkDir;
 
 /// The stages an entry may name, each with the crates that implement it.
@@ -263,7 +273,7 @@ fn the_rows_of_a_rule_are_together_and_a_family_is_in_order() {
 #[test]
 #[should_panic(expected = "malformed rule head")]
 fn a_code_span_cannot_close_a_rule_head() {
-    common::rules::read_chapter(
+    rules::read_chapter(
         Path::new("new.md"),
         "- **NEW-1. See `x.** y` here.",
         &mut Default::default(),
