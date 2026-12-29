@@ -2192,6 +2192,17 @@ impl TypePackArgument {
         }
     }
 
+    /// Records each enclosing pack that stands among `types`, once and in
+    /// their order. `source` gives the pack a type is a marker of (GEN-10).
+    pub fn mark_sources(&mut self, source: impl Fn(&Type) -> Option<Location>) {
+        for at in self.types.iter().filter_map(source) {
+            if !self.tuple_sources.contains(&at) {
+                self.tuple_sources.push(at);
+            }
+        }
+        self.forwarded_from = self.tuple_sources.first().copied();
+    }
+
     /// A forwarded pack whose source pack still stands among `types`, as
     /// its marker `Us` or a pattern written for it, `...list<Us>` (GEN-10,
     /// GEN-30). Such a capture is completed from the source's own types.

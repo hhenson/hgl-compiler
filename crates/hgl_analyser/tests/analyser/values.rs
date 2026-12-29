@@ -6896,3 +6896,44 @@ fn a_bare_return_beside_an_any_is_rejected() {
         checked.report
     );
 }
+
+/// FN-7, TYPE-8: a written `any` is a result like any other, so a bare
+/// `return` rejects in value code, in an anonymous function called directly
+/// or given to a function, and in a declared one.
+#[test]
+fn a_bare_return_to_a_written_any_is_rejected() {
+    let checked = module(concat!(
+        "const fn direct(flag: bool, x: any) -> any {\n",
+        "    return (fn(b: bool, a: any) -> any {\n",
+        "        if b { return }\n",
+        "        return a\n",
+        "    })(flag, x)\n",
+        "}\n",
+        "const fn alone() -> any {\n",
+        "    return (fn() -> any { return })()\n",
+        "}\n",
+        "const fn expected(b: bool, x: any) -> any {\n",
+        "    let y: any = (fn() { if b { return }\n",
+        "        return x })()\n",
+        "    return y\n",
+        "}\n",
+        "const fn apply(f: const fn(any) -> any, x: any) -> any => f(x)\n",
+        "const fn given(x: any) -> any => apply(fn(a) -> any { return }, x)\n",
+        "const fn declared(b: bool, x: any) -> any {\n",
+        "    if b { return }\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:16 type/type.mismatch FN-7",
+            "m.hgl:9:27 type/type.mismatch FN-7",
+            "m.hgl:12:33 type/type.mismatch FN-7",
+            "m.hgl:17:55 type/type.mismatch FN-7",
+            "m.hgl:19:12 type/type.mismatch FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}

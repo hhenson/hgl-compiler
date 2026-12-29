@@ -796,7 +796,11 @@ pub(crate) fn check(
                 let in_test = bind.test.is_some();
                 let mut stand_in = stand_in(&tree, "bind", bind.at, bind.file, bind.owner, in_test);
                 stand_in.test_owner = bind.test;
-                Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+                let env = Env {
+                    body: bind_kind(bind),
+                    ..Env::new(program, module, &stand_in, &empty, found)
+                };
+                Typer::read(env, found.selecting, diagnostics)
                     .report_calls(reports, Part::Body)
                     .record_resolved_written(&resolved_written)
                     .record_direct_anonymous(&direct)
@@ -1113,6 +1117,16 @@ pub(crate) fn reread_instance_expectations(
     )
 }
 
+/// The kind of body `bind` is read as: one of a test's own statements, or
+/// an application's (SVC-11 item 2).
+fn bind_kind(bind: &crate::program::BindStatement) -> BodyKind {
+    if bind.test.is_some() {
+        BodyKind::TestBind
+    } else {
+        BodyKind::Ordinary
+    }
+}
+
 /// The `bind` at `position` of [`crate::Module::binds`], of a generic
 /// adaptor it writes no arguments for, read again as though it wrote
 /// `generics` (SVC-3b item 5): each option with the type its parameter
@@ -1161,8 +1175,12 @@ pub(crate) fn applied_bind(
         selecting: &selecting,
     };
     let before = diagnostics.len();
-    let mut body = Typer::new(program, unit, &declared, &empty, found, diagnostics)
-        .bind_statement_for(Some(generics))?;
+    let env = Env {
+        body: bind_kind(bind),
+        ..Env::new(program, unit, &declared, &empty, found)
+    };
+    let mut body =
+        Typer::read(env, found.selecting, diagnostics).bind_statement_for(Some(generics))?;
     lifting::record(program, &mut body, false);
     (diagnostics.len() == before).then_some(body)
 }

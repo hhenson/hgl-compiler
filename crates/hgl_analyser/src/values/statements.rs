@@ -16,7 +16,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::Typer;
 use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
-use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
+use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::fit::{may_be_float, widen_tail};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{held_type, ordinary_place, struct_with_a_window};
@@ -375,8 +375,8 @@ impl<'a> Typer<'a> {
             *end = null_return(value, &given.ty);
             self.flow.record_return();
         }
-        // A result known in part was checked as the body was read.
-        if open(result) && required(&given.ty) && !self.modes.graph() {
+        // A result known at all was checked as the body was read.
+        if !required(result) && required(&given.ty) && !self.modes.graph() {
             for at in bare {
                 self.results.diagnostics.emit(bare_return(at, &given.ty));
             }
@@ -533,7 +533,7 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Assert),
                 ..
-            } if self.env.testing() && self.env.anonymous.is_none() => self.assertion(node),
+            } if self.env.asserting() => self.assertion(node),
             // The phase pass reports any other (`assert.position`), and it
             // is not read. An assertion neither returns nor assigns, so the
             // rest of the body is judged as if it were not there (FN-7).
@@ -606,7 +606,7 @@ impl<'a> Typer<'a> {
                 // result is never valid while a path that ends in one is
                 // selected (CTRL-14, hgl-compiler#2378).
                 if let (None, Some(result)) = (&value, self.result_type())
-                    && !open(result)
+                    && required(result)
                     && !self.modes.graph()
                     && (self.env.anonymous.is_some() || self.modes.hook().is_none())
                 {

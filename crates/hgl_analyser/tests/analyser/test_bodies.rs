@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use common::{Checked, module};
+use common::{Checked, check, module};
 use hgl_analyser::hir::Stmt;
 
 /// What each statement of the test `name`'s block is, in a word.
@@ -185,6 +185,81 @@ fn an_assert_in_a_test_stands_among_its_own_statements() {
             "m.hgl:9:9 phase/assert.position TST-3",
             "m.hgl:17:13 phase/assert.position TST-3",
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-3, SVC-11 item 2: a test's `bind` is one of its own statements, so
+/// a block in an option may `assert`, and what it asserts is typed. An
+/// anonymous function there, and an application's `bind`, may not.
+#[test]
+fn an_assert_in_a_bind_is_a_tests_own() {
+    let market = concat!(
+        "module market\n",
+        "export feed ticks() -> i64\n",
+        "export adaptor own{level: i64} serves ticks { ticks = level }\n",
+        "export subscribe latest<T>(key: str) -> T\n",
+        "fn quiet<R>(x: i64) -> R { when valid(x) { } }\n",
+        "export adaptor kept<T>{level: i64} serves latest<T> ",
+        "{ latest = quiet<dict<str, T>>(level) }\n",
+        "export fn read() -> i64 => ticks()\n",
+    );
+    let bind = |body: &str| format!("bind market::own{{level: {body}}}\n");
+    let own = bind("if true { assert true\n3 } else { 4 }");
+    let raises =
+        bind("if true { assert raises(\"value.missing_key\") { assert true }\n3 } else { 4 }");
+    let untyped = bind("if true { assert 1\n3 } else { 4 }");
+    let nested = bind("(fn() { assert true\nreturn 3 })()");
+    let generic = untyped.replace("own", "kept");
+    let applied = untyped.replace("own", "kept<i64>");
+    for (statement, in_test) in [
+        (&own, None),
+        (&raises, None),
+        (&untyped, Some("type/type.mismatch TST-4")),
+        (&generic, Some("type/type.mismatch TST-4")),
+        (&applied, Some("type/type.mismatch TST-4")),
+        (&nested, Some("phase/assert.position TST-3")),
+    ] {
+        let test = format!(
+            "module m\nuse market as market\ntest t {{\n{statement}assert eval market::read() == [3]\n}}\n"
+        );
+        let checked = check(&[("market.hgl", market), ("m.hgl", &test)]);
+        let found: Vec<_> = checked
+            .summary()
+            .iter()
+            .map(|line| line.split_once(' ').expect("a code").1.to_string())
+            .collect();
+        let expected: Vec<_> = in_test.into_iter().collect();
+        assert_eq!(found, expected, "{statement}: {}", checked.report);
+
+        let application =
+            format!("application a\nuse market as market\n{statement}run market::read()\n");
+        let checked = check(&[("market.hgl", market), ("a.hgl", &application)]);
+        let placed = checked
+            .summary()
+            .iter()
+            .any(|line| line.ends_with("phase/assert.position TST-3"));
+        assert!(placed, "{statement}: {}", checked.report);
+    }
+}
+
+/// TST-3, GEN-8: an `instantiate` item is no test's statement, and an
+/// `assert` in what it requests rejects.
+#[test]
+fn an_assert_in_an_instantiate_is_rejected() {
+    let checked = module(concat!(
+        "const fn counted<const N: i64>() -> i64 => N\n",
+        "instantiate counted<(if true {\n",
+        "    assert true\n",
+        "    1\n",
+        "} else { 2 })>\n",
+    ));
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|line| line == "m.hgl:4:5 phase/assert.position TST-3"),
         "{}",
         checked.report
     );

@@ -373,17 +373,22 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             in_test(body, &constructs, test.integration, file, diagnostics);
             assert_placement(body, body.root(Slot::Body), file, true, diagnostics);
         }
-        for (owner, file) in module
+        // TST-3, SVC-11 item 2: a test's `bind` is one of the test's own
+        // statements, though it has an owner of its own.
+        let binds = module.binds.iter();
+        for (owner, file, own) in module
             .run
             .iter()
-            .map(|run| (run.owner, run.file))
-            .chain(module.store.iter().map(|store| (store.owner, store.file)))
-            .chain(module.binds.iter().map(|bind| (bind.owner, bind.file)))
+            .map(|run| (run.owner, run.file, false))
+            .chain(module.store.iter().map(|it| (it.owner, it.file, false)))
+            .chain(binds.map(|bind| (bind.owner, bind.file, bind.test.is_some())))
+            // GEN-8: an `instantiate` item is no declaration.
+            .chain(module.instantiations.iter().map(|it| (it.1, it.0, false)))
         {
             let body = store.owner(owner);
             let file = module.files[file].file;
             yield_placement(body, roots(body), file, false, diagnostics);
-            assert_placement(body, roots(body), file, false, diagnostics);
+            assert_placement(body, roots(body), file, own, diagnostics);
         }
     }
 }
