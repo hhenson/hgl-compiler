@@ -38,6 +38,37 @@ struct WitnessInputs<'a> {
     packs: &'a [TypePackArgument],
 }
 
+/// GEN-7c, GEN-7d: parameters whose choices must be tried together.
+#[derive(Default)]
+pub(super) struct ParameterLinks(HashMap<Location, Vec<Location>>);
+
+impl ParameterLinks {
+    /// Link a conjunct or equality class through its first parameter.
+    pub(super) fn connect(&mut self, mut reads: impl Iterator<Item = Location>) {
+        let Some(first) = reads.next() else {
+            return;
+        };
+        for at in reads.filter(|at| *at != first) {
+            self.0.entry(first).or_default().push(at);
+            self.0.entry(at).or_default().push(first);
+        }
+    }
+
+    /// All parameters reachable from the given ones, including themselves.
+    pub(super) fn related(&self, seeds: impl IntoIterator<Item = Location>) -> HashSet<Location> {
+        let mut pending: Vec<_> = seeds.into_iter().collect();
+        let mut related = HashSet::new();
+        while let Some(at) = pending.pop() {
+            if related.insert(at)
+                && let Some(next) = self.0.get(&at)
+            {
+                pending.extend(next);
+            }
+        }
+        related
+    }
+}
+
 impl Typer<'_> {
     /// The generic value parameter of the declaration being read that
     /// `operand`, a lone name, is.
@@ -75,24 +106,24 @@ impl Typer<'_> {
         generics: &[GenericParameter],
         seeds: impl IntoIterator<Item = Location>,
     ) -> HashSet<Location> {
+        self.parameter_links(condition, generics).related(seeds)
+    }
+
+    /// The dependencies between parameters read by the declaration.
+    pub(super) fn parameter_links(
+        &self,
+        condition: &SourceUse,
+        generics: &[GenericParameter],
+    ) -> ParameterLinks {
         let mut terms = Vec::new();
         super::conjoined_terms(
             condition,
             &|term| term.predicate() != Some(Predicate::And),
             &mut terms,
         );
-        let mut links = HashMap::<Location, Vec<Location>>::new();
+        let mut links = ParameterLinks::default();
         for term in terms {
-            let mut reads = term.generic_reads(self.env.program);
-            let Some(first) = reads.next() else {
-                continue;
-            };
-            // Linking each read to the first connects the whole conjunct
-            // without constructing a pair for every two reads.
-            for at in reads.filter(|at| *at != first) {
-                links.entry(first).or_default().push(at);
-                links.entry(at).or_default().push(first);
-            }
+            links.connect(term.generic_reads(self.env.program));
         }
         // GEN-13a, GEN-17a: a key offered for `const n: S` depends
         // on S even when only n appears in the requirement.
@@ -104,19 +135,10 @@ impl Typer<'_> {
                     .iter()
                     .map(|g| g.at)
                     .filter(|at| mentions(ty, &[*at]));
-                links.entry(generic.at).or_default().extend(types);
+                links.0.entry(generic.at).or_default().extend(types);
             }
         }
-        let mut pending: Vec<_> = seeds.into_iter().collect();
-        let mut related = HashSet::new();
-        while let Some(at) = pending.pop() {
-            if related.insert(at)
-                && let Some(next) = links.get(&at)
-            {
-                pending.extend(next);
-            }
-        }
-        related
+        links
     }
 
     /// GEN-3c, GEN-10b: which parameters a positive equality or an
