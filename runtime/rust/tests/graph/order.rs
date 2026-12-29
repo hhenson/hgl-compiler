@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use hgl_engine::{Phase, Storage, Wiring};
+use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Phase, Piece, Place, Storage, Wiring, stored};
 
 use crate::common::Alone;
 use crate::nodes::{Act, Join, Pass, Play, Quiet, Run, TOLD, fail, log};
@@ -87,6 +87,37 @@ fn a_graph_is_walked_twice_at_one_time() {
     assert_eq!(run.result(), Some((10, 20)));
 }
 
+stored! {
+    struct HoldsConsts {}
+}
+
+impl Piece for HoldsConsts {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "HoldsConsts",
+        at: Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = Box<dyn Send + Sync>;
+    type In = (i64, i64);
+    type Out = ();
+
+    fn init(_: &Self::Consts) -> Result<Self, Fault> {
+        Ok(Self {})
+    }
+
+    fn run(
+        &mut self,
+        _: &Self::Consts,
+        _: (In<'_, i64>, In<'_, i64>),
+        _: &mut Out<'_, ()>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
 #[test]
 fn a_foreign_second_wire_leaves_the_graph_usable() {
     let mut wiring = Wiring::new();
@@ -95,10 +126,13 @@ fn a_foreign_second_wire_leaves_the_graph_usable() {
     let source = wiring.node::<Play>(2, ());
     let previous = wiring.node::<Pass>(3, (source,));
     let foreign = Wiring::new().node::<Play>(4, ());
+    let consts = Arc::new(());
+    let held = Arc::downgrade(&consts);
     let failed = catch_unwind(AssertUnwindSafe(|| {
-        wiring.node::<Join>(5, (unused, foreign));
+        wiring.node::<HoldsConsts>(Box::new(consts), (unused, foreign));
     }));
     assert!(failed.is_err());
+    assert!(held.upgrade().is_none());
 
     let made = wiring.node::<Join>(6, (previous, previous));
     wiring.result(made);
@@ -149,7 +183,7 @@ fn following_a_reference_adds_no_rank() {
 fn an_unread_argument_counts_for_the_map_rank() {
     use crate::common::members::{Act::Set, MAP, drive};
     use crate::common::refs::{keyed, row};
-    use hgl_engine::{Dict, In};
+    use hgl_engine::Dict;
 
     let mut wiring = Wiring::new();
     let d = keyed(&mut wiring, &[&[Set(7, 42)]]);

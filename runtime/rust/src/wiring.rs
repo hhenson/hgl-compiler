@@ -668,16 +668,20 @@ impl Wiring {
         consts: P::Consts,
         inputs: <P::In as Inputs>::Wires,
     ) -> Wire<P::Out> {
-        let (kind, KindOf(nodes)) = self.kinds.of::<KindOf<P>>();
-        let of_kind = nodes.len() as u32;
-        nodes.push(Typed {
-            consts: Cell::new(Some(consts)),
-            resolver: None,
-            at: None,
-        });
-        let wire = self.add(kind, of_kind, [P::PASSIVE, P::SWITCHED], |edges| {
-            P::In::wire(inputs, edges);
-        });
+        let wire = self.add_with_kind(
+            [P::PASSIVE, P::SWITCHED],
+            |edges| P::In::wire(inputs, edges),
+            |kinds| {
+                let (kind, KindOf(nodes)) = kinds.of::<KindOf<P>>();
+                let of_kind = nodes.len() as u32;
+                nodes.push(Typed {
+                    consts: Cell::new(Some(consts)),
+                    resolver: None,
+                    at: None,
+                });
+                (kind, of_kind)
+            },
+        );
         if P::SINK {
             self.sinks.push(wire.node.index);
         }
@@ -725,8 +729,18 @@ impl Wiring {
         &mut self,
         kind: u32,
         of_kind: u32,
+        masks: [u64; 2],
+        wire: impl FnOnce(&mut Edges<'_>),
+    ) -> Wire<T> {
+        self.add_with_kind(masks, wire, |_| (kind, of_kind))
+    }
+
+    /// Wires the inputs before registering the node in its kind.
+    fn add_with_kind<T>(
+        &mut self,
         [passive, switched]: [u64; 2],
         wire: impl FnOnce(&mut Edges<'_>),
+        register: impl FnOnce(&mut Kinds) -> (u32, u32),
     ) -> Wire<T> {
         let first = u32::try_from(self.graph.edges.len()).expect("fewer than 2^32 connections");
         let mut edges = Edges {
@@ -740,6 +754,7 @@ impl Wiring {
             begins: false,
         };
         wire(&mut edges);
+        let (kind, of_kind) = register(&mut self.kinds);
         let rank = edges.rank;
         let candidates = std::mem::take(&mut edges.candidates);
         let begins = edges.begins;
