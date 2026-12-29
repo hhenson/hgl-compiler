@@ -179,7 +179,10 @@ fn concrete_subtype_for_abstract_recursive_field_widens_explicitly() {
         "{cpp}"
     );
     assert!(cpp.contains(&format!("{chain}(*value_)")), "{cpp}");
-    assert!(cpp.contains(&format!("{chain}(::std::move(*value_))")), "{cpp}");
+    assert!(
+        cpp.contains(&format!("{chain}(::std::move(*value_))")),
+        "{cpp}"
+    );
     let default_holder = format!(
         "{holder}{{::hglrt::recursive<{chain}>{{{chain}({ended}{{::std::nullopt, ::std::nullopt}})}}, ::std::nullopt}}"
     );
