@@ -451,6 +451,22 @@ impl<'a> Typer<'a> {
         self.type_bound(&condition, parameter, &own)
     }
 
+    /// The type that `member` of a membership writes, and what it is with
+    /// `map` in place, where that is known. `None` for a member of another kind.
+    pub(super) fn listed_type(
+        &self,
+        member: &SourceUse,
+        map: &[(Location, &Argument)],
+        own: &[Location],
+    ) -> Option<(&Type, Option<Type>)> {
+        if !member.source_type() {
+            return None;
+        }
+        let written = &(self.env.program).written_of(member.owner, member.used)?.ty;
+        let ty = placed(substitute_within(written, map), own);
+        Some((written, Some(ty).filter(whole)))
+    }
+
     /// The types an operator's requirement admits for its result, with
     /// the call's generic arguments `map` in place: for `operator
     /// convert<T, V, O>(value: V) -> O requires O in {T, result<T,
@@ -475,18 +491,11 @@ impl<'a> Typer<'a> {
             let mut types = Vec::new();
             let mut slots = Vec::new();
             for member in set.parts() {
-                if !member.source_type() {
-                    return None;
-                }
-                let written = self.env.program.written_of(member.owner, member.used)?;
+                let (written, ty) = self.listed_type(&member, map, own)?;
                 if origins.is_some() {
-                    slots.push(super::requests::output_parameter(public, &written.ty));
+                    slots.push(super::requests::output_parameter(public, written));
                 }
-                let ty = placed(substitute_within(&written.ty, map), own);
-                if !whole(&ty) {
-                    return None;
-                }
-                types.push(ty);
+                types.push(ty?);
             }
             if let Some(origins) = origins.as_deref_mut() {
                 origins.record(&types, slots);
@@ -1517,7 +1526,7 @@ impl<'a> Typer<'a> {
         }) && used_value_type.get()
     }
 
-    /// GEN-7c: read direct written plain type bounds on forwarded values. They
+    /// GEN-7c: read direct type bounds on forwarded values. They
     /// stay independent of the ordinary type and reflected member trials.
     fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
         let own = self.env.generic_locations();
@@ -1548,9 +1557,9 @@ impl<'a> Typer<'a> {
         if forwarded.is_empty() {
             return (!computed.is_empty()).then_some(vec![computed]);
         }
-        // GEN-7c item 2: a plain scalar or enum type declared on a
-        // forwarded value parameter supplies its own single-type domain
-        // when the caller's `requires` states no bound for it.
+        // GEN-7c item 2: a declared type can supply a single-type domain.
+        // A concrete list is evidence only for a directly forwarded
+        // value in an unmarked struct slot (see plain_forwarding).
         let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
         for (_, at) in &forwarded {
             if bounds.iter().any(|(source, _)| source == at) {
@@ -1567,7 +1576,7 @@ impl<'a> Typer<'a> {
             };
             let types = match &parameter.stated_types {
                 Some(types) if *mark == Type::Unknown => types.clone(),
-                _ if !plain_value_type(mark) => return None,
+                _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
                 Some(types) => types
                     .iter()
                     .filter(|ty| same_type(ty, mark) == Some(true))
