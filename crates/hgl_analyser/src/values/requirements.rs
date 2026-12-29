@@ -5083,9 +5083,8 @@ fn holds_subtree(
             if within && right.category_operand() {
                 return category_membership(left, Categories::written(right), of, scope, keys);
             }
-            let key = |operand: &SourceUse| {
-                constraint_key(operand, keys).and_then(ConstraintKey::value)
-            };
+            let key =
+                |operand: &SourceUse| constraint_key(operand, keys).and_then(ConstraintKey::value);
             let constant = |operand: &SourceUse| {
                 constraint_constant(operand, constraint_key(operand, keys), of, scope)
             };
