@@ -120,6 +120,7 @@ pub(super) fn report(
     mut out: impl Write,
 ) -> io::Result<()> {
     let mut totals = Totals::default();
+    let mut runtime_builds = 0;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let records = match fs::read_to_string(entry.path()) {
@@ -130,7 +131,9 @@ pub(super) fn report(
             }
         };
         for line in records.lines() {
-            if let Some(warning) = line.strip_prefix("warning\t") {
+            if line == "runtime-build" {
+                runtime_builds += 1;
+            } else if let Some(warning) = line.strip_prefix("warning\t") {
                 writeln!(out, "SDK timing: {warning}")?;
             } else if let Some((kind, begin, end)) = record(line) {
                 totals.add(kind, begin, end);
@@ -143,6 +146,7 @@ pub(super) fn report(
             }
         }
     }
+    writeln!(out, "\nDriver runtime library builds: {runtime_builds}")?;
     let wall = totals.wall(start, elapsed.as_millis());
     writeln!(
         out,

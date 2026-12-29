@@ -1,5 +1,6 @@
 //! The `each` predicates that a declaration's `requires` states of the entries
-//! of a type pack (GEN-10), for the reading of its body (GEN-7b). Part of the
+//! of a type pack (GEN-10), and the keys that name those entries (GEN-17a),
+//! for the reading of its body (GEN-7b). Part of the
 //! `requires` checks ([`super`]).
 
 use super::{conjoined_terms, pack_view};
@@ -9,6 +10,13 @@ use crate::types::{Argument, Constant, Type};
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
+
+/// GEN-17a: an ordinal in a tuple can denote an entry whose key is a name.
+pub(super) struct MemberKey {
+    pub(super) pack: Location,
+    pub(super) key: Constant,
+    pub(super) by_position: bool,
+}
 
 /// GEN-10: the body and binding of an each over pack types or keys.
 pub(super) struct PackPredicate {

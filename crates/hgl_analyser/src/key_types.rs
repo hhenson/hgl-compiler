@@ -444,12 +444,17 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
 }
 
 /// Checks explicit `instantiate` requests once `values` has populated function
-/// bodies and inferred key expressions (TYPE-1). `left_out` gives the branches
-/// of a callee that a test of a type does not select with the arguments and
-/// the packs of a request, which are not judged (GEN-7j).
+/// bodies and inferred key expressions (TYPE-1). Selected branches are
+/// checked separately with each pass's bindings (GEN-7j, GEN-17).
 pub(crate) fn check_instantiations(
     program: &Program,
-    left_out: impl Fn(&Program, (usize, usize), &[(Location, &Argument)], &PackTypes<'_>) -> Vec<Site>,
+    check_branches: impl Fn(
+        &Program,
+        (usize, usize),
+        &[(Location, &Argument)],
+        &PackTypes<'_>,
+        &mut Diagnostics,
+    ) -> Vec<Site>,
     diagnostics: &mut Diagnostics,
 ) {
     for module in &program.modules {
@@ -499,11 +504,11 @@ pub(crate) fn check_instantiations(
                 continue;
             }
             let packs = PackTypes::new(&signature.generics, &type_packs);
-            let left_out = left_out(program, check.callee, &map, &packs);
+            let mut body_reports = Diagnostics::new();
+            let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
             let judged = |key| {
                 !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key))
             };
-            let mut body_reports = Diagnostics::new();
             instance_key_types(
                 program,
                 check.callee,

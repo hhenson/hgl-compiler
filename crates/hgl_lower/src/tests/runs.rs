@@ -101,6 +101,34 @@ fn test_of(program: &hgl_analyser::Program, name: &str) -> (usize, usize) {
     (module, test)
 }
 
+/// TST-5, SVC-3, EXPR-2: sequencing the bounds of a direct feed eval
+/// leaves its instance selector on the call and no held input.
+#[test]
+fn a_sequenced_feed_takes_no_input_for_its_path() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+feed fee() -> i64
+adaptor fees{amount: i64} serves fee { fee = amount }
+test other {
+    bind fees{amount: 9} at "other"
+    let starts = [@2026-01-05T09:30:00Z]
+    let lengths = [1s]
+    assert eval{start: starts[0], length: lengths[0]} fee{path: "other"}() == [0s: 9]
+}"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let (module, test) = test_of(&program, "other");
+    let plan = lowered
+        .runs
+        .eval(module, test, evals(&program, test)[0])
+        .and_then(|plan| plan.as_ref().ok())
+        .expect("the feed plan");
+    assert!(plan.sequenced);
+    assert!(plan.given.is_empty());
+}
+
 /// EXPR-3, CEVAL-1: a compound assignment keeps its place and a copy of
 /// it in the call it makes, so a walk of the test meets the eval in the
 /// place twice; it is one eval, with one plan.
