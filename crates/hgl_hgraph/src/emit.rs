@@ -392,7 +392,8 @@ impl Emitter<'_> {
             DeclarationKind::NativeFunction(hgl_analyser::Role::Value) => {
                 self.native_function_declaration(index);
             }
-            // GEN-39e: calls need the dispatch plan (#3846, #3848).
+            // GEN-39e: a call runs an arm of its plan (`wire::Dispatched`),
+            // which this target does not write yet (#3848).
             DeclarationKind::Mesh
             | DeclarationKind::Dispatch
             | DeclarationKind::Operator

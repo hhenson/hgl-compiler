@@ -746,15 +746,19 @@ analyser: done
 
 - A dispatch takes `atomic<S>` for an abstract struct S. Calls and function arguments use its declared signature. A candidate takes a descendant directly or by a positive bound and cannot add options or strengthen the other inputs (GEN-39a, GEN-39b, tests in `dispatch.rs`).
 - Each program checks the concrete descendants for each called set of generic arguments. The selector ranks the candidates that match. A tie reports `operator.ambiguous`, and one `impl.missing` names all uncovered structs at the entry or binding. A direct `eval` or test `run` reports at the dispatch's name (GEN-39c, GEN-39d, GEN-42, tests in `dispatch.rs` and the spec corpus).
-- Calls on a round must select a part of the enclosing selector. The choice table records calls by caller instance that require a switch even with a concrete selector. Callbacks count where supplied, including children of fixed-size and keyed maps. Plain struct connections get advice on the atomic type, including at collection reads (GEN-39g.1–5,7, FN-3, tests in `dispatch.rs`). Field typing and recursive collection declarations have separate limits under EXPR-7 and TYPE-6 (#3865).
+- Calls on a round must select a part of the enclosing selector. The choice table records calls by caller instance that require a switch even with a concrete selector, and those that lead into a round from outside it. Callbacks count where supplied, including children of fixed-size and keyed maps. Plain struct connections get advice on the atomic type, including at collection reads (GEN-39g.1–5,7, FN-3, tests in `dispatch.rs`). Field typing and recursive collection declarations have separate limits under EXPR-7 and TYPE-6 (#3865).
 
-lowering: planned
+lowering: partial
 
-- A direct call or a switch over the chosen implementation, with a bound on layouts (GEN-39e to GEN-39g, #3846).
+- A call of a dispatch holds a plan for each set of programs that choose alike: a plain call for a concrete struct, else a switch over the number of the implementation. The selector's connection keeps its type and has no view. Without a block an unknown struct has no number and the plan names `impl.unmatched` (GEN-39e, GEN-39f). Tests: `tests/dispatch.rs`.
+- A call on a round is a switch (GEN-39g, item 4). The plan says in which programs a call leads into a round and in which it is on one. A function that is given counts as called there (GEN-39g, item 2).
+- The engine's `Layouts` is the table that a call into a round opens: one layout for each implementation and set of ordinary values, made once and referred to by number. The call past the bound, `wire::LAYOUTS`, fails with `graph.instance_limit` (GEN-39g, item 6, tests in `runtime/rust/src/layouts.rs`). No target writes such a call yet.
+- What only one program can choose holds a sink, or defers the branch around it, in that program alone (FN-3, FN-9).
+- See a service that only a candidate calls (SVC-11, #4005).
 
 hgraph: planned
 
-- Select by the concrete struct (GEN-39e, CTRL-2, #3848) and build a recursive call when chosen (GEN-39g, #3849).
+- Run the plan by the concrete struct and fail with `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, #3848). Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
 
 ## GEN-40
 
@@ -766,7 +770,7 @@ analyser: partial
 
 lowering: partial
 
-- `hgl_lower::meshes` reads the table of each program, with the graph of each implementation that it can choose. The monomorphisation pass makes a generic block or candidate for the arguments that take it, and for no others.
+- `hgl_lower::meshes` reads the table of each program, with the graph of each implementation that it can choose. Of a call of a dispatch it follows only the implementations that the argument's struct allows (GEN-39e.7). The monomorphisation pass makes a generic block or candidate for the arguments that take it, and for no others.
 - Left: the instances that wiring lays out, and their bound (#3905).
 
 hgl-rust: planned
@@ -784,4 +788,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering remains (#3846).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. The failures in a run remain (#3848, #3849).

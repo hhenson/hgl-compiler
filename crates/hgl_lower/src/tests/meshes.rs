@@ -779,6 +779,33 @@ test t { assert eval echo(n: [3]) == [_, ok(3)] }
     });
 }
 
+/// GEN-39e.7, MESH-8: a run asks what the implementations that its call of a
+/// dispatch can take ask. A block that the argument's struct rules out asks
+/// nothing, and is nothing unknown where it has no instance.
+#[test]
+fn an_implementation_out_of_reach_asks_nothing() {
+    for (generics, argument) in [("", "i64"), ("<T>", "T")] {
+        let text = format!(
+            r#"module m
+abstract struct Instrument {{ id: str }}
+struct Share: Instrument {{}}
+mesh price(id: str) -> result<f64, error> => ok(1.0)
+mesh other(id: str) -> result<f64, error> => ok(2.0)
+dispatch valued{generics}(what: atomic<Instrument>, v: {argument}, id: str)
+    -> result<f64, error> => other(id)
+impl fn valued{generics}(what: atomic<Share>, v: {argument}, id: str)
+    -> result<f64, error> => price(id)
+fn a_share(what: atomic<Share>, v: i64, id: str) -> result<f64, error> => valued(what, v, id)
+test t {{ assert eval a_share(what: [Share(id: "a")], v: [1], id: ["a"]) == [_, ok(1.0)] }}
+"#
+        );
+        lowered(&text, |lowered| {
+            assert_eq!(groups(lowered), [[["price"]]], "{generics}");
+            assert!(!lowered.meshes.runs()[0].unknown, "{generics}");
+        });
+    }
+}
+
 /// What `hgl check` says of the application `app`, which calls `items` of the
 /// module `prices`.
 fn application(items: &str, entry: &str) -> Vec<String> {
