@@ -1167,7 +1167,8 @@ lowering: done
 hgraph: done
 
 - Supplies scheduler state and writes schedule, cancellation and reset using the SDK
-  adapter. Distinguishes due scheduler wakes from input ticks.
+  adapter. Distinguishes due scheduler wakes from input ticks. A cancellation
+  with an omitted or null tag removes only the earliest untagged pending wake.
 - Drops a nonfuture dated request in graph time, except for the node's first
   evaluation when asked at the current time in `start`. Logs the node's
   display name and the requested time on its first drop, then counts later
@@ -1265,11 +1266,13 @@ hgraph: done
 
 ## CAP-8
 
-hgraph: planned
+hgraph: partial
 
-- The meanings of the clock's, the scheduler's and the logger's members are the engine's, reached
-  through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
-  examples of core's comments run them once examples run as tests (#458).
+- The runtime selects the earliest untagged wake for bare cancellation.
+  The SDK continues to supply pending queries across all wakes, named
+  cancellation, reset and delivery. Tests: `scheduler_tests.cpp`.
+- Coverage for the clock and logger entries is tracked with CAP-2 and CAP-3.
+  Core's comment examples still need to run as tests (#458).
 
 ## CAP-9
 
