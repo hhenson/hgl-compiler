@@ -631,6 +631,27 @@ const fn rejected(n: i64) -> tuple<f64, bool> => take_value<tuple<f64, bool>>((k
     assert_eq!(finding.primary, "n", "{}", checked.report);
 }
 
+/// GEN-2b, TYPE-10: a list count fixed by a written operator input
+/// pattern is checked as part of fitting that input.
+#[test]
+fn a_written_operator_input_rejects_a_nested_list_of_the_wrong_size() {
+    let checked = module(
+        "operator two_items<T>(x: tuple<list<T, 2>, bool>) -> i64
+impl const fn two_items<T>(x: tuple<list<T, 2>, bool>) -> i64 => 1
+const fn fits() -> i64 => two_items<i64>(([1, 2], true))
+const fn rejects() -> i64 => two_items<i64>(([1], true))",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(
+        finding.code, "operator/operator.no_candidate",
+        "{}",
+        checked.report
+    );
+    assert_eq!(finding.primary, "two_items", "{}", checked.report);
+}
+
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
 /// payload type gives both the literal and the null branch their place.
 #[test]

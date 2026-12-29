@@ -1804,11 +1804,11 @@ impl<'a> Typer<'a> {
 
     /// GEN-2b: label errors from the fit operation itself. Reading the
     /// expression takes place before this boundary.
-    pub(super) fn with_input_fit_report(
+    pub(super) fn with_input_fit_report<R>(
         &mut self,
         fit: ExpressionFit,
-        read: impl FnOnce(&mut Self) -> Expr,
-    ) -> Expr {
+        read: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let from = self.results.diagnostics.len();
         let value = read(self);
         if let ExpressionFit::OperatorInput(at) = fit
@@ -2085,7 +2085,9 @@ impl<'a> Typer<'a> {
                 size: Some(size), ..
             } = expected
             {
-                self.check_count(node.at(), elements.len(), (size, expected));
+                self.with_input_fit_report(fit, |typer| {
+                    typer.check_count(node.at(), elements.len(), (size, expected));
+                });
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected
