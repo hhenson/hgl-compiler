@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 mod defaults;
 pub(super) use defaults::{
-    FailedDefault, Implementation, Read, TakenDefault, settled_operator_error,
+    FailedDefault, Implementation, Read, TakenDefault, reads_open_value, settled_operator_error,
 };
 mod exact;
 use exact::callback_input_from_arguments;

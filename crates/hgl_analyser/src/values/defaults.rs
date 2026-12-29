@@ -100,7 +100,7 @@ pub(super) fn header_constants<'a>(
         if diagnostics.has_errors() && declaration.kind != DeclarationKind::Enum {
             let default = written.retain();
             for report in diagnostics.as_slice() {
-                if settled_operator_error(program, signature, &default, report)
+                if settled_operator_error(program, &signature.generics, &default, ty, report)
                     && !sink.as_slice().iter().any(|previous| {
                         previous.code == report.code && previous.primary == report.primary
                     })

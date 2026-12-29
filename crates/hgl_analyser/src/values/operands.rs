@@ -682,9 +682,14 @@ impl SourceUse {
         )
     }
 
-    /// Include operators below aggregates and short-circuit connectives.
+    /// A symbol or a named call whose binding may be an operator.
+    pub(crate) fn may_select_operator(&self) -> bool {
+        self.is_operation() || self.callee().is_some()
+    }
+
+    /// Include calls below aggregates and short-circuit connectives.
     pub(crate) fn has_value_operator(&self) -> bool {
-        self.operations().any(|node| node.is_operation())
+        self.operations().any(|node| node.may_select_operator())
     }
 
     /// GEN-3: generic parameters read in this condition.

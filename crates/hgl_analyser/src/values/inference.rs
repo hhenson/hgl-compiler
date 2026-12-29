@@ -27,7 +27,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::candidates::{is_integer_written, typed_by_place};
+use super::candidates::{is_integer_written, reads_open_value, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
 use super::forms::Taken;
@@ -1162,11 +1162,11 @@ impl<'a> Typer<'a> {
             let expected = generic_value_place(ty, &own, found);
             if whole(&expected)
                 && !names_parameter(&expected)
-                && (names_parameter(ty) || default.generic_reads(self.env.program).next().is_some())
+                && (names_parameter(ty) || reads_open_value(self.env.program, generics, &default))
                 && default.has_value_operator()
                 && crate::laws::predicate(default.body(), default.used).is_none()
                 && let Some(mut report) =
-                    self.omitted_operator_error(&default, &expected, &own, found)
+                    self.omitted_operator_error(&default, ty, &expected, &own, found)
             {
                 let site = report.primary;
                 report.primary = at;
@@ -1184,6 +1184,7 @@ impl<'a> Typer<'a> {
     fn omitted_operator_error(
         &self,
         default: &SourceUse,
+        declared: &Type,
         expected: &Type,
         own: &[Location],
         found: &[Option<Argument>],
@@ -1213,7 +1214,7 @@ impl<'a> Typer<'a> {
             .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
             .collect();
         self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
-            reader.default_operator_error(default, expected)
+            reader.default_operator_error(default, expected, Some((&signature.generics, declared)))
         })
     }
 

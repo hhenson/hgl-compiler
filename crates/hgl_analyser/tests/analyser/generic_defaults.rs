@@ -654,6 +654,58 @@ fn a_generic_read_does_not_hide_a_concrete_operator_failure() {
     }
 }
 
+/// GEN-5, GEN-13: the requested result can decide an operator even
+/// when none of its operands reads a generic parameter.
+#[test]
+fn a_default_can_take_its_operator_result_from_the_call() {
+    let header = concat!(
+        "operator make<T>() -> T\n",
+        "impl const fn make() -> i64 => 1\n",
+        "impl const fn make() -> str => \"x\"\n",
+        "const fn n<T, const x: T = make()>() -> T => x\n",
+    );
+    let checked = module(&format!(
+        "{header}const fn integer() -> i64 => n<i64>()\n\
+         const fn text() -> str => n<str>()\n\
+         const fn given() -> bool => n<bool, true>()\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+
+    let bad = module(&format!("{header}const fn bad() -> bool => n<bool>()\n"));
+    assert!(
+        bad.findings.iter().any(|finding| {
+            finding.at.starts_with("m.hgl:6:") && finding.code == "operator/operator.no_candidate"
+        }),
+        "{}",
+        bad.report
+    );
+
+    let child = module("const fn n<T, const x: T = (1 + \"a\") == 2>() -> T => x\n");
+    assert!(
+        child.findings.iter().any(|finding| {
+            finding.primary == "+" && finding.code == "operator/operator.no_candidate"
+        }),
+        "{}",
+        child.report
+    );
+}
+
+/// ERR-9, GEN-8: a concrete comparison fails at its declaration once,
+/// regardless of how many calls omit the default.
+#[test]
+fn a_known_operand_type_needs_no_diagnostic_at_each_omission() {
+    let checked = module(concat!(
+        "const fn n<const x: str, const on: bool = true || 1 == x>() -> bool => on\n",
+        "const fn first() -> bool => n<\"a\">()\n",
+        "const fn second() -> bool => n<\"b\">()\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "operator/operator.no_candidate");
+    assert_eq!(finding.primary, "==");
+    assert!(finding.at.starts_with("m.hgl:2:"), "{}", checked.report);
+}
+
 /// GEN-5, EXPR-6: folding cannot break a tie with a Core candidate.
 #[test]
 fn ambiguous_symbols_reject_defaults_and_exclude_candidates() {

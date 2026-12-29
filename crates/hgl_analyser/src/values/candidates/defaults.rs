@@ -6,16 +6,29 @@ use crate::body::terms::{Operand, Predicate};
 use crate::constant::ConstantSubstitution;
 use crate::substitution::Specialization;
 use crate::values::inference::{failing_default, generic_value_place};
-use crate::values::operands::DeclarationOperands;
-use crate::values::operands::SourceOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
 use crate::values::requirements::{contains_location, tests_its_body};
 
-/// GEN-8, OPS-2: defer selection only where the failing operation reads
-/// an unresolved operand. A sibling in the same default may be concrete.
+/// GEN-5, EXPR-5: the default's requested result reaches its tails and
+/// literal entries, but an operator's arguments have their own places.
+fn takes_default_result(default: &SourceUse, operation: &SourceUse) -> bool {
+    branch_has_tail(default, |tail| {
+        tail.used.term == operation.used.term
+            || (tail.view().aggregate().is_some()
+                && tail.parts().any(|part| {
+                    contains_location(part.at(), operation.at())
+                        && takes_default_result(&part, operation)
+                }))
+    })
+}
+
+/// GEN-8, OPS-2: judge each failure with the operand and result types
+/// available at this stage. A sibling in the same default may be concrete.
 pub(in crate::values) fn settled_operator_error(
     program: &Program,
-    signature: &Signature,
+    generics: &[GenericParameter],
     default: &SourceUse,
+    expected: &Type,
     report: &Diagnostic,
 ) -> bool {
     if !matches!(
@@ -26,11 +39,23 @@ pub(in crate::values) fn settled_operator_error(
     }
     let operation = default
         .operations()
-        .filter(|node| node.is_operation() && contains_location(node.at(), report.primary))
+        .filter(|node| contains_location(node.at(), report.primary) && node.may_select_operator())
         .min_by_key(|node| node.span().len());
     let operand = operation.as_ref().unwrap_or(default);
-    !operand.generic_reads(program).any(|at| {
-        signature.generics.iter().any(|generic| {
+    if names_parameter(expected) && takes_default_result(default, operand) {
+        return false;
+    }
+    !reads_open_value(program, generics, operand)
+}
+
+/// GEN-13: a value can be unknown while its declared type is already fixed.
+pub(in crate::values) fn reads_open_value(
+    program: &Program,
+    generics: &[GenericParameter],
+    operand: &SourceUse,
+) -> bool {
+    operand.generic_reads(program).any(|at| {
+        generics.iter().any(|generic| {
             let GenericKind::Value(ty) = &generic.kind else {
                 return false;
             };
@@ -112,6 +137,38 @@ pub(in crate::values) type Implementation<'c> = (
     (&'c Declaration, &'c Signature),
     (&'c Declaration, &'c Signature),
 );
+
+/// GEN-6g: the implementation supplies no slot for these public defaults.
+/// Admission and evaluation separately decide which ones the call takes.
+fn public_only_defaults<'a>(
+    program: &'a Program,
+    signature: &'a Signature,
+    operator: &'a Declaration,
+    public: &'a Signature,
+) -> impl Iterator<Item = (usize, &'a GenericParameter, &'a Type, SourceUse)> + 'a {
+    public
+        .generics
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, generic)| {
+            let GenericKind::Value(ty) = &generic.kind else {
+                return None;
+            };
+            if signature
+                .generics
+                .iter()
+                .any(|own| own.name == generic.name)
+            {
+                return None;
+            }
+            Some((
+                index,
+                generic,
+                ty,
+                generic_default(program, operator, generic)?,
+            ))
+        })
+}
 
 impl Typer<'_> {
     /// FN-8, GEN-17: apply only defaults that decide which arguments
@@ -245,21 +302,9 @@ impl Typer<'_> {
                 trial.given,
             )
         });
-        for (index, generic) in public.generics.iter().enumerate() {
-            let GenericKind::Value(ty) = &generic.kind else {
-                continue;
-            };
-            if trial
-                .declared
-                .generics
-                .iter()
-                .any(|g| g.name == generic.name)
-            {
-                continue;
-            }
-            let Some(default) = generic_default(program, operator, generic) else {
-                continue;
-            };
+        for (index, _, ty, default) in
+            public_only_defaults(program, trial.declared, operator, public)
+        {
             if !default.has_value_operator()
                 || self.checking_defaults.contains(&default.at())
                 || crate::laws::predicate(default.body(), default.used).is_some()
@@ -276,7 +321,9 @@ impl Typer<'_> {
             let module = &program.modules[trial.operator.module];
             let scope = (module, operator, public);
             if self.read_default_in_instance(scope, &default, &map, |reader| {
-                reader.default_operator_error(&default, &expected).is_some()
+                reader
+                    .default_operator_error(&default, &expected, None)
+                    .is_some()
             }) {
                 return true;
             }
@@ -352,7 +399,9 @@ impl Typer<'_> {
             .collect();
         self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
             if folded {
-                reader.default_operator_error(default, expected).is_none()
+                reader
+                    .default_operator_error(default, expected, None)
+                    .is_none()
             } else {
                 reader.fits_place(default, expected, true)
             }
@@ -361,18 +410,30 @@ impl Typer<'_> {
 
     /// EXPR-6 skips evaluation only. Select operators with the types
     /// supplied by the call, even in parts that folding discarded.
+    /// ERR-9: a function reports only failures the declaration could
+    /// not decide. Candidate admission must exclude either kind.
     pub(in crate::values) fn default_operator_error(
         &mut self,
         default: &SourceUse,
         expected: &Type,
+        declaration: Option<(&[GenericParameter], &Type)>,
     ) -> Option<Diagnostic> {
         self.read_source(default, Some(expected));
+        let program = self.env.program;
         self.results
             .diagnostics
             .as_slice()
             .iter()
             .find(|report| {
-                settled_operator_error(self.env.program, self.env.signature, default, report)
+                settled_operator_error(
+                    program,
+                    &self.env.signature.generics,
+                    default,
+                    expected,
+                    report,
+                ) && !declaration.is_some_and(|(generics, ty)| {
+                    settled_operator_error(program, generics, default, ty, report)
+                })
             })
             .cloned()
     }
@@ -648,24 +709,8 @@ impl Typer<'_> {
                 }
             }
         }
-        let theirs: Vec<_> = public
-            .generics
-            .iter()
-            .enumerate()
-            .filter_map(|(index, theirs)| {
-                let GenericKind::Value(ty) = &theirs.kind else {
-                    return None;
-                };
-                (signature.generics.iter().all(|own| own.name != theirs.name)).then_some(())?;
-                Some((
-                    index,
-                    theirs,
-                    ty,
-                    generic_default(program, operator, theirs)?,
-                ))
-            })
-            .collect();
-        if theirs.is_empty() {
+        let mut theirs = public_only_defaults(program, signature, operator, public).peekable();
+        if theirs.peek().is_none() {
             return judged;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
