@@ -39,3 +39,45 @@ fn hook(x: date) -> i64 {
     }
     assert_eq!(unit.matches("::hglrt::year_of(").count(), 2, "{unit}");
 }
+
+/// EXPR-7, TIME-9a.3: a property has no child. In a hook it is read of the
+/// value that a child holds, however the child is reached: in a loop over
+/// plain abstract structs, below a list, a dictionary, a tuple or a struct.
+#[test]
+fn a_property_is_read_of_the_value_a_child_holds() {
+    let unit = written(
+        r#"module m
+abstract struct Event {
+    at: datetime
+    data: bytes
+}
+struct Fill: Event { size: i64 }
+struct Row { at: datetime }
+fn shown(events: dict<str, Event>) -> i64 {
+    when {
+        var total = 0
+        for name, event in events {
+            total += event.at.hour
+            if event.data.is_contiguous { total += 1 }
+        }
+        return total
+    }
+}
+fn listed(rows: list<Row>) -> i64 { when valid(rows[0].at) { return rows[0].at.minute } }
+fn keyed(rows: dict<str, Row>) -> i64 { when valid(rows["a"].at) { return rows["a"].at.second } }
+fn pair(row: tuple<date, i64>) -> i64 { when valid(row[0]) { return row[0].year } }
+fn field(row: Row) -> i64 { when valid(row.at) { return row.at.month } }
+"#,
+    );
+    for line in [
+        "::hglrt::hour_of(::hglrt::checked_whole(::hglrt::child<0>(event_hgl), ",
+        "(::hglrt::checked_whole(::hglrt::child<1>(event_hgl), ",
+        ")).is_contiguous()",
+        "::hglrt::minute_of(::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(rows_hgl, 0, ",
+        "::hglrt::second_of((::hglrt::keyed_entry_value(rows_hgl, ",
+        "::hglrt::year_of(::hglrt::checked_value(::hglrt::child<0>(row_hgl)))",
+        "::hglrt::month_of(::hglrt::checked_value(::hglrt::child<0>(row_hgl)))",
+    ] {
+        assert_eq!(unit.matches(line).count(), 1, "`{line}` in:\n{unit}");
+    }
+}

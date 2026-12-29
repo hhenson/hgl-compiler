@@ -1,5 +1,5 @@
 # The date and clock properties (TYPE-2, core's IDX-8).
-# eval-run: compiler, 10 tests: the runtime library that reads each property, and the lifted nodes that call it
+# eval-run: compiler, 11 tests: the runtime library that reads each property, and the lifted nodes that call it
 module demo.date_parts
 
 struct Trade {
@@ -7,6 +7,12 @@ struct Trade {
     settles: date?
     at: datetime
 }
+
+abstract struct Event {
+    at: datetime
+    data: bytes
+}
+struct Fill: Event { size: i64 }
 
 const fn date_of(year: i64, month: i64, day: i64) -> i64 => (year * 100 + month) * 100 + day
 const fn clock_of(hour: i64, minute: i64, second: i64, microsecond: i64) -> i64 =>
@@ -39,6 +45,22 @@ fn hour_of_an_atomic(trade: atomic<Trade>) -> i64 => trade.at.hour
 fn proved_month(trade: date?) -> i64 => if trade != null { trade.month } else { 0 }
 fn day_in_a_hook(trade: date) -> i64 {
     when modified(trade) { return trade.day }
+}
+
+# TIME-9a.3: the loop binds each entry's child, and a property is no child of it.
+fn hours_of(events: dict<str, Event>) -> i64 {
+    when {
+        var total = 0
+        for name, event in events {
+            total += event.at.hour
+            if event.data.is_contiguous { total += 100 }
+        }
+        return total
+    }
+}
+fn hours_of_fill(fill: Fill) -> i64 {
+    let events: dict<str, Event> = {"a": fill}
+    return hours_of(events)
 }
 
 test the_parts_as_written {
@@ -103,4 +125,9 @@ test a_part_of_a_connection {
     assert eval hour_of_a_field([trade]) == [23]
     assert eval hour_of_an_atomic([trade]) == [23]
     assert eval proved_month([@2026-05-01, null]) == [5, 0]
+}
+
+test a_part_of_each_entry_in_a_loop {
+    let fill = Fill(at: INSTANT, data: convert<bytes>("ab"), size: 1)
+    assert eval hours_of_fill([fill]) == [123]
 }
