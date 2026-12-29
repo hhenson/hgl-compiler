@@ -135,6 +135,8 @@ struct Inner {
 };
 
 [[maybe_unused]] bool operator==(Inner<f64>&, const Inner<f64>&) { return false; }
+[[maybe_unused]] bool operator==(const Inner<int>&, const Inner<int>&&) { return false; }
+[[maybe_unused]] bool operator==(const Inner<unsigned>&&, const Inner<unsigned>&) { return false; }
 
 template <class T>
 struct ByValueInner;
@@ -144,6 +146,16 @@ struct ByValueOuter {
     hglrt::recursive<ByValueInner<T>> value;
 
     friend bool operator==(ByValueOuter a, const ByValueOuter& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct ByValueOuter<std::optional<T>> {
+    hglrt::recursive<ByValueInner<std::optional<T>>> value;
+
+    friend bool operator==(const ByValueOuter& a, ByValueOuter b)
         noexcept(noexcept(*a.value == *b.value)) {
         return a.value == b.value;
     }
@@ -741,11 +753,17 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // from the arguments altogether. Enter through the dependent operator.
     check_missing_equality(ValueFirst<1, P>{P{}});
     check_missing_equality(Outer<i64>{});
-    // TYPE-6, TYPE-8: mutable-only equality cannot compare boxed const values.
+    // TYPE-6, TYPE-8: mutable-only and rvalue-only overloads cannot compare
+    // the two const lvalues stored in boxes.
     check_missing_equality(Outer<f64>{Inner<f64>{}});
+    check_missing_equality(Outer<int>{Inner<int>{}});
+    check_missing_equality(Outer<unsigned>{Inner<unsigned>{}});
     // Enter through the peer before the by-value wrapper's dependent noexcept.
     check_missing_equality(ByValueInner<i64>{});
     check_missing_equality(ByValueOuter<i64>{ByValueInner<i64>{}});
+    using RightPeer = ByValueInner<std::optional<i64>>;
+    check_missing_equality(RightPeer{});
+    check_missing_equality(ByValueOuter<std::optional<i64>>{RightPeer{}});
     using DeducedPeer = ByValueInner<std::tuple<i64>>;
     check_missing_equality(DeducedPeer{});
     check_missing_equality(ByValueOuter<std::tuple<i64>>{DeducedPeer{}});

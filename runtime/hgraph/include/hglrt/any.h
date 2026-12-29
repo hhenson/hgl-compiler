@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -415,23 +416,35 @@ inline constexpr bool equality_reaches = trait_reach<true>(
 namespace equality_lookup {
 struct fallback {};
 
-// A free operator taking its left operand by value can beat the reference
-// fallback below. It beats conversion to marker on the left, but its
-// const T& binds less closely than const T&& on the right. The resulting
-// ambiguity leaves its exception specification untouched. Function syntax
-// excludes reversed candidates and both arguments deduce the real type.
+// Either operand of a free comparison can be taken by value. For a
+// reflected wrapper, offer its first field as an initializer on the left.
+// Binding the field to an initializer_list is better than constructing
+// the wrapper, while the real comparison beats conversion to marker on
+// the right. Neither wins, so its noexcept is left alone. Try each side
+// as the const lvalue so a temporary-only overload cannot hide a missing
+// comparison. Function syntax excludes rewritten, reversed candidates.
 struct marker {
     template <class T>
     marker(const T&) {}
 };
 
-template <class T>
-fallback operator==(marker, const T&&);
+template <class Field>
+fallback operator==(std::initializer_list<Field>, marker);
+template <class Field>
+fallback operator==(marker, std::initializer_list<Field>);
 
 template <class T>
-concept check_free = requires(const T& lhs, const T& rhs) {
-    { operator==(lhs, std::move(rhs)) } -> std::same_as<fallback>;
-};
+consteval bool check_free() {
+    using Members = std::remove_cvref_t<decltype(fields<T>::members)>;
+    if constexpr (std::tuple_size_v<Members> != 0) {
+        return requires(const T& value) {
+            { operator==({value.*std::get<0>(fields<T>::members)}, value) } -> std::same_as<fallback>;
+        } || requires(const T& value) {
+            { operator==(value, {value.*std::get<0>(fields<T>::members)}) } -> std::same_as<fallback>;
+        };
+    }
+    return true;
+}
 
 // This binds the left operand more closely than a const comparison,
 // but adds volatile on the right. A normal const comparison ties it.
@@ -442,7 +455,7 @@ template <class T>
 fallback operator==(T&, const volatile std::type_identity_t<T>&);
 
 template <class T>
-concept needs_check = requires { fields<T>::members; } && check_free<T> &&
+concept needs_check = requires { fields<T>::members; } && check_free<T>() &&
     requires(T& lhs, const T& rhs) { lhs == rhs; };
 } // namespace equality_lookup
 
