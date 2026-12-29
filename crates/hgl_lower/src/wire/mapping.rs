@@ -4,8 +4,8 @@
 
 use std::rc::Rc;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, ValueCategory};
+use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments};
@@ -102,10 +102,28 @@ pub struct Reduction {
 
 fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
-        KeyedMapProblem::MeshAsk(at) => Unwritten::new(at, &reasons::MAP_MESH),
         KeyedMapProblem::ConstantKey(at) => Unwritten::new(at, &reasons::MAP_CONST_KEY),
         KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
     }
+}
+
+/// True where `callee` is a mesh.
+pub(super) fn asks(program: &Program, callee: &Callee) -> bool {
+    callee.declaration().is_some_and(|(module, declaration)| {
+        program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
+    })
+}
+
+/// True where `argument` of a call of `callee`, a mesh, is its `path`.
+pub(super) fn names_path(program: &Program, callee: &Callee, argument: &Argument) -> bool {
+    let parameter = || {
+        let (module, declaration) = callee.declaration()?;
+        let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
+            return None;
+        };
+        signature.parameters.get(argument.parameter?)
+    };
+    parameter().is_some_and(|item| item.configuration && item.name == INTERFACE_PATH)
 }
 
 impl Builder<'_, '_> {
@@ -380,6 +398,23 @@ impl Builder<'_, '_> {
                 given.push((position, port.then(|| ty.clone())));
             }
             *arguments = bound;
+        } else if asks(site.program, callee) {
+            // MESH-1.5: the options that a mesh is given with follow what the
+            // map supplies, and are values of the graph around it. The `path`
+            // is last, and is no input.
+            let first = given.len();
+            for (position, argument) in arguments.iter().enumerate().skip(first) {
+                if names_path(site.program, callee, argument) {
+                    continue;
+                }
+                let value = &argument.value;
+                captures.push(Binding {
+                    at: value.at,
+                    ty: value.ty.clone(),
+                    from: self.binding(value, None),
+                });
+                given.push((position, None));
+            }
         }
         let (inputs, configured): (Vec<_>, Vec<_>) =
             (0..given.len()).partition(|&i| given[i].1.is_some());
@@ -391,7 +426,8 @@ impl Builder<'_, '_> {
             let positions: Vec<_> = (0..given.len()).collect();
             // MAP-2, TYPE-14: a member or a whole of T given for a `T?`.
             let widened: Vec<_> = match &call.kind {
-                ExprKind::Call { arguments, .. } => (0..arguments.len())
+                // A `path` follows what is given, and is no input.
+                ExprKind::Call { arguments, .. } => (0..given.len())
                     .filter(|&i| arguments[i].value.widened && given[i].1.is_some())
                     .collect(),
                 _ => Vec::new(),
