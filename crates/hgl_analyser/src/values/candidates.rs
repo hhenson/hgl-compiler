@@ -4899,7 +4899,11 @@ fn counted_input(pattern: &Type, given: &Given, actual: &Type) -> Option<Type> {
         && given.explicit.is_some()
         && super::fit::unsized_at_sized_pattern(pattern, actual)
     {
-        Some(super::inference::counted(pattern, &given.value, actual.clone()))
+        Some(super::inference::counted(
+            pattern,
+            &given.value,
+            actual.clone(),
+        ))
     } else {
         None
     }
