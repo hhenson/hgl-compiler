@@ -1724,12 +1724,18 @@ mod tests {
         let mut roots = Vec::new();
         for report in diagnostics.as_slice() {
             assert_eq!(report.code, Code::Catalogued(codes::FORMAT_SPECIFIER));
-            assert!(report.notes.iter().any(|note| {
-                note.contains("this call makes the instance `top<[f64]>`")
-            }));
-            assert!(report.related.iter().any(|label| {
-                label.message == "the instance's body rejects here"
-            }));
+            assert!(
+                report
+                    .notes
+                    .iter()
+                    .any(|note| { note.contains("this call makes the instance `top<[f64]>`") })
+            );
+            assert!(
+                report
+                    .related
+                    .iter()
+                    .any(|label| { label.message == "the instance's body rejects here" })
+            );
             roots.push(report.primary.span.start as usize);
         }
         roots.sort_unstable();
