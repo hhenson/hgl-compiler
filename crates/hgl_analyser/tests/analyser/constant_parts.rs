@@ -1460,7 +1460,9 @@ fn a_call_that_is_not_evaluated_is_held_to_its_signature() {
 }
 
 /// CTRL-10, EXPR-2: the same holds where an operator, a function reference
-/// or a parameter whose type another gives takes the argument (#2414).
+/// or a parameter whose type another gives takes the argument, and where the
+/// parameter is written without a type, which a struct may give (GEN-13)
+/// (#2414).
 #[test]
 fn a_computed_argument_is_held_to_its_place_wherever_it_is_given() {
     let shared = format!(
@@ -1469,15 +1471,27 @@ fn a_computed_argument_is_held_to_its_place_wherever_it_is_given() {
          operator typed<T, const v: T>(x: f64) -> i64\n\
          impl const fn typed<T, const v: T>(x: f64) -> i64 => 1\n\
          const fn of<T, const v: T>(x: f64) -> i64 => 1\n\
-         const fn apply(f: const fn(f64) -> i64) -> i64 => f(1.0)\n"
+         const fn apply(f: const fn(f64) -> i64) -> i64 => f(1.0)\n\
+         const fn numeric<N>(x: f64) -> i64 requires type(N) in {{i64, f64}} => 1\n\
+         const fn loose<N>(x: f64) -> i64 => 1\n\
+         struct Tag<const n: i64> {{ v: i64 }}\n\
+         const fn placed<N>(x: Tag<N>) -> i64 => 1\n\
+         operator tagged<N>(x: Tag<N>) -> i64\n\
+         impl const fn tagged<N>(x: Tag<N>) -> i64 => 1\n"
     );
-    // The cases start on line 42.
+    // The cases start on line 48.
     for call in [
         "kept<(VALUE)>(1.0)",
         "typed<i64, (VALUE)>(1.0)",
         "of<i64, (VALUE)>(1.0)",
         "apply(sized<f64, (VALUE)>)",
         "sized(1.0, n: (VALUE))",
+        "numeric<(VALUE)>(1.0)",
+        "numeric(1.0, N: (VALUE))",
+        "apply(numeric<(VALUE)>)",
+        "loose<(VALUE)>(1.0)",
+        "placed<(VALUE)>(Tag<4>(v: 1))",
+        "tagged<(VALUE)>(Tag<4>(v: 1))",
     ] {
         let source = |value: &str| {
             let call = call.replace("VALUE", &format!("if true {{ 4 }} else {{ {value} }}"));
@@ -1486,7 +1500,7 @@ fn a_computed_argument_is_held_to_its_place_wherever_it_is_given() {
         assert_eq!(found(&source("double(1)")), [""; 0], "{call}");
         let found = found(&source("double(\"bad\")"));
         assert!(
-            found.len() == 1 && found[0].starts_with("42 "),
+            found.len() == 1 && found[0].starts_with("48 "),
             "{call}: {found:?}"
         );
     }

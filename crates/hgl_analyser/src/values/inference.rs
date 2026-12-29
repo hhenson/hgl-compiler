@@ -520,8 +520,9 @@ impl<'a> Typer<'a> {
     /// compute (UNIT-13) and a call writes for the generic value parameter
     /// `slot` of `signature`, is a value of its type as an ordinary
     /// expression is: the constant reader reads only what is evaluated.
-    /// What is wrong is reported. One whose place names another parameter is
-    /// read when that is known ([`Self::generic_values`]).
+    /// What is wrong is reported. One whose place names another parameter, or
+    /// is a struct's, is read when that is known ([`Self::generic_values`]).
+    /// Where nothing gives the parameter a type, the expression has its own.
     fn computed_argument_fits(
         &mut self,
         node: Written<'_>,
@@ -534,12 +535,13 @@ impl<'a> Typer<'a> {
         ) {
             return true;
         }
-        let Some(ty) = callable_value_pattern(self.env.program, signature, slot) else {
-            return true;
-        };
-        if !whole(&ty) || names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
+        // GEN-13: a parameter written without a type, which nothing in the
+        // signature places, says none.
+        let ty = callable_value_pattern(self.env.program, signature, slot).unwrap_or(Type::Unknown);
+        if names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
             return true;
         }
+        let ty = if whole(&ty) { ty } else { Type::Unknown };
         let node = node.retain();
         if !matches!(
             self.source_constant(&node, Some(&ty)),
@@ -549,8 +551,10 @@ impl<'a> Typer<'a> {
         }
         let reported = self.results.diagnostics.len();
         let value = self.read_source(&node, Some(&ty));
-        let name = &signature.generics[slot].name;
-        self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
+        if ty != Type::Unknown {
+            let name = &signature.generics[slot].name;
+            self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
+        }
         self.results.diagnostics.len() == reported
     }
 
