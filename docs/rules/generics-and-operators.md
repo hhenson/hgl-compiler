@@ -762,9 +762,10 @@ analyser: partial
 - Each program has a table for each set of generic arguments that it asks with, the one that a `dispatch` has. By struct it holds a choice for each concrete descendant, and the block for a struct that the program does not know. For any other key it holds one implementation, whose key is the very type of that set and no parent of it. `impl.missing` and `operator.ambiguous` name that set at the program's entry. An ask in an implementation counts as a call and ends the search for rounds (GEN-39d, GEN-39g, tests in `meshes.rs`).
 - Left: a key with parts and the `mesh.key_struct` warning (#3884).
 
-lowering: planned
+lowering: partial
 
-- Read the table for each instance (#3901).
+- `hgl_lower::meshes` reads the table of each program, with the graph of each implementation that it can choose. The monomorphisation pass makes a generic block or candidate for the arguments that take it, and for no others.
+- Left: the instances that wiring lays out, and their bound (#3905).
 
 hgl-rust: planned
 
