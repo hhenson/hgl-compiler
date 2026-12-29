@@ -43,9 +43,10 @@ impl<T> Entry<T> {
     const READERS: usize = offset_of!(Entry<T>, count) + size_of::<u32>();
 
     /// The bytes of an entry with so many readers.
-    fn size(readers: usize) -> u64 {
-        let end = Self::READERS as u64 + readers as u64 * size_of::<u32>() as u64;
-        end.max(size_of::<Self>() as u64)
+    fn size(readers: usize) -> Option<u64> {
+        let bytes = (readers as u64).checked_mul(size_of::<u32>() as u64)?;
+        let end = (Self::READERS as u64).checked_add(bytes)?;
+        Some(end.max(size_of::<Self>() as u64))
     }
 }
 
@@ -82,7 +83,8 @@ impl Room {
 /// Where the entry of a `T` begins and ends, after the first `used` bytes.
 fn next<T: Called>(used: u64, readers: usize) -> (u32, u64) {
     const { assert!(align_of::<Entry<T>>() <= super::BLOCK_ALIGN) }
-    let place = after(used, Entry::<T>::size(readers), align_of::<Entry<T>>());
+    let place = Entry::<T>::size(readers)
+        .and_then(|size| after(used, size, align_of::<Entry<T>>()));
     place.expect("the records of a plan take less than 4 GiB")
 }
 

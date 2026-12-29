@@ -1,11 +1,12 @@
 //! The order of evaluation inside one graph (TIME-2, ERR-17).
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use hgl_engine::{Phase, Storage, Wiring};
 
 use crate::common::Alone;
-use crate::nodes::{Act, Join, Pass, Play, Run, TOLD, fail, log};
+use crate::nodes::{Act, Join, Pass, Play, Quiet, Run, TOLD, fail, log};
 
 /// The one of rank 3 is wired first and lies first in memory.
 #[test]
@@ -60,31 +61,53 @@ fn the_last_node_of_a_diamond_runs_once() {
     assert_eq!(run.result(), Some((12, 10)));
 }
 
-/// What a `mesh` will do (#3022): walk on at the same time, from a node of a
-/// higher rank than all that ran.
+/// TIME-2. Walk on at the same time from a higher rank, as a mesh will do (#3022).
 #[test]
 fn a_graph_is_walked_twice_at_one_time() {
     let mut wiring = Wiring::new();
     let source = wiring.node::<Play>(1, ());
     let near = wiring.node::<Pass>(2, (source,));
+    wiring.node::<Quiet>((), (near,));
     let other = wiring.node::<Play>(3, ());
     let deep = (4..7).fold(other, |last, id| wiring.node::<Pass>(id, (last,)));
     let after = wiring.node::<Pass>(7, (deep,));
-    let made = wiring.node::<Join>(8, (after, near));
+    let made = wiring.node::<Join>(8, (after, other));
     wiring.result(made);
     let mut run = Run::start(wiring.plan());
     run.walk(10, &[other.node()], &[(3, Act::Write(5))]);
 
-    // `near` runs at rank 1 and wakes the last node, at rank 5. `after`, at
-    // rank 4, is not due.
+    // The first walk ends at the rank-2 sink.
     let said = run.walk(20, &[source.node()], &[(1, Act::Write(1))]);
-    assert_eq!(said, ["run 2 1 new", "run 8 5 1 new"]);
-    assert_eq!(run.result(), Some((6, 20)));
+    assert_eq!(said, ["run 2 1 new"]);
+    assert_eq!(run.result(), Some((10, 10)));
 
-    // A second walk at 20 runs the woken node and its readers, and no other.
+    // The second walk starts at rank 4 and reaches only its reader.
     let said = run.walk(20, &[after.node()], &[]);
-    assert_eq!(said, ["run 7 5", "run 8 5 new 1 new"]);
-    assert_eq!(run.result(), Some((6, 20)));
+    assert_eq!(said, ["run 7 5", "run 8 5 new 5"]);
+    assert_eq!(run.result(), Some((10, 20)));
+}
+
+#[test]
+fn a_foreign_second_wire_leaves_the_graph_usable() {
+    let mut wiring = Wiring::new();
+    let unused = wiring.node::<Play>(1, ());
+    wiring.node::<Quiet>((), (unused,));
+    let source = wiring.node::<Play>(2, ());
+    let previous = wiring.node::<Pass>(3, (source,));
+    let foreign = Wiring::new().node::<Play>(4, ());
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        wiring.node::<Join>(5, (unused, foreign));
+    }));
+    assert!(failed.is_err());
+
+    let made = wiring.node::<Join>(6, (previous, previous));
+    wiring.result(made);
+    let mut run = Run::start(wiring.plan());
+    let said = run.walk(10, &[source.node()], &[(2, Act::Write(3))]);
+    assert_eq!(said, ["run 3 3 new", "run 6 3 new 3 new"]);
+    let said = run.walk(20, &[unused.node()], &[(1, Act::Write(7))]);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(run.result(), Some((6, 10)));
 }
 
 #[test]
@@ -126,7 +149,6 @@ fn following_a_reference_adds_no_rank() {
 fn an_unread_argument_counts_for_the_map_rank() {
     use crate::common::members::{Act::Set, MAP, drive};
     use crate::common::refs::{keyed, row};
-    use crate::nodes::Quiet;
     use hgl_engine::{Dict, In};
 
     let mut wiring = Wiring::new();

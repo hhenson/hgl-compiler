@@ -202,6 +202,8 @@ impl Graph {
 pub struct Edges<'w> {
     wiring: LayoutId,
     graph: &'w mut Graph,
+    /// The tail to discard if wiring the inputs panics.
+    first: Option<u32>,
     /// The bits of `Piece::PASSIVE` from this input on.
     passive: u64,
     /// Those of `Piece::SWITCHED`. Such an input hears of what it reads also while it is
@@ -235,6 +237,14 @@ impl Edges<'_> {
     pub(crate) fn next_input(&mut self) {
         self.passive >>= 1;
         self.switched >>= 1;
+    }
+}
+
+impl Drop for Edges<'_> {
+    fn drop(&mut self) {
+        if let Some(first) = self.first {
+            self.graph.edges.truncate(first as usize);
+        }
     }
 }
 
@@ -722,6 +732,7 @@ impl Wiring {
         let mut edges = Edges {
             wiring: self.layout.id(),
             graph: &mut self.graph,
+            first: Some(first),
             passive,
             switched,
             rank: 0,
@@ -729,12 +740,11 @@ impl Wiring {
             begins: false,
         };
         wire(&mut edges);
-        let Edges {
-            rank,
-            candidates,
-            begins,
-            ..
-        } = edges;
+        let rank = edges.rank;
+        let candidates = std::mem::take(&mut edges.candidates);
+        let begins = edges.begins;
+        edges.first = None;
+        drop(edges);
         // A number that is too high fails when the node is read or planned.
         let index = self.graph.nodes.len() as u32;
         if begins {
