@@ -829,7 +829,10 @@ replacements. Provider scans skip the selected toolchain's cache entry during
 preparation and recovery. Other entries need a local cache marker or a valid
 local description. In workspaces, generated C++ sources and provider digests
 need their compiler header, and compiled or linked outputs need a matching
-stamp digest. The output preflight protects scanned provider inputs alongside
+stamp digest. The fixed Core precompilation wrapper can also be identified
+by its path and original content digest in the last build's export inventory.
+Editing it forces regeneration on export, even when a provider link reaches
+the workspace. The output preflight protects scanned provider inputs alongside
 discovered HGL sources.
 Tests can add generic instances to shared headers (GEN-2, TST-2).
 Keep the first inventory at the workspace root and the other under

@@ -350,6 +350,13 @@ struct BuildOutputs {
 }
 
 impl BuildOutputs {
+    fn previous(&mut self, directory: &Path) -> Option<&PreviousBuild> {
+        self.stamps
+            .entry(directory.to_path_buf())
+            .or_insert_with(|| PreviousBuild::read_dir(directory))
+            .as_ref()
+    }
+
     /// Detects native build output at a canonical path. A link above a
     /// provider directory can reach a workspace or a toolchain cache.
     /// Including those outputs would make a build depend on its own products.
@@ -388,14 +395,13 @@ impl BuildOutputs {
                     return false;
                 };
                 is_output(real, relative, |relative| {
-                    let previous = self
-                        .stamps
-                        .entry(directory.to_path_buf())
-                        .or_insert_with(|| PreviousBuild::read_dir(directory));
-                    previous
-                        .as_ref()
-                        .is_some_and(|previous| previous.matches_artifact(directory, relative))
-                })
+                    self.previous(directory)
+                        .is_some_and(|build| build.matches_artifact(directory, relative))
+                }) || relative == Path::new(super::build::CORE_WRAPPER)
+                    && fs::symlink_metadata(real).is_ok_and(|entry| entry.is_file())
+                    && self
+                        .previous(directory)
+                        .is_some_and(PreviousBuild::wrote_core_wrapper)
             })
     }
 }
@@ -1105,6 +1111,49 @@ mod tests {
         assert!(files.unchanged().unwrap());
         fs::write(project.join("a.hpp"), "b").unwrap();
         assert!(!files.unchanged().unwrap());
+    }
+
+    /// NATIVE-7, #4210: a build may repair its edited wrapper through a
+    /// linked workspace. The name alone never claims a handwritten header.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_recorded_wrapper_can_lose_its_generated_header() {
+        use super::super::build::{CORE_WRAPPER, core_wrapper_text};
+
+        let project = tempdir().unwrap();
+        let root = project.path().join("native/hgraph");
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
+        let workspace = project.path().join("workspace");
+        fs::create_dir_all(workspace.join("modules")).unwrap();
+        fs::write(workspace.join(LOCK), "").unwrap();
+        let wrapper = workspace.join(CORE_WRAPPER);
+        fs::write(&wrapper, "// edited wrapper\n").unwrap();
+        let scan = || Files::read(BTreeSet::from([root.clone()])).unwrap();
+        let record = |digest: &str| {
+            let stamp = serde_json::json!({
+                "version": 2, "key": "k", "artifacts": [],
+                "program": {"units": [], "applications": [], "tests": null},
+                "export_inputs": [{"path": CORE_WRAPPER, "digest": digest}]
+            });
+            fs::write(workspace.join(".hgl-built.json"), stamp.to_string()).unwrap();
+        };
+        assert_eq!(scan().input_paths().count(), 1);
+        record("unrelated");
+        assert_eq!(scan().input_paths().count(), 1);
+        let digest = blake3::hash(core_wrapper_text().as_bytes());
+        record(digest.to_hex().as_str());
+        let files = scan();
+        assert_eq!(files.input_paths().count(), 0);
+        fs::write(&wrapper, core_wrapper_text()).unwrap();
+        files.validate().unwrap();
+
+        // A new link at the output name is itself a provider input.
+        fs::remove_file(&wrapper).unwrap();
+        let header = project.path().join("handwritten.h");
+        fs::write(&header, "#define PICKED 2\n").unwrap();
+        std::os::unix::fs::symlink(header, wrapper).unwrap();
+        assert_eq!(scan().input_paths().count(), 2);
     }
 
     /// NATIVE-7, #2544: a link above the providers leads the scan to what

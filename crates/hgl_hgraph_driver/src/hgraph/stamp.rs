@@ -155,6 +155,15 @@ impl PreviousBuild {
         }
     }
 
+    /// The last build wrote the fixed Core wrapper. An edit invalidates
+    /// export reuse but does not turn this output into a provider input.
+    pub(super) fn wrote_core_wrapper(&self) -> bool {
+        let digest = blake3::hash(super::build::core_wrapper_text().as_bytes());
+        self.stamp.export_inputs.iter().any(|input| {
+            input.path == super::build::CORE_WRAPPER && input.digest == digest.to_hex().as_str()
+        })
+    }
+
     /// A warm export needs the stamped manifest and its generated inputs.
     pub(super) fn can_export(&self, workspace: &Workspace) -> bool {
         self.active
