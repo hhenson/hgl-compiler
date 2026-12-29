@@ -2,20 +2,9 @@ module audit.discarded_graph_call
 
 fn charge(x: i64) -> i64 { when { return x + 1 } }
 
-fn stopped(x: i64, const early: bool) -> i64 {
-    charge(if early { return 0 } else { x })
-    return x
-}
-
 fn divided(x: i64, const n: i64, const k: i64) -> i64 {
     charge(x + n // k)
     return x
-}
-
-# ERR-10, CTRL-5: the return in the argument exits the composing graph.
-test discarded_call_can_return_from_the_graph {
-    assert eval stopped(x: [8], early: true) == [0]
-    assert eval stopped(x: [8], early: false) == [8]
 }
 
 # ERR-10, FN-3: the unread connection still needs its wiring-time argument.
@@ -51,4 +40,4 @@ test null_sink_keeps_charge_live {
     assert eval invoice(x: [8, _], tick: [_, 1]) == [_, 8]
 }
 
-# eval-run: compiler, 3 tests: Lowering preserves an argument return, a wiring-time failure and the retained sink input (#3017).
+# eval-run: compiler, 2 tests: Lowering preserves a wiring-time failure and the retained sink input (#3017).

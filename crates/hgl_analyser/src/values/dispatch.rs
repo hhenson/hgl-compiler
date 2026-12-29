@@ -986,6 +986,15 @@ fn implementation_call(
         let given = (&target.generics[..], &target.type_packs[..]);
         candidate_answers(program, target.declaration, given, scope)
     };
+    // GEN-6g: `generics` of the callee are those of the dispatch or mesh, and so
+    // are the slots that it left to their defaults.
+    let operator_defaulted = match callee {
+        Callee::Function { defaulted, .. } | Callee::Candidate { defaulted, .. } => {
+            defaulted.clone().into_boxed_slice()
+        }
+        // Nothing else has a declaration, so none comes here.
+        _ => Box::default(),
+    };
     let call = Callee::Candidate {
         operator: callee.declaration().unwrap_or(target.declaration),
         operator_generics: callee.generics().to_vec(),
@@ -995,6 +1004,7 @@ fn implementation_call(
         generics: target.generics.clone(),
         type_packs: target.type_packs.clone(),
         defaulted: Vec::new(),
+        operator_defaulted,
         requirements,
         test_candidates: scope,
     };
