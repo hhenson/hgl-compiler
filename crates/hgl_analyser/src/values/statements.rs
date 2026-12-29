@@ -16,8 +16,8 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::Typer;
 use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
-use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
-use super::fit::{null_alone, null_site, widen_tail};
+use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
+use super::fit::{may_be_float, null_alone, null_site, widen_tail};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{held_type, ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output, fill_type};
@@ -300,6 +300,7 @@ impl<'a> Typer<'a> {
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
         let mut null = None;
+        let mut literal = None;
         walk_statement_nodes(body, &mut |node| {
             let Node::Statement(Stmt::Return { value, at }) = node else {
                 return;
@@ -310,6 +311,12 @@ impl<'a> Typer<'a> {
             };
             if let Some(at) = null_alone(value) {
                 null.get_or_insert(at);
+                // FN-17c, TYPE-14: the walk sees an outer return before
+                // the return inside its branch. Prefer a written literal
+                // to the implicit null of the outer conditional.
+                if literal.is_none() {
+                    literal = null_site(value, false);
+                }
                 return;
             }
             let mut value = value.clone();
@@ -323,6 +330,13 @@ impl<'a> Typer<'a> {
                 *earlier = self.fit(earlier.clone(), &value.ty, "the function's result");
             }
             earlier.ty = self.one_type(earlier, &mut value);
+            // EXPR-5: an integer literal takes the type of a later `f64`,
+            // and an `i64` does not. The value that settles the type stands
+            // for both, so that the order of the returns does not matter.
+            if may_be_float(earlier) && !may_be_float(&value) {
+                value.ty = earlier.ty.clone();
+                *earlier = value;
+            }
         });
         if let Some(null) = null {
             match &mut given {
@@ -333,7 +347,9 @@ impl<'a> Typer<'a> {
                     }
                 }
                 None => {
-                    self.results.diagnostics.emit(null_context(null));
+                    self.results
+                        .diagnostics
+                        .emit(null_context(literal.unwrap_or(null)));
                 }
             }
         }
@@ -349,8 +365,8 @@ impl<'a> Typer<'a> {
             *end = null_return(value, &given.ty);
             self.flow.record_return();
         }
-        // A result known in part was checked as the body was read.
-        if open(result) && required(&given.ty) && !self.modes.graph() {
+        // A result known at all was checked as the body was read.
+        if !required(result) && required(&given.ty) && !self.modes.graph() {
             for at in bare {
                 self.results.diagnostics.emit(bare_return(at, &given.ty));
             }
@@ -509,7 +525,14 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Primitive(Primitive::Assert),
                 ..
-            } if self.env.testing() => self.assertion(node),
+            } if self.env.asserting() => self.assertion(node),
+            // The phase pass reports any other (`assert.position`), and it
+            // is not read. An assertion neither returns nor assigns, so the
+            // rest of the body is judged as if it were not there (FN-7).
+            Term::Apply {
+                head: Head::Primitive(Primitive::Assert),
+                ..
+            } => Stmt::Unread { at: node.at() },
             // TST-3: a test "cannot itself declare state/cache, inject,
             // lifecycle hooks, when, yield, or return". The phase pass
             // reports a `return` there, and it is not read.
@@ -575,7 +598,7 @@ impl<'a> Typer<'a> {
                 // result is never valid while a path that ends in one is
                 // selected (CTRL-14, hgl-compiler#2378).
                 if let (None, Some(result)) = (&value, self.result_type())
-                    && !open(result)
+                    && required(result)
                     && !self.modes.graph()
                     && (self.env.anonymous.is_some() || self.modes.hook().is_none())
                 {

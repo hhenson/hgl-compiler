@@ -23,6 +23,9 @@ pub(super) enum BodyKind {
     Test,
     /// A named test that may also use `run` and inject `run_config` (TST-17).
     IntegrationTest,
+    /// A `bind` of a named test of either kind, one of the test's own
+    /// statements read alone (TST-3, SVC-11).
+    TestBind,
     /// The statements before an application's run (UNIT-14).
     ApplicationStore,
 }
@@ -260,6 +263,12 @@ impl<'a> Env<'a> {
     /// Whether this is a named test of either kind (TST-3).
     pub(super) fn testing(&self) -> bool {
         matches!(self.body, BodyKind::Test | BodyKind::IntegrationTest)
+    }
+
+    /// Whether an `assert` stands among a test's own statements here, its
+    /// `bind`s included and its anonymous functions not (TST-3).
+    pub(super) fn asserting(&self) -> bool {
+        (self.testing() || self.body == BodyKind::TestBind) && self.anonymous.is_none()
     }
 
     /// Whether this is an integration test (TST-17).

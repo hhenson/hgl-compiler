@@ -1666,6 +1666,20 @@ duration;>8%H:%M;-5400000000;  -01:30;
 duration;0>8%H;-5400000000;00000-01;
 date;>12%eé;20759;          2é;
 time;2%R;34200000000;09:30;
+# FMT-4: a temporal field's width counts characters, wide ones among them.
+str;>5;時;    時;
+time;>5%H時;0;  00時;
+time;<5%H時;0;00時  ;
+time;^5%H時;0; 00時 ;
+time;^6%H時;0; 00時  ;
+time;5%H時;0;00時  ;
+time;日>5%H時;0;日日00時;
+time;日^6%H時;0;日00時日日;
+time;>5%Hé;0;  00é;
+time;>%H時;0;00時;
+date;>7%Y年;20779;  2026年;
+datetime;<6%H時%M;1795339800000000;09時30 ;
+duration;日^6%H時;3600000000;日01時日日;
 #
 # ---- Dates, times and durations, by chance ----
 duration;%I;1860000000;12;

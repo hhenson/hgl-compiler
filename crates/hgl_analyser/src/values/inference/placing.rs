@@ -29,20 +29,24 @@ use std::collections::HashSet;
 
 /// FN-17c: distinguish a null result from a missing context inside
 /// another expression in the callback, such as a tuple entry.
-fn null_result(value: &Expr) -> Option<Location> {
+fn null_result_at(value: &Expr, at: Location) -> bool {
     let ExprKind::StaticCallable(callee) = &value.kind else {
-        return None;
+        return false;
     };
     let hir::Callee::Anonymous(function) = callee.as_ref() else {
-        return None;
+        return false;
     };
-    let hir::Stmt::Return {
-        value: Some(value), ..
-    } = function.body.statements.last()?
-    else {
-        return None;
-    };
-    crate::values::fit::null_alone(value)
+    let mut found = false;
+    hir::walk_statement_nodes(&function.body.statements, &mut |node| {
+        if let hir::Node::Statement(hir::Stmt::Return {
+            value: Some(value), ..
+        }) = node
+            && crate::values::fit::null_alone(value) == Some(at)
+        {
+            found = true;
+        }
+    });
+    found
 }
 
 impl<'a> Typer<'a> {
@@ -160,7 +164,7 @@ impl<'a> Typer<'a> {
                         && let [fault] = &self.results.diagnostics.as_slice()[reported..]
                         && fault.code.as_str() == codes::NULL_CONTEXT
                         && let Some(argument) = &argument
-                        && null_result(&argument.value) == Some(fault.primary)
+                        && null_result_at(&argument.value, fault.primary)
                         && !missing_results.insert(*at)
                     {
                         self.results.drop_diagnostics(reported);
