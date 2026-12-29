@@ -923,7 +923,7 @@ struct DropWarmBook {
         if (step.value() == 0) {
             out.resize(1);
             auto book = out[0];
-            book[1].push(7);
+            book[1].push(i64{7});
         } else if (step.value() == 1) {
             // Bare SDK invalidation retains the sample beneath this silent key.
             auto book = out[0];
