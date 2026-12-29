@@ -897,6 +897,37 @@ adaptor single serves heard {
     );
 }
 
+/// SVC-13 item 2, ERR-9: a loop that calls one channel at two places says so
+/// once, and still says that it repeats another.
+#[test]
+fn a_loop_reports_each_channel_it_repeats() {
+    channels(
+        r#"adaptor repeated serves heard {
+    heard = quiet<i64>(1)
+    for i in 0..<2 {
+        let a = wire(i)
+        let b = wire(i) #! local:type/channel.call SVC-13
+        sink(i) #! local:type/channel.call SVC-13
+    }
+}
+adaptor once_each serves heard {
+    heard = quiet<i64>(1)
+    for i in 0..<2 {
+        let a = wire(i) #! local:type/channel.call SVC-13
+        sink(i) #! local:type/channel.call SVC-13
+    }
+}
+adaptor nested serves heard {
+    heard = quiet<i64>(1)
+    for i in 0..<2 {
+        for j in 0..<2 { sink(j) } #! local:type/channel.call SVC-13
+        let a = wire(i) #! local:type/channel.call SVC-13
+    }
+}
+"#,
+    );
+}
+
 /// SVC-13 item 2: of an `if` over an ordinary value one branch is
 /// composed, so a site in each is one call. A site beside it is counted
 /// where the graph is built (#1997).

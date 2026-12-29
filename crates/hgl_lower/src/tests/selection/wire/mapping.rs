@@ -240,7 +240,7 @@ fn only_the_outer_call_takes_held_inputs() {
     ));
     check_child(&map.child, &[0], &[]);
     assert!(matches!(
-        fold.seed.binding.from,
+        fold.seed.as_ref().unwrap().binding.from,
         Ok(Operand::Input { index: 1 })
     ));
     assert!(matches!(
@@ -281,7 +281,7 @@ fn held_seed_is_widened_in_the_parent() {
         }
     ));
     assert!(matches!(
-        fold.seed.binding.from,
+        fold.seed.as_ref().unwrap().binding.from,
         Ok(Operand::Temp { name: Temp(0) })
     ));
     assert!(matches!(

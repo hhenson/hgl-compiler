@@ -38,14 +38,17 @@ enum Vertex {
     Sent(usize),
     /// What they read of it.
     Given(usize),
+    /// A joined group is a single node (MESH-5, MESH-8, TIME-2).
+    Host(usize),
 }
 
 impl Vertex {
     /// Its number among the vertices of a run.
-    fn index(self) -> usize {
+    fn index(self, instances: usize) -> usize {
         match self {
             Vertex::Sent(instance) => instance * 2,
             Vertex::Given(instance) => instance * 2 + 1,
+            Vertex::Host(host) => instances * 2 + host,
         }
     }
 }
@@ -70,6 +73,16 @@ pub(super) struct Connections<'r, 'a> {
     pub(super) flows: &'r Flows<'a>,
 }
 
+/// SVC-23, SVC-39, MESH-8: a feedback chosen at construction can
+/// break an otherwise certain cycle, including one through a host.
+fn direct(delivery: Option<Delivery>) -> Option<Certainty> {
+    match delivery {
+        Some(Delivery::FedBack) => None,
+        Some(Delivery::Wiring) => Some(Certainty::Possible),
+        _ => Some(Certainty::Certain),
+    }
+}
+
 impl Connections<'_, '_> {
     /// The steps of the entry, whose call does `entry`, and of each graph.
     pub(super) fn steps(&self, entry: &Summary, graphs: &[Option<Summary>]) -> Vec<Step> {
@@ -78,6 +91,36 @@ impl Connections<'_, '_> {
         for (graph, summary) in graphs.iter().enumerate() {
             if let Some(summary) = summary {
                 self.add(&mut steps, Some(graph), summary);
+            }
+        }
+        // MESH-8: every direct read precedes the host, every direct
+        // send or publication follows it, even across implementations.
+        for (host, group) in self.plan.hosts.iter().enumerate() {
+            for (&instance, &at) in &group.clients {
+                let Some(provider) = self.plan.provider(instance) else {
+                    continue;
+                };
+                let kind = self.kind(instance);
+                if kind != InterfaceKind::Publish
+                    && let Some(certainty) = direct(provider.response)
+                {
+                    steps.push(Step {
+                        from: Vertex::Given(instance),
+                        to: Vertex::Host(host),
+                        certainty,
+                        at,
+                    });
+                }
+                if kind != InterfaceKind::Feed
+                    && let Some(certainty) = direct(provider.arrives)
+                {
+                    steps.push(Step {
+                        from: Vertex::Host(host),
+                        to: Vertex::Sent(instance),
+                        certainty,
+                        at,
+                    });
+                }
             }
         }
         steps
@@ -99,6 +142,10 @@ impl Connections<'_, '_> {
             }
         };
         for (&call, flow) in &summary.sends {
+            // MESH-3 item 3: taking or releasing a key never ranks its host.
+            if self.plan.host(self.flows.call(call).interface).is_some() {
+                continue;
+            }
             if let Some(instance) = self.instance(call, graph) {
                 lead(flow, Vertex::Sent(instance), self.flows.call(call).at);
             }
@@ -117,22 +164,19 @@ impl Connections<'_, '_> {
     /// The vertex that `source` of the graph at `graph` reads. `None`
     /// where a feedback stands between.
     fn vertex(&self, source: Source, graph: Option<usize>) -> Option<(Vertex, Certainty)> {
-        // An undecided feedback can break even an otherwise certain cycle.
-        let direct = |delivery| match delivery {
-            Some(Delivery::FedBack) => None,
-            Some(Delivery::Wiring) => Some(Certainty::Possible),
-            _ => Some(Certainty::Certain),
-        };
         match source {
             Source::Input(interface) => {
                 let served = self.served(graph, interface)?;
                 Some((Vertex::Sent(served.instance), direct(served.arrives)?))
             }
             Source::Given(call) => {
+                // MESH-3: a live result is read immediately. The key and
+                // its release cross a feedback, so there is no reverse edge.
+                if let Some(host) = self.plan.host(self.flows.call(call).interface) {
+                    return Some((Vertex::Host(host), Certainty::Certain));
+                }
                 let instance = self.instance(call, graph)?;
-                let serving = self.plan.serving.get(&instance)?;
-                let mut serves = self.plan.graphs[serving.graph].serves.iter();
-                let served = serves.find(|served| served.instance == instance)?;
+                let served = self.plan.provider(instance)?;
                 Some((Vertex::Given(instance), direct(served.response)?))
             }
             Source::Child => None,
@@ -246,11 +290,19 @@ impl Connections<'_, '_> {
     }
 
     fn cycles(&self, steps: &[Step]) -> Vec<Vec<Step>> {
-        let ends = steps
-            .iter()
-            .map(|step| (step.from.index(), step.to.index()));
+        let ends = steps.iter().map(|step| {
+            (
+                step.from.index(self.table.all.len()),
+                step.to.index(self.table.all.len()),
+            )
+        });
         let ends: Vec<(usize, usize)> = ends.collect();
-        let found = cycles(self.table.all.len() * 2, &ends, |_| true).into_iter();
+        let found = cycles(
+            self.table.all.len() * 2 + self.plan.hosts.len(),
+            &ends,
+            |_| true,
+        )
+        .into_iter();
         found
             .map(|cycle| cycle.into_iter().map(|step| steps[step]).collect())
             .collect()
@@ -272,6 +324,7 @@ impl Connections<'_, '_> {
                 InterfaceKind::Publish => format!("what is published to {}", of(instance)),
                 _ => format!("the keys of {}", of(instance)),
             },
+            Vertex::Host(host) => self.plan.hosts[host].description(self.program),
             Vertex::Given(instance) => format!("what {} gives", of(instance)),
         }
     }

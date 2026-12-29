@@ -132,6 +132,20 @@ pub struct ServicePlan {
     /// Check the chosen calls and connections at construction (SVC-39).
     /// Only certain calls constrain the order if the possible calls cycle.
     pub check_wiring: bool,
+    /// Composition order including the hosts (MESH-8). Filtering this to
+    /// adaptors gives [`ServicePlan::order`].
+    pub composition: Vec<Composition>,
+    /// One host per group, in the order of [`crate::meshes::MeshRun::groups`].
+    pub hosts: Vec<crate::meshes::Group>,
+}
+
+/// A graph to compose, by its index in the run's graphs or hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Composition {
+    /// An adaptor graph.
+    Adaptor(usize),
+    /// The host of a joined group (MESH-8).
+    Host(usize),
 }
 
 /// One `bind` of a run (SVC-11).
@@ -237,6 +251,22 @@ pub struct Send {
 }
 
 impl ServicePlan {
+    /// The host that answers an outside ask of `mesh` (MESH-8).
+    pub fn host(&self, mesh: Id) -> Option<usize> {
+        self.hosts
+            .iter()
+            .position(|group| group.meshes.contains(&mesh))
+    }
+
+    /// The service end of a client's connections, including its feedbacks.
+    pub fn provider(&self, instance: usize) -> Option<&Served> {
+        let graph = self.serving.get(&instance)?.graph;
+        self.graphs[graph]
+            .serves
+            .iter()
+            .find(|served| served.instance == instance)
+    }
+
     /// The number of the instance of `interface` that the graph at `graph`
     /// serves: that of `quotes.keys` and `wire.send`, and of what is
     /// assigned to `wire.status` (SVC-9, SVC-49 item 8).
@@ -445,9 +475,10 @@ impl Services {
         &mut self,
         program: &Program,
         instances: &Instances,
+        meshes: &crate::meshes::Meshes,
         diagnostics: &mut Diagnostics,
     ) {
-        timing::settle(self, program, instances, diagnostics);
+        timing::settle(self, program, instances, meshes, diagnostics);
     }
 
     /// Why the run at `at` has no plan: it fails admission (RUN-2, SVC-11),

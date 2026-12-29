@@ -48,6 +48,7 @@
 // each `void` where the channel has none.
 #pragma once
 
+#include <hglrt/arrivals.h>
 #include <hglrt/channels.h>
 #include <hglrt/connector.h>
 #include <hglrt/endpoints.h>
@@ -194,15 +195,13 @@ class ChannelBook final : public LinkBook {
     [[nodiscard]] std::optional<value> sending() { return std::exchange(sending_, std::nullopt); }
 
     /// What the adaptor assigns ticks with `change`. An instance that no composed
-    /// call names holds nothing (CSVC-39). Where `conflate` alone reads it and a
-    /// later arrival replaces an earlier, it holds the last of the earlier cycles,
-    /// which this cycle may take yet, and this one (CSVC-11, item 1).
+    /// call names holds nothing (CSVC-39). Where `conflate` alone reads it, it
+    /// holds those of the earlier cycles as one, which this cycle may take yet,
+    /// and this one beside it (CSVC-11, item 1).
     void arrive(delta change, datetime now) {
         if (holds()) {
-            if constexpr (replaces<R>::value) {
-                while (conflated() && arrivals_.size() > 1) {
-                    arrivals_.pop_front();
-                }
+            if (conflated()) {
+                merge_earlier(now);
             }
             arrivals_.emplace_back(now, std::move(change));
             ends(now);
@@ -222,29 +221,40 @@ class ChannelBook final : public LinkBook {
         return taken;
     }
 
-    /// Those that it takes as one (CSVC-11). Each is kept until it is taken, but
-    /// for one that a later replaces, and `Take` publishes them in order in one
-    /// evaluation, whose net change is the one arrival (END-5).
+    /// Those that it takes as one (CSVC-11): the deltas that say it, in order, for
+    /// `publish_net` (arrivals.h).
     [[nodiscard]] std::vector<delta> merged(datetime now) {
-        std::vector<delta> taken = take(arrivals_.max_size(), now);
-        if constexpr (replaces<R>::value) {
-            if (taken.size() > 1) {
-                taken.erase(taken.begin(), taken.end() - 1);
-            }
+        merge_earlier(now);
+        if (!arrivals_.empty()) {
+            ends(now);
         }
-        return taken;
+        return earlier_.take();
     }
 
-    /// How many arrivals it holds.
-    [[nodiscard]] std::size_t held() const noexcept { return arrivals_.size(); }
+    /// How many arrivals it holds, those that have merged counted as one.
+    [[nodiscard]] std::size_t held() const noexcept { return arrivals_.size() + earlier_.size(); }
 
   protected:
-    [[nodiscard]] bool pending() const override { return !arrivals_.empty(); }
+    [[nodiscard]] bool pending() const override { return !arrivals_.empty() || !earlier_.empty(); }
 
   private:
+    /// Given `void`, `Merging` has the later of two deltas replace the earlier.
+    using Merged =
+        channels::detail::Merging<delta, std::conditional_t<replaces<R>::value || std::is_void_v<R>, void, R>>;
+
+    /// Merges the arrivals made before `now` into `earlier_`.
+    void merge_earlier(datetime now) {
+        while (!arrivals_.empty() && arrivals_.front().first < now) {
+            earlier_.merge(std::move(arrivals_.front().second));
+            arrivals_.pop_front();
+        }
+    }
+
     Wake sent_{};
     std::optional<value> sending_{};
     std::deque<std::pair<datetime, delta>> arrivals_{};
+    /// Under `conflate`, what the arrivals before those of `arrivals_` come to.
+    Merged earlier_{};
 };
 
 /// The `most` of a call with no `max_burst`.
@@ -294,8 +304,10 @@ struct Take {
                 }
                 out.set(std::move(burst));
             }
+        } else if constexpr (F == Form::conflate) {
+            channels::publish_net(out, book.merged(now), here);
         } else {
-            for (const auto& change : F == Form::conflate ? book.merged(now) : book.take(1, now)) {
+            for (const auto& change : book.take(1, now)) {
                 publish_as_form(out, change, here);
             }
         }
