@@ -235,7 +235,9 @@ fn a_rival_takes_a_member_without_nullable_widening() {
     for (ty, value) in [
         ("list<Color, 1>", "[.red]"),
         ("tuple<Color, i64>", "(.red, 1)"),
-        ("set<Color>", "{.red}"),
+        // TYPE-14: the tuple can contain a nullable member, but the
+        // set element itself must be non-nullable.
+        ("set<tuple<Color, i64>>", "{(.red, 1),}"),
         ("dict<str, Color>", r#"{"k": .red}"#),
         ("list<Color, 1>", "[if flag { .red } else { .green }]"),
     ] {
@@ -264,12 +266,18 @@ fn different_enums_tie_for_an_exact_member() {
 export enum Color { red, green }
 export operator shade<T>(value: T) -> i64
 impl const fn shade(value: list<Color, 1>) -> i64 => 1
+impl const fn shade(value: set<Color>) -> i64 => 1
 export const fn paint() -> i64 => shade([.red])
+export const fn paint_set() -> i64 => shade({.red,})
 ",
         "use lib::{shade}
 export enum Light { red, amber }
-impl const fn shade(value: list<Light, 1>) -> i64 => 2",
-        &[case("shade([.red])", false, Beside::Tie, "two exact enums")],
+impl const fn shade(value: list<Light, 1>) -> i64 => 2
+impl const fn shade(value: set<Light>) -> i64 => 2",
+        &[
+            case("shade([.red])", false, Beside::Tie, "two exact enums"),
+            case("shade({.red,})", false, Beside::Tie, "two exact sets"),
+        ],
     );
 }
 
