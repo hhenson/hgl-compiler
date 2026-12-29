@@ -284,6 +284,26 @@ fn of_an_argument(b: bool, n: i64) -> i64 {
 test an_argument_in_order {
     assert eval of_an_argument([true, false], [1]) == [125, 100]
 }
+const fn marked(store: GlobalState, digit: i64, k: i64) -> i64 {
+    mark(store, digit)
+    return k
+}
+# EXPR-2: a later argument comes after both branches, also where each has work.
+fn before_another(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    let from = times(if b {
+        times(n, marked(global_state, 1, 2))
+    } else {
+        mark(global_state, 2)
+        return 100
+    }, marked(global_state, 3, 5))
+    mark(global_state, 4)
+    return order_now(n) * 100 + from
+}
+test an_argument_before_another {
+    assert eval before_another([true, false], [1]) == [123410, 100]
+}
 fn given_whole(b: bool, n: i64) -> i64 {
     return doubled(if b { n } else {
         debug_print("second")
@@ -330,4 +350,4 @@ test at_a_depth {
     assert eval deep(b: [false], n: [1], last: true) == [25]
     assert eval deep(b: [true], n: [1], last: false) == [25]
 }
-# eval-run: compiler, 19 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096
+# eval-run: compiler, 20 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096

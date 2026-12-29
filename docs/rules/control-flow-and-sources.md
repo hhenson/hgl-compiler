@@ -182,13 +182,12 @@ lowering: partial
   statement with its value in the `if`'s place, then what follows (#1656,
   EXPR-2). An argument written before it must be a literal or a local that
   cannot fail and that neither the condition nor those statements name.
+  Where the second branch returns and has work whose order can show, the `if`
+  has a `let` of its own before the statement (FN-3, `held_argument`).
   An earlier argument that acts or can fail, a constant or zoned literal
   included (UNIT-13, LEX-12), a continuing branch whose building as
   rewritten (its statements, later arguments and the calls around the `if`),
-  through the graphs it calls, checks a zoned literal, a second branch that
-  returns where it and the call around the `if` both have work whose order can show
-  (FN-3, `wired_calls`), an `if` with no
-  `else`, a continuing branch that can also return or gives an ordinary
+  through the graphs it calls, checks a zoned literal, an `if` with no `else`, a continuing branch that can also return or gives an ordinary
   value, and an `if` anywhere but an argument keep the value refusal.
 - Left: a temporal return in a loop over an ordinary collection or an unresolved
   range (`UNROLLED_RETURN`), and the forms above that keep the value refusal

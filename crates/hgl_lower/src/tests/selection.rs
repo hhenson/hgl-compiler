@@ -35,7 +35,11 @@ struct At<'p> {
 
 impl<'p> At<'p> {
     fn new(program: &'p Program, name: &str, index: usize) -> Self {
-        let body = body(program, "m", name);
+        Self::of(program, name, index, body(program, "m", name))
+    }
+
+    /// The same of another form of the body.
+    fn of(program: &'p Program, name: &str, index: usize, body: &'p Body) -> Self {
         let signature = signature(program, "m", name);
         let mut bound: Vec<usize> = (0..body.locals.len())
             .filter(|&local| body.locals[local].kind == LocalKind::Parameter)
@@ -1292,6 +1296,24 @@ fn quiet(b: bool, c: bool, n: i64) -> i64 {
     if b { if c { return n } } else { let k = 6 // 2 }
     return told(n, 3) + n
 }
+fn harmless(b: bool, c: bool, n: i64, const k: i64?) -> i64 {
+    if b { if c { return n } } else { let known = k != null && true }
+    return told(n, 3) + n
+}
+fn boxed(b: bool, n: i64, const x: any, const y: any) -> i64 {
+    if b { let k = 1 } else {
+        let k = if x == y { 2 } else { 3 }
+        return n + k
+    }
+    debug_print("after")
+    return n
+}
+fn passed(n: i64) -> i64 => n
+fn one_graph_more(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else { return passed(n) }
+    debug_print("after")
+    return n
+}
 const d: i64 = 0
 fn branch_fails(b: bool, n: i64) -> i64 {
     if b { let k = 1 } else {
@@ -1375,7 +1397,10 @@ fn argument_followed(b: bool, n: i64) -> i64 {
         ("returns_first", None),
         ("given", Some(true)),
         ("printed", Some(false)),
-        ("quiet", None),
+        ("quiet", Some(true)),
+        ("harmless", None),
+        ("boxed", Some(true)),
+        ("one_graph_more", Some(true)),
         ("branch_fails", Some(true)),
         ("tail_fails", Some(true)),
         ("both_can_fail", Some(true)),
@@ -1385,10 +1410,12 @@ fn argument_followed(b: bool, n: i64) -> i64 {
         ("omitted_field", Some(false)),
         ("clocked", Some(false)),
         ("property", Some(false)),
-        ("argument", None),
+        ("argument", Some(true)),
         ("argument_followed", Some(true)),
     ] {
-        let at = At::new(&program, name, 0);
+        let written = body(&program, "m", name);
+        let held = crate::each::expand_returning_loops(&program, written, 128).unwrap();
+        let at = At::of(&program, name, 0, &held);
         let mut walked = at.lower(0);
         // An `if` given as an argument stands in a block.
         while let [Step::Block(block)] = walked.steps.as_slice() {
@@ -1413,24 +1440,48 @@ fn argument_followed(b: bool, n: i64) -> i64 {
     }
 }
 
-/// CTRL-5, FN-3: the work of a second branch that returns stands before the call
-/// around the `if`. Where both have work whose order can show, the `if` stays a value.
+/// FN-3, EXPR-2, CTRL-5: where the second branch of a returning argument has work,
+/// the `if` has a `let` before its statement, at each depth and for each such
+/// argument, so that the first branch's value, the second branch and the rest of
+/// the statement stand in that order. Another keeps its statement as it is.
 #[test]
-fn an_argument_keeps_its_value_where_the_call_around_it_has_work() {
+fn a_returning_argument_is_held_where_its_second_branch_has_work() {
     let program = program(&[(
         "m.hgl",
-        "module m\nfn told(n: i64, const k: i64) -> i64 { when { return n * k } }\n\
-         const fn noisy() -> i64 {\n debug_print(\"noisy\")\n return 2\n}\n\
-         fn both(b: bool, n: i64) -> i64 {\n\
-         return told(if b { n } else {\n debug_print(\"second\")\n return 1\n}, noisy())\n}\n\
-         fn only_failures(b: bool, n: i64) -> i64 {\n\
-         return told(if b { n } else { return told(n, 6 // 2) }, 6 // 3)\n}\n",
+        r#"module m
+fn told(n: i64, const k: i64) -> i64 { when { return n * k } }
+fn sum(a: i64, b: i64) -> i64 { when { return a + b } }
+fn failures(b: bool, n: i64) -> i64 {
+    return told(if b { n } else { return told(n, 6 // 2) }, 6 // 3)
+}
+fn twice(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return told(n, 2) }, if c { n } else { return told(n, 3) })
+}
+fn first_returns(b: bool, n: i64) -> i64 {
+    return told(if b { return told(n, 6 // 2) } else { n }, 6 // 3)
+}
+fn no_work(b: bool, n: i64) -> i64 {
+    return told(if b { n } else { return 1 }, 6 // 3)
+}
+fn in_a_block(b: bool, c: bool, n: i64) -> i64 {
+    let from = if c { told(if b { n } else { return told(n, 2) }, 3) } else { n }
+    return from
+}
+"#,
     )]);
-    for (name, stands) in [("both", false), ("only_failures", true)] {
-        let at = At::new(&program, name, 0);
-        let found = crate::graphs::argument_arms(&program, &at.body.statements[0]);
-        assert_eq!(found.is_some(), stands, "{name}");
-    }
+    let held = |name: &str| {
+        let written = body(&program, "m", name);
+        let expanded = crate::each::expand_returning_loops(&program, written, 128).unwrap();
+        let new = &expanded.locals[written.locals.len()..];
+        assert!(new.iter().all(|local| local.kind == LocalKind::Let));
+        (expanded.statements.len(), new.len())
+    };
+    assert_eq!(held("failures"), (2, 1));
+    assert_eq!(held("twice"), (3, 2));
+    assert_eq!(held("first_returns"), (1, 0));
+    assert_eq!(held("no_work"), (1, 0));
+    // The block's value: its `let` is in the block.
+    assert_eq!(held("in_a_block"), (2, 1));
 }
 
 /// FN-3, CTRL-2: each ordinary operation of an arm, one that may fail too, is a

@@ -274,7 +274,8 @@ hgraph: partial
 - Each ordinary call that can be told from its absence, of the store, of `write`, of a
   provider's function or property, or one that reads the wall clock, is made once and in
   the order written, also where branches of a temporal `if` or `switch` return: a
-  branch's own work, a failure too, comes before what follows
+  branch's own work, a failure too, comes before what follows. Every graph call and
+  ordinary operation counts as one that may fail, but for the few forms that cannot
   (CTRL-5, DBG-2, `hglrt/continuation.h`, `demo.shared_continuation`, #4096).
 - Left: several split growing lists (#370).
 

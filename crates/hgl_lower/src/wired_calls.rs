@@ -8,7 +8,9 @@
 //! `format`, which may read the wall clock (FN-9, DBG-2, NATIVE-6, NATIVE-7,
 //! FMT-9). Any other ordinary value is the same however often it is evaluated.
 //! [`matters`] finds those and what can fail: what is written after a failure
-//! must not show (FN-3).
+//! must not show (FN-3). It names the forms that cannot fail and takes any other
+//! for one that can: every call that is no node's, as its graph may be one too
+//! many inside another (`graph.depth_limit`), and every child graph.
 //!
 //! Either answer may be yes for statements that do no such work, which costs a
 //! target a second wiring of a branch, and is yes where the callee is not known.
@@ -17,7 +19,10 @@ use crate::calls::{
     LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
 };
 use crate::graphs::switch_cases_cover;
-use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Node, Stmt, walk_statement_nodes};
+use hgl_analyser::hir::{
+    Argument, BinaryOperator, Callee, Expr, ExprKind, Node, Stmt, UnaryOperator, Value,
+    walk_statement_nodes,
+};
 use hgl_analyser::{DeclarationKind, Detail, LayoutChecks as _, Phase, Program, Role};
 
 /// Core's functions that make such a call themselves: those of the store, the
@@ -72,19 +77,9 @@ impl<'p> Search<'p> {
         let mut nodes = Vec::new();
         walk_statement_nodes(statements, &mut |node| nodes.push(node));
         nodes.into_iter().any(|node| match node {
+            Node::Expression(value) if self.failures => self.can_fail(value),
             Node::Expression(value) => self.expression(value, core),
-            // CTRL-6: `switch.unmatched`. A temporal selector misses in a cycle.
-            Node::Statement(Stmt::Switch {
-                selector,
-                cases,
-                default: None,
-                ..
-            }) => {
-                self.failures
-                    && !selector.is_connection()
-                    && !switch_cases_cover(self.program, &selector.ty, cases)
-            }
-            _ => false,
+            Node::Statement(statement) => self.failures && self.statement_can_fail(statement),
         })
     }
 
@@ -112,28 +107,94 @@ impl<'p> Search<'p> {
             } => self.omitted_fields(value, (*module, *declaration), arguments, core),
             // NATIVE-6: a property is what its provider's function gives.
             ExprKind::Field { base, .. } => !value.is_connection() && reads_native(base),
+            _ => false,
+        }
+    }
+
+    /// Whether `statement` itself can fail, less the expressions in it.
+    fn statement_can_fail(&self, statement: &Stmt) -> bool {
+        match statement {
+            // A child graph is one more inside this one. CTRL-6:
+            // `switch.unmatched`; a temporal selector misses in a cycle.
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            } => {
+                selector.is_connection()
+                    || default.is_none() && !switch_cases_cover(self.program, &selector.ty, cases)
+            }
+            Stmt::Assert { .. } | Stmt::AssertRaises { .. } | Stmt::AssignPlace { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `value` itself can fail or make such a call, less the expressions
+    /// in it. A form not named here can, unless it is a connection's, which its
+    /// node evaluates.
+    fn can_fail(&mut self, value: &Expr) -> bool {
+        let null = |value: &Expr| matches!(value.kind, ExprKind::Literal(Value::Null));
+        match &value.kind {
+            // FN-6: a lifted call runs in its node, but for its configuration.
+            ExprKind::Call {
+                callee,
+                arguments,
+                lifted: true,
+                ..
+            } => self.omitted_parameters(callee, arguments, false),
+            ExprKind::Call { .. }
+            | ExprKind::DeferredBinary { .. }
+            | ExprKind::DeferredNegation { .. } => true,
+            // A temporal `if` has child graphs, as a temporal `switch` has.
+            ExprKind::If { condition, .. } => condition.is_connection(),
+            ExprKind::Construct {
+                module,
+                declaration,
+                arguments,
+                ..
+            } => self.omitted_fields(value, (*module, *declaration), arguments, false),
             // LEX-12, UNIT-13: a named literal needs no check.
             ExprKind::Constant {
                 module,
                 declaration,
-            } => {
-                self.failures
-                    && !crate::code::Constant::simple_initializer(
-                        self.program,
-                        *module,
-                        *declaration,
-                    )
+            } => !crate::code::Constant::simple_initializer(self.program, *module, *declaration),
+            // EXPR-7: an ordinary place in a connection may be checked in wiring.
+            ExprKind::Index { index, .. } if value.is_connection() => {
+                !index.is_connection() && !matches!(index.kind, ExprKind::Literal(_))
             }
-            // ERR-12, ERR-15, TYPE-1, TYPE-7, LEX-12.
-            ExprKind::Index { .. }
-            | ExprKind::NullRead { .. }
-            | ExprKind::Raised { .. }
-            | ExprKind::EnumFrom { .. }
-            | ExprKind::DeferredEnumFrom(_)
-            | ExprKind::Literal(_)
-            | ExprKind::Sequence(_)
-            | ExprKind::Pairs(_) => self.failures && !value.is_connection() && may_fail(value),
-            _ => false,
+            // EXPR-6, TYPE-14. Any other symbol left to its form, `==` of two
+            // `any`s among them, can fail (TYPE-8).
+            ExprKind::Binary {
+                operator: BinaryOperator::And | BinaryOperator::Or,
+                ..
+            }
+            | ExprKind::Unary {
+                operator: UnaryOperator::Not,
+                ..
+            } => false,
+            ExprKind::Binary {
+                operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
+                left,
+                right,
+                ..
+            } if null(left) || null(right) => false,
+            // What these hold is looked at by itself.
+            ExprKind::Block { .. }
+            | ExprKind::StaticCallable(_)
+            | ExprKind::Tuple(_)
+            | ExprKind::Range { .. }
+            | ExprKind::Widen(_)
+            | ExprKind::NullableValue(_)
+            | ExprKind::Tagged { .. }
+            | ExprKind::TagTest { .. }
+            | ExprKind::StructTest { .. }
+            | ExprKind::CastPresence { .. }
+            | ExprKind::Error { .. }
+            | ExprKind::ErrorPart { .. }
+            | ExprKind::GenericValue { .. } => false,
+            ExprKind::Field { base, .. } if !reads_native(base) => false,
+            _ => !value.is_connection() && may_fail(value),
         }
     }
 
@@ -224,13 +285,6 @@ impl<'p> Search<'p> {
         let unit = &program.modules[module];
         let declared = &unit.declarations[declaration];
         let phase = unit.phases.get(declaration).copied().flatten();
-        // ERR-5: an ordinary call can fail. A graph's body says whether it can.
-        if self.failures
-            && declared.kind.role() != Some(Role::Temporal)
-            && !matches!(phase, Some(Phase::Node | Phase::Graph))
-        {
-            return true;
-        }
         if self.seen.contains(&(module, declaration)) {
             return false;
         }

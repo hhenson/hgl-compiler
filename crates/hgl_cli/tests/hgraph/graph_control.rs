@@ -168,12 +168,9 @@ fn wiring_writes_each_line_once_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("written-once");
-    write(
-        &root,
-        "audit.written_once.hgl",
-        r#"application audit.written_once
-fn opened(b: bool, c: bool, n: i64) -> i64 {
+    let (written, succeeded, said) = lines_written(
+        "written-once",
+        r#"fn opened(b: bool, c: bool, n: i64) -> i64 {
     if b {
         debug_print("first")
         if c { return 100 }
@@ -184,20 +181,10 @@ fn opened(b: bool, c: bool, n: i64) -> i64 {
 fn off() -> bool { yield 1us: false }
 fn one() -> i64 { yield 1us: 1 }
 fn entry() -> i64 => opened(off(), off(), one())
-eval entry()
 "#,
+        &["first", "second", "after"],
     );
-    let output = hgl_in(
-        &["run", &super::argument(&root), "--target", "hgraph"],
-        &[],
-        &[],
-    );
-    let said = text(&output.stdout) + &text(&output.stderr);
-    assert!(output.status.success(), "{said}");
-    let written: Vec<&str> = said
-        .lines()
-        .filter(|line| ["first", "second", "after"].contains(line))
-        .collect();
+    assert!(succeeded, "{said}");
     assert_eq!(written, ["first", "second", "after"], "{said}");
 }
 
@@ -255,8 +242,11 @@ fn entry() -> i64 => opened(off(), off(), one())
     assert_eq!(written, ["parameter", "field"], "{said}");
 }
 
-/// FN-3, RUN-4 (#2429): what is written after a statement that fails in wiring
-/// does not show, and what is written before it does, whichever branch has it.
+/// FN-3, RUN-4, EXPR-2 (#2429): what is written after a statement that fails in
+/// wiring does not show, what is written before it does, and the first failure
+/// written is the one reported, whichever branch has it. Each program's failure is
+/// of another kind: a value's, `==` of boxed values (TYPE-8), one graph too many
+/// inside another, and one of an argument before another's.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_failure_in_wiring_comes_in_the_order_written_on_the_sdk() {
@@ -265,37 +255,73 @@ fn a_failure_in_wiring_comes_in_the_order_written_on_the_sdk() {
     }
     let around = |second: &str, after: &str| {
         format!(
-            "const d: i64 = 0\n\
-             fn opened(b: bool, n: i64) -> i64 {{\n\
-             if b {{ debug_print(\"first\") }} else {{\n{second}\n}}\n\
-             {after}\n}}\n\
-             fn off() -> bool {{ yield 1us: false }}\n\
-             fn one() -> i64 {{ yield 1us: 1 }}\n\
-             fn entry() -> i64 => opened(off(), one())\n"
+            r#"const d: i64 = 0
+const fn none_of<T>(like: T?) -> any {{
+    let empty: set<T> = {{,}}
+    return empty
+}}
+const fn box() -> any => none_of(error(message: "m").context)
+fn under_if(x: i64) -> i64 {{
+    if true {{ under_if(x) }} else {{ x }}
+}}
+fn times(n: i64, const k: i64) -> i64 {{ when {{ return n * k }} }}
+fn opened(b: bool, n: i64, const x: any, const y: any, const opt: i64?) -> i64 {{
+    if b {{ debug_print("first") }} else {{
+        {second}
+    }}
+    {after}
+}}
+fn off() -> bool {{ yield 1us: false }}
+fn one() -> i64 {{ yield 1us: 1 }}
+fn entry() -> i64 => opened(off(), one(), box(), box(), null)
+"#
         )
     };
-    for (name, source, wanted) in [
+    let divided = "let q = 6 // d\n        return n + q";
+    let prints = "debug_print(\"after\")\n    return n";
+    let division = "numeric.division_by_zero";
+    for (name, source, reason, wanted) in [
         (
             "branch-fails",
-            around(
-                "let q = 6 // d\nreturn n + q",
-                "debug_print(\"after\")\nreturn n",
-            ),
+            around(divided, prints),
+            division,
             vec!["first"],
         ),
         (
             "tail-fails",
-            around(
-                "debug_print(\"second\")\nreturn n",
-                "let q = 6 // d\nreturn n + q",
-            ),
+            around("debug_print(\"second\")\n        return n", divided),
+            division,
             vec!["first", "second"],
+        ),
+        (
+            "boxed-equality",
+            around(
+                "let k = if x == y { 2 } else { 3 }\n        return n + k",
+                prints,
+            ),
+            "the value held by `any` has no equality",
+            vec!["first"],
+        ),
+        (
+            "graph-depth",
+            around("return under_if(n)", prints),
+            "graph.depth_limit",
+            vec!["first"],
+        ),
+        (
+            "two-failures",
+            around(
+                "return n",
+                "return times(if b { n } else { return times(n, 6 // d) }, opt)",
+            ),
+            division,
+            vec!["first"],
         ),
     ] {
         let (written, succeeded, said) =
             lines_written(name, &source, &["first", "second", "after"]);
-        assert!(!succeeded, "{said}");
-        assert!(said.contains("numeric.division_by_zero"), "{said}");
+        assert!(!succeeded, "{name}: {said}");
+        assert!(said.contains(reason), "{name}: {said}");
         assert_eq!(written, wanted, "{name}: {said}");
     }
 }

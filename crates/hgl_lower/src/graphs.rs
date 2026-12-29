@@ -6,12 +6,12 @@
 //! CTRL-14, CTRL-15).
 
 use crate::calls::may_fail;
-use crate::wired_calls::{acts, matters};
+use crate::wired_calls::matters;
 use hgl_analyser::hir::{
     Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
     ValueCategory, walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, Phase, Program, Scalar, Type};
+use hgl_analyser::{Detail, LocalKind, Phase, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -114,6 +114,10 @@ pub(crate) struct ArgumentReturn<'s> {
     /// on every path is its statements. Another is its statements and then
     /// the statement with the branch's value in the `if`'s place.
     pub(crate) arms: [Vec<Stmt>; 2],
+    /// The second branch returns and does work whose order can show: it belongs
+    /// after the first one's value and before what else the statement evaluates
+    /// (FN-3), which `arms` has together. [`held_argument`] keeps them apart.
+    pub(crate) held: bool,
 }
 
 /// The one test of whether [`crate::statement::lower`] writes `statement`
@@ -130,10 +134,6 @@ pub(crate) struct ArgumentReturn<'s> {
 ///   calls, can check a literal that can fail (LEX-12): its child graph is
 ///   built, and such a literal checked, even while the returning branch is
 ///   selected (CTRL-5);
-/// - the second branch returns, and it and the statement around the `if` both do
-///   work whose order can show ([`matters`], and one of them [`acts`]): the
-///   branch belongs after the first one's value and before that statement
-///   (FN-3), which the first branch has in one;
 /// - a continuing branch can also return, or gives no value or an ordinary
 ///   one (CTRL-13, FN-6);
 /// - the `if` has no `else`, or is the statement's whole value, which the
@@ -183,18 +183,7 @@ pub(crate) fn argument_arms<'s>(
     if earlier.iter().any(|local| named.contains(local)) {
         return None;
     }
-    // FN-3: the first branch holds its value within the statement that follows
-    // both, so the work of the second would come after that statement's.
-    if arms[0].1 && matters(program, &arms[1].0) {
-        let nothing = Expr {
-            kind: ExprKind::Literal(hgl_analyser::hir::Value::Bool(false)),
-            ..found.clone()
-        };
-        let around = [with_argument(statement, &path, nothing)];
-        if matters(program, &around) && (acts(program, &around) || acts(program, &arms[1].0)) {
-            return None;
-        }
-    }
+    let held = arms[0].1 && matters(program, &arms[1].0);
     // LEX-12: one pass over each continuing arm covers the arguments after
     // the `if`, every call around it and the branch itself.
     let mut seen = Vec::new();
@@ -208,7 +197,46 @@ pub(crate) fn argument_arms<'s>(
         at: found.at,
         condition,
         arms: [then, otherwise],
+        held,
     })
+}
+
+/// FN-3, EXPR-2: `statement` as the two that wiring evaluates in the order
+/// written, where it is an [`ArgumentReturn`] that has to be held: a `let` that
+/// has the `if`, whose local `fresh` makes, and the statement with that local in
+/// its place. The first is a returning `if` like any other (CTRL-14).
+pub(crate) fn held_argument(
+    program: &Program,
+    statement: &Stmt,
+    fresh: &mut dyn FnMut(Local) -> LocalId,
+) -> Option<[Stmt; 2]> {
+    if !argument_arms(program, statement)?.held {
+        return None;
+    }
+    let mut path = Vec::new();
+    let found = returning_argument(statement_value(statement)?, &mut path, &mut Vec::new())?;
+    let local = fresh(Local {
+        name: String::new(),
+        at: found.at,
+        kind: LocalKind::Let,
+        ty: found.ty.clone(),
+        category: ValueCategory::Connection,
+    });
+    let read = Expr {
+        kind: ExprKind::Local(local),
+        ..found.clone()
+    };
+    let value = Expr {
+        widened: false,
+        ..found.clone()
+    };
+    Some([
+        Stmt::Declare {
+            local,
+            value: Some(value),
+        },
+        with_argument(statement, &path, read),
+    ])
 }
 
 /// CTRL-5, CTRL-10: put a returning connection block's consumer after
