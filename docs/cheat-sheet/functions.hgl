@@ -85,3 +85,13 @@ test nearer_parent {
     assert kind(Round(name: "a")) == "shape"
     assert kind(Square(name: "b", sides: 4)) == "flat"
 }
+
+# FN-17, GEN-8b: the written types fill the pack in the operator's tuple input.
+operator filled<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn filled(cells: tuple<i64, str>) -> bool => cells[0] > 0
+const fn passes(check: const fn(tuple<i64, str>) -> bool, cells: tuple<i64, str>) -> bool => check(cells)
+
+test operator_with_its_pack_written {
+    assert passes(filled<i64, str>, (3, "east"))
+    assert !passes(filled<i64, str>, (0, "east"))
+}
