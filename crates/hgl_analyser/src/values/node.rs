@@ -3,6 +3,8 @@
 //! temporal inputs, and what the node publishes (FN-2, SOURCE-1, TIME-1,
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
+use std::collections::HashMap;
+
 use super::SourceUse;
 use super::read_state::Step;
 use crate::body::{
@@ -109,6 +111,7 @@ impl<'a> Typer<'a> {
         self.plain_cycle_reads(&statements);
         // TIME-7, END-4: an instance may settle which positions overlap.
         if let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result) {
+            let inputs = self.invalidation_inputs();
             let node = invalidated::Node {
                 fields: &|ty| self.env.program.field_types(ty),
                 locals: self.flow.locals(),
@@ -116,8 +119,12 @@ impl<'a> Typer<'a> {
                 out,
                 result,
                 reference: self.env.signature.reference,
-                inputs: self.invalidation_inputs(),
-                entry: &|read| self.packed_input(read),
+                inputs: &inputs,
+                entry: &|read| {
+                    self.pack_endpoint_selection(read)
+                        .and_then(|entry| inputs.get(&entry.pack).cloned())
+                        .or_else(|| self.packed_input(read))
+                },
                 constants: &self.delta_constants,
                 position: &|of, index| match self.step(of, index) {
                     Some(Step::Position(position) | Step::DependentPosition(position)) => {
@@ -140,28 +147,38 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// TIME-7, GEN-7q.5: a relay of `a: T` is accepted in every instance.
-    /// Keep that parameter symbolic even through an inferred alias. Use
-    /// concrete aggregate shapes so a tuple pack can settle a child read
-    /// and its position from the end (GEN-10, EXPR-7).
-    fn invalidation_inputs(&self) -> Vec<(LocalId, Type)> {
+    /// TIME-7, GEN-7q.5: keep ordinary type parameters symbolic throughout
+    /// an input, including its children and nullable payload. Expand type
+    /// packs alone so a tuple's positions are known (GEN-10, EXPR-7).
+    /// A heterogeneous argument pack has no common type here. Its selected
+    /// entry supplies the type instead (FN-19).
+    fn invalidation_inputs(&self) -> HashMap<LocalId, Type> {
         let declared = self.env.inputs.arguments.as_ref().and_then(|_| {
             match self.env.module.details.get(self.env.declaration_index()?)? {
                 Detail::Callable(signature) => Some(signature),
                 _ => None,
             }
         });
+        let signature = declared.unwrap_or(self.env.signature);
         self.temporal_inputs()
             .into_iter()
-            .map(|local| {
+            .filter_map(|local| {
                 let input = &self.env.signature.parameters[local];
-                let ty = declared
-                    .and_then(|signature| signature.parameters.get(local))
-                    .filter(|parameter| parameter.at == input.at)
-                    .map(|parameter| &parameter.ty)
-                    .filter(|ty| matches!(ty, Type::Parameter { .. }))
-                    .unwrap_or(&input.ty);
-                (local, ty.clone())
+                let parameter = signature
+                    .parameters
+                    .get(local)
+                    .filter(|p| p.at == input.at)
+                    .unwrap_or(input);
+                if parameter.type_pack(&signature.generics).is_some() {
+                    return None;
+                }
+                let ty = match self.env.inputs.type_packs {
+                    Some(packs) if !packs.bindings().is_empty() => {
+                        packs.project(&parameter.ty, &[]).unwrap_or(Type::Unknown)
+                    }
+                    _ => parameter.ty.clone(),
+                };
+                Some((local, ty))
             })
             .collect()
     }

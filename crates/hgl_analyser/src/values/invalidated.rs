@@ -139,8 +139,8 @@ pub(super) struct Node<'t> {
     /// Whether the result is a `ref`: each write is then a designation,
     /// which always counts as its value (FN-16).
     pub(super) reference: bool,
-    /// Its temporal inputs, each with its declared type.
-    pub(super) inputs: Vec<(LocalId, Type)>,
+    /// Temporal inputs with a common declared type, including homogeneous packs.
+    pub(super) inputs: &'t HashMap<LocalId, Type>,
     /// The types of a struct's fields, in order; none of any other type.
     pub(super) fields: &'t dyn Fn(&Type) -> Option<Vec<Type>>,
     /// The declared type of the temporal input that a read of an entry of
@@ -178,7 +178,7 @@ pub(super) fn writes_after_invalidate(node: Node<'_>, statements: &[Stmt]) -> Ve
     };
     let mut handler = Handler {
         node: &node,
-        endpoints: node.inputs.iter().cloned().collect(),
+        endpoints: node.inputs.clone(),
         path: start.clone(),
         heads: HashMap::new(),
         rejected: Vec::new(),
@@ -1134,10 +1134,16 @@ impl Handler<'_> {
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedWindow(inner)
             | ExprKind::ChildEndpointOf(inner) => self.declared(inner, root),
-            ExprKind::BoundChild(local) => Some(match &self.node.locals[*local].ty {
-                Type::Endpoint(payload) => payload.as_ref().clone(),
-                _ => Type::Unknown,
-            }),
+            // An inferred alias can retain a symbolic child type even
+            // when the instance has projected its local payload (GEN-7q).
+            ExprKind::BoundChild(local) => {
+                Some(self.endpoints.get(local).cloned().unwrap_or_else(|| {
+                    match &self.node.locals[*local].ty {
+                        Type::Endpoint(payload) => payload.as_ref().clone(),
+                        _ => Type::Unknown,
+                    }
+                }))
+            }
             _ => root(value),
         }
     }

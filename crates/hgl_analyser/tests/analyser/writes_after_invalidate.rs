@@ -219,6 +219,31 @@ fn a_generic_relay_keeps_its_declared_input_type() {
     }
 }
 
+/// GEN-7q.1,5, TIME-7: rereading for a constant argument keeps the
+/// declared type parameter inside a nullable input or a list child.
+#[test]
+fn generic_payloads_remain_relays_on_reread() {
+    assert_eq!(
+        rejected(
+            "fn relay<T>(a: T?, const k: i64) -> T? {\n inject out\n when {\n\
+             invalidate(out)\n return a\n }\n}\n\
+             fn call_relay(x: i64?) -> i64? => relay<i64>(x, 1)\n"
+        ),
+        [0; 0]
+    );
+    for relay in ["return xs[0]", "let held = xs[0]\nreturn held"] {
+        assert_eq!(
+            rejected(&format!(
+                "fn relay<T>(xs: list<T, 2>, const k: i64) -> T {{\n inject out\n\
+                 when all_valid(xs) {{\n invalidate(out)\n {relay}\n }}\n}}\n\
+                 fn call_relay(x: list<i64, 2>) -> i64 => relay(x, 1)\n"
+            )),
+            [0; 0],
+            "{relay}"
+        );
+    }
+}
+
 /// TIME-7, ERR-14: taking the nullable form of a checked input or child
 /// preserves its identity when it is passed on.
 #[test]
@@ -839,6 +864,15 @@ fn an_entry_of_a_pack_passed_on_is_left_to_the_run() {
     assert_eq!(node("xs: ...set<i64>", "return xs[0]"), [0; 0]);
     assert_eq!(
         node("xs: ...set<i64>", "let held = xs[0]\nreturn held"),
+        [0; 0]
+    );
+    // FN-19, GEN-7q.5: a homogeneous pack keeps its declared element type.
+    assert_eq!(
+        rejected(
+            "fn first<T>(xs: ...T) -> T {\n inject out\n when {\n\
+             invalidate(out)\n return xs[0]\n }\n}\n\
+             fn used(x: i64) -> i64 => first(x)\n"
+        ),
         [0; 0]
     );
 }
