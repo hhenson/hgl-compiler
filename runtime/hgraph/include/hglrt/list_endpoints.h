@@ -1075,6 +1075,11 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 
         if (auto given = detail::given_position(values, position)) {
             return std::move(*given);
         }
+        if (values.stands_for_none()) {
+            auto element = hgraph::tsl_element(values, position);
+            element.set_facts({.none = true});
+            return element;
+        }
     }
     return hgraph::tsl_element(values, position);
 }

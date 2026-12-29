@@ -156,6 +156,16 @@ GivenSource structural_given(const SchemaMeta* schema, std::vector<GivenSource> 
 std::optional<GivenSource> replaced_given_child(const GivenSource& own, std::size_t at, GivenSource part,
                                                 const SchemaMeta* declared);
 
+/// `made`, which is `whole`, declared as `declared`, with one child replaced
+/// (EXPR-15). TIME-9a.1: the write leaves the struct of `whole` as it was, one
+/// that stands for none too.
+GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const SchemaMeta* declared);
+
+/// `own`, which stands for none and is declared as `declared`, as a connection
+/// of the struct of `silent`, one of it that never ticks: what was written to a
+/// field of `own` is that field of it.
+hgraph::WiringPortRef none_as(const GivenSource& own, hgraph::WiringPortRef silent, const SchemaMeta* declared);
+
 /// `own`, a connection of the wiring around, in the child graph `child`, whose
 /// input `boundary` is that connection as `declared`.
 hgraph::WiringPortRef within_child(hgraph::Wiring& child, const hgraph::WiringPortRef& own,
@@ -235,7 +245,8 @@ struct GivenFacts {
     /// The struct of a connection that a moving key or index selects from
     /// connections that all have it. The connection has the declared fields alone.
     const SchemaMeta* known = nullptr;
-    /// Whether it stands for none: an `else` left out, or a case that fails.
+    /// Whether it stands for none: an `else` left out, or a case that fails. A
+    /// field may be written to one, which so ticks and still has no struct.
     bool none = false;
     /// What is known of each child of its own schema. Empty where nothing is.
     std::vector<GivenFactsRef> children{};

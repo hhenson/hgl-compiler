@@ -343,7 +343,7 @@ analyser: partial
 - Lowering keeps the source of a graph call, joins temporal alternatives per part, and checks the parts supplied to lifted calls. A live index or a negative offset into a growing list can select or replace any position (TIME-9a.1, GEN-21a, #3868).
 - In `examples.shape_held`, `moved_end` can select either struct, so the cast requires `struct.unknown` at graph construction. In `fixed_end`, the same offset selects the square alone, so the cast to a round gives null and the expected trace is `[0.0]`. The declared list type decides this even when the supplied list has a fixed size.
 - On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). What a graph knows of a connection goes with it into a parent's type, a part and a branch. Tests: `fixtures/struct_connections`.
-- Left on hgraph: `moved` and `moved_end`, whose writes the target does not have for any type (#4054), and the forms of #4055, each reported. On Rust, all (#3968).
+- Left on hgraph: `moved` and `moved_end`, whose writes the target does not have for any type (#4054), and the forms of #4055, each reported. On hgl-rust, the rest of it (below).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -405,6 +405,8 @@ hgl-rust: partial
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
 - Left: switched activity, composite views, timers and other endpoint operations.
+- A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct never ticks. An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
+- Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, struct inputs and results of nodes, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
 
 ## TIME-10
 

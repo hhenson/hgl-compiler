@@ -265,7 +265,7 @@ pub const EXECUTION_CODES: &[&str] = &[
     "value.write_after_invalidate", // TIME-7
     "value.no_field",               // TYPE-16i
     "enum.no_member",
-    "struct.unknown", // TIME-9a, target emission pending #3967, #3968
+    "struct.unknown", // TIME-9a
     "switch.unmatched",
     "impl.unmatched", // GEN-42
     "mesh.circle",    // MESH-10, pending #3903 and #3905
@@ -299,7 +299,7 @@ pub const WARNING_CODES: &[&str] = &[
     // LEX-12: the run's log has it, from `libhglrt`.
     "date_time.offset_chosen",
     "key.unstable_struct", // TYPE-1, pending #3878
-    "mesh.key_struct",     // GEN-40, pending #3884 and #3900
+    "mesh.key_struct",     // GEN-40, pending #3884
     "mesh.no_ask",         // MESH-10, pending #3901
     "name.hides_function",
     "name.hides_declaration",

@@ -174,6 +174,10 @@ class GivenBranches {
                 if (joined_ != nullptr && branch.result.stands_for_none()) {
                     keep(*branch.child, branch.result);
                     result = detail::struct_wiring(joined_).never(*branch.child);
+                    // A field written to one that stands for none still ticks.
+                    if (!detail::stands_for_none(branch.result.own())) {
+                        result = detail::none_as(branch.result.given(), std::move(*result), declared());
+                    }
                 } else if (joined_ != nullptr) {
                     result = detail::declared_view(branch.result.own(), joined_);
                 }

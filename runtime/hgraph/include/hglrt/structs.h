@@ -462,13 +462,9 @@ hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
     }(std::make_index_sequence<detail::field_count<S>>{});
     const auto* schema = hgraph::schema_descriptor<S>::ts_meta();
     if constexpr (detail::holds_abstract<S>) {
-        auto made = detail::structural_given(schema, std::move(children));
-        if (whole.known() != nullptr) {
-            detail::GivenFacts facts = made.facts != nullptr ? *made.facts : detail::GivenFacts{};
-            facts.known = whole.known();
-            made.facts = std::make_shared<const detail::GivenFacts>(std::move(facts));
-        }
-        return hgraph::Port<S>{whole.wiring(), std::move(made)};
+        return hgraph::Port<S>{whole.wiring(),
+                               detail::with_struct_of(
+                                   whole.given(), detail::structural_given(schema, std::move(children)), schema)};
     } else {
         return hgraph::Port<S>{whole.wiring(), hgraph::WiringPortRef::structural_source(schema, std::move(children))};
     }
@@ -959,14 +955,13 @@ void apply_part(F& field, const P& property, bool held, std::source_location whe
         } else if constexpr (std::is_same_v<Payload, Delta>) {
             field = *property.value;
         } else {
-            const bool present = field.has_value();
-            if (!present) {
-                if (!sets_part<Payload>(*property.value)) {
-                    return;
-                }
-                field.emplace();
+            if (field.has_value()) {
+                apply_part(*field, *property.value, held, where);
+            } else if (sets_part<Payload>(*property.value)) {
+                Payload made{};
+                apply_part(made, *property.value, false, where);
+                field = std::move(made);
             }
-            apply_part(*field, *property.value, held && present, where);
         }
     } else if constexpr (nullable_whole<F> && std::is_same_v<P, delta_t<F>>) {
         apply_whole_delta(field, property, held, where);
@@ -1024,34 +1019,6 @@ void check_every_removed(const P& property, std::source_location where) {
         check_removed(change, where);
         return false;
     });
-}
-
-/// `delta`, the delta of a struct or a tuple, applied to `value`: each part it
-/// holds updates the part. One that it removes (TYPE-16i) fails: `value` is held
-/// whole at one endpoint, which keeps no part's validity (TYPE-9). There an optional
-/// one that is not valid could not be told from one that holds a null, which is
-/// valid. Not `held`, `value` is one just made, whose parts have no value to lose
-/// (TYPE-16h.6).
-template <class T>
-    requires nullable_whole<T>
-void apply_whole_delta(T& value, const delta_t<T>& delta, bool held, std::source_location where) {
-    if constexpr (part_count<T> != 0) {
-        check_removed(delta, where);
-        if (held && removes_any(delta)) {
-            fail_uncoded("a delta that removes a field or a position of a nullable, which is held whole, is not "
-                         "written yet",
-                         where);
-        }
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (
-                [&] {
-                    if (const auto& property = part_of<I>(delta); property.has_value()) {
-                        apply_part(held_part<I>(value), *property, held, where);
-                    }
-                }(),
-                ...);
-        }(std::make_index_sequence<part_count<T>>{});
-    }
 }
 
 /// Whether `property`, a delta of a value of `F` that has a value, removes a part
@@ -1152,6 +1119,40 @@ bool sets_part(const P& property) {
         return true;
     }
 }
+
+/// `delta`, the delta of a struct or a tuple, applied to `value`: each part it
+/// holds updates the part. One that it removes (TYPE-16i) fails: `value` is held
+/// whole at one endpoint, which keeps no part's validity (TYPE-9). There an optional
+/// one that is not valid could not be told from one that holds a null, which is
+/// valid. Not `held`, `value` is one just made, whose parts have no value to lose
+/// (TYPE-16h.6).
+template <class T>
+    requires nullable_whole<T>
+void apply_whole_delta(T& value, const delta_t<T>& delta, bool held, std::source_location where) {
+    if constexpr (part_count<T> != 0) {
+        check_removed(delta, where);
+        // TYPE-16: omitted parts retain their values. Without a held value,
+        // a partial delta cannot form a whole value at this endpoint.
+        if (!held && sets_part<T>(delta) && extent_of<T>(delta) != delta_extent::whole) {
+            fail_uncoded("a delta that gives only some parts of an absent nullable value is not written yet", where);
+        }
+        if (held && removes_any(delta)) {
+            fail_uncoded("a delta that removes a field or a position of a nullable, which is held whole, is not "
+                         "written yet",
+                         where);
+        }
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    if (const auto& property = part_of<I>(delta); property.has_value()) {
+                        apply_part(held_part<I>(value), *property, held, where);
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<part_count<T>>{});
+    }
+}
+
 } // namespace detail
 
 template <class T>

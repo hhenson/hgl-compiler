@@ -47,9 +47,10 @@ WiringPortRef child_of(const WiringPortRef& source, std::size_t at) {
     return projected_child(source, at, child_schema(source.schema, at), unbound);
 }
 
-/// What `facts` says of the child at `at`. A part of none is none.
+/// What `facts` says of the child at `at`. A part of none is none, but for one
+/// that was written.
 GivenFactsRef facts_of_child(const GivenFactsRef& facts, std::size_t at) {
-    if (facts == nullptr || facts->none) {
+    if (facts == nullptr || (facts->none && facts->children.empty())) {
         return facts;
     }
     return at < facts->children.size() ? facts->children[at] : nullptr;
@@ -209,13 +210,32 @@ std::optional<GivenSource> replaced_given_child(const GivenSource& own, std::siz
     for (std::size_t from = 0; from < schema->field_count(); ++from) {
         children.push_back(from == place ? std::move(part) : given_child(own, from, schema));
     }
-    auto made = structural_given(schema, std::move(children));
-    if (own.facts != nullptr && own.facts->known != nullptr) {
-        GivenFacts facts = made.facts != nullptr ? *made.facts : GivenFacts{};
-        facts.known = own.facts->known;
-        made.facts = std::make_shared<const GivenFacts>(std::move(facts));
+    return with_struct_of(own, structural_given(schema, std::move(children)), declared);
+}
+
+GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const SchemaMeta* declared) {
+    if (whole.facts == nullptr || !is_abstract(declared) || (whole.facts->known == nullptr && !whole.facts->none)) {
+        return made;
     }
+    GivenFacts facts;
+    facts.known = whole.facts->known;
+    facts.none = whole.facts->none;
+    // One entry for each child, also where nothing is known of any: a written
+    // one is not none.
+    facts.children = made.facts != nullptr ? made.facts->children
+                                           : std::vector<GivenFactsRef>(child_count(made.source.schema));
+    made.facts = std::make_shared<const GivenFacts>(std::move(facts));
     return made;
+}
+
+WiringPortRef none_as(const GivenSource& own, WiringPortRef silent, const SchemaMeta* declared) {
+    GivenSource made{std::move(silent), nullptr};
+    for (std::size_t at = 0; at < child_count(declared); ++at) {
+        if (auto next = replaced_given_child(made, at, given_child(own, at, declared), declared)) {
+            made = std::move(*next);
+        }
+    }
+    return declared_view(made.source, made.source.schema);
 }
 
 GivenFactsRef facts_of(const WiringPortRef& source) {

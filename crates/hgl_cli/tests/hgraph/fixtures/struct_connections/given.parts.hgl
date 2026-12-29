@@ -130,4 +130,69 @@ test taken {
     assert eval parts_in(side: [true, false], a: [round], square: [square]) == [2.0, 0.5]
 }
 
-# eval-run: compiler, 3 tests: Hgraph ports whose known struct goes with them into a parent's type, a part of another connection and a child graph #3967
+# a write leaves one that stands for none so, and what it writes ticks
+fn written_none(const flag: bool, at: i64, name: str, round: Round, square: Square) -> str {
+    var none: Shape = if flag { round }
+    none.name = name
+    let xs: list<Shape, 2> = [none, square]
+    if xs[at] is Square { return "square" }
+    return "other"
+}
+
+fn written_branch(const flag: bool, side: bool, name: str, round: Round, square: Square) -> str {
+    var none: Shape = if flag { round }
+    none.name = name
+    let shape = if side { none } else { square }
+    if shape is Square { return shape.name }
+    return "other"
+}
+
+fn written_inner(const flag: bool, inner: Round, tile: Tile) -> str {
+    var frame: Frame = if flag { Frame(inner: tile) }
+    frame.inner = inner
+    return asked(frame.inner)
+}
+
+const fn title_or(n: i64, shape: Shape?) -> str => if shape == null { "none" } else { shape.name }
+
+fn unwritten_call(const flag: bool, n: i64, round: Round) -> str {
+    let none: Shape = if flag { round }
+    return title_or(n, none)
+}
+
+fn written_call(const flag: bool, n: i64, name: str, round: Round) -> str {
+    var none: Shape = if flag { round }
+    none.name = name
+    return title_or(n, none)
+}
+
+test written {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", side: 3.0)
+    let tile = Tile(name: "t", sides: 4, edge: 1.0)
+    assert eval written_none(flag: false, at: [1], name: ["n"], round: [round], square: [square]) == ["square"]
+    assert raises("struct.unknown") {
+        eval written_none(flag: true, at: [1], name: ["n"], round: [round], square: [square])
+    }
+    assert eval written_branch(
+        flag: false, side: [true, false], name: ["n"], round: [round], square: [square]
+    ) == ["n", "s"]
+    assert eval written_inner(flag: false, inner: [round], tile: [tile]) == ["round"]
+    assert eval unwritten_call(flag: false, n: [1], round: [round]) == ["none"]
+    assert eval written_call(flag: false, n: [1, 2], name: [_, "n"], round: [round]) == ["none", _]
+    assert eval written_call(flag: true, n: [1], name: ["n"], round: [round]) == ["n"]
+}
+
+# a list that a branch left out gives, read at a position in another branch
+fn omitted_in(const flag: bool, side: bool, round: Round) -> str {
+    let xs: list<Shape> = if flag { [round, round] }
+    return if side { asked(xs[0]) } else { "no" }
+}
+
+test omitted {
+    let round = Round(name: "r", radius: 2.0)
+    assert eval omitted_in(flag: false, side: [true, false], round: [round]) == ["other", "no"]
+    assert eval omitted_in(flag: true, side: [true, false], round: [round]) == ["round", "no"]
+}
+
+# eval-run: compiler, 5 tests: Hgraph ports whose known struct goes with them into a parent's type, a part of another connection and a child graph #3967

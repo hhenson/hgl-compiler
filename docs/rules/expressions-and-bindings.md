@@ -582,13 +582,18 @@ analyser: partial
 
 lowering: partial
 
-- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. A test of a plain connection, or of a cast of one, is an entry of the value code it stands in (`Inside`), which wires what is asked (condition 8, #3967). The Rust target is pending (#3968).
+- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. A test of a plain connection, or of a cast of one, is an entry of the value code it stands in (`Inside`), which wires what is asked (condition 8, #3967).
 
 hgraph: partial
 
 - Tests, casts and proved reads of a value, in a value function and a hook, a nullable and an unrelated abstract struct among them (#2779). Tests: `fixtures/struct_connections`, `examples.is_test`.
 - A lifted test and cast, and a test, a cast and a proof of a plain connection as the graph is built.
 - Left: a cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (#4055).
+
+hgl-rust: partial
+
+- In a graph, casts and tests the struct of a plain connection, joins the tests with `!`, `&&` and `||`, and checks a cast's presence, all as the graph is built (`graphs::structs`, `hgl_engine::StructWire`).
+- Left: a test or a cast of an ordinary or an `atomic` value, which nodes and value functions do not take yet (#4056).
 
 ## EXPR-35
 

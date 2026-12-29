@@ -127,6 +127,21 @@ struct HeldBack {
     }
 };
 
+/// [`HeldBack`] of a connection that stands for none, of which a field was
+/// written: it has no whole value.
+template <class S>
+struct HeldPart {
+    static constexpr auto name = "hgl.held_part";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        const bool held = fn_valid(fields);
+        if (held != (out.valid() && out.value().template checked_as<hgraph::Bool>())) {
+            out.set(held);
+        }
+    }
+};
+
 namespace detail {
 template <class S>
 void register_given() {
@@ -193,7 +208,8 @@ template <class S>
 hgraph::Port<hgraph::TS<hgraph::Bool>> held_back_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
                                                       std::source_location where = std::source_location::current()) {
     if (port.stands_for_none()) {
-        return never<hgraph::TS<hgraph::Bool>>(wiring);
+        return detail::stands_for_none(port.own()) ? never<hgraph::TS<hgraph::Bool>>(wiring)
+                                                   : hgraph::wire<HeldPart<S>>(wiring, port);
     }
     const auto& own = detail::whole_source(port, where);
     return hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, detail::struct_wiring(own.schema).held_back(wiring, own)};
