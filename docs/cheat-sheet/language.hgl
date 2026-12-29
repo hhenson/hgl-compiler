@@ -27,7 +27,18 @@ mesh price(id: str) -> result<f64, error>
 fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
 # GEN-40, TYPE-25. Two values of one struct and one `id` ask for one member.
 mesh worth(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> => price(what.id)
+impl fn worth(what: atomic<Option>) -> result<f64, error> => worth(not_null(what.on))
 fn worth_of(share: atomic<Share>) -> result<f64, error> => worth(share)
+
+# GEN-40. This key is a `str`, so only the generic arguments choose.
+mesh latest_of<T>(id: str) -> result<T, error>
+impl fn latest_of(id: str) -> result<f64, error> => ok(1.0)
+impl fn latest_of<T>(id: str) -> result<T, error> requires T in {i64, bool} => latest_of<T>(id)
+fn latest_text(id: str) -> result<str, error> => latest_of<str>(id)
+test no_text {
+    # expect-error(operator, "impl.missing")
+    assert eval latest_text(id: ["a"]) == [_, ok("a")]
+}
 
 const fn same<T>(value: T) -> T requires T == i64 => value
 instantiate same<i64>

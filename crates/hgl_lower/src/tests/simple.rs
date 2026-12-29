@@ -2,19 +2,11 @@
 
 use hgl_diagnostics::Diagnostics;
 
-use super::{PASSES, declaration, program};
-use crate::instances::CallableLimits;
-use crate::runs::{Given, Trace};
+use super::{LIMITS, PASSES, declaration, each_cell, program};
 use crate::selection::Step;
 use crate::services::BodyId;
 use crate::simple::{Simple, literal, micros};
 use crate::wire::Wired;
-
-const LIMITS: CallableLimits = CallableLimits {
-    size: 128,
-    depth: 16,
-    growth: 16,
-};
 
 /// What each argument after the first of the one call in `f` is, `call` being
 /// that call's arguments.
@@ -68,23 +60,10 @@ fn a_literal_and_a_local_are_simple() {
 /// The time and the value of each cell of the trace in `eval f(trace)`.
 fn cells(trace: &str) -> Vec<(Option<i64>, Option<Simple>)> {
     let source = format!("module m\nfn f(x: i64) -> i64 => x\ntest t {{ eval f({trace}) }}\n");
-    let program = program(&[("m.hgl", &source)]);
-    let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
-    let module = program.module_index("m").unwrap();
-    let test = lowered.runs.test(module, 0).unwrap();
-    let planned = lowered.runs.eval(module, 0, test.statements[0]).unwrap();
-    let Given::Replayed(replayed) = &planned.as_ref().unwrap().given[0] else {
-        panic!("a trace")
-    };
-    let Trace::Cells(cells) = &replayed.trace else {
-        panic!("a trace written out")
-    };
-    let cell = |cell: &hgl_analyser::hir::Cell| {
+    each_cell(&source, |_, _, cell| {
         let time = cell.time.as_ref().and_then(|value| micros(value, 1));
         (time, cell.value.as_ref().and_then(literal))
-    };
-    cells.iter().map(cell).collect()
+    })
 }
 
 /// A cell of a trace is read as any value is, and its time where that is a

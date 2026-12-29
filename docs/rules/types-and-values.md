@@ -703,12 +703,13 @@ hgraph: partial
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
+- An invalid or null nullable struct needs a complete delta to publish a
+  present value. A partial delta that sets a field fails, and a delta that
+  sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).
 - Left: a nullable of a struct with an optional struct field or a list field
   (at any depth, including behind an atomic field), a graph's null test of a
-  `Quote?` connection and its comparison of two are declined (#965, #1234). A
-  partial delta published to a null or invalid `Quote?` takes C++ zero for the
-  fields it leaves out, and an empty one still ticks it (TIME-7). Unsupported
-  optional field forms follow TYPE-9.
+  `Quote?` connection and its comparison of two are declined (#965, #1234).
+  Unsupported optional field forms follow TYPE-9.
 
 ## TYPE-16
 
@@ -869,7 +870,7 @@ parser: done
 analyser: partial
 
 - Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
-- EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths and constructor defaults. The mesh warning remains pending (#3900).
+- EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths and constructor defaults. A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 
 hgraph: planned
 

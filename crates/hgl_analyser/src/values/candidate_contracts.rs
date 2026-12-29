@@ -12,13 +12,13 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Severity};
 use crate::body::Slot;
 use crate::constant::{Constants, Scope};
 use crate::declared::{bind_result, result_types_differ, substitute_within};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
+use crate::program::{Declaration, OperatorRef, Program};
 use crate::types::{Argument, Detail, GenericKind, NamedKind, Scalar, Signature, Type};
 use crate::{codes, error};
 
 use super::forms::index_collection;
 use super::forms::is_row;
-use super::requirements::declared_requirement;
+use super::requirements::declared_condition;
 
 mod dispatch;
 mod ties;
@@ -31,6 +31,7 @@ pub(crate) fn check_candidate_contracts(
 ) {
     dispatch::selectors(program, diagnostics);
     let constants = Constants::default();
+    let mut key_structs = dispatch::KeyStructs::default();
     for (index, module) in program.modules.iter().enumerate() {
         for (candidate, detail) in module.declarations.iter().zip(&module.details) {
             let (Some((role, Some(operator))), Detail::Callable(signature)) =
@@ -50,82 +51,58 @@ pub(crate) fn check_candidate_contracts(
             {
                 continue;
             }
-            // GEN-40: a mesh candidate does not implement an operator contract.
-            if declared.kind == DeclarationKind::Mesh {
+            // GEN-39b, GEN-40: a dispatch and a mesh judge their candidates here.
+            // The path of a mesh is no option of a candidate (MESH-9).
+            let choice = dispatch::Choice::of(declared.kind);
+            let written = public.for_candidates();
+            let public = &*written;
+            if choice.is_some_and(|choice| !choice.is_formed(public)) {
                 continue;
             }
-            let dispatch = declared.kind == DeclarationKind::Dispatch;
-            let parents = if dispatch {
-                match dispatch::candidate(program, candidate, signature, public) {
-                    Ok(parents) => Some(parents),
-                    Err(problem) => {
-                        diagnostics
-                            .emit(problem.with_related(declared.at, "the dispatch declaration"));
-                        continue;
-                    }
+            let judged = choice.map_or(Ok(None), |choice| {
+                dispatch::candidate(choice, program, candidate, signature, public)
+            });
+            let parents = match judged {
+                Ok(parents) => parents,
+                Err(problem) => {
+                    diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
+                    continue;
                 }
-            } else {
-                None
             };
+            if parents.is_some() {
+                key_structs.record(program, operator, candidate.at);
+            }
             if let Some(problem) = missing_modifier(public, signature) {
                 diagnostics.emit(problem);
                 continue;
             }
-            // GEN-19, GEN-19c to GEN-19e: core's own candidates are core's to
-            // declare, whatever type they are for.
-            let core = program.core();
-            if core == Some(operator.module)
-                && core != Some(index)
-                && let Some(first) = signature
-                    .parameters
-                    .iter()
-                    .find(|parameter| !parameter.configuration)
-                && let Some((code, rule, message)) = language_read(&declared.name, &first.ty)
+            if let Some(problem) =
+                core_read(program, (index, candidate, signature), operator, declared)
             {
-                let at = candidate
-                    .source_root(program, Slot::ParamType(0))
-                    .map_or(first.at, |ty| ty.at());
-                diagnostics.emit(
-                    error(Category::Operator, code, at, message, rule)
-                        .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(problem);
                 continue;
             }
             let mut parameters = match parameter_types(public, signature, role, parents.as_ref()) {
                 Ok(parameters) => parameters,
                 Err(at) => {
-                    if dispatch {
-                        diagnostics.emit(dispatch::parameter_error(
-                            at,
-                            "inconsistent bindings for the dispatch parameters",
-                        ));
+                    if let Some(choice) = choice {
+                        diagnostics.emit(
+                            choice.parameter_error(at, "inconsistent bindings for the parameters"),
+                        );
                     }
                     continue;
                 }
             };
-            // GEN-6: the candidate's own result can settle an otherwise
-            // unbound result-only parameter.
-            if signature.result.is_none()
-                && let Some(Type::Parameter { at, .. }) = &public.result
-                && let Some(argument) = public
-                    .generics
-                    .iter()
-                    .zip(&mut parameters.arguments)
-                    .find_map(|(generic, argument)| {
-                        (generic.at == *at && generic.result_only).then_some(argument)
-                    })
-                && matches!(argument, Argument::Type(Type::Unknown))
-            {
-                *argument = Argument::NoResult;
-            }
+            settle_absent_result(public, signature, &mut parameters.arguments);
             let bindings: Vec<_> = public
                 .generics
                 .iter()
                 .zip(&parameters.arguments)
                 .map(|(parameter, argument)| (parameter.at, argument))
                 .collect();
-            if dispatch
+            if let Some(choice) = choice
                 && let Some(problem) = dispatch::bound_inputs(
+                    choice,
                     program,
                     (index, candidate, signature),
                     operator,
@@ -134,7 +111,7 @@ pub(crate) fn check_candidate_contracts(
                     &parameters,
                 )
             {
-                diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
+                diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
                 continue;
             }
             let expected = bind_result(public.result.as_ref(), &bindings).map(|result| {
@@ -149,15 +126,20 @@ pub(crate) fn check_candidate_contracts(
                     error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
                         .with_related(declared.at, "the operator's declaration"),
                 );
+            } else if let Some(choice) = choice
+                && let Some(problem) = dispatch::replaces_block(
+                    choice,
+                    program,
+                    (index, candidate, signature),
+                    operator,
+                    public,
+                    &parameters,
+                    &constants,
+                )
+            {
+                diagnostics.emit(problem.with_related(declared.at, "the mesh with its block"));
             }
-            if violates_requirement(
-                program,
-                operator,
-                public,
-                &parameters.arguments,
-                &bindings,
-                &constants,
-            ) {
+            if violates_requirement(program, operator, public, &parameters.arguments, &constants) {
                 diagnostics.emit(
                     error(
                         Category::Operator,
@@ -172,7 +154,54 @@ pub(crate) fn check_candidate_contracts(
             }
         }
     }
+    key_structs.warn(program, diagnostics);
     ties::check(program, diagnostics, tests);
+}
+
+/// GEN-19, GEN-19c to GEN-19e: a candidate of a core operator for a read
+/// that is the language's own. Core's own candidates are core's to declare,
+/// whatever type they are for.
+fn core_read(
+    program: &Program,
+    (module, candidate, signature): (usize, &Declaration, &Signature),
+    operator: OperatorRef,
+    declared: &Declaration,
+) -> Option<Diagnostic> {
+    let core = program.core();
+    if core != Some(operator.module) || core == Some(module) {
+        return None;
+    }
+    let first = signature
+        .parameters
+        .iter()
+        .find(|parameter| !parameter.configuration)?;
+    let (code, rule, message) = language_read(&declared.name, &first.ty)?;
+    let at = candidate
+        .source_root(program, Slot::ParamType(0))
+        .map_or(first.at, |ty| ty.at());
+    Some(
+        error(Category::Operator, code, at, message, rule)
+            .with_related(declared.at, "the operator's declaration"),
+    )
+}
+
+/// GEN-6: the candidate's own result can settle an otherwise unbound
+/// result-only parameter.
+fn settle_absent_result(public: &Signature, candidate: &Signature, arguments: &mut [Argument]) {
+    if candidate.result.is_none()
+        && let Some(Type::Parameter { at, .. }) = &public.result
+        && let Some(argument) =
+            public
+                .generics
+                .iter()
+                .zip(arguments)
+                .find_map(|(generic, argument)| {
+                    (generic.at == *at && generic.result_only).then_some(argument)
+                })
+        && matches!(argument, Argument::Type(Type::Unknown))
+    {
+        *argument = Argument::NoResult;
+    }
 }
 
 /// TST-1: a local declaration that collides with a visible name has
@@ -201,27 +230,50 @@ fn violates_requirement(
     operator: OperatorRef,
     public: &Signature,
     arguments: &[Argument],
-    bindings: &[(hgl_diagnostics::Location, &Argument)],
     constants: &Constants,
 ) -> bool {
+    let owner = (operator.module, operator.declaration);
+    let declared = &program.modules[owner.0].declarations[owner.1];
+    declared
+        .written_condition(program)
+        .is_some_and(|condition| {
+            in_scope(program, owner, public, arguments, constants, |scope| {
+                declared_condition(scope, owner, arguments, &condition)
+            }) == Some(false)
+        })
+}
+
+/// Read in the scope of the declaration `owner`, `arguments` given to its
+/// generic parameters.
+fn in_scope<T>(
+    program: &Program,
+    owner: (usize, usize),
+    signature: &Signature,
+    arguments: &[Argument],
+    constants: &Constants,
+    read: impl FnOnce(&Scope<'_>) -> T,
+) -> T {
+    let bindings: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
     let parameter = |at| {
-        let generic = public.generics.iter().find(|generic| generic.at == at)?;
+        let generic = signature.generics.iter().find(|generic| generic.at == at)?;
         match &generic.kind {
-            GenericKind::Value(ty) => Some(substitute_within(ty, bindings)),
+            GenericKind::Value(ty) => Some(substitute_within(ty, &bindings)),
             _ => None,
         }
     };
-    let scope = Scope {
+    read(&Scope {
         program,
-        file: program.modules[operator.module].declarations[operator.declaration]
-            .at
-            .file,
+        file: program.modules[owner.0].declarations[owner.1].at.file,
         parameter: &parameter,
-        arguments: bindings,
+        arguments: &bindings,
         type_packs: &[],
         constants,
-    };
-    declared_requirement(&scope, (operator.module, operator.declaration), arguments) == Some(false)
+    })
 }
 
 /// GEN-37, GEN-38: why no read selects a candidate of the core operator

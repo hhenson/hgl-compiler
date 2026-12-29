@@ -131,6 +131,9 @@ pub mod codes {
     pub const IMPL_PARAMETER: &str = "impl.parameter";
     /// MESH-1, MESH-10: the result must carry the standard error.
     pub const MESH_RESULT: &str = "mesh.result";
+    /// GEN-40: a warning. Structs that a mesh's key does not tell apart
+    /// have candidates of their own.
+    pub const MESH_KEY_STRUCT: &str = "mesh.key_struct";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
     pub const DISPATCH_SELECTOR: &str = "dispatch.selector";
     /// GEN-39g: a call on a round must select a part.
