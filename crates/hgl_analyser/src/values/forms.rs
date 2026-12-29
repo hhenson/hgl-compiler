@@ -149,7 +149,13 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         let at = value.at;
         let (kind, ty) = match (taken, ty) {
-            (Taken::Value, Type::Result { value: success, error }) => {
+            (
+                Taken::Value,
+                Type::Result {
+                    value: success,
+                    error,
+                },
+            ) => {
                 let raise = context.map_or_else(|| self.raise_here(), |context| context.raise);
                 self.raisable(&value, &error, raise, context);
                 let kind = ExprKind::Raised {
