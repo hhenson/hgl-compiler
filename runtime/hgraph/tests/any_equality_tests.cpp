@@ -134,6 +134,15 @@ struct Inner {
     hglrt::recursive<Outer<T>> back;
 };
 
+template <>
+struct Inner<short> {
+    int id{};
+    hglrt::recursive<Outer<short>> back;
+};
+
+[[maybe_unused]] bool operator==(int id, const Inner<short>& b) { return id == b.id; }
+[[maybe_unused]] bool operator==(const Inner<short>& a, int id) { return a.id == id; }
+
 [[maybe_unused]] bool operator==(Inner<f64>&, const Inner<f64>&) { return false; }
 [[maybe_unused]] bool operator==(const Inner<int>&, const Inner<int>&&) { return false; }
 [[maybe_unused]] bool operator==(const Inner<unsigned>&&, const Inner<unsigned>&) { return false; }
@@ -144,6 +153,18 @@ struct ByValueInner;
 template <class T>
 struct ByValueOuter {
     hglrt::recursive<ByValueInner<T>> value;
+
+    friend bool operator==(ByValueOuter a, const ByValueOuter& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct ByValueOuter<std::array<T, 1>> {
+    hglrt::recursive<ByValueInner<std::array<T, 1>>> value;
+
+    ByValueOuter() = default;
 
     friend bool operator==(ByValueOuter a, const ByValueOuter& b)
         noexcept(noexcept(*a.value == *b.value)) {
@@ -445,6 +466,11 @@ struct hglrt::fields<Outer<T>> {
 template <class T>
 struct hglrt::fields<Inner<T>> {
     static constexpr auto members = std::tuple{&Inner<T>::back};
+};
+
+template <>
+struct hglrt::fields<Inner<short>> {
+    static constexpr auto members = std::tuple{&Inner<short>::id, &Inner<short>::back};
 };
 
 template <class T>
@@ -761,6 +787,11 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // Enter through the peer before the by-value wrapper's dependent noexcept.
     check_missing_equality(ByValueInner<i64>{});
     check_missing_equality(ByValueOuter<i64>{ByValueInner<i64>{}});
+    // TYPE-6, TYPE-8: copying a non-aggregate wrapper needs no field constructor.
+    using NonAggregate = ByValueOuter<std::array<i64, 1>>;
+    static_assert(!std::is_aggregate_v<NonAggregate>);
+    check_missing_equality(ByValueInner<std::array<i64, 1>>{});
+    check_missing_equality(NonAggregate{});
     using RightPeer = ByValueInner<std::optional<i64>>;
     check_missing_equality(RightPeer{});
     check_missing_equality(ByValueOuter<std::optional<i64>>{RightPeer{}});
@@ -770,6 +801,8 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // TYPE-6, TYPE-8: an unrelated overload cannot compare two peers,
     // and checking a peer with a final destructor must not derive from it.
     check_missing_equality(Outer<bool>{Inner<bool>{}});
+    // TYPE-8: comparing an id in either direction cannot compare two peers.
+    check_missing_equality(Outer<short>{Inner<short>{}});
     check_missing_equality(Outer<str>{Inner<str>{}});
     // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.
     // Entering through the peer must not select the member first.

@@ -416,13 +416,11 @@ inline constexpr bool equality_reaches = trait_reach<true>(
 namespace equality_lookup {
 struct fallback {};
 
-// Either operand of a free comparison can be taken by value. For a
-// reflected wrapper, offer its first field as an initializer on the left.
-// Binding the field to an initializer_list is better than constructing
-// the wrapper, while the real comparison beats conversion to marker on
-// the right. Neither wins, so its noexcept is left alone. Try each side
-// as the const lvalue so a temporary-only overload cannot hide a missing
-// comparison. Function syntax excludes rewritten, reversed candidates.
+// Either operand of a free comparison can be taken by value. The fallback
+// prefers the braced argument and the real operator prefers the const
+// lvalue over conversion to marker. Neither wins, leaving noexcept alone.
+// Try both orientations so a temporary-only overload cannot hide a
+// missing comparison. Function syntax excludes reversed candidates.
 struct marker {
     template <class T>
     marker(const T&) {}
@@ -433,17 +431,31 @@ fallback operator==(std::initializer_list<Field>, marker);
 template <class Field>
 fallback operator==(marker, std::initializer_list<Field>);
 
+// Heterogeneous fields cannot deduce a single list element type.
+fallback operator==(std::initializer_list<marker>, marker);
+fallback operator==(marker, std::initializer_list<marker>);
+
+template <class T, class... Args>
+consteval bool check_arguments() {
+    return requires(const T& value, const Args&... args) {
+        { operator==({args...}, value) } -> std::same_as<fallback>;
+    } || requires(const T& value, const Args&... args) {
+        { operator==(value, {args...}) } -> std::same_as<fallback>;
+    };
+}
+
 template <class T>
 consteval bool check_free() {
-    using Members = std::remove_cvref_t<decltype(fields<T>::members)>;
-    if constexpr (std::tuple_size_v<Members> != 0) {
-        return requires(const T& value) {
-            { operator==({value.*std::get<0>(fields<T>::members)}, value) } -> std::same_as<fallback>;
-        } || requires(const T& value) {
-            { operator==(value, {value.*std::get<0>(fields<T>::members)}) } -> std::same_as<fallback>;
-        };
+    if constexpr (std::is_aggregate_v<T>) {
+        // Use the complete initializer so an overload comparing just the
+        // first field with T cannot stand in for same-type equality.
+        return []<class... Fields>(const std::tuple<Fields T::*...>&) {
+            return check_arguments<T, Fields...>();
+        }(fields<T>::members);
+    } else {
+        // Non-aggregates need no constructor accepting their fields.
+        return check_arguments<T, std::reference_wrapper<const T>>();
     }
-    return true;
 }
 
 // This binds the left operand more closely than a const comparison,
