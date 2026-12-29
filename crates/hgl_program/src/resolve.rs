@@ -1924,7 +1924,9 @@ impl<'a> Resolver<'a> {
                 // EXPR-9, TYPE-5: only a keyed brace entry may supply a field label.
                 Primitive::Aggregate(_) if form == WrittenForm::Keyed => {
                     for input in inputs {
-                        self.walk(input.value, Parent::KeyedEntry, within);
+                        self.entry(input, within, |resolver, entry, within| {
+                            resolver.walk(entry.value, Parent::KeyedEntry, within);
+                        });
                     }
                 }
                 Primitive::Aggregate(_)
@@ -1960,7 +1962,32 @@ impl<'a> Resolver<'a> {
     /// The inputs of an application, in written order.
     fn inputs(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
-            self.input(input, within);
+            self.entry(input, within, Self::input);
+        }
+    }
+
+    /// GEN-14: decide an entry at its own guard before assigning a
+    /// position to each selected input. Only the chosen arm is visited.
+    fn entry(&mut self, input: &Input, within: Within, visit: fn(&mut Self, &Input, Within)) {
+        let term = input.value.term;
+        let store = self.store;
+        let body = store.owner(self.owner());
+        if let Some((arms, entries)) = body.entry_choice(term)
+            && let Match::Static(StaticChoice::Constructor { guard, lambdas }) = &arms[0].test
+        {
+            if self.undecided(term, *guard, lambdas, arms[0].at, within) == Some(false) {
+                for entry in entries {
+                    visit(self, entry, within);
+                }
+            } else {
+                let constructor = Input {
+                    value: arms[0].body,
+                    ..input.clone()
+                };
+                visit(self, &constructor, within);
+            }
+        } else {
+            visit(self, input, within);
         }
     }
 
@@ -1977,7 +2004,7 @@ impl<'a> Resolver<'a> {
     /// written order: a generic input is written in its `<…>`.
     fn arguments(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
-            self.argument(input, within);
+            self.entry(input, within, Self::argument);
         }
     }
 
@@ -2570,7 +2597,7 @@ impl<'a> Resolver<'a> {
     fn pack_key_arguments(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
             if !matches!(input.role, InputRole::Configuration(_)) {
-                self.input(input, within);
+                self.entry(input, within, Self::input);
             }
         }
     }

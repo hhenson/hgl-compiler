@@ -785,6 +785,8 @@ test a_forward_trade_alone_has_months {
 To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
 integer batch number, the `active_batch` node makes `lots` a connection
 of integers. The graph instance can then choose integer negation.
+For a fixed list of fills, each call can give both types explicitly
+([GEN-14][generics]).
 
 ```hgl
 operator active_batch<T>(batch: T) -> bool
@@ -799,6 +801,15 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 }
 
 test reverse_active_fills {
+    # GEN-14. Each pair of type arguments belongs to one fill.
+    let reversed = [
+        transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),
+        transform<i64, i64>(neg_, 7), transform<i64, i64>(neg_, 1),
+        transform<i64, i64>(neg_, 6), transform<i64, i64>(neg_, 4),
+        transform<i64, i64>(neg_, 8), transform<i64, i64>(neg_, 3),
+        transform<i64, i64>(neg_, 9),
+    ]
+    assert reversed == [-5, -2, -7, -1, -6, -4, -8, -3, -9]
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
 ```

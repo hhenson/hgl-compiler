@@ -4,8 +4,11 @@
 //! owners share their storage with the original.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
+use super::owner::ComparisonOrder;
+use super::terms::{Input, TermId, Use};
 use super::{BodyStore, OriginId, OwnerBody, OwnerId, Site, Term, TermKey, sites::SiteIndex, walk};
 use crate::Program;
 
@@ -31,7 +34,8 @@ pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<Bod
             .children
             .iter()
             .any(|&child| !program.body_tree.owner(child).order.is_empty());
-        if original.comparisons.is_empty() && !child_changed {
+        if original.comparisons.is_empty() && original.limited_choices.is_empty() && !child_changed
+        {
             continue;
         }
         let Some(module) = program.module_of(owner) else {
@@ -42,16 +46,27 @@ pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<Bod
         // can itself be the result of an earlier selection.
         let choices = std::mem::take(&mut body.comparisons);
         let mut unresolved = HashSet::new();
+        let mut spliced = HashMap::new();
+        for term in &original.limited_choices {
+            body.terms[term.index()] = Term::Gap {
+                surviving: Vec::new(),
+            };
+        }
         for (term, _) in &choices {
             if body.limited_choices.contains(term) {
-                body.terms[term.index()] = Term::Gap {
-                    surviving: Vec::new(),
-                };
                 continue;
             }
             let Some(decision) = module.decided.get(&TermKey::new(owner, *term)) else {
                 continue;
             };
+            if let Some((arms, entries)) = original.entry_choice(*term) {
+                if decision.is_none() {
+                    unresolved.insert(arms[0].at);
+                }
+                let entries = (*decision == Some(false)).then_some(entries);
+                spliced.insert(*term, (arms[0].body, entries));
+                continue;
+            }
             let at = body.term_site(*term);
             let Term::Select { arms, .. } = body.term(*term) else {
                 unreachable!()
@@ -87,6 +102,9 @@ pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<Bod
                 }
             }
         }
+        if !spliced.is_empty() {
+            body.put_entries(&spliced);
+        }
         // The enclosing slot keeps its ID on incoming edges. Replace
         // its written subtree from the outside in, including the list
         // to application link used by deferred calls.
@@ -97,9 +115,6 @@ pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<Bod
             }
             let slot = original.term_site(term);
             let slot = slots.get(&slot).copied().unwrap_or(slot);
-            let mut origins = order.ids();
-            let first = origins.next().expect("comparison root");
-            slots.insert(first, slot);
             if body.order.is_empty() {
                 body.order = (0..body.primary)
                     .map(|index| OriginId(index as u32))
@@ -111,6 +126,13 @@ pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<Bod
                 .position(|id| *id == slot)
                 .expect("selected slot");
             let end = start + body.origin(slot).written_node_count as usize;
+            if !order.separators.is_empty() {
+                body.put_entry_origins(slot, start..end, &order);
+                continue;
+            }
+            let mut origins = order.ids();
+            let first = origins.next().expect("comparison root");
+            slots.insert(first, slot);
             let root = body.order[start];
             body.origins[root.index()] = body.origin(first).clone();
             if let Some(args) = body.origin(root).arguments {
@@ -133,6 +155,42 @@ pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<Bod
 }
 
 impl OwnerBody {
+    /// GEN-14: restore the constructor input or insert the complete
+    /// comparison inputs, including their own labels, modes and sites.
+    fn put_entries(&mut self, chosen: &HashMap<TermId, (Use, Option<&[Input]>)>) {
+        for term in &mut self.terms {
+            if let Term::Apply { inputs, .. } = term
+                && inputs
+                    .iter()
+                    .any(|input| chosen.contains_key(&input.value.term))
+            {
+                for mut input in std::mem::take(inputs) {
+                    match chosen.get(&input.value.term) {
+                        Some((_, Some(entries))) => inputs.extend_from_slice(entries),
+                        Some(&(value, None)) => {
+                            input.value = value;
+                            inputs.push(input);
+                        }
+                        None => inputs.push(input),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The list keeps its own origin and gains the exposed commas.
+    fn put_entry_origins(&mut self, slot: OriginId, place: Range<usize>, order: &ComparisonOrder) {
+        let span = self.origin(slot).span;
+        let list = self.order[..place.start].iter().rev().copied().find(|&id| {
+            let outer = self.origin(id).span;
+            outer.start <= span.start && span.end <= outer.end
+        });
+        let tokens = &mut self.origins[list.expect("the entry's list").index()].tokens;
+        tokens.extend(order.separators.iter().cloned());
+        tokens.sort_by_key(|(_, token)| token.span.start);
+        self.order.splice(place, order.ids());
+    }
+
     /// Recount the chosen preorder and index its sites. A common name
     /// may now be a value reference instead of a type or callee.
     fn index_selected(&mut self, owner: OwnerId, store: &BodyStore) {
