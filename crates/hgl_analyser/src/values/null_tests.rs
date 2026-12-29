@@ -1,5 +1,5 @@
 //! What a condition proves of the bindings and inputs it tests, where it
-//! holds and where it does not (ERR-3, ERR-12, TIME-4; layer 9). Part of the
+//! holds and where it does not (ERR-3, ERR-12, TIME-4; layer 8). Part of the
 //! typing pass ([`super`]).
 
 use super::{Fact, Typer, children};
