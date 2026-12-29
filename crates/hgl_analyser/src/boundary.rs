@@ -103,6 +103,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidate_contracts/dispatch.rs",
     "values/candidate_contracts/ties.rs",
     "values/inference.rs",
+    "values/inference/call_packs.rs",
+    "values/inference/placing.rs",
     "values/forwarded_packs.rs",
     "values/pack_slices.rs",
     "values/slice_constants.rs",
