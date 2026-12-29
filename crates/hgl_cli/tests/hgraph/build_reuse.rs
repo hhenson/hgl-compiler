@@ -1632,14 +1632,14 @@ fn interrupted_compiler_probe_preserves_digests_and_withdraws_reuse() {
     let probe = root.join("probe");
     publish_executable(
         &compiler,
-        br#"#!/bin/sh
+        &br#"#!/bin/sh
 if [ "$1" = -dM ] && [ "$2" = -E ] && [ -n "$HGL_TEST_PROBE" ]; then
     touch "$HGL_TEST_PROBE"
     while [ ! -f "$HGL_TEST_PROBE.release" ]; do sleep 0.02; done
     sleep 0.2
 fi
 exec "$HGL_TEST_REAL_CXX" "$@"
-"#,
+"#[..],
         fs::Permissions::from_mode(0o755),
     );
     let real = real_cxx();
