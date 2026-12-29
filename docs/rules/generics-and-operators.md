@@ -294,6 +294,7 @@ parser: done
 
 analyser: partial
 
+- A written `any` fills a function request's fixed or positional pack slot when checking `requires` (GEN-8a.3). A retained `_` leaves the request open. A request containing `any` cannot supply a standalone instance.
 - Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
 - An instance whose body or `expect` lines are read again keeps what the declaration settled for a call's bare result parameter, also where the instance's type is nullable (GEN-2, GEN-7)
 - A call's generic arguments, all or the first of them, for a value function and for the output requested of an operator's candidates; a call that leaves a parameter unresolved rejected

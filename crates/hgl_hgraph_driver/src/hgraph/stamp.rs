@@ -891,10 +891,13 @@ mod tests {
     fn partial_builds_retain_the_core_wrapper_across_edits() {
         let directory = tempfile::tempdir().unwrap();
         let root = &directory.path().join("build");
-        let providers = directory.path().join("native/hgraph");
-        fs::create_dir_all(&providers).unwrap();
-        std::os::unix::fs::symlink("../../build", providers.join("up")).unwrap();
-        let scan = || Files::read(BTreeSet::from([providers.clone()])).unwrap();
+        #[cfg(unix)]
+        let scan = {
+            let providers = directory.path().join("native/hgraph");
+            fs::create_dir_all(&providers).unwrap();
+            std::os::unix::fs::symlink("../../build", providers.join("up")).unwrap();
+            move || Files::read(BTreeSet::from([providers.clone()])).unwrap()
+        };
         let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
         let output = hgl_hgraph::Output {
             files: vec![],
@@ -933,6 +936,7 @@ mod tests {
         fs::write(&path, super::super::build::core_wrapper_text()).unwrap();
         let first = save(Some(CORE_WRAPPER));
         assert!(first.wrote_core_wrapper());
+        #[cfg(unix)]
         assert_eq!(scan().input_paths().count(), 0);
         fs::write(&path, "// edited\n").unwrap();
         PreviousBuild::invalidate(&workspace, Some(&first)).unwrap();
@@ -946,6 +950,7 @@ mod tests {
         // handwritten input. The scan consults both stamps before generation.
         fs::write(&path, "// handwritten\n").unwrap();
         assert!(!without_pch.wrote_core_wrapper());
+        #[cfg(unix)]
         assert_eq!(scan().input_paths().count(), 1);
         PreviousBuild::invalidate(&workspace, Some(&without_pch)).unwrap();
         assert!(
@@ -953,6 +958,7 @@ mod tests {
                 .unwrap()
                 .wrote_core_wrapper()
         );
+        #[cfg(unix)]
         assert_eq!(scan().input_paths().count(), 1);
     }
 

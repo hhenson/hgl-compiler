@@ -284,12 +284,11 @@ fn is_concrete_type(ty: &Type) -> bool {
         })
 }
 
-/// True when `argument` is fully concrete and ready to identify an instance
-/// in lowering (no `_` hole, no unresolved generic parameter, no `any`, and no
-/// unevaluated constant).
-fn is_concrete_argument(argument: &Argument) -> bool {
+/// GEN-8a.3: a written `any` fills its slot for judging a requirement.
+/// A retained parameter or an unevaluated constant leaves it open.
+fn is_resolved_argument(argument: &Argument) -> bool {
     match argument {
-        Argument::Type(ty) => is_concrete_type(ty),
+        Argument::Type(ty) => whole(ty),
         Argument::Constant(constant) => {
             crate::constant::worked_out(&constant.value)
                 && !matches!(
@@ -302,6 +301,14 @@ fn is_concrete_argument(argument: &Argument) -> bool {
                 )
         }
         Argument::NoResult => true,
+    }
+}
+
+/// Lowering needs a concrete instance identity, which excludes `any` (TYPE-8).
+fn is_concrete_argument(argument: &Argument) -> bool {
+    match argument {
+        Argument::Type(ty) => is_concrete_type(ty),
+        _ => is_resolved_argument(argument),
     }
 }
 
@@ -340,7 +347,7 @@ fn materialize_function(
     } else {
         arguments
     };
-    if !arguments[..fixed_count].iter().all(is_concrete_argument) {
+    if !arguments[..fixed_count].iter().all(is_resolved_argument) {
         return None;
     }
 
@@ -370,7 +377,7 @@ fn materialize_function(
             let Argument::Type(ty) = argument else {
                 return None;
             };
-            if !is_concrete_type(ty) {
+            if !whole(ty) {
                 return None;
             }
             pack_types.push(ty.clone());
@@ -396,7 +403,10 @@ fn materialize_function(
             return None;
         }
     }
-    if program.modules[callee.0].bodies.get(callee.1)?.is_none()
+    // GEN-8a.3: only after admission do we ask whether lowering can
+    // materialize this request without a call.
+    if !arguments.iter().all(is_concrete_argument)
+        || program.modules[callee.0].bodies.get(callee.1)?.is_none()
         || !supports_standalone_instance(signature)
     {
         return None;

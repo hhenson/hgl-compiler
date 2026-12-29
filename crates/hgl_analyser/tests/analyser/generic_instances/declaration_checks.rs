@@ -373,7 +373,8 @@ const fn used() -> str => all(Row(value: 1)) + direct(2) + listed(3)
     );
 }
 
-/// GEN-3, ERR-9: only an admitted request reaches the body (TYPE-1).
+/// GEN-3, GEN-8a.3, ERR-9: only an admitted request reaches the body
+/// (TYPE-1). A written `any` fills a slot even without a standalone instance.
 #[test]
 fn instantiate_checks_requires_before_pack_keys() {
     let source = r#"const fn pack_set<T, ...Ts>() -> i64
@@ -385,10 +386,27 @@ fn instantiate_checks_requires_before_pack_keys() {
 }
 instantiate pack_set<i64, f64, i64>
 "#;
-    let rejected = module(source);
-    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
-    assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+    for last in ["i64", "any"] {
+        let rejected = module(&source.replace("f64, i64>", &format!("f64, {last}>")));
+        assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+        assert_eq!(rejected.findings[0].code, "constraint/requires.unmet");
+    }
     let admitted = module(&source.replace("requires T == str", "requires T == i64"));
     assert_eq!(admitted.findings.len(), 1, "{}", admitted.report);
     assert_eq!(admitted.findings[0].code, "type/key.unstable");
+}
+
+/// GEN-8a.3: a fixed argument of `any` is written, while `_` stays open.
+#[test]
+fn instantiate_distinguishes_any_from_an_open_slot() {
+    let checked = module(
+        r#"const fn choose<T, U>() -> i64 requires T == str => 0
+instantiate choose<i64, any>
+instantiate choose<i64, _>
+instantiate choose<str, any>
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
 }
