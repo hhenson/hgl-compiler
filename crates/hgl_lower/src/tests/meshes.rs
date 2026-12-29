@@ -1,0 +1,774 @@
+//! What lowering makes of meshes (hgl-compiler#3901): their implementations
+//! (GEN-40), their asks as steps (MESH-3, FN-3), the instance that each is for
+//! (MESH-9), the meshes that a run joins (MESH-8) and the warning of one that
+//! nothing asks in line (MESH-10).
+
+use std::collections::BTreeSet;
+
+use hgl_analyser::{Detail, Program};
+use hgl_diagnostics::Diagnostics;
+
+use super::service_plans::{failures, reports};
+use super::{LIMITS, PASSES, declaration, program};
+use crate::Lowered;
+use crate::meshes::{Mesh, Stands};
+use crate::print;
+use crate::selection::Step;
+use crate::services::{AskSite, BodyId, Id};
+use crate::statement::Statement;
+use crate::wire::{Ask, Operand, Wired};
+
+/// Lowers `text` and gives `check` what it makes.
+fn lowered(text: &str, check: impl FnOnce(&Lowered)) {
+    let program = program(&[("m.hgl", text)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    check(&lowered);
+}
+
+/// The printed meshes, less the location that ends a line.
+fn printed(lowered: &Lowered) -> String {
+    let text = print::lowered(lowered);
+    let (_, meshes) = text.split_once("=== meshes ").expect("a mesh asked");
+    let lines = meshes.lines().map(|line| match line.rsplit_once(" @") {
+        Some((line, _)) => line,
+        None => line,
+    });
+    lines.map(|line| format!("{line}\n")).collect()
+}
+
+fn id(program: &Program, name: &str) -> Id {
+    let module = program.module_index("m").expect("module m");
+    (module, declaration(&program.modules[module], name))
+}
+
+/// The asks of the graph `name`, as steps, at any depth.
+fn asks(lowered: &Lowered, name: &str) -> Vec<Ask> {
+    fn read(body: &[Statement], found: &mut Vec<Ask>) {
+        for step in body.iter().flat_map(|statement| &statement.steps) {
+            match step {
+                Step::Wire(wire) => match &wire.what {
+                    Wired::Ask { ask } => found.push((**ask).clone()),
+                    Wired::Capture { capture } => read(&capture.child.body, found),
+                    _ => {}
+                },
+                Step::KeyedMap(map) => read(&map.child.body, found),
+                Step::Selection(selection) => {
+                    for branch in &selection.branches {
+                        read(&branch.body.body, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let body = BodyId::Declared(id(lowered.program, name));
+    let body = lowered.graphs.body(body).expect("a graph");
+    let mut found = Vec::new();
+    read(&body.as_ref().expect("lowered").graph.body, &mut found);
+    found
+}
+
+/// The asks of the graph `name`, as sites.
+fn sites<'l>(lowered: &'l Lowered, name: &str) -> &'l [AskSite] {
+    let body = BodyId::Declared(id(lowered.program, name));
+    &lowered.services.sites(body).expect("a graph").asks
+}
+
+/// The names of the meshes of each group of each run, in order.
+fn groups<'l>(lowered: &'l Lowered) -> Vec<Vec<Vec<&'l str>>> {
+    let name = |&(module, declaration): &Id| {
+        let unit = &lowered.program.modules[module];
+        unit.declarations[declaration].name.as_str()
+    };
+    let runs = lowered.meshes.runs().iter();
+    runs.map(|run| {
+        let groups = run.groups.iter();
+        groups
+            .map(|group| group.meshes.iter().map(name).collect())
+            .collect()
+    })
+    .collect()
+}
+
+/// `examples.meshes` of the specification, less what its tests compare. An
+/// ask stands in a branch of the implementation, in a graph of an entry, and in
+/// the function of an entry's `map`.
+#[test]
+fn golden_of_the_example_of_the_specification() {
+    let text = r#"module examples.meshes
+
+export subscribe base_of(id: str) -> str
+export subscribe own_of(id: str) -> f64
+
+const fn sum_of(own: f64, base: result<f64, error>) -> result<f64, error> => ok(own + base)
+
+const fn times(one: result<f64, error>, amount: f64) -> result<f64, error> => ok(one * amount)
+
+export mesh price(id: str) -> result<f64, error> {
+    let own = own_of(id)
+    let base = base_of(id)
+    return if base == "" { ok(own) } else { sum_of(own, price(base)) }
+}
+
+fn price_of(id: str) -> result<f64, error> => price(id)
+
+fn book(amounts: dict<str, f64>) -> dict<str, result<f64, error>> =>
+    map(fn(key: str, amount: f64) => times(price(key), amount), amounts)
+
+test shared {
+    adaptor fixed serves base_of, own_of {
+        base_of = {"a": "", "b": "a", "c": "a"}
+        own_of = {"a": 1.0, "b": 10.0, "c": 100.0}
+    }
+    bind fixed
+    assert eval price_of(id: ["b"]) == [_, ok(11.0)]
+    let seen = eval book(amounts: [{"b": 1.0, "c": 2.0}])
+}
+"#;
+    lowered(text, |lowered| {
+        let run = "--- run of examples.meshes test `shared`
+  outside #0
+  #0 asks #0
+  host of examples.meshes::price
+";
+        let expected = format!(
+            "1
+#0 examples.meshes::price in examples.meshes test `shared`
+  0 block examples.meshes::price key p0
+  each key takes 0
+--- asks of examples.meshes::price
+  examples.meshes::price in child 0
+--- asks of examples.meshes::price_of
+  examples.meshes::price
+--- asks of examples.meshes::book
+  examples.meshes::price in child 0
+{run}{run}"
+        );
+        assert_eq!(printed(lowered), expected);
+    });
+}
+
+/// MESH-3, condition 1: a graph that a member and an entry call is written
+/// once, with one ask. The graph around it says whether that is in line.
+#[test]
+fn golden_of_a_graph_that_a_member_and_an_entry_call() {
+    let text = r#"module m
+mesh price(id: str) -> result<f64, error> => based(id)
+fn based(id: str) -> result<f64, error> => price(id)
+fn entry(id: str) -> result<f64, error> => based(id)
+test t { assert eval entry(id: ["a"]) == [_, ok(1.0)] }
+"#;
+    lowered(text, |lowered| {
+        let expected = "1
+#0 m::price in m test `t`
+  0 block m::price key p0
+  each key takes 0
+--- asks of m::based
+  m::price
+--- run of m test `t`
+  outside #0
+  #0 asks #0
+  host of m::price
+";
+        assert_eq!(printed(lowered), expected);
+        let [ask]: [Ask; 1] = asks(lowered, "based").try_into().expect("one ask");
+        let price = id(lowered.program, "price");
+        assert_eq!(ask.callee.declaration(), Some(price));
+        assert!(ask.path.is_none());
+        let run = &lowered.meshes.runs()[0];
+        let number = lowered.meshes.asked(lowered.program, run.view, &ask);
+        assert_eq!(number, Some(0));
+        let own = Stands::Member {
+            mesh: price,
+            path: Some("b"),
+        };
+        assert!(own.in_line());
+        assert!(!Stands::Outside.in_line());
+    });
+}
+
+/// MESH-8, condition 1: two that ask each other have one host.
+#[test]
+fn golden_of_two_meshes_that_ask_each_other() {
+    let text = r#"module m
+mesh first(id: str) -> result<f64, error> => second(id)
+mesh second(id: str) -> result<f64, error> => first(id)
+fn entry(id: str) -> result<f64, error> => first(id)
+test t { assert eval entry(id: ["a"]) == [_, ok(1.0)] }
+"#;
+    lowered(text, |lowered| {
+        let expected = "2
+#0 m::first in m test `t`
+  0 block m::first key p0
+  each key takes 0
+#1 m::second in m test `t`
+  0 block m::second key p0
+  each key takes 0
+--- asks of m::first
+  m::second
+--- asks of m::second
+  m::first
+--- asks of m::entry
+  m::first
+--- run of m test `t`
+  outside #0
+  #0 asks #1
+  #1 asks #0
+  host of m::first, m::second
+";
+        assert_eq!(printed(lowered), expected);
+    });
+}
+
+/// MESH-8, condition 1: two are joined by a third that both ask, though neither
+/// asks the other. One that only an entry asks beside them is not, and a run
+/// has the hosts of what it lays out alone.
+#[test]
+fn golden_of_two_meshes_that_share_a_third() {
+    let text = r#"module m
+mesh left(id: str) -> result<f64, error> => shared(id)
+mesh right(id: str) -> result<f64, error> => shared(id)
+mesh shared(id: str) -> result<f64, error> => ok(1.0)
+mesh apart(id: str) -> result<f64, error> => ok(2.0)
+fn entry(id: str) -> result<f64, error> {
+    left(id)
+    right(id)
+    return apart(id)
+}
+fn one(id: str) -> result<f64, error> => left(id)
+test t {
+    assert eval entry(id: ["a"]) == [_, ok(2.0)]
+    assert eval one(id: ["a"]) == [_, ok(1.0)]
+}
+"#;
+    lowered(text, |lowered| {
+        let expected = "4
+#0 m::left in m test `t`
+  0 block m::left key p0
+  each key takes 0
+#1 m::right in m test `t`
+  0 block m::right key p0
+  each key takes 0
+#2 m::apart in m test `t`
+  0 block m::apart key p0
+  each key takes 0
+#3 m::shared in m test `t`
+  0 block m::shared key p0
+  each key takes 0
+--- asks of m::left
+  m::shared
+--- asks of m::right
+  m::shared
+--- asks of m::entry
+  m::left
+  m::right
+  m::apart
+--- asks of m::one
+  m::left
+--- run of m test `t`
+  outside #0 #1 #2
+  #0 asks #3
+  #1 asks #3
+  #2 asks nothing
+  #3 asks nothing
+  host of m::left, m::right, m::shared
+  host of m::apart
+--- run of m test `t`
+  outside #0
+  #0 asks #3
+  #3 asks nothing
+  host of m::left, m::shared
+";
+        assert_eq!(printed(lowered), expected);
+    });
+}
+
+/// MESH-3, condition 5, FN-3: an ask whose result nobody reads is a sink, and
+/// is not left out. Two that are written alike stay two.
+#[test]
+fn an_ask_is_never_left_out_and_never_merged() {
+    let text = r#"module m
+mesh price(id: str) -> result<f64, error> => ok(1.0)
+fn held(id: str) -> str {
+    price(id)
+    price(id)
+    return id
+}
+fn around(id: str) -> str => held(id)
+fn plain(id: str) -> str => id
+"#;
+    // No `statement.no_effect` either: `lowered` takes no report.
+    lowered(text, |lowered| {
+        assert_eq!(asks(lowered, "held").len(), 2);
+        assert_eq!(sites(lowered, "held").len(), 2);
+        for (name, sink) in [("held", true), ("around", true), ("plain", false)] {
+            let body = BodyId::Declared(id(lowered.program, name));
+            assert_eq!(lowered.graphs.holds_sink(body), sink, "{name}");
+        }
+    });
+}
+
+/// MESH-9, condition 3: an ask has each option, the default of one left out
+/// among them, and apart from these the path that it writes.
+#[test]
+fn an_ask_has_its_options_and_its_path() {
+    let text = r#"module m
+mesh price{rate: f64 = 0.5, days: i64 = 2}(id: str) -> result<f64, error> => ok(rate)
+fn plain(id: str) -> result<f64, error> => price(id)
+fn given(id: str) -> result<f64, error> => price{path: "b", days: 3}(id)
+"#;
+    lowered(text, |lowered| {
+        for (name, path, written) in [
+            ("plain", false, [false, false]),
+            ("given", true, [false, true]),
+        ] {
+            let [ask]: [Ask; 1] = asks(lowered, name).try_into().expect("one ask");
+            assert_eq!(ask.path.is_some(), path, "{name}");
+            assert!(ask.key.constant.is_none());
+            let signature = super::signature(lowered.program, "m", "price");
+            let called = |slot: usize| signature.parameters[slot].name.as_str();
+            assert_eq!(called(ask.key.parameter), "id");
+            let options = ask.options.iter();
+            let options: Vec<_> = options.map(|one| called(one.parameter)).collect();
+            assert_eq!(options, ["rate", "days"]);
+            for (option, written) in ask.options.iter().zip(written) {
+                let default = matches!(option.from, Ok(Operand::Default { .. }));
+                assert_eq!(default, !written, "{name}");
+            }
+        }
+    });
+}
+
+/// MESH-1, condition 5: each child of a `map` of a mesh asks it, with the path
+/// that the mesh was given. An option is a value of the graph around the map,
+/// which crosses to the child after what the map supplies.
+#[test]
+fn a_map_of_a_mesh_asks_in_each_child() {
+    let text = r#"module m
+mesh price{rate: f64 = 0.5}(id: str) -> result<f64, error> => ok(rate)
+fn plain(ids: list<str>) -> list<result<f64, error>> => map(price, ids)
+fn given(ids: list<str>, const rate: f64) -> list<result<f64, error>> =>
+    map(price{path: "b", rate: rate}, ids)
+"#;
+    lowered(text, |lowered| {
+        for (name, path) in [("plain", None), ("given", Some("b"))] {
+            let [ask]: [Ask; 1] = asks(lowered, name).try_into().expect("one ask");
+            assert_eq!(ask.path.is_some(), path.is_some(), "{name}");
+            assert!(matches!(ask.key.from, Ok(Operand::Input { index: 0, .. })));
+            let [rate] = ask.options.as_slice() else {
+                panic!("{name}: one option");
+            };
+            let crosses = matches!(rate.from, Ok(Operand::Input { index: 1, .. }));
+            assert_eq!(crosses, path.is_some(), "{name}");
+            let [site] = sites(lowered, name) else {
+                panic!("{name}: one site");
+            };
+            assert_eq!(site.instance_path(Stands::Outside), Some(path));
+            assert_eq!(site.at, ask.site);
+        }
+    });
+}
+
+/// MESH-7, condition 3: a `capture` holds the call of the asker. The ask is in
+/// its child, whose key crosses the boundary.
+#[test]
+fn a_capture_of_a_mesh_holds_the_ask() {
+    let text = r#"module m
+mesh price{rate: f64 = 0.5}(id: str) -> result<f64, error> => ok(rate)
+fn kept(id: str) -> result<f64, error> {
+    let seen = capture(price, id)
+    return seen.value
+}
+"#;
+    lowered(text, |lowered| {
+        let [ask]: [Ask; 1] = asks(lowered, "kept").try_into().expect("one ask");
+        assert!(matches!(ask.key.from, Ok(Operand::Input { index: 0, .. })));
+        assert_eq!(ask.options.len(), 1);
+        let [site] = sites(lowered, "kept") else {
+            panic!("one site");
+        };
+        assert_eq!(site.child, Some(0));
+    });
+}
+
+/// The path that `site` is for in each of `columns`.
+fn paths<'a>(site: &'a AskSite, columns: [Stands<'a>; 3]) -> [Option<&'a str>; 3] {
+    columns.map(|stands| site.instance_path(stands).expect("a path that is known"))
+}
+
+/// MESH-9, condition 3: the table of the rule. One body has all four asks, and
+/// is the same in each column: where it is composed says what each is for.
+#[test]
+fn where_an_ask_stands_says_its_path() {
+    let text = r#"module m
+mesh price(id: str) -> result<f64, error> => all(id)
+mesh curve(id: str) -> result<f64, error> => all(id)
+fn all(id: str) -> result<f64, error> {
+    price(id)
+    price{path: "b"}(id)
+    curve(id)
+    return curve{path: "b"}(id)
+}
+fn mapped(ids: list<str>) -> list<result<f64, error>> => map(price, ids)
+fn mapped_at(ids: list<str>) -> list<result<f64, error>> => map(price{path: "b"}, ids)
+"#;
+    lowered(text, |lowered| {
+        let member = |mesh: &str, path| Stands::Member {
+            mesh: id(lowered.program, mesh),
+            path,
+        };
+        let columns = [
+            member("price", Some("b")),
+            member("curve", None),
+            Stands::Outside,
+        ];
+        let table = [
+            ("price", [Some("b"), None, None]),
+            ("price", [Some("b"); 3]),
+            ("curve", [None; 3]),
+            ("curve", [Some("b"); 3]),
+        ];
+        let found = sites(lowered, "all");
+        assert_eq!(found.len(), table.len());
+        for (site, (mesh, expected)) in found.iter().zip(table) {
+            assert_eq!(site.mesh, id(lowered.program, mesh));
+            assert_eq!(paths(site, columns), expected, "{mesh}");
+        }
+        // The mesh given to a `map` reads as the call of it does.
+        for (name, row) in [("mapped", 0), ("mapped_at", 1)] {
+            let [site] = sites(lowered, name) else {
+                panic!("{name}: one ask");
+            };
+            assert_eq!(paths(site, columns), table[row].1, "{name}");
+        }
+    });
+}
+
+/// GEN-40, GEN-2: the block and the candidates are made for the arguments in
+/// use, each where it is what those arguments take. All of one mesh have one
+/// host (MESH-8).
+#[test]
+fn implementations_are_made_for_the_arguments_in_use() {
+    let text = r#"module m
+mesh quote<T>(id: str) -> result<T, error> { return quote<T>(id) }
+impl fn quote<T>(id: str) -> result<T, error> requires T in {f64, i64} => quote<T>(id)
+fn number(id: str) -> result<f64, error> => quote<f64>(id)
+fn text(id: str) -> result<str, error> => quote<str>(id)
+fn both(id: str) -> result<str, error> {
+    number(id)
+    return text(id)
+}
+test t { assert eval both(id: ["a"]) == [_, ok("1")] }
+"#;
+    lowered(text, |lowered| {
+        let [number, text] = lowered.meshes.all() else {
+            panic!("two sets of arguments");
+        };
+        let block = id(lowered.program, "quote");
+        for (mesh, argument, own) in [(number, "f64", false), (text, "str", true)] {
+            assert_eq!(mesh.mesh, block);
+            assert_eq!(mesh.generics[0].to_string(), argument);
+            assert!(mesh.choices.is_empty());
+            assert_eq!(mesh.default, Some(0));
+            let [implementation] = mesh.implementations.as_slice() else {
+                panic!("one implementation");
+            };
+            assert_eq!(implementation.declaration == block, own);
+            assert_eq!(implementation.key, Some(0));
+            let Some(BodyId::Instance(position)) = implementation.body else {
+                panic!("an instance");
+            };
+            let instance = lowered.instances.at(position).expect("an instance");
+            assert_eq!(instance.key().declaration, implementation.declaration);
+            assert_eq!(instance.suffix, argument);
+        }
+        // The block is not made for the arguments that the candidate takes.
+        assert_eq!(lowered.instances.declared(block.0, block.1).len(), 1);
+        assert_eq!(groups(lowered), [[["quote"]]]);
+        let run = &lowered.meshes.runs()[0];
+        assert_eq!(run.outside, BTreeSet::from([0, 1]));
+        assert!(!run.unknown);
+    });
+}
+
+/// GEN-40, GEN-39c, GEN-39f: where the key's struct chooses, the table is from
+/// each struct of the program to one implementation, and the block takes any
+/// that the program does not know.
+#[test]
+fn the_struct_of_a_key_takes_one_implementation() {
+    let text = r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+abstract struct Derivative : Instrument { strike: i64 }
+struct Option : Derivative {}
+struct Future : Derivative {}
+mesh price(what: atomic<Instrument>) -> result<i64, error> => ok(0)
+impl fn price(what: atomic<Derivative>) -> result<i64, error> => ok(1)
+impl fn price(what: atomic<Future>) -> result<i64, error> => ok(2)
+fn entry(what: atomic<Instrument>) -> result<i64, error> => price(what)
+test t { assert eval entry(what: [Share(id: "a")]) == [_, ok(0)] }
+"#;
+    lowered(text, |lowered| {
+        let [mesh] = lowered.meshes.all() else {
+            panic!("one mesh");
+        };
+        assert_eq!(mesh.implementations.len(), 3);
+        let takes = |mesh: &Mesh, place: usize| {
+            let (module, declaration) = mesh.implementations[place].declaration;
+            let unit = &lowered.program.modules[module];
+            let Detail::Callable(signature) = &unit.details[declaration] else {
+                panic!("a function");
+            };
+            signature.parameters[0].ty.to_string()
+        };
+        let choices = mesh.choices.iter();
+        let chosen: BTreeSet<_> = choices
+            .map(|(ty, place)| (ty.to_string(), takes(mesh, *place)))
+            .collect();
+        let expected = [
+            ("Share", "atomic<Instrument>"),
+            ("Option", "atomic<Derivative>"),
+            ("Future", "atomic<Future>"),
+        ];
+        let expected = expected.map(|(ty, key)| (ty.to_string(), key.to_string()));
+        assert_eq!(chosen, BTreeSet::from(expected));
+        let default = mesh.default.expect("the block");
+        assert_eq!(takes(mesh, default), "atomic<Instrument>");
+    });
+}
+
+/// MESH-8, condition 1: a candidate of the mesh joins what it asks, and an ask
+/// in a graph that it calls counts as its own.
+#[test]
+fn a_candidate_joins_what_it_asks() {
+    let text = r#"module m
+mesh quote<T>(id: str) -> result<T, error>
+impl fn quote(id: str) -> result<f64, error> => through(id)
+fn through(id: str) -> result<f64, error> => rate(id)
+mesh rate(id: str) -> result<f64, error> => ok(1.0)
+fn entry(id: str) -> result<f64, error> => quote<f64>(id)
+test t { assert eval entry(id: ["a"]) == [_, ok(1.0)] }
+"#;
+    lowered(text, |lowered| {
+        assert_eq!(groups(lowered), [[["quote", "rate"]]]);
+    });
+}
+
+/// TST-5: an `eval` may take a mesh itself, and asks it from outside.
+#[test]
+fn an_eval_of_a_mesh_asks_it() {
+    let text = r#"module m
+mesh echo(n: i64) -> result<i64, error> => ok(n)
+test t { assert eval echo(n: [3]) == [_, ok(3)] }
+"#;
+    lowered(text, |lowered| {
+        let [run] = lowered.meshes.runs() else {
+            panic!("one run");
+        };
+        assert_eq!(run.entry, BTreeSet::from([0]));
+        let (_, plan) = &lowered.runs.tests().next().expect("a test").1[0];
+        let call = plan.as_ref().expect("a plan").call.as_ref();
+        let [Step::Wire(wire)] = call.expect("a call").steps.as_slice() else {
+            panic!("one step");
+        };
+        assert!(matches!(wire.what, Wired::Ask { .. }));
+    });
+}
+
+/// GEN-39e.7, MESH-8: a run asks what the implementations that its call of a
+/// dispatch can take ask. A block that the argument's struct rules out asks
+/// nothing, and is nothing unknown where it has no instance.
+#[test]
+fn an_implementation_out_of_reach_asks_nothing() {
+    for (generics, argument) in [("", "i64"), ("<T>", "T")] {
+        let text = format!(
+            r#"module m
+abstract struct Instrument {{ id: str }}
+struct Share: Instrument {{}}
+mesh price(id: str) -> result<f64, error> => ok(1.0)
+mesh other(id: str) -> result<f64, error> => ok(2.0)
+dispatch valued{generics}(what: atomic<Instrument>, v: {argument}, id: str)
+    -> result<f64, error> => other(id)
+impl fn valued{generics}(what: atomic<Share>, v: {argument}, id: str)
+    -> result<f64, error> => price(id)
+fn a_share(what: atomic<Share>, v: i64, id: str) -> result<f64, error> => valued(what, v, id)
+test t {{ assert eval a_share(what: [Share(id: "a")], v: [1], id: ["a"]) == [_, ok(1.0)] }}
+"#
+        );
+        lowered(&text, |lowered| {
+            assert_eq!(groups(lowered), [[["price"]]], "{generics}");
+            assert!(!lowered.meshes.runs()[0].unknown, "{generics}");
+        });
+    }
+}
+
+/// What `hgl check` says of the application `app`, which calls `items` of the
+/// module `prices`.
+fn application(items: &str, entry: &str) -> Vec<String> {
+    let app = format!("application app\nuse prices::{{price, other}}\n{entry}\neval entry()\n");
+    let files = [("prices.hgl", items), ("app.hgl", app.as_str())];
+    let told = failures(&files);
+    // A build says the same.
+    assert_eq!(told, reports(&files));
+    told
+}
+
+const ENTRY: &str = "fn entry() -> result<f64, error> => price(\"a\")";
+
+/// MESH-10: an application calls a mesh that no mesh asks in line, and none of
+/// whose implementations asks one. It is told at the function that it runs,
+/// also where the mesh is asked in a graph below that.
+#[test]
+fn a_mesh_that_asks_nothing_is_warned_of() {
+    let items = "module prices
+export mesh price(id: str) -> result<f64, error> => ok(1.0)
+export mesh other(id: str) -> result<f64, error> => price(id)
+";
+    let below = "fn below() -> result<f64, error> => price(\"a\")
+fn entry() -> result<f64, error> => below()";
+    for entry in [ENTRY, below] {
+        let told = application(items, entry);
+        let [told] = told.as_slice() else {
+            panic!("one warning: {told:?}");
+        };
+        assert!(
+            told.starts_with("mesh.no_ask MESH-10 `entry`: this calls the mesh `price`"),
+            "{told}"
+        );
+    }
+}
+
+/// MESH-10: none where an implementation asks a mesh, itself or in a graph that
+/// it calls, nor where another mesh that the application lays out asks it.
+#[test]
+fn a_mesh_that_is_asked_in_line_is_not_warned_of() {
+    let below = "module prices
+export mesh price(id: str) -> result<f64, error> => based(id)
+fn based(id: str) -> result<f64, error> => price(id)
+export mesh other(id: str) -> result<f64, error> => ok(1.0)
+";
+    assert_eq!(application(below, ENTRY), [""; 0]);
+    let another = "module prices
+export mesh price(id: str) -> result<f64, error> => ok(1.0)
+export mesh other(id: str) -> result<f64, error> => price(id)
+";
+    let both = "fn entry() -> result<f64, error> {
+    price(\"a\")
+    return other(\"a\")
+}";
+    assert_eq!(application(another, both), [""; 0]);
+}
+
+/// ERR-10: the function acknowledges the warning. MESH-10 is of a run
+/// statement, so a test that asks such a mesh is not warned of.
+#[test]
+fn the_warning_is_of_an_application_and_can_be_acknowledged() {
+    let items = "module prices
+export mesh price(id: str) -> result<f64, error> => ok(1.0)
+export mesh other(id: str) -> result<f64, error> => ok(1.0)
+";
+    let entry = format!("@suppress_warning(\"mesh.no_ask\")\n{ENTRY}");
+    assert_eq!(application(items, &entry), [""; 0]);
+    let text = "module m
+mesh price(id: str) -> result<f64, error> => ok(1.0)
+test t { assert eval price(id: [\"a\"]) == [_, ok(1.0)] }
+";
+    assert_eq!(failures(&[("m.hgl", text)]), [""; 0]);
+}
+
+/// ERR-12, ERR-15, GEN-40: a default block may be a node. What is read of an
+/// ask, or of the key that it is given, stays a step of its own: the member
+/// takes the key and gives its result whole, whichever implementation it has.
+#[test]
+fn a_read_beside_an_ask_is_a_step_of_its_own() {
+    let text = r#"module m
+mesh price(id: str) -> result<f64, error> { when { return ok(1.0) } }
+fn raised(id: str) -> f64 => price(id)
+fn keyed(id: str?) -> result<f64, error> => price(id)
+"#;
+    lowered(text, |lowered| {
+        for (name, order) in [("raised", ["ask", "read"]), ("keyed", ["read", "ask"])] {
+            let body = BodyId::Declared(id(lowered.program, name));
+            let body = lowered.graphs.body(body).expect("a graph");
+            let body = &body.as_ref().expect("lowered").graph.body;
+            let steps = body.iter().flat_map(|statement| &statement.steps);
+            let found: Vec<_> = steps
+                .filter_map(|step| match step {
+                    Step::Wire(wire) => match &wire.what {
+                        Wired::Ask { ask } => {
+                            assert!(ask.key.reads.is_empty(), "{name}");
+                            Some("ask")
+                        }
+                        Wired::Read { .. } => Some("read"),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(found, order, "{name}");
+        }
+    });
+}
+
+/// EXPR-2, MESH-9: where the parts of an `eval` are held first, its `path` is
+/// not, as it is no input of the ask. The check of a plan takes each one held.
+#[test]
+fn an_eval_of_a_mesh_at_a_path_holds_its_options() {
+    let text = r#"module m
+const divisor: i64 = 2
+mesh echo{a: i64, b: i64}(n: i64) -> result<i64, error> => ok(n)
+test t {
+    let seen = eval echo{path: "b", a: 6 // divisor, b: 4 // divisor}(n: [3])
+}
+"#;
+    lowered(text, |lowered| {
+        let (_, plan) = &lowered.runs.tests().next().expect("a test").1[0];
+        let plan = plan.as_ref().expect("a plan");
+        assert!(plan.sequenced);
+        assert_eq!(plan.given.len(), 3);
+        let call = plan.call.as_ref().expect("a call");
+        let Some(Step::Wire(wire)) = call.steps.last() else {
+            panic!("a step");
+        };
+        assert!(matches!(&wire.what, Wired::Ask { ask } if ask.path.is_some()));
+    });
+}
+
+/// MESH-10: an adaptor that the run binds can ask a mesh that asks the called
+/// one in line. In a run that fails admission that is not known, and the
+/// warning is not given.
+#[test]
+fn what_an_adaptor_asks_counts_for_the_warning() {
+    let items = "module prices
+export mesh price(id: str) -> result<f64, error> => ok(1.0)
+export mesh other(id: str) -> result<f64, error> => price(id)
+";
+    let told = |entry: &str| {
+        let app = format!(
+            "application app
+use prices::{{price, other}}
+feed missing() -> f64
+feed seen() -> f64
+adaptor asks serves seen {{ seen = other(\"a\") }}
+fn entry() -> f64 => {entry}
+bind asks
+eval entry()
+"
+        );
+        failures(&[("prices.hgl", items), ("app.hgl", app.as_str())])
+    };
+    assert_eq!(told("price(\"a\")"), [""; 0]);
+    let refused = told("price(\"a\") + missing()");
+    assert!(
+        refused
+            .iter()
+            .any(|one| one.starts_with("admission.not_bound")),
+        "{refused:?}"
+    );
+    assert!(
+        !refused.iter().any(|one| one.starts_with("mesh.no_ask")),
+        "{refused:?}"
+    );
+}

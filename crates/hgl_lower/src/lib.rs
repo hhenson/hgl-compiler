@@ -36,6 +36,8 @@
 //!   with what a call of a dispatch chooses in each program (GEN-39e);
 //! * [`code`]: value bindings, branches and exits of hooks and of value
 //!   functions, with a function's `expect` lines (EXPR-3, CTRL-10, FN-7, FN-20);
+//! * [`meshes`]: the implementations of each mesh as graphs, what each ask is
+//!   for, and which meshes a run joins (MESH-2, MESH-3, MESH-8, MESH-9);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`operations`]: the checked list of core's native functions, by which
@@ -79,6 +81,7 @@ pub mod each;
 pub mod endpoints;
 pub mod graphs;
 pub mod instances;
+pub mod meshes;
 pub mod nodes;
 pub mod operations;
 pub mod optimise;
@@ -104,6 +107,7 @@ use hgl_diagnostics::{Category, Diagnostics};
 
 use crate::body::Graphs;
 use crate::instances::Instances;
+use crate::meshes::Meshes;
 use crate::runs::Runs;
 use crate::services::Services;
 use crate::wire::readers::{Collector, Readers};
@@ -135,6 +139,9 @@ pub struct Lowered<'a> {
     /// body calls, and for each run that binds or reaches one what serves
     /// it (SVC-3, SVC-11), by the keys `runs` has.
     pub services: Services,
+    /// The program's meshes: the implementations that each chooses from, and
+    /// for each run what it asks and which of them it joins (MESH-2, MESH-8).
+    pub meshes: Meshes,
     /// The body of each graph, whole: a declaration's, an instance's and an
     /// adaptor's (FN-3, #1657). An anonymous function's hangs on its call.
     pub graphs: Graphs,
@@ -173,6 +180,7 @@ pub fn lower<'a>(
     let GraphPlans {
         instances,
         services,
+        meshes,
         mut runs,
         graphs,
         readers,
@@ -188,6 +196,7 @@ pub fn lower<'a>(
         readers,
         runs,
         services,
+        meshes,
         graphs,
         nodes,
         functions,
@@ -195,8 +204,9 @@ pub fn lower<'a>(
     }
 }
 
-/// Checks graph call statements (ERR-10) and admits each run (SVC-11)
-/// for a tool that checks a program and writes none.
+/// Checks graph call statements (ERR-10) and the meshes that each application
+/// calls (MESH-10), and admits each run (SVC-11), for a tool that checks a
+/// program and writes none.
 pub fn check_program(
     program: &Program,
     limits: CallableLimits,
@@ -209,6 +219,7 @@ pub fn check_program(
 struct GraphPlans {
     instances: Instances,
     services: Services,
+    meshes: Meshes,
     runs: Runs,
     graphs: Graphs,
     readers: Collector,
@@ -223,6 +234,8 @@ fn graph_plans(
     diagnostics: &mut Diagnostics,
 ) -> GraphPlans {
     let (made, mut services) = Services::of(program, limits, diagnostics);
+    let meshes = Meshes::of(program, &made, &mut services);
+    meshes.warn(program, diagnostics);
     let instances = Instances::of(program, made);
     if checking {
         admit_runs(program, &instances, &mut services, diagnostics);
@@ -238,6 +251,7 @@ fn graph_plans(
     GraphPlans {
         instances,
         services,
+        meshes,
         runs,
         graphs,
         readers,
@@ -245,10 +259,12 @@ fn graph_plans(
     }
 }
 
-/// Admits each run of `program` whose checks found no error (RUN-2, SVC-11).
+/// Admits each run of `program` whose checks found no error (RUN-2, SVC-11),
+/// and warns of a mesh that an application calls for nothing (MESH-10).
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
+        Meshes::of(program, &made, &mut services).warn(program, diagnostics);
         admit_runs(
             program,
             &Instances::of(program, made),

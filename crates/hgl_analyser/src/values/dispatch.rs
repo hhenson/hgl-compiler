@@ -118,6 +118,33 @@ fn table_key(
     )
 }
 
+/// GEN-39c, GEN-40: the candidate `target` as a call of the dispatch or mesh
+/// `callee` names it, with the answers that `target` carries (GEN-16).
+fn candidate_callee(callee: &Callee, target: &DispatchTarget) -> Callee {
+    // GEN-6g: `generics` of the callee are those of the dispatch or mesh, and so
+    // are the slots that it left to their defaults.
+    let operator_defaulted = match callee {
+        Callee::Function { defaulted, .. } | Callee::Candidate { defaulted, .. } => {
+            defaulted.as_slice().into()
+        }
+        // Nothing else has a declaration, so none comes here.
+        _ => Box::default(),
+    };
+    Callee::Candidate {
+        operator: callee.declaration().unwrap_or(target.declaration),
+        operator_generics: callee.generics().to_vec(),
+        operator_type_packs: callee.type_packs().to_vec(),
+        module: target.declaration.0,
+        declaration: target.declaration.1,
+        generics: target.generics.clone(),
+        type_packs: target.type_packs.clone(),
+        defaulted: Vec::new(),
+        operator_defaulted,
+        requirements: target.requirements.clone(),
+        test_candidates: callee.test_candidates(),
+    }
+}
+
 /// GEN-39e: one implementation that a call of a dispatch can take.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DispatchArm {
@@ -139,25 +166,8 @@ impl DispatchArm {
             });
         }
         let candidate = signature_of(program, target.declaration)?;
-        // GEN-6g: what the call left to the dispatch's own generic defaults.
-        let operator_defaulted = match callee {
-            Callee::Function { defaulted, .. } => defaulted.as_slice().into(),
-            _ => Box::default(),
-        };
         Some(Self {
-            callee: Callee::Candidate {
-                operator: id,
-                operator_defaulted,
-                operator_generics: callee.generics().to_vec(),
-                operator_type_packs: callee.type_packs().to_vec(),
-                module: target.declaration.0,
-                declaration: target.declaration.1,
-                generics: target.generics.clone(),
-                type_packs: target.type_packs.clone(),
-                defaulted: Vec::new(),
-                requirements: target.requirements.clone(),
-                test_candidates: callee.test_candidates(),
-            },
+            callee: candidate_callee(callee, target),
             parameters: public.candidate_parameters(candidate).collect(),
         })
     }
@@ -219,16 +229,17 @@ pub fn dispatch_selector(
     Some((slot, given.cloned()))
 }
 
-/// The tables of the programs that call the dispatch `callee` with its generic
-/// arguments. TST-1: a call sees the candidates of its own tests alone.
+/// The tables of the programs that call the dispatch or mesh `callee` with its
+/// generic arguments, each with its place among the program's. TST-1: a call sees the candidates of its own tests alone.
 fn tables_of<'a>(
     program: &'a Program,
     callee: &'a Callee,
-) -> impl Iterator<Item = &'a DispatchTable> {
+) -> impl Iterator<Item = (usize, &'a DispatchTable)> {
     let key = callee
         .declaration()
         .map(|id| table_key(program, id, callee.generics(), callee.type_packs()));
-    program.dispatch_tables.iter().filter(move |table| {
+    let tables = program.dispatch_tables.iter().enumerate();
+    tables.filter(move |(_, table)| {
         let DispatchTarget {
             declaration,
             generics,
@@ -241,6 +252,25 @@ fn tables_of<'a>(
                 == callee.test_candidates()
             && key == Some(table_key(program, *declaration, generics, type_packs))
     })
+}
+
+/// GEN-39c.7, GEN-39e: the part of `table` that a call can take whose selector
+/// is known to be the struct `given`: the entries of the structs that are or
+/// inherit from it, and the block unless it is a concrete one. All of it where
+/// no struct is known.
+fn within<'a>(
+    program: &'a Program,
+    table: &'a DispatchTable,
+    given: Option<&'a Type>,
+) -> (
+    impl Iterator<Item = &'a (Type, DispatchTarget)>,
+    Option<&'a DispatchTarget>,
+) {
+    let choices = table.choices.iter().filter(move |(ty, _)| {
+        given.is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
+    });
+    let open = given.is_none_or(|known| abstract_struct(program, known) != Some(false));
+    (choices, table.default.as_ref().filter(|_| open))
 }
 
 /// GEN-39c.7, GEN-39e: what the call of `callee` with `arguments` can choose.
@@ -256,7 +286,7 @@ pub fn dispatch_choices(
     };
     let given = given.as_ref();
     let chooses = given.is_none_or(|ty| abstract_struct(program, ty) != Some(false));
-    for table in tables_of(program, callee) {
+    for (_, table) in tables_of(program, callee) {
         let mut arms: Vec<DispatchArm> = Vec::new();
         let mut number = |target: &DispatchTarget| {
             let arm = DispatchArm::of(program, callee, target)?;
@@ -267,17 +297,13 @@ pub fn dispatch_choices(
             }))
         };
         let mut structs = Vec::new();
-        for (ty, target) in &table.choices {
-            if given.is_none_or(|s| is_or_inherits(program, ty, s) == Some(true))
-                && let Some(arm) = number(target)
-            {
+        let (choices, block) = within(program, table, given);
+        for (ty, target) in choices {
+            if let Some(arm) = number(target) {
                 structs.push((ty.clone(), arm));
             }
         }
-        let otherwise = match &table.default {
-            Some(block) if chooses => number(block),
-            _ => None,
-        };
+        let otherwise = block.and_then(number);
         // A program that has no such concrete struct makes no such call.
         if !chooses && structs.is_empty() {
             continue;
@@ -319,7 +345,7 @@ pub fn dispatch_round(
     caller: Option<&InstanceKey>,
     at: Location,
 ) -> Option<DispatchRound> {
-    let table = tables_of(program, callee).find(|table| table.program == view)?;
+    let (_, table) = tables_of(program, callee).find(|(_, table)| table.program == view)?;
     let on = |sites: &[(InstanceKey, Location)]| {
         let mut sites = sites.iter();
         sites.any(|(key, site)| Some(key) == caller && *site == at)
@@ -964,37 +990,11 @@ impl<'a> Cover<'a> {
         };
         let table = &self.tables[index].table;
         let given = call.selector.as_ref();
-        for (ty, target) in &table.choices {
-            if given.is_none_or(|s| is_or_inherits(self.program, ty, s) == Some(true)) {
-                pending.push(call.implementation(self.program, target));
-            }
-        }
-        if let Some(block) = &table.default
-            && given.is_none_or(|s| abstract_struct(self.program, s) != Some(false))
-        {
-            pending.push(call.implementation(self.program, block));
+        let (choices, block) = within(self.program, table, given);
+        for target in choices.map(|(_, target)| target).chain(block) {
+            pending.push(call.implementation(self.program, target));
         }
         Some(index)
-    }
-
-    /// A dispatch edge has no ordinary call node to supply the candidate's
-    /// GEN-16 answers. Read them with its own bindings.
-    fn answers(
-        &self,
-        id: Id,
-        generics: &[Argument],
-        type_packs: &[TypePackArgument],
-    ) -> Vec<Answer> {
-        let module = &self.program.modules[id.0];
-        let declared = &module.declarations[id.1];
-        if declared.kind.candidate().is_none() {
-            return Vec::new();
-        }
-        let readers = BareReaders::new(self.program, module);
-        let mut silent = Diagnostics::new();
-        let mut typer = readers.reader(declared, &mut silent);
-        std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
-        typer.pack_answers(id, generics, type_packs)
     }
 
     fn follow(&mut self, call: &Call, pending: &mut Vec<Call>) -> Result<(), (Location, Id)> {
@@ -1053,7 +1053,8 @@ impl<'a> Cover<'a> {
             // already discarded branches that do not compose.
             let answers;
             let requirements = if call.instance.requirements.is_empty() {
-                answers = self.answers(id, &call.instance.generics, &call.instance.type_packs);
+                let given = (&call.instance.generics[..], &call.instance.type_packs[..]);
+                answers = candidate_answers(program, id, given, self.scope);
                 &answers
             } else {
                 &call.instance.requirements
@@ -1148,6 +1149,108 @@ impl<'a> Cover<'a> {
         graph.finish(self);
         Some(reached)
     }
+}
+
+/// GEN-16: what answers each requirement of the candidate `id`, chosen with
+/// these generic arguments and type packs, read in the view `scope`. The edge
+/// to it has no ordinary call node to supply them. A dispatch or mesh itself
+/// states none here: its call has the answers of the block.
+fn candidate_answers(
+    program: &Program,
+    id: Id,
+    (generics, type_packs): (&[Argument], &[TypePackArgument]),
+    scope: Option<TestCandidateScope>,
+) -> Vec<Answer> {
+    let module = &program.modules[id.0];
+    let declared = &module.declarations[id.1];
+    if declared.kind.candidate().is_none() {
+        return Vec::new();
+    }
+    let readers = BareReaders::new(program, module);
+    let mut silent = Diagnostics::new();
+    let mut typer = readers.reader(declared, &mut silent);
+    std::rc::Rc::make_mut(&mut typer.env).test_candidates = scope;
+    typer.pack_answers(id, generics, type_packs)
+}
+
+/// A call as an implementation takes it: the callee and its arguments.
+pub(crate) type ImplementationCall = (Callee, Vec<CallArgument>);
+
+/// GEN-39c, GEN-40: for each table that can answer a call of a dispatch or a
+/// mesh with these generic arguments, its place among the program's, and the
+/// call that each of its implementations is, in the order of
+/// [`DispatchTable::implementations`]. One that the struct of a dispatch's
+/// argument rules out is no call (GEN-39e.7). A table answers a call in the view
+/// that it was made for. Several tests can share one view.
+///
+/// A mesh given as a function has its options among the arguments here
+/// (MESH-1, condition 5).
+pub(crate) fn implementations(
+    program: &Program,
+    callee: &Callee,
+    arguments: &[CallArgument],
+) -> Vec<(usize, Vec<Option<ImplementationCall>>)> {
+    let Some(id) = callee.declaration() else {
+        return Vec::new();
+    };
+    let kind = program.modules[id.0].declarations[id.1].kind;
+    let Some(public) = signature_of(program, id).filter(|_| kind.chooses_per_program()) else {
+        return Vec::new();
+    };
+    let mut called = callee.clone();
+    let mut given = called.take_service_options(public);
+    given.extend_from_slice(arguments);
+    let known = dispatch_selector(program, callee, arguments).and_then(|(_, known)| known);
+    let mut found = Vec::new();
+    for (place, table) in tables_of(program, callee) {
+        let (choices, block) = within(program, table, known.as_ref());
+        let taken: Vec<_> = choices.map(|(_, target)| target).chain(block).collect();
+        let calls = table
+            .implementations()
+            .into_iter()
+            .map(|target| {
+                let call = || implementation_call(program, (&called, public), &given, target);
+                taken.contains(&target).then(call)
+            })
+            .collect();
+        found.push((place, calls));
+    }
+    found
+}
+
+/// The call of `target` that a call of the dispatch or mesh `callee`, of the
+/// signature `public`, is.
+fn implementation_call(
+    program: &Program,
+    (callee, public): (&Callee, &Signature),
+    arguments: &[CallArgument],
+    target: &DispatchTarget,
+) -> ImplementationCall {
+    // The default block has the public signature.
+    let own = callee.declaration() == Some(target.declaration);
+    let Some(candidate) = signature_of(program, target.declaration).filter(|_| !own) else {
+        return (callee.clone(), arguments.to_vec());
+    };
+    // GEN-39b.6, FN-18: options are matched by name. MESH-9: the `path` of a
+    // mesh has no slot in a candidate.
+    let slots: Vec<_> = public.candidate_parameters(candidate).collect();
+    let taken = arguments.iter().filter_map(|argument| {
+        let slot = slots.get(argument.parameter?).copied().flatten()?;
+        Some(CallArgument {
+            parameter: Some(slot),
+            ..argument.clone()
+        })
+    });
+    (candidate_callee(callee, target), taken.collect())
+}
+
+/// MESH-10, GEN-42: the name of the function that the run statement of
+/// `module` takes. `None` where it has none.
+pub fn entry_name(program: &Program, module: usize) -> Option<Location> {
+    let module = &program.modules[module];
+    let call = &module.run_body.as_ref()?.call;
+    let id = called_or_referenced(call)?.declaration()?;
+    Some(name_at(module, call.at, id))
 }
 
 /// GEN-39d.5: keep a separate reporting site for each program entry.
@@ -1272,8 +1375,9 @@ fn check_view(
                 choices.chain(&mut table.default)
             });
             for target in targets {
+                let given = (&target.generics[..], &target.type_packs[..]);
                 target.requirements =
-                    cover.answers(target.declaration, &target.generics, &target.type_packs);
+                    candidate_answers(program, target.declaration, given, cover.scope);
             }
             return tables;
         }

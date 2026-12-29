@@ -838,6 +838,48 @@ impl Monomorphised {
         found
     }
 
+    /// The instance of a call, or those of the implementations that a program
+    /// chooses from, each for the arguments in use.
+    ///
+    /// For a call of a dispatch they are those that it can choose. The default
+    /// block is one only where some struct can take it there (GEN-39c.7,
+    /// GEN-39e.7). For an ask of a mesh they are its block and its candidates
+    /// (GEN-40). An ask that no application or test reaches has no table to
+    /// choose from, and asks for the block.
+    fn call_requests(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+        at: Location,
+    ) -> Vec<Asked> {
+        if crate::dispatch_selector(program, callee, arguments).is_some() {
+            let choices = crate::dispatch_choices(program, callee, arguments);
+            let arms = choices.iter().flat_map(|choice| &choice.arms);
+            return arms
+                .filter_map(|arm| {
+                    self.call_request(program, &arm.callee, &arm.arguments(arguments), at)
+                })
+                .collect();
+        }
+        let mesh = callee.declaration().is_some_and(|(module, declaration)| {
+            program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
+        });
+        let tables = if mesh {
+            crate::values::dispatch::implementations(program, callee, arguments)
+        } else {
+            Vec::new()
+        };
+        if tables.is_empty() {
+            let request = self.call_request(program, callee, arguments, at);
+            return request.into_iter().collect();
+        }
+        let calls = tables.iter().flat_map(|(_, calls)| calls).flatten();
+        calls
+            .filter_map(|(callee, arguments)| self.call_request(program, callee, arguments, at))
+            .collect()
+    }
+
     /// The instance of a call, or of a callback that admission reads as given.
     fn call_request(
         &self,
@@ -887,30 +929,6 @@ impl Monomorphised {
             materialized: false,
             at,
         })
-    }
-
-    /// The instance of a call, or for a call of a dispatch that of each
-    /// implementation that it can choose. The default block is one only where
-    /// some struct can take it there (GEN-39c.7, GEN-39e.7).
-    fn call_requests(
-        &self,
-        program: &Program,
-        callee: &Callee,
-        arguments: &[Argument],
-        at: Location,
-    ) -> Vec<Asked> {
-        if crate::dispatch_selector(program, callee, arguments).is_none() {
-            let asked = self.call_request(program, callee, arguments, at);
-            return asked.into_iter().collect();
-        }
-        let choices = crate::dispatch_choices(program, callee, arguments);
-        choices
-            .iter()
-            .flat_map(|choice| &choice.arms)
-            .filter_map(|arm| {
-                self.call_request(program, &arm.callee, &arm.arguments(arguments), at)
-            })
-            .collect()
     }
 
     /// The instances the calls in `statements` ask for, in the order
@@ -999,6 +1017,35 @@ impl Monomorphised {
         self.by_key.get(&key).copied()
     }
 
+    /// What each table that can answer the call of `callee`, a dispatch or a
+    /// mesh, with `arguments` chooses from (GEN-39c, GEN-40). A function given
+    /// has no arguments. Empty for any other callee, and for a call that no
+    /// application or test reaches.
+    pub fn chosen(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Vec<Chosen> {
+        let body = |call: &Option<(Callee, Vec<Argument>)>| {
+            let Some((callee, arguments)) = call else {
+                return ChosenBody::Unreached;
+            };
+            if !self.instanced_call(program, callee) {
+                return ChosenBody::Declared;
+            }
+            self.find_call(program, callee, arguments)
+                .map_or(ChosenBody::Unmade, ChosenBody::Instance)
+        };
+        crate::values::dispatch::implementations(program, callee, arguments)
+            .into_iter()
+            .map(|(table, calls)| Chosen {
+                table,
+                bodies: calls.iter().map(&body).collect(),
+            })
+            .collect()
+    }
+
     /// Why the call of `callee` with `arguments` has no instance. `None`
     /// where the pass was never asked for it, as in a function that is given
     /// to a call it does not follow into.
@@ -1041,6 +1088,31 @@ impl Monomorphised {
         let key = call_key(program, callee, arguments)?;
         self.growing.contains(&key).then_some(CallableLimit::Growth)
     }
+}
+
+/// The table that answers a call of a dispatch or a mesh in one program, with
+/// the body of each implementation for that call (GEN-39c, GEN-40).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Chosen {
+    /// Its place in [`Program::dispatch_tables`].
+    pub table: usize,
+    /// The body of each implementation, in the order of
+    /// [`DispatchTable::implementations`](crate::DispatchTable::implementations).
+    pub bodies: Vec<ChosenBody>,
+}
+
+/// How an implementation is written for one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChosenBody {
+    /// Once, as it is declared.
+    Declared,
+    /// By this instance, by its position in the pass.
+    Instance(usize),
+    /// By an instance that the pass did not make ([`Missing`]).
+    Unmade,
+    /// Not for this call: the struct that its argument is known to be never
+    /// takes the implementation (GEN-39e.7).
+    Unreached,
 }
 
 /// Why the pass made no instance for a call that asks for one.

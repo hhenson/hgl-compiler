@@ -172,6 +172,6 @@ pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
 pub use values::{
-    dispatch_signature, held_type, infer_struct_from_parent, interface_signature, interface_value,
-    response_reply,
+    dispatch_signature, entry_name, held_type, infer_struct_from_parent, interface_signature,
+    interface_value, response_reply,
 };

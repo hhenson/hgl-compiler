@@ -22,7 +22,9 @@
 //!   module (`=== runs`, CEVAL-1, UNIT-14, #1950); then, of a program
 //!   that declares a service, its instances by number, what each body
 //!   calls of them, and what serves them in each run (`=== services`,
-//!   SVC-3, SVC-11, #1997).
+//!   SVC-3, SVC-11, #1997); then, of a program that asks a mesh, its meshes by
+//!   number, the asks of each body, and what each run lays out of them
+//!   (`=== meshes`, GEN-40, MESH-8, #3901).
 //! * [`graphs`] writes the body of each graph under `=== graphs`: its
 //!   parameters, what it gives, and each of its statements (#1657). An
 //!   anonymous function's graph follows the call that is made of it.
@@ -48,6 +50,7 @@
 //! Nothing printed is an address or the order of a hash table.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
@@ -62,14 +65,15 @@ use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
 use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
-use crate::services::BodyId;
+use crate::services::{BodyId, Id};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
-    self, Admits, Binding, Call, Capture, CaptureSource, Dispatched, Follow, Input, KeyedMap,
+    self, Admits, Ask, Binding, Call, Capture, CaptureSource, Dispatched, Follow, Input, KeyedMap,
     MapSource, Operand, Parent, Parts, Position, ProgramId, Read, Reduction, Run, Selector,
     Unwritten, Wire, Wired,
 };
 
+mod meshes;
 mod nodes;
 mod services;
 mod tests;
@@ -198,6 +202,7 @@ pub fn lowered(lowered: &Lowered) -> String {
         out.push_str(&printer.plan(plan));
     }
     services::services(&mut out, lowered);
+    meshes::meshes(&mut out, lowered);
     out
 }
 
@@ -644,6 +649,7 @@ impl<'a> Printer<'a> {
             }
             Wired::Alias { of } => format!("alias {}", self.result(line, of)),
             Wired::Call { call } => format!("call {}", self.call(line, call)),
+            Wired::Ask { ask } => self.ask(line, ask),
             Wired::Constant { value, ty } => {
                 let value = self.operand(line, value);
                 format!("constant {value}: {}", self.ty(ty))
@@ -757,6 +763,20 @@ impl<'a> Printer<'a> {
                 .otherwise
                 .map_or_else(|| "unmatched".to_string(), |arm| arm.to_string());
             let _ = write!(text, " takes [{}] else {otherwise}", structs.join(", "));
+        }
+        text
+    }
+
+    /// `ask m.price [0] key p0@0 %1 options [p1 default p1 [1]] path [2]`.
+    fn ask(&self, line: &mut Line, ask: &Ask) -> String {
+        let callee = self.callee(line, &ask.callee);
+        let key = self.input(line, &ask.key);
+        let options = ask.options.iter();
+        let options: Vec<_> = options.map(|option| self.input(line, option)).collect();
+        let mut text = format!("ask {callee} key {key} options [{}]", options.join(", "));
+        if let Some(path) = &ask.path {
+            let path = line.payload("path", &**path);
+            let _ = write!(text, " path {path}");
         }
         text
     }
@@ -1297,4 +1317,30 @@ fn at(location: Location) -> String {
 
 fn pad(indent: usize) -> String {
     " ".repeat(indent)
+}
+
+/// A declaration with its module, `m::price`.
+fn declaration_name(program: &Program, (module, declaration): Id) -> String {
+    let unit = &program.modules[module];
+    format!("{}::{}", unit.path, unit.declarations[declaration].name)
+}
+
+/// The declaration of a body, with the suffix of its instance.
+fn body_name(program: &Program, instances: &Instances, body: BodyId) -> String {
+    match body {
+        BodyId::Declared(id) => declaration_name(program, id),
+        BodyId::Instance(position) => instances.at(position).map_or_else(String::new, |instance| {
+            let name = declaration_name(program, instance.key().declaration);
+            format!("{name} `{}`", instance.suffix)
+        }),
+    }
+}
+
+/// `#1 #4`, or `nothing`.
+fn numbers(numbers: &BTreeSet<usize>) -> String {
+    if numbers.is_empty() {
+        return "nothing".to_string();
+    }
+    let all: Vec<String> = numbers.iter().map(|number| format!("#{number}")).collect();
+    all.join(" ")
 }

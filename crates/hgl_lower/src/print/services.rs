@@ -4,13 +4,12 @@
 //!
 //! A program with no service prints nothing here.
 
-use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use hgl_analyser::Program;
 use hgl_analyser::hir::{ExprKind, ServiceMember};
 
-use super::at;
+use super::{at, body_name, declaration_name, numbers};
 use crate::Lowered;
 use crate::instances::Instances;
 use crate::services::{
@@ -67,9 +66,8 @@ struct Names<'a> {
 }
 
 impl Names<'_> {
-    fn declaration(&self, (module, declaration): Id) -> String {
-        let unit = &self.program.modules[module];
-        format!("{}::{}", unit.path, unit.declarations[declaration].name)
+    fn declaration(&self, id: Id) -> String {
+        declaration_name(self.program, id)
     }
 
     /// An instance, by its own name.
@@ -78,17 +76,7 @@ impl Names<'_> {
     }
 
     fn body(&self, body: BodyId) -> String {
-        match body {
-            BodyId::Declared(id) => self.declaration(id),
-            BodyId::Instance(position) => {
-                self.instances
-                    .at(position)
-                    .map_or_else(String::new, |instance| {
-                        let name = self.declaration(instance.key().declaration);
-                        format!("{name} `{}`", instance.suffix)
-                    })
-            }
-        }
+        body_name(self.program, self.instances, body)
     }
 
     fn sites(&self, out: &mut String, sites: &Sites) {
@@ -284,16 +272,4 @@ fn place(path: Option<&str>) -> String {
 /// ` in child 2`, and nothing for no child.
 fn inside(child: Option<usize>) -> String {
     child.map_or(String::new(), |child| format!(" in child {child}"))
-}
-
-/// `#1 #4`, or `nothing`.
-fn numbers(instances: &BTreeSet<usize>) -> String {
-    if instances.is_empty() {
-        return "nothing".to_string();
-    }
-    let all: Vec<String> = instances
-        .iter()
-        .map(|number| format!("#{number}"))
-        .collect();
-    all.join(" ")
 }

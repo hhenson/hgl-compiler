@@ -3,6 +3,7 @@
 
 use super::calls::{Order, Placed};
 use super::dispatch::Public;
+use super::mapping::{asks, names_path};
 use super::{
     Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, anonymous_signature,
     reader_inner, reader_operand,
@@ -12,7 +13,7 @@ use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
 use hgl_analyser::hir::{Callee, Expr, ExprKind};
-use hgl_analyser::{DeclarationKind, Detail, Role, Type, dispatch_selector};
+use hgl_analyser::{DeclarationKind, Detail, Role, Type, dispatch_selector, interface_signature};
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
@@ -81,6 +82,7 @@ impl Builder<'_, '_> {
         let site = self.site;
         let origin = callee.declaration();
         let anonymous;
+        let asked;
         let bound;
         // FN-14, FN-17: an anonymous function is its own signature, and what
         // it captures crosses the boundary after the written arguments.
@@ -96,13 +98,28 @@ impl Builder<'_, '_> {
             let Some(Detail::Callable(declared)) = unit.details.get(declaration) else {
                 return Err(unknown());
             };
+            // MESH-7, condition 3: a capture around an ask holds the asker.
+            let kind = unit.declarations[declaration].kind;
             let temporal = matches!(
-                unit.declarations[declaration].kind,
+                kind,
                 DeclarationKind::Function(Role::Temporal)
                     | DeclarationKind::Dispatch
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Implementation(Role::Temporal, _)
                     | DeclarationKind::NativeCandidate(Role::Temporal, _)
             );
+            let declared = if kind == DeclarationKind::Mesh {
+                asked = interface_signature(
+                    site.program,
+                    (module, declaration),
+                    callee.generics(),
+                    callee.type_packs(),
+                )
+                .ok_or_else(unknown)?;
+                &asked
+            } else {
+                declared
+            };
             (declared, arguments, temporal)
         };
         // ERR-8.6: map is wired by the mapping lowerer. Its callback is
@@ -113,9 +130,11 @@ impl Builder<'_, '_> {
         // GEN-39e: a dispatch is no instance, and with no block has no body
         // to make one of. Its own signature says what crosses the boundary.
         let public = Public::of(site.program, callee, arguments);
+        let ask = asks(site.program, callee);
         let concrete = if mapping.is_none()
             && public.is_none()
             && origin.is_some()
+            && !ask
             && (callee.test_candidates().is_some()
                 && site.instances.instanced_call(site.program, callee)
                 || declared
@@ -161,6 +180,10 @@ impl Builder<'_, '_> {
             // though it does not cross the boundary as a runtime input.
             let changing = order.include(arg);
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
+                continue;
+            }
+            // MESH-9: a `path` says which instance is asked, and is no input.
+            if ask && names_path(site.program, callee, argument) {
                 continue;
             }
             let (input, ty, configuration, restart_on_value) = if let Some(map) = &mapping {
