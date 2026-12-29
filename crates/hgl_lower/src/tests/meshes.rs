@@ -350,8 +350,13 @@ fn ask_once(f: fn(str) -> result<f64, error>, id: str) -> result<f64, error> =>
 "#;
 
 /// Follow each lowered ask's hidden local back to the call that supplies it.
-fn configured_mesh_options(export: &str, expected: &[[ExprKind; 2]]) {
-    let text = format!("{CONFIGURED_MESH_CALLBACK}{export}");
+fn configured_mesh_options(
+    fixture: &str,
+    call_name: &str,
+    export: &str,
+    expected: &[[ExprKind; 2]],
+) {
+    let text = format!("{fixture}{export}");
     let checked = program(&[("m.hgl", &text)]);
     let mut diagnostics = Diagnostics::new();
     crate::check_program(&checked, LIMITS, PASSES, &mut diagnostics);
@@ -374,7 +379,7 @@ fn configured_mesh_options(export: &str, expected: &[[ExprKind; 2]]) {
             .filter_map(|step| match step {
                 Step::Wire(wire) => match &wire.what {
                     Wired::Call { call }
-                        if call.callee.declaration() == Some(id(lowered.program, "ask_once")) =>
+                        if call.callee.declaration() == Some(id(lowered.program, call_name)) =>
                     {
                         Some(call)
                     }
@@ -385,7 +390,7 @@ fn configured_mesh_options(export: &str, expected: &[[ExprKind; 2]]) {
             .collect();
         assert_eq!(calls.len(), expected.len());
         for (call, expected) in calls.into_iter().zip(expected) {
-            let instance = call.instance.expect("specialized ask_once");
+            let instance = call.instance.expect("specialized caller");
             let steps = body(BodyId::Instance(instance))
                 .iter()
                 .flat_map(|statement| &statement.steps);
@@ -412,9 +417,18 @@ fn configured_mesh_options(export: &str, expected: &[[ExprKind; 2]]) {
                         let ExprKind::Local(slot) = value.value.kind else {
                             panic!("expected a hidden local for {name}");
                         };
-                        let capture = call.inputs.iter().find(|input| input.parameter == slot);
-                        let Ok(Operand::Value { value }) = &capture.expect("caller capture").from
-                        else {
+                        let (option_type, _) = option.constant.as_ref().expect("constant option");
+                        assert_eq!(&value.value.ty, option_type);
+                        assert!(!value.value.widened);
+                        let capture = call
+                            .inputs
+                            .iter()
+                            .find(|input| input.parameter == slot)
+                            .expect("caller capture");
+                        let (capture_type, _) =
+                            capture.constant.as_ref().expect("constant capture");
+                        assert_eq!(capture_type, option_type);
+                        let Ok(Operand::Value { value }) = &capture.from else {
                             panic!("expected an ordinary caller value for {name}");
                         };
                         &value.value.kind
@@ -432,6 +446,8 @@ fn configured_mesh_options(export: &str, expected: &[[ExprKind; 2]]) {
 #[test]
 fn a_configured_mesh_callback_captures_a_local() {
     configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_once",
         r#"export fn quote(id: str) -> result<f64, error> {
     let r = 0.02
     return ask_once(price{rate: r}, id)
@@ -445,6 +461,8 @@ fn a_configured_mesh_callback_captures_a_local() {
 #[test]
 fn configured_mesh_callbacks_keep_distinct_values() {
     configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_once",
         r#"export fn quote(id: str) -> tuple<result<f64, error>, result<f64, error>> =>
     (ask_once(price{rate: 0.02}, id), ask_once(price{rate: 0.50}, id))
 "#,
@@ -465,6 +483,8 @@ fn configured_mesh_callbacks_keep_distinct_values() {
 #[test]
 fn configured_mesh_callbacks_keep_distinct_subsets() {
     configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_once",
         r#"export fn quote(id: str) -> tuple<result<f64, error>, result<f64, error>> =>
     (ask_once(price{rate: 0.02}, id), ask_once(price{spread: 0.10}, id))
 "#,
@@ -478,6 +498,48 @@ fn configured_mesh_callbacks_keep_distinct_subsets() {
                 ExprKind::Literal(Value::Float(0.10)),
             ],
         ],
+    );
+}
+
+/// MESH-9, FN-18: a nullable option fixes the type of the shared capture.
+#[test]
+fn configured_mesh_callbacks_use_the_declared_option_type() {
+    let fixture = CONFIGURED_MESH_CALLBACK
+        .replace("rate: f64 = 0.0", "rate: f64? = null")
+        .replace("ok(rate + spread)", "ok(spread)");
+    configured_mesh_options(
+        &fixture,
+        "ask_once",
+        r#"export fn quote(id: str) -> tuple<result<f64, error>, result<f64, error>> =>
+    (ask_once(price{rate: 0.02}, id), ask_once(price{rate: null}, id))
+"#,
+        &[
+            [
+                ExprKind::Literal(Value::Float(0.02)),
+                ExprKind::Literal(Value::Float(0.0)),
+            ],
+            [
+                ExprKind::Literal(Value::Null),
+                ExprKind::Literal(Value::Float(0.0)),
+            ],
+        ],
+    );
+}
+
+/// MESH-9, FN-19: pack expansion keeps the mesh's configured option.
+#[test]
+fn a_pack_forwarded_mesh_callback_keeps_its_option() {
+    configured_mesh_options(
+        CONFIGURED_MESH_CALLBACK,
+        "ask_forward",
+        r#"fn ask_forward<...Ps, ...As>(f: fn(...{Ps}) -> result<f64, error>, args: ...{As for f})
+    -> result<f64, error> => f(...args)
+export fn quote(id: str) -> result<f64, error> => ask_forward(price{rate: 0.02}, id)
+"#,
+        &[[
+            ExprKind::Literal(Value::Float(0.02)),
+            ExprKind::Literal(Value::Float(0.0)),
+        ]],
     );
 }
 

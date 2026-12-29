@@ -1867,11 +1867,20 @@ impl ServiceOptions {
             .chain(self.mesh.iter().map(|(_, value)| value))
     }
 
-    /// [`ServiceOptions::captured_values`], each of which may be changed.
-    pub fn captured_values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.timeout
+    /// Names and mutable values of the captured options, in hidden slot order.
+    pub fn captured_options_mut(&mut self) -> impl Iterator<Item = (&str, &mut Expr)> {
+        Self::named_captures_mut(&mut self.timeout, &mut self.mesh)
+    }
+
+    /// Iterates over the captures with field borrows separate from the path.
+    fn named_captures_mut<'a>(
+        timeout: &'a mut Option<Expr>,
+        mesh: &'a mut [(String, Expr)],
+    ) -> impl Iterator<Item = (&'a str, &'a mut Expr)> {
+        timeout
             .iter_mut()
-            .chain(self.mesh.iter_mut().map(|(_, value)| value))
+            .map(|value| (crate::program::REQUEST_TIMEOUT, value))
+            .chain(mesh.iter_mut().map(|(name, value)| (name.as_str(), value)))
     }
 
     /// The options, in the order an instance takes them.
@@ -1881,10 +1890,9 @@ impl ServiceOptions {
 
     /// [`ServiceOptions::values`], each of which may be changed.
     fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
-        self.path
-            .iter_mut()
-            .chain(&mut self.timeout)
-            .chain(self.mesh.iter_mut().map(|(_, value)| value))
+        self.path.iter_mut().chain(
+            Self::named_captures_mut(&mut self.timeout, &mut self.mesh).map(|(_, value)| value),
+        )
     }
 }
 

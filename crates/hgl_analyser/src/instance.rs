@@ -396,7 +396,7 @@ impl Program {
         };
         let mut body = body.clone();
         let temporal = declared.declarations[declaration].kind.role() == Some(Role::Temporal);
-        let functions = hidden_captures(inputs.functions, &mut taken, &mut body, temporal);
+        let functions = hidden_captures(self, inputs.functions, &mut taken, &mut body, temporal);
         let pending_forwards = inputs
             .pack_inputs
             .filter(|_| crate::values::has_forwarded_calls(&body));
@@ -1401,13 +1401,7 @@ fn inherited_functions(
         // SVC-3a item 3 and MESH-9: carried options are now parameters
         // of the enclosing instance ([`hidden_captures`]).
         if let Some(options) = target.service_options_mut() {
-            let has_timeout = options.timeout.is_some();
-            for (index, value) in options.captured_values_mut().enumerate() {
-                let prefix = if has_timeout && index == 0 {
-                    "timeout"
-                } else {
-                    "mesh_option"
-                };
+            for (name, value) in options.captured_options_mut() {
                 let ExprKind::Local(outer) = value.kind else {
                     continue;
                 };
@@ -1420,7 +1414,7 @@ fn inherited_functions(
                     });
                 let offset = position.unwrap_or_else(|| {
                     function.captures.push(outer);
-                    let mut name = format!("{prefix}_{outer}");
+                    let mut name = format!("{name}_{outer}");
                     while function.body.locals.iter().any(|local| local.name == name) {
                         name.push('_');
                     }
@@ -1640,6 +1634,7 @@ fn carried_local(value: &Expr, name: String) -> Local {
 /// of the specialized function. Its compile-time identity is
 /// kept separately from the captures supplied by each invocation.
 fn hidden_captures(
+    program: &Program,
     functions: &[(usize, Callee)],
     signature: &mut Signature,
     body: &mut Body,
@@ -1674,8 +1669,35 @@ fn hidden_captures(
         signature.parameters.len() - 1
     };
     for (slot, callee) in &mut functions {
-        if let Some(options) = callee.service_options_mut() {
-            for (index, value) in options.captured_values_mut().enumerate() {
+        if let Callee::Function {
+            module,
+            declaration,
+            generics,
+            type_packs,
+            options: Some(options),
+            ..
+        } = callee
+            && let Detail::Callable(target) = &program.modules[*module].details[*declaration]
+        {
+            let map: Vec<_> = target
+                .generics
+                .iter()
+                .map(|generic| generic.at)
+                .zip(generics.iter())
+                .collect();
+            let packs = PackTypes::new(&target.generics, type_packs);
+            for (index, (name, value)) in options.captured_options_mut().enumerate() {
+                // Calls with the same option names share these slots, even
+                // where an invocation gives a narrower type (FN-18).
+                let parameter = target
+                    .parameters
+                    .iter()
+                    .find(|parameter| parameter.configuration && parameter.name == name)
+                    .expect("checked callback option");
+                value.ty = program.resolve_instance_type(
+                    packs.project(&parameter.ty, &map).unwrap_or(Type::Unknown),
+                );
+                value.widened = false;
                 let local = carried_local(value, String::new());
                 value.kind = ExprKind::Local(hidden(local, *slot, index));
             }
