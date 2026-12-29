@@ -335,10 +335,12 @@ fn named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
     let program = program(&[("m.hgl", source)]);
     for name in ["brackets", "named"] {
         let run = steps(&program, name);
-        let [Step::Wire(Wire {
-            what: Wired::Lifted { lifted },
-            ..
-        })] = run.as_slice()
+        let [
+            Step::Wire(Wire {
+                what: Wired::Lifted { lifted },
+                ..
+            }),
+        ] = run.as_slice()
         else {
             panic!("{name}: expected only the lifted slice node");
         };
