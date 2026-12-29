@@ -179,6 +179,7 @@ analyser: partial
 - A packed candidate matches each captured argument and checks the pack's bounds. Equally specific candidates stay tied when their admitted cardinalities overlap.
 - Candidates take "the same parameter types" where each parameter the operator declares, supplied or omitted, and each pack's element types at the bound cardinality, an empty pack included, are the same, so the phase preference above applies to them, those that each declare their own generic pack too. An option only candidates declare, one two share by name included, is no parameter of the operator and is not compared (#434).
 - A generic argument the call writes types an integer literal before the candidates are ranked, a block's or an `if`'s value included: `pick<f64>(7)` selects as an `f64` does (EXPR-5, GEN-8, #974). It types only a parameter that names that generic, so the `7` of `tag<bool>(true, 7)` stays a literal (GEN-5h), and a conditional with a null or nullable branch stays nullable (GEN-5k). An explicit `i64` place also fixes the literal, excluding the floating-point reading. Each element of a homogeneous pack takes its place from the written generic, including elements supplied by a spread.
+- A written set or dictionary element type also holds through an `any` candidate (GEN-8, GEN-5h, EXPR-9, #4297). In `box_dict<f64>({"a": 7})` the dictionary holds `7.0`, including when the literal is a branch beside a nullable dictionary (CTRL-10).
 - Left: an argument that is itself a call only its requested output selects
 
 hgraph: done

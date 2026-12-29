@@ -318,6 +318,76 @@ const fn probe() -> i64 => real<i64>({input})"
     }
 }
 
+/// GEN-8, GEN-5h, EXPR-9: an any candidate keeps the public collection
+/// type. TYPE-1 permits a fixed list of integers as a set member.
+#[test]
+fn written_braces_keep_their_types_through_any() {
+    let checked = accepted(
+        r#"operator box_dict<T>(xs: dict<str, T>) -> any
+impl const fn box_dict(xs: any) -> any => xs
+operator box_set<T>(xs: set<T>) -> any
+impl const fn box_set(xs: any) -> any => xs
+const fn book() -> any => box_dict<f64>({"a": 7})
+const fn members() -> any => box_set<i64>({7,})
+const fn empty() -> any => box_set<str>({,})
+const fn rows() -> any => box_set<list<i64, 1>>({[7],})
+test braced_written_elements {
+    assert box_dict<f64>({"a": 7}) == {"a": 7.0}
+}"#,
+    );
+    for (name, expected) in [
+        ("book", "dict<str, f64>"),
+        ("members", "set<i64>"),
+        ("empty", "set<str>"),
+        ("rows", "set<list<i64, 1>>"),
+    ] {
+        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+            panic!("expected a call in {name}");
+        };
+        assert_eq!(arguments[0].value.ty.to_string(), expected, "{name}");
+    }
+}
+
+/// CTRL-10, GEN-8: the literal takes its type before the arms join.
+#[test]
+fn written_braces_join_a_nullable_branch() {
+    let checked = accepted(
+        r#"operator box_dict<T>(xs: dict<str, T>?) -> any
+impl const fn box_dict(xs: any) -> any => xs
+const fn book(q: bool, v: dict<str, f64>?) -> any =>
+    box_dict<f64>(if q { v } else { {"a": 7} })
+const fn reversed(q: bool, v: dict<str, f64>?) -> any =>
+    box_dict<f64>({ if q { {"a": 7} } else { v } })"#,
+    );
+    for name in ["book", "reversed"] {
+        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+            panic!("expected a call in {name}");
+        };
+        // TYPE-8: the whole nullable value is boxed in any.
+        let ExprKind::Widen(value) = &arguments[0].value.kind else {
+            panic!("expected a boxed nullable dictionary in {name}");
+        };
+        assert_eq!(value.ty.to_string(), "dict<str, f64>?", "{name}");
+    }
+}
+
+/// GEN-8, GEN-5h: a candidate cannot widen a fixed dictionary value.
+#[test]
+fn written_braces_exclude_a_different_candidate() {
+    let checked = module(
+        r#"operator real_dict<T>(xs: dict<str, T>) -> i64
+impl const fn real_dict(xs: dict<str, f64>) -> i64 => 1
+const fn probe() -> i64 => real_dict<i64>({"a": 7})"#,
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
 #[test]
 fn a_written_element_still_allows_a_fixed_extent() {
