@@ -255,6 +255,26 @@ impl<'a> Typer<'a> {
             self.record_result_read(&value, Some((expected, what)));
         }
         let value = self.endpoint_read_form(value, expected);
+        // TYPE-8, GEN-5k: keep a whole nullable distinct from widening
+        // its payload at an any? place. A delta of any is any (TYPE-16).
+        let any = Type::Scalar(Scalar::Any);
+        let optional_box = |ty: &Type| matches!(ty, Type::Nullable(t) if **t == any);
+        let boxes = *expected == any || matches!(expected, Type::Delta(of) if optional_box(of));
+        // GEN-7, ERR-12: only the instance can distinguish a direct box,
+        // a whole nullable box and a checked read of an `any?`.
+        if boxes && open_slot(&value.ty) {
+            self.results.defer_type_fit();
+            return value;
+        }
+        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+            return Expr {
+                at: value.at,
+                kind: ExprKind::Widen(Box::new(value)),
+                ty: any,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
         if is_integer_literal(&value) && accepts_float(expected) {
             let at = value.at;
             let mut widened = Expr {
@@ -674,7 +694,13 @@ impl<'a> Typer<'a> {
                 return self.admits(&plain, ty);
             }
         }
-        if open(expected) || open(ty) || agree(expected, ty) {
+        // TYPE-8, EXPR-5: boxing widens in one direction only. An any?
+        // must first be read at an any place (ERR-12). A different
+        // nullable can itself be the exact contained type (GEN-5k).
+        if *expected == Type::Scalar(Scalar::Any) {
+            return !matches!(ty, Type::Nullable(inner) if **inner == *expected);
+        }
+        if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
             return true;
         }
         // GEN-10: a forwarded pack bounded to no type is no place in a tuple.
@@ -1753,9 +1779,8 @@ pub(super) fn whole(ty: &Type) -> bool {
     !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
 }
 
-/// True when nothing can be said against a value of this type: it is
-/// not known, or it is `any`, whose typing is for a later pass
-/// (TYPE-8).
+/// An unknown type or a box that gives no contextual payload type.
+/// Use `admits` for directional value conformance (TYPE-8).
 pub(super) fn open(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
 }
