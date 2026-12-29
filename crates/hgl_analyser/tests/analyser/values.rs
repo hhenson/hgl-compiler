@@ -1982,6 +1982,16 @@ fn a_null_is_no_value_of_an_any_in_a_block_or_an_if() {
     else {
         panic!("a `let`")
     };
+    assert_eq!(value.ty, Type::Scalar(Scalar::Any));
+    let ExprKind::NullRead { value, raise, code } = &value.kind else {
+        panic!("expected a checked read of the nullable conditional")
+    };
+    assert_eq!(*raise, hgl_analyser::hir::Raise::Execution);
+    assert_eq!(*code, hgl_analyser::hir::NULL_READ_CODE);
+    let ExprKind::If { otherwise, .. } = &value.kind else {
+        panic!("expected the conditional inside the read")
+    };
+    assert!(otherwise.is_none());
     assert_eq!(
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::Any)))
