@@ -187,7 +187,7 @@ fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
 
 # GEN-7c: the nonempty size requirement admits the reduction without a seed.
 test totals_of_nonempty_batches {
-    assert eval fill_total(fills: [[2, 3, 4]]) == [9]
+    assert eval fill_total<3>(fills: [[2, 3, 4]]) == [9]
 }
 
 test batch_totals_accept_missing_readings {

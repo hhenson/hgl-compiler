@@ -51,7 +51,7 @@ fn of_none(items: list<i64, 0>) -> i64 => reduce(add_, items)
 fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, base)
 
 test reductions {
-    assert eval added(items: [[1, 2, 3]]) == [6]
+    assert eval added<3>(items: [[1, 2, 3]]) == [6]
     assert eval stated(items: [[1, 2, 3]]) == [6]
     assert eval in_order(items: [[1, 2, 3]]) == [123]
     assert eval of_none(items: [[]]) == [_]
