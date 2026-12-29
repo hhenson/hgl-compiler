@@ -427,7 +427,9 @@ const fn branch(q: bool, v: dict<str, f64>?) -> i64 =>
 fn written_braces_in_membership_trials() {
     accepted(
         r#"const fn same<T>(x: T, y: T) -> bool requires T in {i64, f64} =>
-    {"a": x} == {"a": y}"#,
+    {"a": x} == {"a": y}
+const fn same_set<T>(x: T, y: T) -> bool requires T in {i64, str} =>
+    {x,} == {y,}"#,
     );
 }
 
