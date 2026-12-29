@@ -183,7 +183,8 @@ lowering: partial
   EXPR-2). An argument written before it must be a literal or a local that
   cannot fail and that neither the condition nor those statements name.
   Where the second branch returns and has work whose order can show, the `if`
-  has a `let` of its own before the statement (FN-3, `held_argument`).
+  has a `let` of its own before the statement, as has each such `if` before it in
+  the statement (FN-3, `held_argument`).
   An earlier argument that acts or can fail, a constant or zoned literal
   included (UNIT-13, LEX-12), a continuing branch whose building as
   rewritten (its statements, later arguments and the calls around the `if`),

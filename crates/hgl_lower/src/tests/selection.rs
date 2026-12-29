@@ -1457,6 +1457,26 @@ fn failures(b: bool, n: i64) -> i64 {
 fn twice(b: bool, c: bool, n: i64) -> i64 {
     return sum(if b { n } else { return told(n, 2) }, if c { n } else { return told(n, 3) })
 }
+fn second_only(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return 1 }, if c { n } else { return told(n, 3) })
+}
+fn first_only(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return told(n, 2) }, if c { n } else { return 1 })
+}
+fn neither(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return 1 }, if c { return 2 } else { n })
+}
+fn third_only(b: bool, c: bool, n: i64) -> i64 {
+    return sum(
+        if b { n } else { return 1 },
+        sum(if c { return 2 } else { n }, if b { n } else { return told(n, 3) }))
+}
+fn within(b: bool, c: bool, n: i64) -> i64 {
+    return told(if b { told(if c { n } else { return told(n, 3) }, 2) } else { return 1 }, 5)
+}
+fn refused(b: bool, n: i64) -> i64 {
+    return sum(told(n, 2), if b { n } else { return 1 })
+}
 fn first_returns(b: bool, n: i64) -> i64 {
     return told(if b { return told(n, 6 // 2) } else { n }, 6 // 3)
 }
@@ -1469,6 +1489,7 @@ fn in_a_block(b: bool, c: bool, n: i64) -> i64 {
 }
 "#,
     )]);
+    let instances = crate::tests::typed(&program, crate::tests::LIMITS);
     let held = |name: &str| {
         let written = body(&program, "m", name);
         let expanded = crate::each::expand_returning_loops(&program, written, 128).unwrap();
@@ -1482,6 +1503,41 @@ fn in_a_block(b: bool, c: bool, n: i64) -> i64 {
     assert_eq!(held("no_work"), (1, 0));
     // The block's value: its `let` is in the block.
     assert_eq!(held("in_a_block"), (2, 1));
+    // One before it is held with it.
+    assert_eq!(held("second_only"), (3, 2));
+    assert_eq!(held("first_only"), (2, 1));
+    assert_eq!(held("neither"), (1, 0));
+    assert_eq!(held("third_only"), (4, 3));
+
+    // The whole graph of each is lowered, with no refusal left in it.
+    let refuses = |name: &str| {
+        let graph = crate::body::GraphBody::of(
+            &program,
+            &instances,
+            &crate::wire::readers::Collector::default(),
+            (signature(&program, "m", name), body(&program, "m", name)),
+            crate::tests::PASSES,
+        );
+        format!("{:?}", graph.expect("within the budget").graph).contains("VALUE_RETURN")
+    };
+    for name in [
+        "failures",
+        "twice",
+        "second_only",
+        "first_only",
+        "neither",
+        "third_only",
+        "first_returns",
+        "no_work",
+        "in_a_block",
+    ] {
+        assert!(!refuses(name), "{name}");
+    }
+    // An argument that acts before the `if`, or a branch that goes on and can also
+    // return, keeps the refusal.
+    for name in ["refused", "within"] {
+        assert!(refuses(name), "{name}");
+    }
 }
 
 /// FN-3, CTRL-2: each ordinary operation of an arm, one that may fail too, is a

@@ -406,6 +406,15 @@ int provided_calls = 0;
 i64 provided_count(i64 by) {
     return provided_calls += static_cast<int>(by);
 }
+/// A provider's function that makes calls of the runtime itself.
+i64 provided_with_calls(const hglrt::GlobalState& store) {
+    (void)hglrt::format_wall_time();
+    hglrt::put_GlobalState_str_V<i64>(store, "visits", hglrt::get_GlobalState_str<i64>(store, "visits") + 1);
+    return hglrt::provided<&provided_count>(1);
+}
+void provided_fails(i64) {
+    hglrt::fail_uncoded("in a provider");
+}
 void provided_place(i64& place) {
     place += 1;
 }
@@ -437,6 +446,32 @@ TEST_CASE("the copies of what follows a selection make its calls once, and each 
     // Outside one, each call is made.
     CHECK(hglrt::provided<&provided_count>(1) == 3);
     CHECK(hglrt::provided<&provided_count>(1) == 4);
+}
+
+TEST_CASE("the calls that a provider's function makes are part of its own (FN-3, NATIVE-7)") {
+    provided_calls = 0;
+    CHECK(visits_after([](hgraph::Wiring& wiring) {
+              const hglrt::GlobalState store = hglrt::run_store(wiring);
+              const hglrt::SharedContinuation shared{1};
+              for (int copy = 0; copy < 3; ++copy) {
+                  const hglrt::Continuation tail{1};
+                  CHECK(hglrt::provided<&provided_with_calls>(store) == 1);
+                  // What comes after it is kept as before.
+                  CHECK(count_visit(wiring) == 1);
+              }
+          }) == 2);
+    CHECK(provided_calls == 1);
+    // One that fails leaves wiring as it was.
+    (void)visits_after([](hgraph::Wiring& wiring) {
+        const hglrt::SharedContinuation shared{1};
+        for (int copy = 0; copy < 2; ++copy) {
+            const hglrt::Continuation tail{1};
+            if (copy == 0) {
+                CHECK_THROWS_WITH(hglrt::provided<&provided_fails>(1), doctest::Contains("in a provider"));
+            }
+            CHECK(count_visit(wiring) == 0);
+        }
+    });
 }
 
 TEST_CASE("each branch's own calls come before those of what follows, at any depth (FN-3)") {

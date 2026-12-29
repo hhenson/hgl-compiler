@@ -566,6 +566,7 @@ pub(crate) fn statement(
                 arms,
                 // `each::expand` has given one that has to be held its `let`.
                 held: false,
+                ..
             }) => {
                 let block = |statements: Vec<Stmt>| {
                     Box::new(Expr {

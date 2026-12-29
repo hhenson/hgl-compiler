@@ -114,6 +114,8 @@ pub(crate) struct ArgumentReturn<'s> {
     /// on every path is its statements. Another is its statements and then
     /// the statement with the branch's value in the `if`'s place.
     pub(crate) arms: [Vec<Stmt>; 2],
+    /// Which branch goes on. The other has the `return`.
+    pub(crate) continuing: usize,
     /// The second branch returns and does work whose order can show: it belongs
     /// after the first one's value and before what else the statement evaluates
     /// (FN-3), which `arms` has together. [`held_argument`] keeps them apart.
@@ -192,11 +194,12 @@ pub(crate) fn argument_arms<'s>(
     }) {
         return None;
     }
-    let [(then, _), (otherwise, _)] = arms;
+    let [(then, first), (otherwise, _)] = arms;
     Some(ArgumentReturn {
         at: found.at,
         condition,
         arms: [then, otherwise],
+        continuing: usize::from(!first),
         held,
     })
 }
@@ -204,13 +207,15 @@ pub(crate) fn argument_arms<'s>(
 /// FN-3, EXPR-2: `statement` as the two that wiring evaluates in the order
 /// written, where it is an [`ArgumentReturn`] that has to be held: a `let` that
 /// has the `if`, whose local `fresh` makes, and the statement with that local in
-/// its place. The first is a returning `if` like any other (CTRL-14).
+/// its place. The first is a returning `if` like any other (CTRL-14). One is held
+/// too where another that has to be follows it in the statement: once its branch
+/// that goes on has the statement, no `let` can be made.
 pub(crate) fn held_argument(
     program: &Program,
     statement: &Stmt,
     fresh: &mut dyn FnMut(Local) -> LocalId,
 ) -> Option<[Stmt; 2]> {
-    if !argument_arms(program, statement)?.held {
+    if !holds(program, statement) {
         return None;
     }
     let mut path = Vec::new();
@@ -237,6 +242,24 @@ pub(crate) fn held_argument(
         },
         with_argument(statement, &path, read),
     ])
+}
+
+/// Whether an [`ArgumentReturn`] that has to be held is in `statement`, reached
+/// through those before it as lowering takes them, one after another.
+fn holds(program: &Program, statement: &Stmt) -> bool {
+    let Some(ArgumentReturn {
+        arms,
+        continuing,
+        held,
+        ..
+    }) = argument_arms(program, statement)
+    else {
+        return false;
+    };
+    // The branch that goes on ends in the statement, with its value.
+    held || arms[continuing]
+        .last()
+        .is_some_and(|statement| holds(program, statement))
 }
 
 /// CTRL-5, CTRL-10: put a returning connection block's consumer after

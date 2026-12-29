@@ -91,6 +91,16 @@ inline thread_local bool wiring_continues = false;
 /// Keeps what the call that `call_made` was last asked for gives.
 void keep_call(WiredCall call, std::string_view key, const std::any& given);
 
+/// While it lives, a call that is kept is being made. The calls that it makes are
+/// part of it: it is not made again, and so neither are they.
+class CallBeingMade {
+  public:
+    CallBeingMade() { wiring_continues = false; }
+    ~CallBeingMade() { wiring_continues = true; }
+    CallBeingMade(const CallBeingMade&) = delete;
+    CallBeingMade& operator=(const CallBeingMade&) = delete;
+};
+
 /// What `make` gives, which is called unless wiring has made this call before.
 template <class Make>
 std::invoke_result_t<Make> wired_call(WiredCall call, std::string_view key, Make make) {
@@ -106,10 +116,16 @@ std::invoke_result_t<Make> wired_call(WiredCall call, std::string_view key, Make
         }
     }
     if constexpr (std::is_void_v<Given>) {
-        make();
+        {
+            const CallBeingMade being_made;
+            make();
+        }
         keep_call(call, key, {});
     } else {
-        Given given = make();
+        Given given = [&] {
+            const CallBeingMade being_made;
+            return make();
+        }();
         keep_call(call, key, given);
         return given;
     }

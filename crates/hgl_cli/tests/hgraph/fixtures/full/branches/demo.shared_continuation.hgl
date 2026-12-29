@@ -304,6 +304,14 @@ fn before_another(b: bool, n: i64) -> i64 {
 test an_argument_before_another {
     assert eval before_another([true, false], [1]) == [123410, 100]
 }
+# Two such arguments, of which only the second's branch that returns has work.
+fn sum(a: i64, b: i64) -> i64 { when { return a + b } }
+fn two_arguments(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return 1 }, if c { n * 2 } else { return times(n, 3) })
+}
+test arguments_together {
+    assert eval two_arguments([true, false, true], [true, _, false], [4]) == [12, 1, 12]
+}
 fn given_whole(b: bool, n: i64) -> i64 {
     return doubled(if b { n } else {
         debug_print("second")
@@ -350,4 +358,4 @@ test at_a_depth {
     assert eval deep(b: [false], n: [1], last: true) == [25]
     assert eval deep(b: [true], n: [1], last: false) == [25]
 }
-# eval-run: compiler, 20 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096
+# eval-run: compiler, 21 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096
