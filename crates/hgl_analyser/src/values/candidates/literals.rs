@@ -3,6 +3,7 @@
 //! does (GEN-5 R1 and R3). And whether a candidate its `requires` excludes
 //! counts at R3 (GEN-5j).
 
+use super::adapting::WrittenTypes;
 use super::*;
 use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
@@ -16,18 +17,13 @@ use crate::values::selection::LiteralReading;
 /// that call's, and is not counted; one widened under a symbol that is
 /// core's own arithmetic is. `value` is what `node` was read as.
 pub(super) fn widens_an_entry(program: &Program, node: &SourceUse, value: &Expr) -> bool {
-    let mut written = None;
-    widens_within(program, value, &mut |at| {
-        written
-            .get_or_insert_with(|| super::adapting::writes_generics(node))
-            .contains(&at)
-    })
+    widens_within(program, value, &WrittenTypes::new(node))
 }
 
-/// [`widens_an_entry`], where `fixed` tells the calls that write their own
-/// generic arguments by where they stand.
-fn widens_within(program: &Program, value: &Expr, fixed: &mut dyn FnMut(Location) -> bool) -> bool {
-    let mut widens_an_entry = |value: &Expr| widens_within(program, value, &mut *fixed);
+/// [`widens_an_entry`], where `written` tells what the calls and callbacks
+/// write of their own types.
+fn widens_within(program: &Program, value: &Expr, written: &WrittenTypes<'_>) -> bool {
+    let widens_an_entry = |value: &Expr| widens_within(program, value, written);
     match &value.kind {
         ExprKind::Widen(_) => true,
         // CTRL-10, ERR-12: taking the payload of a nullable conditional
@@ -41,8 +37,8 @@ fn widens_within(program: &Program, value: &Expr, fixed: &mut dyn FnMut(Location
             callee: Callee::Function { .. },
             ..
         } => {
-            let mut arguments = super::adapting::placed_arguments(program, value);
-            arguments.any(widens_an_entry) && !fixed(value.at)
+            let mut arguments = super::adapting::placed_arguments(program, written, value);
+            arguments.any(widens_an_entry) && !written.generics(value.at)
         }
         // Either side of a pair: `["a": 1]` where an `f64` is asked for.
         ExprKind::Pairs(entries) => entries
@@ -58,7 +54,7 @@ fn widens_within(program: &Program, value: &Expr, fixed: &mut dyn FnMut(Location
         // widen them: the `1` of `[-1]`, the `1` and `2` of `[1 + 2]`,
         // where an `f64` is asked for. That is the entry's widening.
         _ => {
-            negated(value).is_some_and(&mut widens_an_entry)
+            negated(value).is_some_and(widens_an_entry)
                 || arithmetic(value)
                     .is_some_and(|(_, left, right)| widens_an_entry(left) || widens_an_entry(right))
         }

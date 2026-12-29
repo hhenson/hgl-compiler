@@ -10,16 +10,17 @@
 
 use super::exact::widening_order;
 use super::{GivenOperands, Place, Specific};
-use crate::body::terms::Role;
+use crate::body::terms::{Role, Term};
 use crate::declared::{agree, mentions};
-use crate::hir::{self, Callee, Expr, ExprKind};
+use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
 use crate::program::Program;
 use crate::program_tables::Given;
-use crate::types::{Argument, Detail, GenericParameter, Scalar, Type};
+use crate::types::{Argument, Detail, FunctionType, GenericParameter, Scalar, Type};
 use crate::values::fit::{not_null, open, whole};
 use crate::values::operands::{SourceOperands, has_ordered_block};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
+use std::cell::OnceCell;
 
 impl Typer<'_> {
     /// The type of `value`, the reading of `node` with nothing expected of
@@ -108,17 +109,103 @@ pub(super) fn widened(given: &Given, ty: &Type) -> bool {
     given.alone.as_ref().is_some_and(|alone| part(alone, ty))
 }
 
-/// The calls and constructions of `node` that write generic arguments, whose
-/// arguments no place gives another type.
-pub(super) fn writes_generics(node: &SourceUse) -> Vec<Location> {
-    let mut found = Vec::new();
-    node.visit(|part| {
-        if (part.view().inputs().iter()).any(|input| input.role == Role::Generic) {
-            found.push(part.at());
+/// What the calls and callbacks of a node write of their types, which no place
+/// changes. Each is told by where it stands.
+pub(super) struct WrittenTypes<'n> {
+    node: &'n SourceUse,
+    found: OnceCell<Written>,
+}
+
+#[derive(Default)]
+struct Written {
+    /// The calls and constructions that write generic arguments.
+    generics: Vec<Location>,
+    /// The anonymous functions: which inputs, and whether the result, have a
+    /// written type.
+    callbacks: Vec<(Location, Vec<bool>, bool)>,
+}
+
+impl<'n> WrittenTypes<'n> {
+    pub(super) fn new(node: &'n SourceUse) -> Self {
+        Self {
+            node,
+            found: OnceCell::new(),
         }
-        true
-    });
-    found
+    }
+
+    fn read(&self) -> &Written {
+        self.found.get_or_init(|| {
+            let mut found = Written::default();
+            self.node.visit(|part| {
+                if (part.view().inputs().iter()).any(|input| input.role == Role::Generic) {
+                    found.generics.push(part.at());
+                }
+                if let Term::Lambda { params, result, .. } = part.term() {
+                    let inputs = params.iter().map(|input| input.annotation.is_some());
+                    let callback = (part.at(), inputs.collect(), result.is_some());
+                    found.callbacks.push(callback);
+                }
+                true
+            });
+            found
+        })
+    }
+
+    /// Whether the call or construction at `at` writes generic arguments.
+    pub(super) fn generics(&self, at: Location) -> bool {
+        self.read().generics.contains(&at)
+    }
+
+    /// The types of `template`, a callback's parameter, that `callback` decides
+    /// in every place (FN-17): of the inputs it writes a type for, and of its
+    /// result where that is written or is one of those inputs.
+    fn decided_by<'t>(
+        &self,
+        program: &Program,
+        template: &'t FunctionType,
+        callback: &Callee,
+    ) -> Vec<&'t Type> {
+        let (inputs, result) = match callback {
+            Callee::Anonymous(function) => {
+                let callbacks = &self.read().callbacks;
+                let Some((_, inputs, result)) = callbacks.iter().find(|own| own.0 == function.at)
+                else {
+                    return Vec::new();
+                };
+                let given = match function.body.statements.as_slice() {
+                    [Stmt::Return { value, .. }] => value.as_ref(),
+                    [Stmt::Expr(value)] => Some(value),
+                    _ => None,
+                };
+                let given = given.is_some_and(|value| match value.kind {
+                    ExprKind::Local(local) => inputs.get(local).copied().unwrap_or(false),
+                    _ => false,
+                });
+                (inputs.clone(), *result || given)
+            }
+            Callee::Function {
+                module,
+                declaration,
+                ..
+            } => match program.modules[*module].details.get(*declaration) {
+                Some(Detail::Callable(own)) => {
+                    let generics: Vec<_> = own.generics.iter().map(|own| own.at).collect();
+                    let inputs = own.parameters.iter().filter(|input| !input.configuration);
+                    let result = own.result.as_ref();
+                    (
+                        inputs.map(|own| !mentions(&own.ty, &generics)).collect(),
+                        result.is_some_and(|result| !mentions(result, &generics)),
+                    )
+                }
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        (template.ordinary_parameters().zip(inputs))
+            .filter_map(|(place, written)| written.then_some(place.ty()))
+            .chain(template.result.as_ref().filter(|_| result))
+            .collect()
+    }
 }
 
 /// The arguments of `value`, a construction or a function's call, whose
@@ -128,11 +215,12 @@ pub(super) fn writes_generics(node: &SourceUse) -> Vec<Location> {
 /// arguments are widened by that call alone: both are left out.
 pub(super) fn placed_arguments<'e>(
     program: &Program,
+    written: &WrittenTypes<'_>,
     value: &'e Expr,
 ) -> impl Iterator<Item = &'e Expr> {
     let parts = generic_parts(program, value);
     parts.into_iter().flat_map(|parts| {
-        let own = parts.reached();
+        let own = parts.reached(program, written);
         parts
             .arguments
             .iter()
@@ -167,14 +255,27 @@ impl<'p> GenericParts<'p, '_> {
 
     /// The generic parameters that the type of the whole can decide: those it
     /// names, and those a callback leads to from them, the `A` of
-    /// `apply<A, B>(f: const fn(A) -> B, a: A) -> B`.
-    fn reached(&self) -> Vec<Location> {
-        let mut reached = self.decided();
+    /// `apply<A, B>(f: const fn(A) -> B, a: A) -> B`. One that a callback given
+    /// here decides by what it writes is none: the `A` of `fn(x: f64) => x`.
+    fn reached(&self, program: &Program, written: &WrittenTypes<'_>) -> Vec<Location> {
+        let decided: Vec<_> = (self.arguments.iter())
+            .filter_map(
+                |argument| match (self.place(argument)?, &argument.value.kind) {
+                    (Type::Function(template), ExprKind::StaticCallable(callback)) => {
+                        Some(written.decided_by(program, template, callback))
+                    }
+                    _ => None,
+                },
+            )
+            .flatten()
+            .collect();
+        let open = |at: &Location| !decided.iter().any(|ty| mentions(ty, &[*at]));
+        let mut reached: Vec<_> = self.decided().into_iter().filter(open).collect();
         loop {
             let led = (self.places.iter())
                 .filter(|place| matches!(place, Type::Function(_)) && mentions(place, &reached));
             let more: Vec<_> = (self.generics.iter().map(|own| own.at))
-                .filter(|at| !reached.contains(at))
+                .filter(|at| !reached.contains(at) && open(at))
                 .filter(|at| led.clone().any(|place| mentions(place, &[*at])))
                 .collect();
             if more.is_empty() {
@@ -282,13 +383,21 @@ fn same_outer(alone: &Type, place: &Type) -> bool {
 
 /// The parts of two types written alike, in order. `None` where they are not
 /// alike, or have no parts.
-fn parts_alike<'t>(alone: &'t Type, place: &'t Type) -> Option<Vec<(&'t Type, &'t Type)>> {
+pub(super) fn parts_alike<'t>(
+    alone: &'t Type,
+    place: &'t Type,
+) -> Option<Vec<(&'t Type, &'t Type)>> {
     match (alone, place) {
         (Type::Tuple(alone), Type::Tuple(place)) if alone.len() == place.len() => {
             Some(alone.iter().zip(place).collect())
         }
-        (Type::List { element: alone, .. }, Type::List { element: place, .. })
-        | (Type::Set(alone), Type::Set(place)) => Some(vec![(alone, place)]),
+        // EXPR-9: a sequence written out is a `list` alone and a `set` where one
+        // is expected.
+        (
+            Type::List { element: alone, .. } | Type::Set(alone),
+            Type::List { element: place, .. } | Type::Set(place),
+        )
+        | (Type::Nullable(alone), Type::Nullable(place)) => Some(vec![(alone, place)]),
         (
             Type::Dict { key, value },
             Type::Dict {
@@ -360,8 +469,9 @@ pub(super) fn adapted_widening(alone: &Type, place: &Type) -> Option<bool> {
 /// GEN-5l.2, GEN-5e.3: which of two places takes each part of a value of type
 /// `alone` as it is where the other widens it. Two that each widen another
 /// part are not ordered.
-pub(super) fn alone_match(alone: &Type, left: &Type, right: &Type) -> Specific {
-    let parts = |place| parts_alike(alone, not_null(Some(place)).unwrap_or(place));
+pub(super) fn alone_match<'t>(alone: &'t Type, left: &'t Type, right: &'t Type) -> Specific {
+    let payload = |ty: &'t Type| not_null(Some(ty)).unwrap_or(ty);
+    let parts = |place: &'t Type| parts_alike(payload(alone), payload(place));
     let (Some(lefts), Some(rights)) = (parts(left), parts(right)) else {
         return Specific::Same;
     };

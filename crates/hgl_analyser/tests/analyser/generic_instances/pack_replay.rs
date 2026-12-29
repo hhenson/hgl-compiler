@@ -23,6 +23,20 @@ fn settled_pack_infers_through_two_provisional_constructors() {
     );
 }
 
+/// GEN-2b (item 4), GEN-5, GEN-7: a candidate's pack waits for the entry that
+/// the instance settles, and is decided by no tuple with one that has no type.
+#[test]
+fn an_operator_pack_takes_a_tuple_only_once_it_is_whole() {
+    let operator = "operator all<...Ps>(value: tuple<...Ps>) -> bool\nimpl const fn all<...Ps>(value: tuple<...Ps>) -> bool => true";
+    let good = late_pack_call(operator, "1", "all((chosen, 0))");
+    assert_eq!(good.summary(), NONE, "{}", good.report);
+    for entry in ["null", "[]"] {
+        let bad = late_pack_call(operator, "1", &format!("all((chosen, {entry}))"));
+        let codes: Vec<_> = bad.findings.iter().map(|found| &found.code[..]).collect();
+        assert_eq!(codes, ["operator/operator.no_candidate"], "{}", bad.report);
+    }
+}
+
 /// GEN-2b, GEN-3, TYPE-5: the first field determines U even though
 /// the second needs a sibling parameter to supply its pack.
 fn paired_fields(chosen: &str, ty: &str, value: &str) -> Checked {
@@ -2511,4 +2525,66 @@ fn a_late_constructor_takes_the_struct_an_earlier_argument_decided() {
         let call = format!("same(Box<{declared}>(val: {typed}), Box(val: chosen))");
         check_both_codes(same, &[("1", &call, codes)]);
     }
+}
+
+/// GEN-2, GEN-10d, TYPE-5: a construction that writes its generic arguments
+/// holds each field to them, also a field that settles only in a graph
+/// instance. The fields say where one pack ends, and not what is in it.
+#[test]
+fn written_types_of_two_packs_hold_a_late_field() {
+    let two = "struct S<...As, ...Ps> { left: tuple<...As>\n right: tuple<...Ps> }";
+    let beside = "struct S<T, ...As, ...Ps> { one: T\n left: tuple<...As>\n right: tuple<...Ps> }";
+    let mut wrong = Vec::new();
+    for (declaration, construction, codes) in [
+        (
+            two,
+            "S<str, i64>(left: (chosen,), right: (2,))",
+            &[MISMATCH][..],
+        ),
+        (
+            two,
+            "S<i64, str>(left: (2,), right: (chosen,))",
+            &[MISMATCH],
+        ),
+        (two, "S<i64, i64>(left: (chosen,), right: (2,))", &[]),
+        (two, "S<i64?, f64>(left: (chosen,), right: (2,))", &[]),
+        (
+            two,
+            "S<i64, i64>(left: (chosen, 1), right: (2,))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "S<str, i64, i64>(one: chosen, left: (1,), right: (2,))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "S<i64, str, i64>(one: 1, left: (chosen,), right: (2,))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "S<any, i64, i64>(one: chosen, left: (1,), right: (2,))",
+            &[],
+        ),
+    ] {
+        let call = format!("{{ let s = {construction}\n true }}");
+        let found = both_codes(declaration, "1", &call);
+        if found != [codes, codes] {
+            wrong.push(format!("{construction}: {found:?}"));
+        }
+    }
+    for (context, codes) in [
+        ("S<str, i64>", &[MISMATCH][..]),
+        ("S<i64, i64>", &[]),
+        ("S<i64?, f64>", &[]),
+    ] {
+        let declaration = format!("{two}\nconst fn take(s: {context}) -> bool => true");
+        let found = both_codes(&declaration, "1", "take(S(left: (chosen,), right: (2,)))");
+        if found != [codes, codes] {
+            wrong.push(format!("{context}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

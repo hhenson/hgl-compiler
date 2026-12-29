@@ -256,20 +256,34 @@ impl<'a> Typer<'a> {
         if generics.iter().filter(|generic| is_pack(generic)).count() < 2 {
             return program.field_types(ty);
         }
-        let found: Vec<_> = (self.fields_offer(ty, fields)?.into_iter()).collect::<Option<_>>()?;
-        let given = generics.iter().zip(&found);
-        let map: Vec<_> = (given.clone())
-            .filter(|(generic, _)| !is_pack(generic))
-            .map(|(generic, given)| (generic.at, given))
-            .collect();
-        let packs: Vec<_> = given
-            .filter_map(|(generic, given)| match given {
-                Argument::Type(Type::Tuple(types)) if is_pack(generic) => {
-                    Some((generic.at, types.clone()))
-                }
+        let Type::Named { arguments, .. } = ty else {
+            return None;
+        };
+        // GEN-2, GEN-2e: the fields tell how many types each pack takes. What
+        // they are is written, or the place's, or came from the fields.
+        let mut left = arguments.as_slice();
+        let (mut map, mut packs) = (Vec::new(), Vec::new());
+        for (generic, said) in generics.iter().zip(self.fields_offer(ty, fields)?) {
+            if !is_pack(generic) {
+                let (given, after) = left.split_first()?;
+                map.push((generic.at, given));
+                left = after;
+                continue;
+            }
+            let Some(Argument::Type(Type::Tuple(said))) = said else {
+                return None;
+            };
+            let (given, after) = left.split_at_checked(said.len())?;
+            let types = given.iter().map(|given| match given {
+                Argument::Type(ty) => Some(ty.clone()),
                 _ => None,
-            })
-            .collect();
+            });
+            packs.push((generic.at, types.collect::<Option<Vec<_>>>()?));
+            left = after;
+        }
+        if !left.is_empty() {
+            return None;
+        }
         let members = structure.members.iter();
         let placed =
             |ty: &Type| program.resolve_instance_type(with_written_packs(ty, &map, &packs));
@@ -1116,11 +1130,13 @@ impl<'a> Typer<'a> {
                     let place = argument_place(&slot.ty, node);
                     // FN-12, TYPE-10: a block or branch can supply an
                     // endpoint or a fixed list. Keep its actual type.
+                    // GEN-5c condition 6: a call is asked for the value
+                    // that lifting passes, a call of a tail among them.
                     let lifted = slot.listed && self.in_composition();
-                    if takes == Takes::Parameters
-                        && (lifted || slot.any_size && super::slots::takes_any_size(&slot.ty))
-                        && (node.ungrouped().block() || node.ungrouped().conditional())
-                    {
+                    let sized = slot.any_size
+                        && super::slots::takes_any_size(&slot.ty)
+                        && (node.ungrouped().block() || node.ungrouped().conditional());
+                    if takes == Takes::Parameters && (lifted || sized) {
                         self.read_source_with_fit(
                             node,
                             place,

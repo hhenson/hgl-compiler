@@ -2,7 +2,7 @@
 //! for tuples, collections (EXPR-8, EXPR-9) and constructors (GEN-2e)
 //! written directly in a call.
 
-use crate::common::{module, selected};
+use crate::common::{module, selected, selected_in_instances};
 
 /// GEN-5l, TYPE-8, TYPE-14, TYPE-16: even a bare parameter wins before
 /// R6 can prefer a nullable or atomic delta pattern or `any`.
@@ -232,17 +232,11 @@ fn a_constructor_ranks_by_its_fields() {
             "(Box<f64>(value: 1), 2)",
             true,
         ),
-        // GEN-5l (R5): as the type it has alone, before a widened one, a
-        // set, or no other candidate at all.
+        // GEN-5l (R5): as the type it has alone, before a widened one, or no
+        // other candidate at all.
         ("Box<i64>", "Box<any>", "Box(value: 1)", true),
         ("Box<i64>", "Box<i64?>", "Box(value: 1)", true),
         ("Box<i64>", "Box<i64?>", "Box(value: v)", true),
-        (
-            "Box<list<i64>>",
-            "Box<set<i64>>",
-            "Box(value: [1, 2])",
-            true,
-        ),
         ("Box<any>", "Box<f64>", "Box(value: 1)", true),
         ("str", "Box<f64>", "Box(value: 1)", false),
         ("str", "Box<f64>", "(Box(value: 1))", false),
@@ -475,4 +469,179 @@ fn nested_constructor_arguments_are_read_once() {
         .expect("the thread starts")
         .join()
         .expect("the nested calls are read");
+}
+
+/// EXPR-9, GEN-5g: brackets in a field are a list, as they are given alone, so
+/// the candidate that takes a `list` is selected whatever another argument
+/// prefers, in each instance too (GEN-7). Until #4064 a `set` alone is taken.
+#[test]
+fn brackets_in_a_constructor_are_a_list_before_other_arguments_rank() {
+    for (list, set, given) in [
+        ("list<i64>", "set<i64>", "[1, 2]"),
+        ("Box<list<i64>>", "Box<set<i64>>", "Box(value: [1, 2])"),
+        ("Box<list<f64>>", "Box<set<i64>>", "Box(value: [1, 2])"),
+        (
+            "Box<list<tuple<str, i64>>>",
+            "Box<dict<str, i64>>",
+            "Box(value: [\"a\": 1])",
+        ),
+        (
+            "Box<Box<list<i64>>>",
+            "Box<Box<set<i64>>>",
+            "Box(value: Box(value: [1, 2]))",
+        ),
+        (
+            "tuple<Box<list<i64>>, str>",
+            "tuple<Box<set<i64>>, str>",
+            "(Box(value: [1, 2]), \"x\")",
+        ),
+        ("Box<any>", "Box<set<i64>>", "Box(value: [1, 2])"),
+        ("any", "Box<set<i64>>", "Box(value: [1, 2])"),
+        ("list<i64>", "set<i64>", "keep([1, 2])"),
+        (
+            "Box<list<i64>>",
+            "Box<set<i64>>",
+            "keep(Box(value: [1, 2]))",
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Box<T> {{ value: T }}\n\
+             const fn keep<T>(x: T) -> T => x\n\
+             operator pick<T, U>(a: T, b: U) -> i64\n\
+             impl const fn pick(a: {set}, b: i64) -> i64 => 1\n\
+             impl const fn pick(a: {list}, b: i64?) -> i64 => 2\n\
+             impl const fn pick(a: any, b: str) -> i64 => 3\n\
+             operator only<T>(a: T) -> i64\n\
+             impl const fn only(a: {set}) -> i64 => 1\n\
+             const fn direct() -> i64 => pick({given}, 3)\n\
+             const fn alone() -> i64 => only({given})\n\
+             const fn late<T>(t: T) -> i64 requires T in {{i64, str}} => pick({given}, t)\n\
+             const fn instance() -> i64 => late(3)\n"
+        ));
+        assert!(!checked.rejected, "{list}: {given}: {}", checked.report);
+        assert_eq!(
+            selected(&checked, "direct"),
+            [format!("pick({list}, i64?)")],
+            "{given}"
+        );
+        assert_eq!(
+            selected_in_instances(&checked, "late"),
+            [format!("value pick<>({list}, i64?)")],
+            "{given}"
+        );
+    }
+}
+
+/// GEN-5g, GEN-5l: candidates that each take another field's brackets as a
+/// list are ambiguous. Braces are a set, and leave the other argument to rank.
+#[test]
+fn fields_read_otherwise_by_each_candidate_are_ambiguous() {
+    for (given, codes) in [
+        ("[1], b: [2]", &["operator/operator.ambiguous"][..]),
+        ("[1], b: {2,}", &[]),
+    ] {
+        let checked = module(&format!(
+            "struct Duo<A, B> {{\n    a: A\n    b: B\n}}\n\
+             operator cross<T>(d: T) -> i64\n\
+             impl const fn cross(d: Duo<list<i64>, set<i64>>) -> i64 => 1\n\
+             impl const fn cross(d: Duo<set<i64>, list<i64>>) -> i64 => 2\n\
+             const fn call() -> i64 => cross(Duo(a: {given}))\n"
+        ));
+        let found: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(found, codes, "{given}: {}", checked.report);
+    }
+}
+
+/// GEN-5l.6, GEN-7: a field that has no type alone is compared in its place in
+/// each instance of a generic body, as in a direct call.
+#[test]
+fn an_instance_ranks_a_field_that_takes_its_type_from_its_place() {
+    for (left, right, given) in [
+        ("Box<Side>", "Box<Side?>", "Box(value: .buy)"),
+        (
+            "Box<Box<Side>>",
+            "Box<Box<Side?>>",
+            "Box(value: Box(value: .buy))",
+        ),
+        (
+            "Box<tuple<Side, i64>>",
+            "Box<tuple<Side?, i64>>",
+            "Box(value: (.buy, 1))",
+        ),
+        (
+            "Box<tuple<i64?, i64>>",
+            "Box<tuple<i64?, any>>",
+            "Box(value: (null, 1))",
+        ),
+        (
+            "tuple<Box<Side>, i64>",
+            "tuple<Box<Side?>, i64>",
+            "(Box(value: .buy), 1)",
+        ),
+    ] {
+        for kind in ["const fn", "fn"] {
+            let checked = module(&format!(
+                "enum Side {{ buy, sell }}\n\
+                 struct Box<T> {{ value: T }}\n\
+                 operator pick<T, U>(a: T, b: U) -> i64\n\
+                 impl const fn pick(a: {right}, b: i64) -> i64 => 1\n\
+                 impl const fn pick(a: {left}, b: i64) -> i64 => 2\n\
+                 impl const fn pick(a: any, b: str) -> i64 => 3\n\
+                 {kind} direct(n: i64) -> i64 => pick({given}, n)\n\
+                 {kind} late<T>(t: T) -> i64 requires T in {{i64, str}} => pick({given}, t)\n\
+                 {kind} instance(n: i64) -> i64 => late(n)\n"
+            ));
+            assert!(
+                checked.findings.is_empty(),
+                "{kind} {given}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-5h.2 (R3): a callback that writes the type of its input fixes it, so no
+/// place changes the literal given there. One that does not leaves it open.
+#[test]
+fn a_literal_a_callbacks_written_input_fixes_is_no_entrys() {
+    let checked = module(
+        "const fn apply<A, B>(f: const fn(A) -> B, a: A) -> B => f(a)\n\
+         const fn half(x: f64) -> f64 => x\n\
+         operator named<T>(a: T) -> i64\n\
+         impl const fn named(a: tuple<f64, f64>) -> i64 => 1\n\
+         impl const fn named(a: tuple<f64, i64>) -> i64 => 2\n\
+         const fn also<A, B>(f: const fn(A) -> B, a: A, b: B) -> B => b\n\
+         const fn calls() {\n    let a = named((apply(fn(x: f64) => x, 1), 2))\n    \
+         let b = named((apply(half, 1), 2))\n    \
+         let c = named((also(fn(x: f64) => x, 1, 3), 2))\n    \
+         let d = named((also(fn(x: str) -> f64 => 0.5, \"x\", 3), 2))\n    \
+         let e = named((also(half, 1, 3), 2))\n}\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), ["named(tuple<f64, i64>)"; 5]);
+}
+
+/// GEN-5l.2: a constructor whose fields have no type alone is still widened to
+/// a `T?` or to `any`, and one is to a parent whatever its fields are.
+#[test]
+fn a_constructor_is_compared_apart_from_its_fields() {
+    let checked = module(
+        "enum Side { buy, sell }\n\
+         struct Box<T> { value: T }\n\
+         abstract struct Base<T> { value: T }\n\
+         struct Child<T> : Base<T> { }\n\
+         operator outer<T>(a: T) -> i64\n\
+         impl const fn outer(a: Box<Side>?) -> i64 => 1\n\
+         impl const fn outer(a: Box<Side>) -> i64 => 2\n\
+         operator parent<T>(a: T) -> i64\n\
+         impl const fn parent(a: Base<i64>) -> i64 => 1\n\
+         impl const fn parent(a: Child<i64?>) -> i64 => 2\n\
+         const fn calls() {\n    let a = outer(Box(value: .buy))\n    \
+         let b = parent(Child(value: 1))\n}\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["outer(Box<Side>)", "parent(Child<i64?>)"]
+    );
 }

@@ -2,12 +2,15 @@
 //! candidates supply to the same written sequence (EXPR-9, GEN-5g,
 //! WRITE-7).
 
+use super::adapting::{adapts, parts_alike};
+use super::exact::same_struct;
 use super::{AdmissionOptions, Candidate, Chosen, Given, Typer, not_null, parameter_type};
 use crate::body::{
     Term,
     terms::{Aggregate, Literal},
 };
-use crate::hir::{Node, TypePackArgument};
+use crate::hir::{Expr, ExprKind, Node, TypePackArgument};
+use crate::layout_queries::LayoutChecks;
 use crate::program::{OperatorRef, Program};
 use crate::types::{Detail, Scalar, Signature, Type};
 use crate::values::braces::contextual_parts;
@@ -51,9 +54,10 @@ pub(super) fn may_compete(
     let alternative = |ty: &Type| matches!(ty, Type::Set(_) | Type::Dict { .. });
     let sized = |ty: &Type| matches!(ty, Type::List { size: Some(_), .. });
     candidates.len() > 1
-        && given
-            .iter()
-            .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
+        && given.iter().any(|arg| {
+            arg.by_place && arg.operand(program).is_some_and(contains_sequence)
+                || has_placed_sequence(program, &arg.value)
+        })
         && (names_type(candidates, given, wanted, alternative)
             // GEN-5g, condition 1: a fixed-size list another argument gives.
             || given.iter().any(|arg| arg.ty().any_part(&sized, &|_| false))
@@ -67,6 +71,18 @@ pub(super) fn may_compete(
                             .any(|ty| ty.any_part(&alternative, &|_| false))
                     })
             }))
+}
+
+/// Whether a constructor or a call that takes its type from its place, which is
+/// `value` or stands in it, has a list alone (GEN-2b, GEN-2e).
+fn has_placed_sequence(program: &Program, value: &Expr) -> bool {
+    let listed = |ty: &Type| ty.any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false);
+    let mut found = false;
+    value.walk_nodes(&mut |part| {
+        found |= matches!(part, Node::Expression(part)
+            if listed(&part.ty) && adapts(program, part));
+    });
+    found
 }
 
 /// Whether a candidate's parameter, an argument or the requested result has
@@ -161,9 +177,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
     /// than the selected combination does (GEN-5i, condition 1).
     pub(super) fn may_read_alike(&self, program: &Program, arg: &Given, ty: &Type) -> bool {
         let mut supplied = Vec::new();
-        if let Some(node) = arg.operand(program) {
-            collect(node, ty, self.lists, &mut supplied);
-        }
+        supply(program, arg, ty, self.lists, &mut supplied);
         compare(self.required, &supplied) == Specific::Same
     }
 
@@ -178,7 +192,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         };
         let mut supplied = Vec::new();
         if let Some(ty) = ty.filter(|ty| whole(ty)) {
-            collect(node, ty, self.lists, &mut supplied);
+            supply(program, arg, ty, self.lists, &mut supplied);
         }
         node.retain().operations().all(|part| {
             let part = part.view().ungrouped();
@@ -221,14 +235,143 @@ fn readings(
 ) -> Vec<Reading> {
     let mut result = Vec::new();
     for (arg, &place) in given.iter().zip(bound) {
-        if arg.by_place
+        if (arg.by_place || arg.alone.is_some())
             && let Some(ty) = parameter_type(signature, packs, place)
-            && let Some(node) = arg.operand(program)
         {
-            collect(node, ty, lists, &mut result);
+            supply(program, arg, ty, lists, &mut result);
         }
     }
     result
+}
+
+/// The readings that `ty` supplies to the sequences written in `arg`.
+fn supply(program: &Program, arg: &Given, ty: &Type, lists: &[Reading], out: &mut Vec<Reading>) {
+    let Some(node) = arg.operand(program) else {
+        return;
+    };
+    if arg.by_place {
+        collect(node, ty, lists, out);
+    }
+    let alone = arg.alone.as_ref().unwrap_or(&arg.value.ty);
+    collect_placed(program, (&arg.value, alone), node, ty, out);
+}
+
+/// GEN-2b, GEN-2e, GEN-5g: the readings that `ty` supplies to the sequences in
+/// the fields of a constructor that takes its type from its place, which is
+/// `value` or stands in it. A call that does so is read as one sequence: as a
+/// set or a dictionary where its place makes one of a list it gives alone.
+fn collect_placed(
+    program: &Program,
+    (value, alone): (&Expr, &Type),
+    node: Written<'_>,
+    ty: &Type,
+    out: &mut Vec<Reading>,
+) {
+    let node = node.ungrouped();
+    let ty = not_null(Some(ty)).unwrap_or(ty);
+    let mut part = |value: &Expr, node: Written<'_>, ty: &Type| {
+        collect_placed(program, (value, &value.ty), node, ty, out);
+    };
+    match &value.kind {
+        ExprKind::Tuple(entries) => {
+            if let Type::Tuple(types) = ty
+                && entries.len() == types.len()
+            {
+                for ((value, node), ty) in entries.iter().zip(node.entries()).zip(types) {
+                    part(value, node, ty);
+                }
+            }
+        }
+        ExprKind::Sequence(entries) => {
+            if let Type::List { element, .. } | Type::Set(element) = ty {
+                for (value, node) in entries.iter().zip(node.entries()) {
+                    part(value, node, element);
+                }
+            }
+        }
+        ExprKind::Pairs(entries) => {
+            if let Type::Dict { key, value } = ty {
+                for ((own_key, own_value), pair) in entries.iter().zip(node.entries()) {
+                    for ((own, node), ty) in
+                        ([own_key, own_value].into_iter().zip(pair.entries())).zip([key, value])
+                    {
+                        part(own, node, ty);
+                    }
+                }
+            }
+        }
+        ExprKind::Block { .. } | ExprKind::If { .. } => {
+            let branches = value.kind.branch_values().into_iter().flatten();
+            for (value, node) in branches.zip(node.contextual_values()) {
+                part(value, node, ty);
+            }
+        }
+        ExprKind::Construct { arguments, .. } => {
+            let types = program.field_types(ty).filter(|_| same_struct(alone, ty));
+            for (argument, (_, node)) in arguments.iter().zip(node.arguments()) {
+                let own = &argument.value;
+                let field = types.as_ref();
+                let field = field.and_then(|types| types.get(argument.parameter?));
+                let any = Type::Scalar(Scalar::Any);
+                match field.or_else(|| (*ty == any).then_some(ty)) {
+                    // EXPR-9: an `any` takes it with the lists it has alone.
+                    Some(ty) if *ty == any => collect(node, ty, &own_lists(own, node), out),
+                    Some(ty) => collect(node, ty, &[], out),
+                    None => continue,
+                }
+                let ty = field.unwrap_or(ty);
+                collect_placed(program, (own, &own.ty), node, ty, out);
+            }
+        }
+        ExprKind::Call { .. } if adapts(program, value) => {
+            if let Some(ty) = sequence_part(alone, ty) {
+                let source = node.retain();
+                out.push(Reading {
+                    source,
+                    ty: ty.clone(),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The lists that the brackets of `node` make in `value`, its reading.
+fn own_lists(value: &Expr, node: Written<'_>) -> Vec<Reading> {
+    let mut sources = Vec::new();
+    unexpected(node, &mut sources);
+    let mut lists = Vec::new();
+    value.walk_nodes(&mut |part| {
+        if let Node::Expression(read) = part
+            && matches!(read.ty, Type::List { .. })
+            && let Some(source) = sources.iter().find(|source| source.at() == read.at)
+        {
+            lists.push(Reading {
+                source: source.clone(),
+                ty: read.ty.clone(),
+            });
+        }
+    });
+    lists
+}
+
+/// What a value of type `alone` that has a list is read as in `place`: the set
+/// or the dictionary that its place makes of one, or else the list.
+fn sequence_part<'t>(alone: &'t Type, place: &'t Type) -> Option<&'t Type> {
+    match (alone, place) {
+        (Type::List { .. }, Type::Set(_) | Type::Dict { .. }) => Some(place),
+        _ => {
+            let parts = parts_alike(alone, place).or_else(|| parts_alike(alone, alone));
+            let parts = parts.into_iter().flatten();
+            let found: Vec<_> = parts
+                .filter_map(|(alone, place)| sequence_part(alone, place))
+                .collect();
+            (found.iter().copied())
+                .find(|ty| !matches!(ty, Type::List { .. }))
+                .or(found.first().copied())
+                .or_else(|| matches!(alone, Type::List { .. }).then_some(alone))
+        }
+    }
 }
 
 /// EXPR-9: an `any` expects no collection. Brackets given to it are a list,
@@ -657,7 +800,11 @@ impl<'a> Typer<'a> {
     /// took a set or a dictionary, with a typed binding that selects it.
     fn reading_warnings(&self, taken: &[Reading], alternatives: &[Reading]) -> Vec<Diagnostic> {
         let mut warnings = Vec::new();
-        for reading in taken.iter().filter(|reading| reading.list()) {
+        let written = |reading: &&Reading| {
+            let node = reading.source.view().ungrouped();
+            reading.list() && node.aggregate() == Some(Aggregate::Sequence)
+        };
+        for reading in taken.iter().filter(written) {
             let site = reading.source.site();
             // One of each kind: empty brackets can be both.
             let mut others: Vec<&Reading> = Vec::new();
