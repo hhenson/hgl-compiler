@@ -687,14 +687,20 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
     };
     // SET-1: a child's struct, tuple or list can have a dictionary in it whose
     // keys changed with no tick. Its writer told the map of that.
-    const bool part_keys = !is_dictionary(target.schema()->element_ts()) && holds_dictionary(*target.schema()->element_ts());
+    const auto* element = target.schema()->element_ts();
+    const bool dictionary_rows = is_dictionary(element);
+    const bool part_keys = !dictionary_rows && holds_dictionary(*element);
+    bool scan_rows = silent_rows;
     const auto forward_part_keys = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
         if (part_keys && result.contains(key)) {
             forward_silent_keys(result.at(key), child);
         }
     };
     if (data.structural_delta_current(now)) {
-        lost = lost || data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
+        const bool left = data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
+        lost = lost || left;
+        scan_rows = scan_rows || part_keys || left ||
+                    data.next_membership_added_slot() != hgraph::TS_DATA_NO_CHILD_ID;
         // MAP-7, SET-1: a key enters as its child starts and leaves as it stops.
         forward_keys(target, children);
         // END-4, END-5, END-9: a child can clear its window without
@@ -705,6 +711,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             if (data.slot_live(slot)) {
                 const auto child = input.at_slot(slot);
                 if (!child.valid()) {
+                    scan_rows = scan_rows || dictionary_rows;
                     withdraw(data.key_at_slot(slot), child);
                 }
             }
@@ -720,6 +727,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             const auto key = data.key_at_slot(slot);
             const auto source = input.at_slot(slot);
             if (!source.valid()) {
+                scan_rows = scan_rows || dictionary_rows;
                 withdraw(key, source);
                 forward_part_keys(key, source);
                 continue;
@@ -737,10 +745,15 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
                 publish_map_entry(entry, source);
             }
             forward_part_keys(key, source);
+            if (dictionary_rows && !scan_rows) {
+                silent_rows = forward_silent_row(entry, source, Keys::Changed) || silent_rows;
+            }
         }
     }
-    // Look for rows without a value only while there may be one.
-    if (silent_rows || data.structural_delta_current(now)) {
+    // Value writes also open a structural delta. On a value-only update,
+    // visit the modified rows above; rescan after membership or validity
+    // changes, or while a previously silent row can change keys off-delta.
+    if (scan_rows) {
         silent_rows = forward_silent_rows(target, children);
     }
     if (result.empty()) {
