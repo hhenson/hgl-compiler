@@ -2930,16 +2930,62 @@ mod tests {
         assert_eq!(names, ["key"]);
     }
 
+    /// #4136: `written` are link flags as CMake writes them, and `missing`
+    /// what is added for the directories they do not name.
     #[test]
     fn a_program_gets_each_run_path_that_a_kept_library_lacks_once() {
-        let mut link = vec![
-            "-Wl,-rpath,/sdk/lib:/sdk/library".to_string(),
-            "/deps/lib/libfmt.so".to_string(),
+        let cases: [(&[&str], &[&str], &[&str]); 7] = [
+            (
+                &["-Wl,-rpath,/sdk/lib:/sdk/library", "/deps/lib/libfmt.so"],
+                &["/sdk/lib", "/deps/lib", "/sdk"],
+                &["/deps/lib", "/sdk"],
+            ),
+            // CMake quotes a path with a space after the comma, or whole.
+            (
+                &[r#"-Wl,-rpath,"/empty cache/lib:/sdk/lib""#],
+                &["/empty cache/lib", "/sdk/lib"],
+                &[],
+            ),
+            (
+                &["'-Wl,-rpath,/empty cache/lib'"],
+                &["/empty cache/lib"],
+                &[],
+            ),
+            (
+                &[r"-Wl,-rpath,/empty\ cache/lib"],
+                &["/empty cache/lib"],
+                &[],
+            ),
+            // A directory that starts as another one does.
+            (
+                &[r#""-Wl,-rpath,/work/lib 2/lib""#],
+                &["/work/lib", "/work/lib 2/lib"],
+                &["/work/lib"],
+            ),
+            (
+                &[
+                    "-Wl,-rpath -Wl,/a",
+                    "-Xlinker -rpath=/b",
+                    "-Wl,-O1,-rpath,/c",
+                ],
+                &["/a", "/b", "/c"],
+                &[],
+            ),
+            (&[], &["/a,b", "/c d", "/a,b"], &["/a,b", "'/c d'"]),
         ];
-        let directories = ["/sdk/lib", "/deps/lib", "/sdk"].map(String::from);
-        for _ in 0..2 {
-            super::library::add_run_paths(&mut link, &directories);
-            assert_eq!(link[2..], ["-Wl,-rpath,/deps/lib", "-Wl,-rpath,/sdk"]);
+        for (written, directories, missing) in cases {
+            let mut link: Vec<String> = written.iter().map(|flag| flag.to_string()).collect();
+            let directories: Vec<String> =
+                directories.iter().map(|path| path.to_string()).collect();
+            let added: Vec<String> = missing
+                .iter()
+                .map(|path| format!("-Xlinker -rpath -Xlinker {path}"))
+                .collect();
+            // What was added is read again as a run path.
+            for _ in 0..2 {
+                super::library::add_run_paths(&mut link, &directories);
+                assert_eq!(link[written.len()..], added, "{written:?}");
+            }
         }
     }
 

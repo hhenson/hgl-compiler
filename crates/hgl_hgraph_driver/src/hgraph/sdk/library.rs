@@ -288,19 +288,39 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 /// has none for: a kept library has none of its own to find hgraph's
 /// libraries and their dependencies by.
 pub(super) fn add_run_paths(link: &mut Vec<String>, directories: &[String]) {
+    let mut named = run_paths(link);
     for directory in directories {
-        // A run path's list has `,` or `:` before each directory. A library
-        // that is linked by its path has neither.
-        let named = link.iter().any(|fragment| {
-            fragment.contains("-rpath")
-                && fragment.match_indices(directory.as_str()).any(|(at, _)| {
-                    let after = &fragment[at + directory.len()..];
-                    fragment[..at].ends_with([',', ':'])
-                        && !after.starts_with(|next: char| !":, \t'\"".contains(next))
-                })
-        });
-        if !named {
-            link.push(quoted(&format!("-Wl,-rpath,{directory}")));
+        if !named.contains(directory) {
+            // `-Wl,` would split a directory at a comma.
+            link.push(format!("-Xlinker -rpath -Xlinker {}", quoted(directory)));
+            named.push(directory.clone());
         }
     }
+}
+
+/// The directories that `link`, flags as the shell reads them, names as run
+/// paths: `-rpath DIR` or `-rpath=DIR`, given to the linker by `-Wl,` or by
+/// `-Xlinker`. A list of them has `:` between two.
+fn run_paths(link: &[String]) -> Vec<String> {
+    let words = shlex::split(&link.join(" ")).unwrap_or_default();
+    // What the linker is given, in order. The compiler's own flags are left out.
+    let mut given = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if let Some(flags) = word.strip_prefix("-Wl,") {
+            given.extend(flags.split(','));
+        } else if word == "-Xlinker" {
+            given.extend(words.next().map(String::as_str));
+        }
+    }
+    let mut named = Vec::new();
+    let mut given = given.into_iter();
+    while let Some(flag) = given.next() {
+        let list = match flag {
+            "-rpath" => given.next(),
+            _ => flag.strip_prefix("-rpath="),
+        };
+        named.extend(list.into_iter().flat_map(|list| list.split(':')));
+    }
+    named.into_iter().map(str::to_string).collect()
 }

@@ -46,7 +46,8 @@ fn a_second_cache_takes_the_kept_runtime_library() {
     let traced = argument(&trace);
     let store = root.join("libraries");
     let libraries = argument(&store);
-    for name in ["first", "second"] {
+    // CMake quotes the run paths of a cache with a space in its path.
+    for name in ["first", "second cache"] {
         let cache = argument(&root.join(name));
         let output = hgl_in(
             &["test", &source, "--target", "hgraph"],
