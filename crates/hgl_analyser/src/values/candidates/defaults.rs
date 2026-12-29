@@ -91,8 +91,7 @@ fn call_passes_result(
         let Detail::Callable(signature) = &program.modules[*module].details[index] else {
             return false;
         };
-        let (Some(result), Some(slot)) = (&signature.result, key.public_parameter(signature))
-        else {
+        let (Some(result), Some(slot)) = (&signature.result, key.input_parameter(signature)) else {
             return false;
         };
         let generics = &signature.generics;
@@ -103,8 +102,21 @@ fn call_passes_result(
             found[slot] = Some(Argument::Type(Type::Unknown));
         }
         infer_from_place(result, expected, false, generics, &mut found);
-        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
-        let place = generic_value_place(&signature.parameters[slot].ty, &own, &found);
+        // An open requested type can hide the shape of the result.
+        // Matching list<U> against T cannot bind U yet. Keep U symbolic
+        // in the input, but erase unbound generics absent from the result.
+        let unknown = Argument::Type(Type::Unknown);
+        let map: Vec<_> = generics
+            .iter()
+            .zip(&found)
+            .filter_map(|(generic, binding)| {
+                if binding.is_none() && mentions(result, &[generic.at]) {
+                    return None;
+                }
+                Some((generic.at, binding.as_ref().unwrap_or(&unknown)))
+            })
+            .collect();
+        let place = substitute_within(&signature.parameters[slot].ty, &map);
         takes_default_result(program, &argument, &place, operation)
     })
 }

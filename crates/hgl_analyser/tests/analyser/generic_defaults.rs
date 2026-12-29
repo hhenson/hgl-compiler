@@ -675,34 +675,42 @@ fn a_generic_read_does_not_hide_a_concrete_operator_failure() {
     }
 }
 
+const RESULT_OVERLOADS: &str = concat!(
+    "operator make<T>() -> T\n",
+    "impl const fn make() -> i64 => 1\n",
+    "impl const fn make() -> str => \"x\"\n",
+    "const fn pass<U>(v: U) -> U => v\n",
+    "const fn wrap<U>(v: U) -> list<U> => [v]\n",
+    "const fn same<U>(fixed: U, rest: ...U) -> U => fixed\n",
+);
+
 /// GEN-5, GEN-13: the requested result can decide an operator even
 /// when none of its operands reads a generic parameter.
 #[test]
 fn a_default_can_take_its_operator_result_from_the_call() {
-    let header = concat!(
-        "operator make<T>() -> T\n",
-        "impl const fn make() -> i64 => 1\n",
-        "impl const fn make() -> str => \"x\"\n",
-        "const fn pass<U>(v: U) -> U => v\n",
-    );
-    for expression in [
-        "make()",
-        "pass(make())",
-        "pass(pass(make()))",
-        "pass(v: make())",
+    let header = RESULT_OVERLOADS;
+    for (expression, integer, text, bad_type) in [
+        ("make()", "i64", "str", "bool"),
+        ("pass(make())", "i64", "str", "bool"),
+        ("pass(pass(make()))", "i64", "str", "bool"),
+        ("pass(v: make())", "i64", "str", "bool"),
+        ("same(make(), make())", "i64", "str", "bool"),
+        ("wrap(make())", "list<i64>", "list<str>", "list<bool>"),
     ] {
         let header = format!("{header}const fn n<T, const x: T = {expression}>() -> T => x\n");
         let checked = module(&format!(
-            "{header}const fn integer() -> i64 => n<i64>()\n\
-         const fn text() -> str => n<str>()\n\
-         const fn given() -> bool => n<bool, true>()\n"
+            "{header}const fn integer() -> {integer} => n<{integer}>()\n\
+             const fn text() -> {text} => n<{text}>()\n\
+             const fn given() -> bool => n<bool, true>()\n"
         ));
         assert!(checked.summary().is_empty(), "{}", checked.report);
 
-        let bad = module(&format!("{header}const fn bad() -> bool => n<bool>()\n"));
+        let bad = module(&format!(
+            "{header}const fn bad() -> {bad_type} => n<{bad_type}>()\n"
+        ));
         assert!(
             bad.findings.iter().any(|finding| {
-                finding.at.starts_with("m.hgl:7:")
+                finding.at.starts_with("m.hgl:9:")
                     && finding.code == "operator/operator.no_candidate"
             }),
             "{}",
@@ -722,6 +730,26 @@ fn a_default_can_take_its_operator_result_from_the_call() {
         }),
         "{}",
         child.report
+    );
+}
+
+/// FN-8, GEN-5: isolate the operator in the pack from the fixed input.
+#[test]
+fn a_homogeneous_pack_entry_takes_the_requested_result() {
+    let header = format!(
+        "{RESULT_OVERLOADS}const fn n<T, const v: T, const x: T = same(v, make())>() -> T => x\n"
+    );
+    let good = module(&format!("{header}const fn good() -> i64 => n<i64, 1>()\n"));
+    assert!(good.summary().is_empty(), "{}", good.report);
+    let bad = module(&format!(
+        "{header}const fn bad() -> bool => n<bool, true>()\n"
+    ));
+    assert!(
+        bad.findings.iter().any(|finding| {
+            finding.at.starts_with("m.hgl:9:") && finding.code == "operator/operator.no_candidate"
+        }),
+        "{}",
+        bad.report
     );
 }
 
