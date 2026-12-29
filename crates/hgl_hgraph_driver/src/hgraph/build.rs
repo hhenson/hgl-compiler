@@ -46,6 +46,9 @@ use super::{
     stamp::{Coverage, Stamp, file_digest},
 };
 
+/// The program manifest in a workspace.
+pub(super) const MANIFEST: &str = "build.ninja";
+
 /// The first line of the program manifest this compiler writes.
 pub(super) const MANIFEST_HEADER: &str =
     "# Written by hgl: the build of a program written by the hgraph target.";
@@ -529,8 +532,8 @@ impl Workspace {
                 .check(&self.directory.join(name), "build output")
         };
         self.inputs.check(&self.manifest(), "build manifest")?;
-        if plan.core_pch.is_some() {
-            check(CORE_WRAPPER)?;
+        if let Some(wrapper) = plan.core_wrapper() {
+            check(wrapper)?;
         }
         for provider in &output.providers {
             check(&inputs_path(provider))?;
@@ -569,22 +572,33 @@ impl Workspace {
         self.mark_child()?;
         let units = translation_units(output, tests);
         hgl_driver::progress::begin_counted(Phase::Generating, units);
-        for file in &output.files {
-            let path = self.directory.join(&file.path);
-            // The build stamp requires a regular copy of the debug source.
-            // Rename over an old symlink without following its target.
-            if Path::new(&file.path).starts_with(DEBUG_SOURCES)
-                && fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink())
-            {
-                write_text(&path, &file.text)?;
-            } else {
-                write_if_changed(&path, &file.text)?;
+        let mut debug_sources = Vec::new();
+        let generated = (|| {
+            for file in &output.files {
+                let path = self.directory.join(&file.path);
+                let debug_source = Path::new(&file.path).starts_with(DEBUG_SOURCES);
+                // Replace old debug source links with regular copies.
+                if debug_source
+                    && fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink())
+                {
+                    write_text(&path, &file.text)?;
+                } else {
+                    write_if_changed(&path, &file.text)?;
+                }
+                if debug_source {
+                    debug_sources.push(file.path.clone());
+                }
             }
-        }
+            Ok::<(), String>(())
+        })();
+        // Keep ownership even if generation stops before the manifest is written.
+        let recorded = Stamp::record_previous_optional(self, &debug_sources);
+        generated?;
+        recorded?;
         providers.write_inputs(&self.directory, files)?;
-        if plan.core_pch.is_some() {
+        if let Some(wrapper) = plan.core_wrapper() {
             write_if_changed(
-                &self.directory.join(CORE_WRAPPER),
+                &self.directory.join(wrapper),
                 &format!(
                     "{}\n#include \"mod-core.h\"\n",
                     hgl_hgraph::GENERATED_HEADER
@@ -601,7 +615,7 @@ impl Workspace {
 
     /// The manifest Ninja uses for this workspace.
     pub(super) fn manifest(&self) -> PathBuf {
-        self.directory.join("build.ninja")
+        self.directory.join(MANIFEST)
     }
 
     /// A checked-only test or interrupted generation can leave files in
@@ -676,6 +690,11 @@ pub(super) struct BuildPlan {
 }
 
 impl BuildPlan {
+    /// The generated header referenced by compilation commands when Core PCH is enabled.
+    pub(super) fn core_wrapper(&self) -> Option<&'static str> {
+        self.core_pch.as_ref().map(|_| CORE_WRAPPER)
+    }
+
     /// Every production unit and provider, plus the requested executables.
     pub(super) fn program(output: &Output, tests: bool) -> Self {
         let mut targets: Vec<_> = output
@@ -1529,6 +1548,64 @@ mod tests {
                 .core_pch
                 .is_none()
         );
+    }
+
+    /// A manifest write error after debug generation must preserve copy ownership.
+    #[test]
+    fn failed_manifest_keeps_debug_copy_digests_for_clean() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, true).unwrap();
+        let original = "debug-sources/core.hgl.source";
+        let edited = "debug-sources/calendar.hgl.source";
+        // A generated child makes the manifest destination a directory
+        // after preflight, so publishing the manifest itself fails.
+        let obstruction = "build.ninja/child";
+        let output = super::Output {
+            files: [original, edited, obstruction]
+                .into_iter()
+                .map(|path| hgl_hgraph::File {
+                    path: path.into(),
+                    text: "generated".into(),
+                })
+                .collect(),
+            units: vec![],
+            executables: vec![],
+            tests: vec![],
+            applications: vec![],
+            providers: vec![],
+        };
+        let description = super::Description {
+            family: super::Family::Gcc,
+            compiler: "g++".into(),
+            compile: vec![],
+            link: vec![],
+            header: None,
+            libraries: vec![],
+        };
+        let error = workspace
+            .write(
+                &output,
+                &super::BuildPlan::program(&output, false),
+                &super::Providers::default(),
+                &super::Files::default(),
+                &description,
+                false,
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("build.ninja could not be written"),
+            "{error}"
+        );
+        assert!(!root.join(".hgl-built.json").exists());
+        fs::remove_file(root.join(obstruction)).unwrap();
+        fs::remove_dir(workspace.manifest()).unwrap();
+
+        fs::write(root.join(edited), "edited").unwrap();
+        let previous = PreviousBuild::read(&workspace).unwrap();
+        crate::hgraph::clean::workspace(&workspace, Some(&previous)).unwrap();
+        assert!(!root.join(original).exists());
+        assert_eq!(fs::read(root.join(edited)).unwrap(), b"edited");
     }
 
     #[test]

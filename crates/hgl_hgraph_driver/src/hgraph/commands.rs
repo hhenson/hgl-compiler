@@ -226,9 +226,7 @@ impl<'a> BuildRequest<'a> {
                 } else {
                     Request::Build(self.tests)
                 };
-                if (!self.compile_commands || session.workspace.manifest().is_file())
-                    && let Some(built) = session.reused(&key, request)
-                {
+                if let Some(built) = session.reused(&key, request, self.compile_commands) {
                     return Ok(BuildStart::Hit(session, built));
                 }
                 if let Some(reason) = session.workspace.production_error {
