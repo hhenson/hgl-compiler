@@ -4,9 +4,9 @@
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
 use super::constants::one_of;
-use super::{ConstraintKey, conjoined_terms, guaranteed_member, pack_view};
+use super::{ConstraintKey, PackScope, conjoined_terms, guaranteed_member, pack_view};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
-use crate::body::terms::{CoreName, Head, Operand, Predicate, Term};
+use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::body::walk;
 use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, TypePackArgument};
@@ -37,6 +37,11 @@ impl StatedPack {
     /// The fewest types an instance gives it, and the most.
     pub(super) fn lengths(&self) -> (u64, Option<u64>) {
         (self.fewest, self.most)
+    }
+
+    /// GEN-10a: every admitted width is zero.
+    pub(super) fn is_empty(&self) -> bool {
+        self.most == Some(0)
     }
 }
 
@@ -253,7 +258,7 @@ pub(super) fn exact(pack: &TypePackArgument) -> bool {
 /// says: a position that only some of those lengths reach is not told
 /// (GEN-10). `names` is whether the pack's entries may be under names that a
 /// function or a named pack of the call gives.
-pub(super) fn has_key(
+fn has_key(
     pack: &TypePackArgument,
     key: &ConstantValue,
     names: bool,
@@ -508,14 +513,16 @@ impl Typer<'_> {
             &|node| node.predicate() != Some(Predicate::And),
             &mut conjuncts,
         );
-        for node in &conjuncts {
-            if node.predicate() == Some(Predicate::Not) {
-                let absent = node.operand(Operand::Sole);
-                let key = absent.and_then(|node| self.stated_key(&node.condition_term(), pack));
-                stated.keys.extend(key.map(|key| (key, false)));
-            } else if let Some(key) = self.stated_key(node, pack) {
-                stated.keys.push((key, true));
-            }
+        for node in conjuncts {
+            let Some((node, negated)) = peel_negation(node) else {
+                continue;
+            };
+            let key = self
+                .quantified_key(&node, pack)
+                .or_else(|| self.stated_key(&node, pack).map(|key| (key, true)));
+            stated
+                .keys
+                .extend(key.map(|(key, present)| (key, present != negated)));
         }
         // Each key is an entry of its own. A position counts the entries
         // before it, those under names too where a function has them.
@@ -534,6 +541,17 @@ impl Typer<'_> {
         }
         stated.fewest = stated.fewest.max(entries);
         stated
+    }
+
+    /// GEN-10a, GEN-17c: a singleton key test supplies membership evidence.
+    fn quantified_key(&self, node: &SourceUse, pack: Location) -> Option<(PackKey, bool)> {
+        let view = self.view_of(node.iteration_domain()?, pack)?;
+        if view.bare_name() != Some("arg_keys") {
+            return None;
+        }
+        let (operand, present) = quantified_operand(node)?;
+        let key = pack_key(&self.source_constant(&operand, None).ok()?)?;
+        Some((key, present))
     }
 
     /// The key that `node` says is in `arg_keys` of the pack at `pack`.
@@ -560,4 +578,73 @@ impl Typer<'_> {
         let binding = self.env.program.binding_of(name.owner, name.used)?;
         matches!(binding, Binding::Local { at, .. } if *at == pack).then_some(view)
     }
+}
+
+/// GEN-17c: whether `pack`, the callee's at `at`, has the key `value`, which a
+/// quantifier binds where `bound`. A key of another of the caller's packs whose
+/// keys are positions stands for one with the same number.
+pub(super) fn asked_key(
+    (program, scope): (&Program, &PackScope<'_>),
+    (at, pack): (Location, &TypePackArgument),
+    (value, bound): (&ConstantValue, Option<&ConstraintKey<'_>>),
+) -> Option<bool> {
+    let names = (scope.takes_names)(pack);
+    if let Some(key) = bound.and_then(|key| key.named) {
+        return key.within(program, (at, pack), names);
+    }
+    // GEN-17a, condition 3: a position is no name.
+    if matches!(value, ConstantValue::Int(_)) && only_names(program, at) {
+        return Some(false);
+    }
+    if bound.is_some_and(|key| !key.exact) {
+        return Some(pack.member(value).is_some());
+    }
+    has_key(pack, value, names, scope.caller_pack)
+}
+
+/// GEN-10a, GEN-17c: `any k { k == x }` asks for membership and
+/// `each k { k != x }` asks for absence, including over an empty pack.
+pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> {
+    let present = match node.quantifier()? {
+        CollectionMode::Any => true,
+        CollectionMode::All => false,
+        _ => return None,
+    };
+    let bound = node.quantifier_name()?;
+    let name = bound.text.as_ref();
+    let (compared, negated) = peel_negation(node.iteration_body()?)?;
+    let equal = present != negated;
+    let predicate = if equal {
+        Predicate::Equal
+    } else {
+        Predicate::NotEqual
+    };
+    if compared.predicate() != Some(predicate) {
+        return None;
+    }
+    let (left, right) = compared.predicate_pair()?;
+    let (left, right) = (left.ungrouped(), right.ungrouped());
+    let left_is_key = left.bare_name() == Some(name);
+    let right_is_key = right.bare_name() == Some(name);
+    let operand = match (left_is_key, right_is_key) {
+        (true, false) => right,
+        (false, true) => left,
+        _ => return None,
+    };
+    let is_key = |part: SourceUse| part.bare_name() == Some(name);
+    if operand.operations().any(is_key) {
+        return None;
+    }
+    Some((operand, present))
+}
+
+/// GEN-15: read through groups and count negations by their parity.
+fn peel_negation(node: SourceUse) -> Option<(SourceUse, bool)> {
+    let mut node = node.condition_term();
+    let mut negated = false;
+    while node.predicate() == Some(Predicate::Not) {
+        node = node.operand(Operand::Sole)?.condition_term();
+        negated = !negated;
+    }
+    Some((node, negated))
 }

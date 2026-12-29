@@ -1,4 +1,5 @@
-//! One pass of `each E in types(Ps)` or `any E in types(Ps)`, and of the
+//! The quantifiers over a pack or the fields of a struct, and one pass of
+//! `each E in types(Ps)` or `any E in types(Ps)`, and of the
 //! same over `field_types(T)`: the quantifier's body with its name bound
 //! to one type (GEN-10). Part of the `requires` evaluator ([`super`]).
 
@@ -7,7 +8,7 @@ use crate::values::operands::SourceOperands;
 
 /// GEN-10: the body of a quantifier with its name bound to `ty`, which
 /// is `entry` of a type pack where the quantifier visits one.
-pub(super) fn type_pass(
+fn type_pass(
     body: &SourceUse,
     of: &Condition,
     scope: &PackScope<'_>,
@@ -55,4 +56,180 @@ pub(super) fn type_pass(
         ..*of
     };
     holds_with_packs(body, &here, Some(scope), &nested)
+}
+
+/// GEN-10: test every selected type, with the quantifier's name bound
+/// to that member. One false test settles the verdict even where
+/// another is untold. An empty pack has no false or untold test.
+pub(super) fn each_holds(
+    node: &SourceUse,
+    of: &Condition,
+    scope: &PackScope<'_>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let existential = node.quantifier() == Some(CollectionMode::Any);
+    let bound = node.quantifier_name()?;
+    let iterable = node.iteration_domain()?;
+    let body = node.iteration_body()?;
+    if let Some((_, subject)) = field_view(iterable.clone()) {
+        // GEN-10: the type the view is of: a name an enclosing
+        // quantifier binds, or a generic parameter of the declaration.
+        // `alias::Row` is only a declaration of the module aliased.
+        let name = subject.bare_name();
+        let ty = name
+            .and_then(|name| {
+                keys.iter()
+                    .rev()
+                    .find(|key| key.name == name)
+                    .and_then(|key| match &key.argument {
+                        Argument::Type(ty) => Some(ty.clone()),
+                        Argument::Constant(_) | Argument::NoResult => None,
+                    })
+            })
+            .or_else(|| name.and_then(|name| (of.type_of)(name)))
+            .or_else(|| (scope.named)(&subject))?;
+        // "Over a type that is no struct neither quantifier holds."
+        let Some(types) = field_types(of.program, &ty)? else {
+            return Some(false);
+        };
+        let mut held = Some(!existential);
+        for ty in &types {
+            match type_pass(&body, of, scope, keys, (bound, ty), None) {
+                Some(value) if value == existential => return Some(value),
+                Some(_) => {}
+                None => held = None,
+            }
+        }
+        return held;
+    }
+    let (view, pack) = pack_view(iterable)?;
+    let pack_at = match of.program.binding_of(pack.owner, pack.used) {
+        Some(Binding::Local { at, .. }) => Some(*at),
+        _ => None,
+    };
+    let pack = (scope.pack)(&view, &pack)?;
+    let mut held = Some(!existential);
+    if view.bare_name() == Some("arg_keys") {
+        return keys_hold(node, of, scope, keys, (pack_at, pack));
+    }
+    for (position, ty) in pack.types.iter().enumerate() {
+        let (source, ty) = pack.element_source(ty);
+        let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
+        if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
+            continue;
+        }
+        let entry = pack_at.map(|pack| (pack, position));
+        match type_pass(&body, of, scope, keys, (bound, ty), entry) {
+            Some(value) if value == existential => {
+                // A decisive any-true or each-false answer needs an
+                // actual element. A symbolic pack may still be empty.
+                if source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0) {
+                    held = None;
+                } else {
+                    return Some(value);
+                }
+            }
+            Some(_) => {}
+            None => held = None,
+        }
+    }
+    held
+}
+
+/// GEN-10, GEN-17: the same over the keys of `pack`, the callee's at `pack_at`.
+fn keys_hold(
+    node: &SourceUse,
+    of: &Condition,
+    scope: &PackScope<'_>,
+    keys: &[ConstraintKey<'_>],
+    (pack_at, pack): (Option<Location>, &hir::TypePackArgument),
+) -> Option<bool> {
+    let existential = node.quantifier() == Some(CollectionMode::Any);
+    let bound = node.quantifier_name()?;
+    let body = node.iteration_body()?;
+    let mut held = Some(!existential);
+    let at = Location::new(scope.file, bound.span);
+    let exact = pack_keys::exact(pack);
+    // GEN-32: the call may give each of the types its key.
+    let names = !pack.keys_from_arguments && (scope.takes_names)(pack);
+    let named = (!exact && names)
+        .then(|| Some(pack_keys::NameKey::of(of.program, pack_at?, pack)))
+        .flatten();
+    // GEN-10a: an empty pack has no passes. For a mixed capture, keep
+    // the representative keys aligned with the types used by projection.
+    if !exact
+        && !pack.keys_from_arguments
+        && pack.types.iter().all(|ty| {
+            pack.element_source(ty)
+                .0
+                .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+        })
+    {
+        return held;
+    }
+    if let Some((operand, present)) = pack_keys::quantified_operand(node) {
+        let asked = constraint_key(&operand, keys);
+        // GEN-17: a representative key cannot witness membership. A name that
+        // is not known can, where the pack is known to have it.
+        if asked.is_some_and(|key| !key.exact && key.named.is_none()) {
+            return None;
+        }
+        if (!exact || asked.is_some_and(|key| key.named.is_some()))
+            && let Some(value @ (ConstantValue::Int(_) | ConstantValue::Str(_))) =
+                constraint_constant(&operand, asked, of, Some(scope))
+        {
+            let has = pack_keys::asked_key((of.program, scope), (pack_at?, pack), (&value, asked));
+            return has.map(|has| has == present);
+        }
+    }
+    let mut nested = keys.to_vec();
+    for (position, key) in pack.keys.iter().enumerate() {
+        let value = match key {
+            hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
+            hir::PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
+        };
+        nested.push(ConstraintKey {
+            name: bound.text.as_ref(),
+            at,
+            argument: Argument::Constant(Constant {
+                text: bound.text.as_ref().to_string(),
+                value,
+            }),
+            // GEN-17: the pass's key names an entry of the pack, which
+            // the nullable-tie replay reads as it reads the pack.
+            entry: pack_at.map(|pack| PackEntry {
+                name: at,
+                pack,
+                position,
+                key: Some(key.clone()),
+            }),
+            exact,
+            named,
+        });
+        // GEN-17: written operands such as Field<key> take this
+        // pass's key before falling back to an enclosing type binding.
+        let written = |operand: &SourceUse| {
+            (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
+        };
+        let here = Condition {
+            annotation: &written,
+            ..*of
+        };
+        let checked = holds_with_packs(&body, &here, Some(scope), &nested);
+        nested.pop();
+        match checked {
+            // As for a type: it needs an entry, which a pack may not have.
+            Some(value) if value == existential => {
+                let source = (pack.types.get(position)).and_then(|ty| pack.element_source(ty).0);
+                let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
+                if pack.keys_from_arguments || !source.is_some_and(empty) {
+                    return Some(value);
+                }
+                held = None;
+            }
+            Some(_) => {}
+            None => held = None,
+        }
+    }
+    held
 }

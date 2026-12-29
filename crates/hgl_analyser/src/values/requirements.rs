@@ -86,7 +86,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
-use type_pass::type_pass;
+use type_pass::each_holds;
 
 use super::SourceUse;
 pub(super) use super::requirement_solver::Unvalued;
@@ -4901,8 +4901,7 @@ struct ConstraintKey<'a> {
     argument: Argument,
     /// GEN-10: the pack entry the name is bound to on a pass over `types(Ps)`.
     entry: Option<PackEntry>,
-    /// Whether the pack of the pass has no entry that stands for a pack of
-    /// the caller's, so that its keys are known.
+    /// Whether this pass uses a concrete pack key.
     exact: bool,
     /// Where it stands for each name in a named pack of the caller's.
     named: Option<pack_keys::NameKey>,
@@ -4915,6 +4914,29 @@ impl ConstraintKey<'_> {
             Argument::Type(_) | Argument::NoResult => None,
         }
     }
+}
+
+/// GEN-17: the innermost quantifier binding of an operand.
+fn constraint_key<'a, 'b>(
+    operand: &SourceUse,
+    keys: &'a [ConstraintKey<'b>],
+) -> Option<&'a ConstraintKey<'b>> {
+    let name = operand.bare_name()?;
+    keys.iter().rev().find(|key| key.name == name)
+}
+
+/// GEN-17: read a quantifier key, a generic value, or a written constant.
+fn constraint_constant(
+    operand: &SourceUse,
+    bound: Option<&ConstraintKey<'_>>,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+) -> Option<ConstantValue> {
+    bound
+        .and_then(ConstraintKey::value)
+        .cloned()
+        .or_else(|| operand.bare_name().and_then(|name| (of.value_of)(name)))
+        .or_else(|| (scope?.constant)(operand, None))
 }
 
 type PackView<'a> = dyn Fn(&SourceUse, &SourceUse) -> Option<&'a hir::TypePackArgument> + 'a;
@@ -5130,20 +5152,10 @@ fn holds_subtree(
             if within && right.category_operand() {
                 return category_membership(left, Categories::written(right), of, scope, keys);
             }
-            let key = |operand: &SourceUse| {
-                let name = option(operand)?;
-                keys.iter()
-                    .rev()
-                    .find(|key| key.name == name)
-                    .and_then(ConstraintKey::value)
-            };
-            // GEN-17: a name a quantifier binds, a value parameter, or the
-            // constant written, as a value of its own type.
+            let key =
+                |operand: &SourceUse| constraint_key(operand, keys).and_then(ConstraintKey::value);
             let constant = |operand: &SourceUse| {
-                key(operand)
-                    .cloned()
-                    .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
-                    .or_else(|| (scope?.constant)(operand, None))
+                constraint_constant(operand, constraint_key(operand, keys), of, scope)
             };
             if let Some(held) =
                 pack_keys::name_relation(of.program, node, (left, right), keys, &constant)
@@ -5161,24 +5173,11 @@ fn holds_subtree(
                 }
                 let at = pack_keys::declared_at(of.program, &pack)?;
                 let pack = (scope.pack)(&view, &pack)?;
-                let names = (scope.takes_names)(pack);
-                if let Some((_, key)) = pack_keys::name_key(left, keys) {
-                    return key.within(of.program, (at, pack), names);
-                }
-                // GEN-17a, condition 3: a position is no name.
-                if matches!(left_key, ConstantValue::Int(_))
-                    && pack_keys::only_names(of.program, at)
-                {
-                    return Some(false);
-                }
-                // The key of a pass over a pack that holds the caller's is
-                // not known to be the entry's (#2989).
-                let bound =
-                    option(left).and_then(|name| keys.iter().rev().find(|key| key.name == name));
-                if bound.is_some_and(|key| !key.exact) {
-                    return Some(pack.member(&left_key).is_some());
-                }
-                return pack_keys::has_key(pack, &left_key, names, scope.caller_pack);
+                return pack_keys::asked_key(
+                    (of.program, scope),
+                    (at, pack),
+                    (&left_key, constraint_key(left, keys)),
+                );
             }
             if matches!(
                 node.predicate(),
@@ -5410,142 +5409,6 @@ fn queried_parameter(program: &Program, query: &SourceUse) -> Option<Location> {
         return None;
     };
     Some(*at)
-}
-
-/// GEN-10: test every selected type, with the quantifier's name bound
-/// to that member. One false test settles the verdict even where
-/// another is untold. An empty pack has no false or untold test.
-fn each_holds(
-    node: &SourceUse,
-    of: &Condition,
-    scope: &PackScope<'_>,
-    keys: &[ConstraintKey<'_>],
-) -> Option<bool> {
-    let existential = node.quantifier() == Some(CollectionMode::Any);
-    let bound = node.quantifier_name()?;
-    let iterable = node.iteration_domain()?;
-    let body = node.iteration_body()?;
-    if let Some((_, subject)) = field_view(iterable.clone()) {
-        // GEN-10: the type the view is of: a name an enclosing
-        // quantifier binds, or a generic parameter of the declaration.
-        // `alias::Row` is only a declaration of the module aliased.
-        let name = subject.bare_name();
-        let ty = name
-            .and_then(|name| {
-                keys.iter()
-                    .rev()
-                    .find(|key| key.name == name)
-                    .and_then(|key| match &key.argument {
-                        Argument::Type(ty) => Some(ty.clone()),
-                        Argument::Constant(_) | Argument::NoResult => None,
-                    })
-            })
-            .or_else(|| name.and_then(|name| (of.type_of)(name)))
-            .or_else(|| (scope.named)(&subject))?;
-        // "Over a type that is no struct neither quantifier holds."
-        let Some(types) = field_types(of.program, &ty)? else {
-            return Some(false);
-        };
-        let mut held = Some(!existential);
-        for ty in &types {
-            match type_pass(&body, of, scope, keys, (bound, ty), None) {
-                Some(value) if value == existential => return Some(value),
-                Some(_) => {}
-                None => held = None,
-            }
-        }
-        return held;
-    }
-    let (view, pack) = pack_view(iterable)?;
-    let pack_at = match of.program.binding_of(pack.owner, pack.used) {
-        Some(Binding::Local { at, .. }) => Some(*at),
-        _ => None,
-    };
-    let pack = (scope.pack)(&view, &pack)?;
-    let mut held = Some(!existential);
-    if view.bare_name() == Some("arg_keys") {
-        let at = Location::new(scope.file, bound.span);
-        let exact = pack_keys::exact(pack);
-        // GEN-32: the call may give each of the types its key.
-        let named = (!exact && !pack.keys_from_arguments && (scope.takes_names)(pack))
-            .then(|| Some(pack_keys::NameKey::of(of.program, pack_at?, pack)))
-            .flatten();
-        let mut nested = keys.to_vec();
-        for (position, key) in pack.keys.iter().enumerate() {
-            let value = match key {
-                hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
-                hir::PackKey::Position(position) => {
-                    ConstantValue::Int(i64::try_from(*position).ok()?)
-                }
-            };
-            nested.push(ConstraintKey {
-                name: bound.text.as_ref(),
-                at,
-                argument: Argument::Constant(Constant {
-                    text: bound.text.as_ref().to_string(),
-                    value,
-                }),
-                // GEN-17: the pass's key names an entry of the pack, which
-                // the nullable-tie replay reads as it reads the pack.
-                entry: pack_at.map(|pack| PackEntry {
-                    name: at,
-                    pack,
-                    position,
-                    key: Some(key.clone()),
-                }),
-                exact,
-                named,
-            });
-            // GEN-17: written operands such as Field<key> take this
-            // pass's key before falling back to an enclosing type binding.
-            let written = |operand: &SourceUse| {
-                (scope.annotation)(operand, &nested).or_else(|| (of.annotation)(operand))
-            };
-            let here = Condition {
-                annotation: &written,
-                ..*of
-            };
-            let checked = holds_with_packs(&body, &here, Some(scope), &nested);
-            nested.pop();
-            match checked {
-                // As below: it needs an entry, which this one may not have.
-                Some(value) if value == existential => {
-                    let source =
-                        (pack.types.get(position)).and_then(|ty| pack.element_source(ty).0);
-                    let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
-                    if pack.keys_from_arguments || !source.is_some_and(empty) {
-                        return Some(value);
-                    }
-                    held = None;
-                }
-                Some(_) => {}
-                None => held = None,
-            }
-        }
-        return held;
-    }
-    for (position, ty) in pack.types.iter().enumerate() {
-        let (source, ty) = pack.element_source(ty);
-        let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
-        if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
-            continue;
-        }
-        let entry = pack_at.map(|pack| (pack, position));
-        match type_pass(&body, of, scope, keys, (bound, ty), entry) {
-            Some(value) if value == existential => {
-                // A decisive any-true or each-false answer needs an
-                // actual element. A symbolic pack may still be empty.
-                if source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0) {
-                    held = None;
-                } else {
-                    return Some(value);
-                }
-            }
-            Some(_) => {}
-            None => held = None,
-        }
-    }
-    held
 }
 
 #[cfg(test)]
