@@ -20,6 +20,8 @@ pub(super) struct Extent {
     /// The positions of the list that is here; none where the program does
     /// not show how many.
     size: Option<i64>,
+    /// Whether this place may already hold a value, independent of its size.
+    may_hold_value: bool,
     /// The maximum size when paths may disagree on the exact size.
     upper: Option<i64>,
     /// The parts that differ from [`Extent::rest`], by position or by a
@@ -48,6 +50,7 @@ impl Extent {
     pub(super) fn empty() -> Extent {
         Extent {
             size: Some(0),
+            may_hold_value: false,
             upper: Some(0),
             parts: BTreeMap::new(),
             open: false,
@@ -58,6 +61,7 @@ impl Extent {
     pub(super) fn unknown() -> Extent {
         Extent {
             size: None,
+            may_hold_value: true,
             upper: None,
             parts: BTreeMap::new(),
             open: true,
@@ -104,6 +108,7 @@ impl Extent {
     fn merge(&self, other: &Extent, widen: bool) -> Extent {
         let mut met = Extent {
             size: self.size.filter(|_| self.size == other.size),
+            may_hold_value: self.may_hold_value || other.may_hold_value,
             upper: self
                 .upper
                 .zip(other.upper)
@@ -178,9 +183,27 @@ impl Extent {
 
     /// A removal may clear the value at this position (TYPE-16h).
     pub(super) fn may_remove(&mut self, at: i64) {
-        if let Some(part) = self.parts.get(&at) {
+        if let Some(part) = self.parts.get(&at).filter(|part| part.may_hold_value) {
             self.put(at, part.join(&Extent::empty()));
         }
+    }
+
+    /// An unknown removal can clear any child that may hold a value.
+    pub(super) fn may_remove_any(&mut self) {
+        let candidates: Vec<_> = self.parts.keys().copied().collect();
+        for at in candidates {
+            self.may_remove(at);
+        }
+    }
+
+    /// A growing list can remain unset after a delta if it still has
+    /// positions and none may hold a value (TYPE-16e).
+    pub(super) fn after_delta(mut self, grows: bool) -> Extent {
+        self.may_hold_value |= !grows
+            || self.size.is_none_or(|size| size == 0)
+            || self.open
+            || self.parts.values().any(|part| part.may_hold_value);
+        self
     }
 
     /// Nothing is known any longer of the parts here.
@@ -201,6 +224,7 @@ impl Extent {
         };
         let mut part = self.part(Some(at));
         part.set(rest, written);
+        self.may_hold_value = true;
         if step.grows {
             self.grow(Some(at));
         }

@@ -308,6 +308,19 @@ fn ignored_list_removals_keep_child_sizes() {
     }
 }
 
+/// TYPE-16h.6, TIME-7: an in-range removal of an unset child preserves its
+/// slots, so a later reduction can leave one slot and give it a value.
+#[test]
+fn removing_an_unset_list_keeps_its_slots() {
+    assert!(after(
+        "x: i64",
+        "list<list<i64>>",
+        "out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)])\n\
+         out = delta<list<list<i64>>>(removed: [0])",
+        "delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])"
+    ));
+}
+
 /// TIME-7: a write through a dictionary key leaves its siblings alone.
 #[test]
 fn a_dictionary_write_keeps_sibling_list_sizes() {

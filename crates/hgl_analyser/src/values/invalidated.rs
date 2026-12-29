@@ -944,7 +944,8 @@ impl Handler<'_> {
             // Null leaves the place as it was, but where it is its value.
             (ExprKind::Literal(Value::Null), _) if !matches!(place, Type::Nullable(_)) => held,
             (ExprKind::Delta { arguments }, Type::Delta(of)) => {
-                self.delta_leaves(arguments, of, held)
+                let grows = matches!(of.as_ref(), Type::List { size: None, .. });
+                self.delta_leaves(arguments, of, held).after_delta(grows)
             }
             _ => Extent::unknown(),
         }
@@ -981,19 +982,19 @@ impl Handler<'_> {
                     Some(_) => held,
                     None => self.resized(arguments, held),
                 };
-                // TYPE-16h: empty removals and removals of absent positions
+                // TYPE-16h: empty removals and removals of unset positions
                 // do nothing. A removal can affect only the position it names.
                 match self.property(arguments, 1).map(|removed| &removed.kind) {
                     Some(ExprKind::Sequence(entries)) => {
                         for entry in entries {
                             let Some(at) = self.constant(entry) else {
-                                held.may_drop();
+                                held.may_remove_any();
                                 break;
                             };
                             held.may_remove(at);
                         }
                     }
-                    Some(_) => held.may_drop(),
+                    Some(_) => held.may_remove_any(),
                     None => {}
                 }
                 let Some(entries) = self.property(arguments, 0) else {

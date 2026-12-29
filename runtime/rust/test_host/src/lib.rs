@@ -216,6 +216,10 @@ impl Running<'_> {
         let ended = simulation_bounds(config).and_then(|bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
+            // TIME-9a.2: a graph whose construction failed has no cycle.
+            if let Some(failure) = wiring.failure() {
+                return Err(single(failure));
+            }
             wiring.record_result::<T>();
             simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
                 if let Some(value) = publication::<T>(run) {
