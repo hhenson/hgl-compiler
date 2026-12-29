@@ -2,6 +2,7 @@
 //! written member types and what a `requires` proves about them.
 
 use super::{argument, hgl_in, scratch, text, write};
+use std::path::Path;
 
 /// GEN-7, GEN-10 and GEN-17: evidence that leaves a member's type unknown
 /// does not prove the callee's requirement at the declaration.
@@ -159,11 +160,16 @@ fn a_computed_pack_spread_emits_selected_key_captures() {
     );
     let checked = hgl_in(&["check", &file], &[], &[]);
     assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+    assert_hgraph_emits(&file, &root);
+}
+
+/// An accepted computed pack fixture must also emit for hgraph.
+fn assert_hgraph_emits(file: &str, root: &Path) {
     let out = root.join("out");
     let emitted = hgl_in(
         &[
             "emit",
-            &file,
+            file,
             "--target",
             "hgraph",
             "--out",
@@ -514,20 +520,7 @@ fn a_computed_pack_checks_only_the_selected_arm_of_a_nested_guard() {
         let stderr = text(&checked.stderr);
         assert_eq!(checked.status.code(), Some(i32::from(!valid)), "{stderr}");
         if valid {
-            let out = root.join("out");
-            let emitted = hgl_in(
-                &[
-                    "emit",
-                    &file,
-                    "--target",
-                    "hgraph",
-                    "--out",
-                    &argument(&out),
-                ],
-                &[],
-                &[],
-            );
-            assert_eq!(emitted.status.code(), Some(0), "{}", text(&emitted.stderr));
+            assert_hgraph_emits(&file, &root);
         } else {
             assert!(
                 stderr.contains("error[type/type.mismatch]")
