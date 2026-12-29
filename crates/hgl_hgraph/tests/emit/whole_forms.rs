@@ -2,6 +2,39 @@
 
 use super::emit;
 
+/// TYPE-16b: delta values have one endpoint. Their own delta is the
+/// entire held value, including for a delta embedded in a struct.
+#[test]
+fn distinct_delta_types_are_held_whole() {
+    let unit = written(concat!(
+        "module m\n",
+        "struct Quote { bid: i64 }\n",
+        "struct Update { change: delta<set<str>> }\n",
+        "fn members(x: delta<set<str>>) -> delta<set<str>> { when { return delta_value(x) } }\n",
+        "fn slots(x: delta<list<i64>>) -> delta<list<i64>> { when { return delta_value(x) } }\n",
+        "fn keyed(x: delta<dict<str, i64>>) -> delta<dict<str, i64>> { when { return delta_value(x) } }\n",
+        "fn quote(x: delta<Quote>) -> delta<Quote> { when { return delta_value(x) } }\n",
+        "fn nullable(x: delta<i64?>) -> delta<i64?> { when { return delta_value(x) } }\n",
+        "fn atomic_nullable(x: delta<atomic<list<i64>?>>) -> delta<atomic<list<i64>?>> {\n",
+        "    when { return delta_value(x) }\n",
+        "}\n",
+        "fn optional(x: delta<i64?>?) -> delta<i64?>? { when { return x } }\n",
+        "fn embedded(x: Update) -> delta<set<str>> {\n",
+        "    when modified(x.change) { return delta_value(x.change) }\n",
+        "}\n",
+    ));
+    for form in [
+        "::hgraph::TS<::hglrt::set_delta<",
+        "::hgraph::TS<::hglrt::list_delta<",
+        "::hgraph::TS<::hglrt::dict_delta<",
+        "::hgraph::TS<::hgl::m_hgl::m_::d_::Quote_hgl>",
+        "::hgraph::TS<::hglrt::nullable_delta<",
+        "::hgraph::TS<::hgraph::Optional<::hglrt::nullable_delta<",
+    ] {
+        assert!(unit.contains(form), "{form} in\n{unit}");
+    }
+}
+
 /// TYPE-9, TYPE-16, hgl-compiler#2562, #2600: `atomic<Quote?>` holds the whole
 /// optional, and has another form than `Quote?`, whose delta is by fields; a
 /// `result<i64, error>?` has a nullable scalar's.

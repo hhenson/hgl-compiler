@@ -999,6 +999,27 @@ struct std::hash<hglrt::list<T>> {
     std::size_t operator()(const hglrt::list<T>& value) const { return ::hglrt::hash_of(value); }
 };
 
+/// Distinct delta values are held whole by hgraph (TYPE-16b). Its scalar
+/// registry hashes them through the same value hash as HGL.
+template <class D>
+    requires (hglrt::detail::is_list_delta<D>::value ||
+              hglrt::detail::is_tuple_delta<D>::value ||
+              hglrt::detail::is_nullable_delta<D>::value)
+struct std::hash<D> {
+    std::size_t operator()(const D& value) const { return ::hglrt::hash_of(value); }
+};
+
+template <class D>
+    requires (hglrt::detail::is_list_delta<D>::value ||
+              hglrt::detail::is_tuple_delta<D>::value ||
+              hglrt::detail::is_nullable_delta<D>::value)
+struct hgraph::scalar_descriptor<D> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<D>();
+    }
+};
+
 /// A list is registered with hgraph as an atomic, under `hgl.` and its HGL
 /// type's name, the first time hgraph asks for its schema.
 template <class T>

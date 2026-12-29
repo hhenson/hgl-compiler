@@ -329,7 +329,6 @@ impl<'a> Typer<'a> {
         for position in [0, 1] {
             for (entry, value) in self.delta_entries(written, position) {
                 let at = entry.at();
-                note_symbolic(&value, at);
                 constants.push((entry, value.clone()));
                 let ConstantValue::Int(value) = value else {
                     continue;
@@ -412,7 +411,7 @@ impl<'a> Typer<'a> {
     /// Leaves a check of the delta at `node`, for what is written at `at`, to
     /// each instance of the declaration, which reads this body again with the
     /// arguments of its parameters in place (GEN-7).
-    fn leave_to_instances(&self, node: Written<'_>, at: Location) {
+    pub(super) fn leave_to_instances(&self, node: Written<'_>, at: Location) {
         self.env.program.defer_to_instances(
             self.env.declaration.typing_owner(),
             (node.owner, node.used),
@@ -428,7 +427,12 @@ impl<'a> Typer<'a> {
     /// second. What is compared is each entry written as a literal; one
     /// that is not is known only as the graph runs, which "makes no
     /// check". The later of the two entries is reported.
-    pub(super) fn delta_overlap(&mut self, ty: &Type, written: &[(usize, Written<'_>, Type)]) {
+    pub(super) fn delta_overlap(
+        &mut self,
+        node: Written<'_>,
+        ty: &Type,
+        written: &[(usize, Written<'_>, Type)],
+    ) {
         let Type::Delta(of) = ty else {
             return;
         };
@@ -442,6 +446,15 @@ impl<'a> Typer<'a> {
         // alike.
         let removed = self.delta_entries(written, 1);
         let changed = self.delta_entries(written, 0);
+        let own = self.value_parameters();
+        if let Some((entry, _)) = changed
+            .iter()
+            .chain(&removed)
+            .find(|(_, value)| value.names_one_of(&own))
+        {
+            // GEN-7l: the instance checks overlap and any list index bounds.
+            self.leave_to_instances(node, entry.at());
+        }
         for (changed, value) in changed {
             let clash = removed
                 .iter()

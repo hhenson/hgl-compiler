@@ -21,6 +21,8 @@ and not the whole book each time.
 - A dictionary written one entry at a time with a delta,
   `delta<dict<str, i64>>(updated: ...)` ([TYPE-16][types],
   [TIME-7][temporal]).
+- A position-book change carried whole to another node as
+  `delta<dict<str, i64>>` ([TYPE-16][types]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).

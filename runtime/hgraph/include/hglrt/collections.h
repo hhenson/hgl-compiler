@@ -796,3 +796,28 @@ template <class K, class V, class D>
 struct std::hash<hglrt::dict_delta<K, V, D>> {
     std::size_t operator()(const hglrt::dict_delta<K, V, D>& value) const { return ::hglrt::hash_of(value); }
 };
+
+/// TYPE-16b: each of these delta values occupies one whole-value endpoint.
+template <class K>
+struct hgraph::scalar_descriptor<hglrt::set_delta<K>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::set_delta<K>>();
+    }
+};
+
+template <class K, class V, class D>
+struct hgraph::scalar_descriptor<hglrt::dict_delta<K, V, D>> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::dict_delta<K, V, D>>();
+    }
+};
+
+template <hglrt::struct_change D>
+struct hgraph::scalar_descriptor<D> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<D>();
+    }
+};

@@ -64,7 +64,7 @@ pub(super) fn entry(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Enum | NamedKind::Native,
             ..
-        } | Type::Error
+        } | Type::Delta(_) | Type::Error
             | Type::Result { .. }
     )
 }
@@ -79,7 +79,9 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     match &**inner {
         Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => None,
         // TYPE-13: a result and an error are ordinary atomic values.
-        Type::Scalar(_) | Type::Error | Type::Result { .. } => emitter.named_type(inner),
+        Type::Scalar(_) | Type::Delta(_) | Type::Error | Type::Result { .. } => {
+            emitter.named_type(inner)
+        }
         // TYPE-14, TYPE-15: a struct TYPE-9 holds as a bundle is an
         // ordinary value, held whole as one endpoint's optional.
         Type::Named {
@@ -163,6 +165,7 @@ fn nullable_struct_field(
 ) -> bool {
     match ty {
         Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
+        Type::Delta(_) => super::types::cpp_type(program, ty).is_some(),
         Type::Named {
             kind: NamedKind::Struct,
             ..
@@ -170,6 +173,7 @@ fn nullable_struct_field(
         Type::Named { .. } => structs_enumeration(program, ty) || is_native_value(program, ty),
         Type::Nullable(inner) => {
             matches!(**inner, Type::Scalar(scalar) if !matches!(scalar, Scalar::Any))
+                || matches!(**inner, Type::Delta(_)) && super::types::cpp_type(program, inner).is_some()
                 || structs_enumeration(program, inner)
                 || is_native_value(program, inner)
         }

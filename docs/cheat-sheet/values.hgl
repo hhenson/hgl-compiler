@@ -91,6 +91,20 @@ test window_arrival {
     assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
 }
 
+# TYPE-16b, TYPE-16d: pass a delta whole and construct an empty one in a generic function.
+fn membership_change(members: set<str>) -> delta<set<str>> {
+    when modified(members) { return delta_value(members) }
+}
+const fn added_members(change: delta<set<str>>) -> set<str> => change.added
+fn new_members(members: set<str>) -> set<str> => added_members(membership_change(members))
+const fn empty_change<T>() -> delta<T> => delta<T>()
+
+test delta_connections {
+    let empty: set<str> = []
+    assert added_members(empty_change<set<str>>()) == empty
+    assert eval new_members(members: [["ann"], ["ann", "bob"]]) == [["ann"], ["bob"]]
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }
