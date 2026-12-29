@@ -121,6 +121,31 @@ fn read(w: rolling_window<i64, 3, 1>) -> i64 => both(w)
     has(&unit, "window_samples<::hgraph::Int>& b_hgl", 1);
 }
 
+/// FN-12: rotating seven borrowed lists and replacing the last one can
+/// reach 127 nonempty subsets. Only the seven single-slot overloads needed
+/// by the second caller should survive, alongside the ordinary definition.
+#[test]
+fn recursive_window_overloads_are_bounded_per_call() {
+    let unit = written(
+        "module m
+const fn rotate(a: list<i64>, b: list<i64>, c: list<i64>, d: list<i64>,
+                e: list<i64>, f: list<i64>, g: list<i64>, n: i64) -> i64 {
+    if n == 0 { return a[0] }
+    if a[0] > 0 { return rotate(b, c, d, e, f, g, a, n - 1) }
+    return rotate(b, c, d, e, f, g, [0], n - 1)
+}
+const fn many(xs: list<i64>) -> i64 => rotate(xs, xs, xs, xs, xs, xs, xs, 7)
+const fn few(xs: list<i64>) -> i64 => rotate(xs, [0], [0], [0], [0], [0], [0], 7)
+fn wide(w: rolling_window<i64, 3, 1>) -> i64 => many(w)
+fn narrow(w: rolling_window<i64, 3, 1>) -> i64 => few(w)
+",
+    );
+    has(&unit, "many_hgl(::hglrt::window_value(", 1);
+    has(&unit, "few_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "::hgraph::Int rotate_hgl(", 8);
+    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 8);
+}
+
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact
 /// `hglrt::` provider names and template arguments, including fixed-size
 /// `list<T, N>` passed to `len<T>(values: list<T>)`.

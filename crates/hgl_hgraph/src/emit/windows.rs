@@ -360,7 +360,10 @@ impl Emitter<'_> {
             }
         }
         if !views.is_empty() {
-            self.request_readers(root, views.keys().copied().collect());
+            let Some(readers) = self.plan_readers(root, views.keys().copied().collect()) else {
+                return BTreeMap::new();
+            };
+            self.window_readers.extend(readers);
         }
         views
     }
@@ -399,16 +402,23 @@ impl Emitter<'_> {
         true
     }
 
-    /// Group forwarded slots by invocation. Two calls of the same helper
-    /// can borrow different combinations, including through recursion.
-    fn request_readers(&mut self, root: FunctionId, slots: Vec<usize>) {
+    /// A recursive call can rotate and replace slots, reaching every subset
+    /// of borrowed parameters. Bound the complete plan for each root before
+    /// publishing any overloads. Counting even previously requested readers
+    /// makes the fallback independent of the order in which callers are seen.
+    fn plan_readers(&self, root: FunctionId, slots: Vec<usize>) -> Option<Readers> {
+        const MAX_OVERLOADS_PER_CALL: usize = 64;
+        let mut readers = Readers::new();
         let mut pending = vec![(root, slots)];
         while let Some((id, mut slots)) = pending.pop() {
             slots.sort_unstable();
             slots.dedup();
             let reader = (id.clone(), slots.clone());
-            if self.list_length(&id) || !self.window_readers.insert(reader) {
+            if self.list_length(&id) || !readers.insert(reader) {
                 continue;
+            }
+            if readers.len() > MAX_OVERLOADS_PER_CALL {
+                return None;
             }
             let function = self
                 .functions
@@ -425,6 +435,7 @@ impl Emitter<'_> {
                 pending.push((callee, parameters));
             }
         }
+        Some(readers)
     }
 }
 
