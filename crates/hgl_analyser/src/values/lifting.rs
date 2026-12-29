@@ -1322,17 +1322,19 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         (
             current @ Type::Named { .. },
             Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
                 arguments,
                 kind,
             },
-        ) if matches!(&*current, Type::Named { module: known, declaration: own, arguments: given, .. }
-                if (*known, *own) == (module, declaration) && given.len() != arguments.len())
+        ) if matches!(&*current, Type::Named { module: known, declaration: own, arguments: given, widths: previous, .. }
+                if (*known, *own) == (module, declaration) && (given.len() != arguments.len() || previous != &widths))
             && !whole(current) =>
         {
             let inferred = Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
@@ -1350,15 +1352,18 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             },
             Type::Named {
                 module: new_module,
                 declaration: new_declaration,
                 arguments: inferred,
+                widths: new_widths,
                 ..
             },
         ) if (*module, *declaration) == (new_module, new_declaration)
+            && *widths == new_widths
             && arguments.len() == inferred.len() =>
         {
             let mut changed = false;

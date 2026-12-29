@@ -591,7 +591,7 @@ impl Program {
         &self,
         field: FieldRef,
         structure: &Type,
-    ) -> Option<Vec<Argument>> {
+    ) -> Option<(Vec<Argument>, Option<crate::types::StructWidths>)> {
         let mut current = structure.clone();
         let mut budget = crate::INSTANCES;
         // A cycle of inheritance, which has been reported, ends here.
@@ -601,13 +601,14 @@ impl Program {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             } = current
             else {
                 return None;
             };
             if (module, declaration) == (field.module, field.declaration) {
-                return Some(arguments);
+                return Some((arguments, widths));
             }
             if !seen.insert((module, declaration)) {
                 return None;
@@ -616,13 +617,16 @@ impl Program {
                 return None;
             };
             budget = budget.checked_sub(1)?;
-            let bindings = read.single_arguments(&arguments);
+
             // The last parent whose members take this default gives it. A
             // parent that gives another default, or none, does not.
-            let supplier = read.parents.iter().rev().find(|parent| {
+            let mut parents = read.parents.iter().rev().filter_map(|parent| {
+                self.checked_struct_type_in(read, &arguments, widths.as_deref(), parent)
+            });
+            let supplier = parents.find(|parent| {
                 let Type::Named {
                     module, declaration, ..
-                } = self.checked_layout_type(parent, &bindings)
+                } = *parent
                 else {
                     return false;
                 };
@@ -633,7 +637,7 @@ impl Program {
                         matches!(detail, Detail::Struct(read) if read.members.iter().any(|member| member.default == Some(field)))
                     })
             })?;
-            current = self.checked_layout_type(supplier, &bindings);
+            current = supplier;
         }
     }
 }

@@ -78,7 +78,7 @@ fn conjuncts_reading(
 pub(super) fn conjuncts_of_spreads(
     program: &Program,
     callee: (usize, usize),
-    arguments: &[Argument],
+    arguments: (&[Argument], &[hir::TypePackArgument]),
 ) -> Vec<SourceUse> {
     let open = open_parameters(program, callee, arguments);
     if !open.contains(&true) {

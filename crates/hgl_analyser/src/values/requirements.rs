@@ -39,7 +39,9 @@ mod type_tests;
 mod unmatched;
 use crate::body::OwnerId;
 use crate::body::Use;
-use applied::{applied_packs, arguments_by_slot, open_parameters, packed_struct};
+use applied::{
+    applied_packs, arguments_by_slot, open_parameters, packed_struct, struct_applications,
+};
 pub(super) use branch_types::{check_branch_keys, made_in_branches};
 pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
@@ -125,8 +127,7 @@ use crate::program::{
 };
 use crate::type_facts::plain_value_type;
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
-    Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -319,7 +320,7 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
-        for (position, (struct_, arguments)) in found.iter().enumerate() {
+        for (position, (struct_, arguments, widths)) in found.iter().enumerate() {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -329,15 +330,40 @@ impl<'a> Typer<'a> {
             });
             // Two identical applications in one annotation have distinct
             // written entries. Count earlier occurrences only on failure.
-            self.struct_forwards_fit(at, *struct_, arguments, || {
+            self.struct_forwards_fit(at, *struct_, arguments, widths.as_deref(), || {
                 found[..position]
                     .iter()
                     .filter(|prior| **prior == found[position])
                     .count()
             });
             if !deferred && required(self.env.program, *struct_).is_some() {
-                self.requires_met(at, *struct_, arguments);
+                self.struct_requires_met(at, *struct_, arguments, widths.as_deref(), false);
             }
+        }
+    }
+
+    /// GEN-3, GEN-10d: supply separate pack bindings where the arguments
+    /// alone would give a different struct application.
+    pub(super) fn struct_requires_met(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+        inferred: bool,
+    ) {
+        let packs = crate::key_types::construction_packs(
+            self.env.program,
+            callee,
+            arguments,
+            widths,
+            inferred,
+        );
+        if packs.is_empty() {
+            self.requires_met(at, callee, arguments);
+        } else {
+            let slots = requirement_slots(self.env.program, callee, arguments, &packs);
+            self.pack_requires_met(at, callee, &slots, &packs);
         }
     }
 
@@ -727,7 +753,7 @@ impl<'a> Typer<'a> {
         {
             return Some(why.report(program, callee, at, condition));
         }
-        (judgeable(program, callee, generics)
+        (judgeable(program, callee, generics, &[])
             && self.solver.misdeclared() == misdeclared
             && !rejected_where_written(self.results.diagnostics, condition))
         .then(|| unjudged(program, callee, at, condition))
@@ -1296,7 +1322,11 @@ impl<'a> Typer<'a> {
         stated.extend(
             self.conjuncts_of_field_names(callee, (generics, type_packs))
                 .iter()
-                .chain(&conjuncts_of_spreads(program, callee, generics))
+                .chain(&conjuncts_of_spreads(
+                    program,
+                    callee,
+                    (generics, type_packs),
+                ))
                 .chain(&self.conjuncts_of_selected_types(callee, (generics, type_packs)))
                 .map(SourceUse::site),
         );
@@ -1523,7 +1553,7 @@ impl<'a> Typer<'a> {
             .conjuncts_of_operators(callee, (generics, packs))
             .iter()
             .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
-            .chain(&conjuncts_of_spreads(program, callee, generics))
+            .chain(&conjuncts_of_spreads(program, callee, (generics, packs)))
             .chain(&self.conjuncts_of_selected_types(callee, (generics, packs)))
             .map(SourceUse::site)
             .collect();
@@ -2099,13 +2129,16 @@ impl<'a> Typer<'a> {
         &mut self,
         (at, made): (Location, Location),
         callee: (usize, usize),
-        generics: &[Argument],
+        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         path: &dyn Fn() -> Vec<MakingCall>,
     ) -> bool {
         let past_requiring = self.solver.past_requiring();
         let misdeclared = self.solver.misdeclared();
         let cycles_before = self.solver.cycles();
-        let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
+        let slots = requirement_slots(self.env.program, callee, generics, packs);
+        let Some((condition, held, unvalued)) =
+            self.requires_told_with_packs(callee, &slots, packs, None)
+        else {
             return false;
         };
         // GEN-16: a cycle found under the test of this `requires` is
@@ -2128,7 +2161,7 @@ impl<'a> Typer<'a> {
                 }
                 Some(_) => return false,
                 None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
-                None if judgeable(program, callee, generics)
+                None if judgeable(program, callee, generics, packs)
                     && self.solver.misdeclared() == misdeclared
                     && !rejected_where_written(self.results.diagnostics, &condition) =>
                 {
@@ -4065,12 +4098,14 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
             }
         }
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             kind,
             arguments,
         } => Some(Type::Named {
+            widths,
             name,
             module,
             declaration,
@@ -4323,7 +4358,7 @@ fn requires_holds(
     // GEN-10d: a struct's application writes its pack's types among the
     // other arguments.
     let slotted = match declared_in.details.get(declaration) {
-        Some(Detail::Struct(read)) => read.slotted(generics),
+        Some(Detail::Struct(read)) if place.type_packs.is_empty() => read.slotted(generics),
         _ => Cow::Borrowed(generics),
     };
     let generics = slotted.as_ref();
@@ -4735,10 +4770,33 @@ pub(super) fn rejected_where_written(diagnostics: &Diagnostics, condition: &Sour
 /// compiler cannot judge: every argument is known. Where a struct's
 /// arguments do not say what its type pack holds, the application has
 /// another fault, or is read again once they do (GEN-3, GEN-10).
-fn judgeable(program: &Program, callee: (usize, usize), generics: &[Argument]) -> bool {
+fn judgeable(
+    program: &Program,
+    callee: (usize, usize),
+    generics: &[Argument],
+    packs: &[hir::TypePackArgument],
+) -> bool {
     all_known(generics)
-        && (packed_struct(program, callee).is_none()
+        && (!packs.is_empty()
+            || packed_struct(program, callee).is_none()
             || applied_packs(program, callee, generics).is_some())
+}
+
+/// GEN-10d: convert flat struct arguments to declaration slots once,
+/// before trials, stated requirements and rejection records use them.
+/// Without separate packs the solver itself settles written spreads.
+pub(super) fn requirement_slots<'a>(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &'a [Argument],
+    packs: &[hir::TypePackArgument],
+) -> Cow<'a, [Argument]> {
+    if !packs.is_empty()
+        && let Some(read) = packed_struct(program, callee)
+    {
+        return read.slotted_in(arguments, read.pack_widths(packs).as_deref());
+    }
+    Cow::Borrowed(arguments)
 }
 
 /// The rejection of a call or an application whose generic arguments are
@@ -4788,61 +4846,6 @@ pub(super) fn untold_with_reason(
         Location::new(declared_in.files[declared.file].file, condition.span()),
         "the condition that is not told",
     )
-}
-
-/// Every struct a type applies, at any depth, with the generic
-/// arguments it gives it: none for a struct that takes none.
-fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>)>) {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind,
-            ..
-        } => {
-            if *kind == NamedKind::Struct {
-                found.push(((*module, *declaration), arguments.clone()));
-            }
-            for argument in arguments {
-                if let Argument::Type(argument) = argument {
-                    struct_applications(argument, found);
-                }
-            }
-        }
-        Type::Tuple(elements) => elements
-            .iter()
-            .for_each(|element| struct_applications(element, found)),
-        Type::List { element, .. } => struct_applications(element, found),
-        Type::Set(inner)
-        | Type::Endpoint(inner)
-        | Type::Atomic(inner)
-        | Type::Delta(inner)
-        | Type::Trace { cell: inner, .. }
-        | Type::Nullable(inner)
-        | Type::StripNull(inner)
-        | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
-        Type::Dict { key, value } => {
-            struct_applications(key, found);
-            struct_applications(value, found);
-        }
-        Type::RollingWindow { value, .. } => struct_applications(value, found),
-        Type::Result { value, error } => {
-            struct_applications(value, found);
-            struct_applications(error, found);
-        }
-        Type::Function(function) => function
-            .types()
-            .for_each(|ty| struct_applications(ty, found)),
-        Type::TypeValue
-        | Type::Scalar(_)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Signal
-        | Type::Error
-        | Type::ErrorContext
-        | Type::Unknown => {}
-    }
 }
 
 /// Whether a candidate's condition holds at a call. `None` when it

@@ -858,6 +858,7 @@ fn struct_fault(
         module,
         declaration,
         arguments,
+        widths,
         kind: NamedKind::Struct,
         ..
     } = application
@@ -881,7 +882,7 @@ fn struct_fault(
     };
     // A pack takes a sequence of the arguments, which is not put in place
     // here.
-    let map = read.single_arguments(arguments);
+    let map = read.single_arguments_in(arguments, widths.as_deref());
     let own: Vec<Location> = map.iter().map(|(at, _)| *at).collect();
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
