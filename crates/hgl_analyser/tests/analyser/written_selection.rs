@@ -557,7 +557,7 @@ const fn rejected(q: bool) -> i64 => real<i64>(7)",
     );
 }
 
-/// FN-8, GEN-8: forwarded elements also fit the written public pack type.
+/// FN-8, GEN-2b, GEN-8: forwarded elements must fit the written public pack type.
 #[test]
 fn a_forwarded_float_fits_no_public_integer_pack() {
     let checked = module(
@@ -569,7 +569,7 @@ const fn rejected() -> i64 => relay(2.0)",
     let summary = checked.summary();
     let mismatched = summary
         .iter()
-        .any(|line| line.contains("type/type.mismatch"));
+        .any(|line| line.contains("operator/operator.no_candidate"));
     assert!(mismatched, "{summary:?}");
 }
 
@@ -580,7 +580,7 @@ fn an_input_that_disagrees_with_a_written_generic_rules_out_the_operator() {
     let checked = module(
         "operator g<T>(a: T, b: T) -> T
 impl const fn g<T>(a: T, b: T) -> T => a
-const fn valid() -> f64 => g<f64>(1, 2)
+const fn accepts_literals() -> f64 => g<f64>(1, 2)
 const fn invalid(n: i64) -> f64 => g<f64>(n, 2)",
     );
     let codes: Vec<_> = checked

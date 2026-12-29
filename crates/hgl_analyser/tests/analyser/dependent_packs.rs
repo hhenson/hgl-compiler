@@ -702,7 +702,7 @@ const fn used() -> i64 => relay(leaf, 5, 2)"#,
     assert_eq!(found.rule, "GEN-5");
 }
 
-/// GEN-8, EXPR-5: a written type fixes the public input before checking
+/// GEN-2b, GEN-5, GEN-8: a written type fixes the public input before checking
 /// whether the spread call can omit another input.
 #[test]
 fn a_spread_operator_call_checks_written_input_types_before_selection() {
@@ -720,7 +720,7 @@ const fn used() -> i64 => relay(5, 2)"#,
     let [found] = checked.findings.as_slice() else {
         panic!("{}", checked.report);
     };
-    assert_eq!(found.code, "type/type.mismatch");
+    assert_eq!(found.code, "operator/operator.no_candidate");
 }
 
 /// EXPR-10, FN-18: the braces give a parameter the declaration writes

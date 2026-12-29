@@ -367,7 +367,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit(name, public, said, &given) {
+        if !self.written_operator_inputs_fit((name, operator), public, said, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -2607,7 +2607,7 @@ impl<'a> Typer<'a> {
     /// GEN-2b: an input mismatch rules out every candidate.
     fn written_operator_inputs_fit(
         &mut self,
-        name: &TokenSite,
+        (name, operator): (&TokenSite, OperatorRef),
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &[Given],
@@ -2723,9 +2723,13 @@ impl<'a> Typer<'a> {
             self.take_back(mark, false);
         }
         let fits = rejected.is_empty();
+        // MAP-2: core's private position selection is handled by the
+        // compiler and checks its input directly.
+        let selects_position =
+            super::position_selection::is_position_selection(self.env.program, operator);
         let (mismatches, other): (Vec<_>, Vec<_>) = rejected
             .into_iter()
-            .partition(|report| report.code.as_str() == codes::TYPE_MISMATCH);
+            .partition(|report| !selects_position && report.code.as_str() == codes::TYPE_MISMATCH);
         if !mismatches.is_empty() {
             let mut report = error(
                 Category::Operator,

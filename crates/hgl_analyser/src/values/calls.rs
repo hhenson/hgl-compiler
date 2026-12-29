@@ -1538,10 +1538,7 @@ impl<'a> Typer<'a> {
                 })
             };
             let unfit = |position: &Type| {
-                substitute(position).is_some_and(|placed| {
-                    connection_in_ordinary(program, &placed)
-                        || placed.any_part(&|part| matches!(part, Type::Signal), &|_| false)
-                })
+                substitute(position).is_some_and(|placed| connection_in_ordinary(program, &placed))
             };
             let rejected = if value {
                 inputs().chain(&signature.result).any(unfit)
