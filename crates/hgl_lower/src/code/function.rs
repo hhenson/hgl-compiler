@@ -15,7 +15,7 @@ use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::nodes::{Local, Role};
 use crate::operations::Operations;
-use hgl_analyser::hir::{Body, Expectations};
+use hgl_analyser::hir::{Body, Callee, Expectations, ExprKind, Node, Stmt, walk_statement_nodes};
 use hgl_analyser::{DeclarationKind, Program, Role as Declared, Type};
 use hgl_diagnostics::Location;
 
@@ -52,6 +52,10 @@ pub struct Function {
     /// Which contextual reads in the checks and the body end the function
     /// with its own error (ERR-5).
     pub propagates: Propagation,
+    /// FN-12: for a unary list reader, the functions that also receive
+    /// the list. None if any other use needs the whole value. A target
+    /// borrowing the members must support every call in the chain.
+    pub list_calls: Option<Vec<FunctionId>>,
     /// The statements in execution order.
     pub body: Block,
 }
@@ -182,9 +186,71 @@ impl Function {
             checked,
             raises: Raises::of(lower.signature.result.as_ref()),
             propagates,
+            list_calls: list_calls(lower, expectations),
             body: lower.block(&lower.body.statements),
         }
     }
+}
+
+/// FN-12, CTRL-12, EXPR-7: account for each direct parameter read by
+/// its enclosing loop, index or unary call. Keeping or returning the
+/// list itself, for example, leaves an unaccounted read.
+fn list_calls(lower: &Lower, guards: Option<&Expectations>) -> Option<Vec<FunctionId>> {
+    let [parameter] = lower.signature.parameters.as_slice() else {
+        return None;
+    };
+    if parameter.var || !matches!(parameter.ty, Type::List { size: None, .. }) {
+        return None;
+    }
+    let instances = lower.calls.instances;
+    let mut calls = Vec::new();
+    let mut captures_list = false;
+    let mut reads = 0;
+    let mut supported = 0;
+    let mut check = |node: Node<'_>| match node {
+        Node::Statement(Stmt::For { sequence, .. }) if sequence.local_read() == Some(0) => {
+            supported += 1;
+        }
+        Node::Expression(expr) => match &expr.kind {
+            // FN-14: captures are implicit reads outside this walk.
+            ExprKind::StaticCallable(callee) => {
+                if let Callee::Anonymous(function) = callee.as_ref() {
+                    captures_list |= function.captures.contains(&0);
+                }
+            }
+            ExprKind::Call {
+                callee: Callee::Anonymous(function),
+                ..
+            } => captures_list |= function.captures.contains(&0),
+            ExprKind::Index { base, .. } if base.local_read() == Some(0) => supported += 1,
+            ExprKind::Call {
+                callee, arguments, ..
+            } => {
+                if let [arg] = arguments.as_slice()
+                    && arg.value.local_read() == Some(0)
+                    && let Some(target) = callee.declaration()
+                {
+                    let made = instances.find_call(lower.program, callee, arguments);
+                    calls.push(FunctionId {
+                        declaration: target,
+                        instance: made.map(|instance| instance.suffix.clone()),
+                    });
+                    supported += 1;
+                }
+            }
+            _ if expr.named_local() == Some(0) => reads += 1,
+            _ => {}
+        },
+        _ => {}
+    };
+    walk_statement_nodes(&lower.body.statements, &mut check);
+    // FN-20: guards have their own locals with the same parameters.
+    if let Some(guards) = guards {
+        for line in &guards.lines {
+            line.condition.walk_nodes(&mut check);
+        }
+    }
+    (!captures_list && reads == supported).then_some(calls)
 }
 
 /// The locals of `body`. One that holds a caller's endpoint, which a

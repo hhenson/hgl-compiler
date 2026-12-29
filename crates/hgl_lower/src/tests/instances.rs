@@ -26,6 +26,43 @@ fn call(body: &hgl_analyser::hir::Body) -> (&Callee, &[Argument]) {
     (callee, arguments)
 }
 
+/// FN-12, FN-20, GEN-2: a guard and body can both forward the borrowed
+/// list to a concrete reader. Returning the list needs ownership.
+#[test]
+fn list_reads_record_the_selected_instance_and_reject_escaping_lists() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+errors { "input.empty" }
+const fn oldest<T>(xs: list<T>) -> T => xs[0]
+const fn checked(xs: list<i64>) -> i64
+    expect oldest(xs) > 0 raises "input.empty"
+=> oldest(xs)
+const fn kept(xs: list<i64>) -> list<i64> => xs
+"#,
+    )]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let limits = CallableLimits {
+        size: 128,
+        depth: 16,
+        growth: 16,
+    };
+    let lowered = crate::lower(&program, limits, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").expect("fixture module");
+    let find = |name: &str| {
+        let index = declaration(&program.modules[module], name);
+        lowered.functions.get((module, index), None).unwrap()
+    };
+    let calls = find("checked").list_calls.as_ref().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    let oldest = declaration(&program.modules[module], "oldest");
+    assert_eq!(calls[0].declaration, (module, oldest));
+    assert!(calls[0].instance.is_some());
+    assert!(find("kept").list_calls.is_none());
+}
+
 /// TST-1 and UNIT-13: enum constants from different tests identify
 /// different generic types, even when their enum and member names match.
 #[test]

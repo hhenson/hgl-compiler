@@ -30,12 +30,10 @@
 //! select on their own window result, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
-use hgl_analyser::hir::{
-    Callee, EndpointOperation, Expr, ExprKind, Hook, Node, Publication, Stmt, walk_statement_nodes,
-};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Endpoint, Instance, Pass, Source};
+use hgl_lower::code::{Call, Endpoint, FunctionId, Instance, Pass, Source};
 use hgl_lower::types::fixed_list_size;
 
 use hgl_lower::nodes::When;
@@ -339,121 +337,48 @@ impl Emitter<'_> {
         let view = self.observation_view(locals, local)?;
         let instance = match call.instance {
             Instance::Single => None,
-            Instance::Made(position) => Some(position),
+            Instance::Made(position) => Some(self.instances.at(position)?.suffix.clone()),
             Instance::Missing(_) => return None,
         };
-        let readers = self.window_calls(call.declaration?, instance, &ty)?;
+        let root = FunctionId {
+            declaration: call.declaration?,
+            instance,
+        };
+        let readers = self.window_calls(root, &ty)?;
         self.window_readers.extend(readers);
         scope.acted = true;
         scope.read = true;
         Some(format!("{}({view})", library("borrow_window")))
     }
 
-    /// Check the whole chain before requesting any overload. Count every
-    /// read of parameter zero against the direct uses the view supports.
-    /// A return of the list, a binding, or an unknown call needs ownership.
-    fn window_calls(
-        &self,
-        root: (usize, usize),
-        instance: Option<usize>,
-        window: &Type,
-    ) -> Option<Readers> {
+    /// FN-12: require support for every call identified by value lowering.
+    /// Core's length operation already takes the view directly.
+    fn window_calls(&self, root: FunctionId, window: &Type) -> Option<Readers> {
         let Type::RollingWindow { value, .. } = window else {
             return None;
         };
-        let mut pending = vec![(root, instance)];
+        let mut pending = vec![root];
         let mut readers = Readers::new();
-        while let Some(((module, index), position)) = pending.pop() {
-            let declared = &self.program.modules[module];
+        while let Some(id) = pending.pop() {
+            let (module, index) = id.declaration;
             if Some(module) == self.program.core()
                 && names::provider(self.program, self.operations, module, index)
                     .is_some_and(|(name, _)| name == "len_list_T_")
             {
                 continue;
             }
-            let (signature, body, guards, suffix) = match position {
-                Some(position) => {
-                    let made = self.instances.at(position)?;
-                    (
-                        &made.signature,
-                        &made.body,
-                        made.expectations.as_ref(),
-                        Some(made.suffix.clone()),
-                    )
-                }
-                None => {
-                    if self.instances.instanced(self.program, module, index) {
-                        return None;
-                    }
-                    let hgl_analyser::Detail::Callable(signature) = declared.details.get(index)?
-                    else {
-                        return None;
-                    };
-                    (
-                        signature,
-                        declared.bodies.get(index)?.as_ref()?,
-                        declared.expectations.get(index),
-                        None,
-                    )
-                }
-            };
-            if !readers.insert((module, index, suffix)) {
+            let function = self.functions.get(id.declaration, id.instance.as_deref())?;
+            if !readers.insert((module, index, id.instance)) {
                 continue;
             }
-            let [parameter] = signature.parameters.as_slice() else {
+            let calls = function.list_calls.as_ref()?;
+            let Type::List { element, .. } = &function.locals.first()?.ty else {
                 return None;
             };
-            if parameter.var
-                || !matches!(&parameter.ty, Type::List { element, size: None } if element == value)
-            {
+            if element != value {
                 return None;
             }
-            let mut captures_list = false;
-            let mut reads = 0;
-            let mut supported = 0;
-            let mut check = |node: Node<'_>| match node {
-                Node::Statement(Stmt::For { sequence, .. }) if sequence.local_read() == Some(0) => {
-                    supported += 1;
-                }
-                Node::Expression(expr) => match &expr.kind {
-                    // FN-14: captures are implicit reads outside this walk.
-                    ExprKind::StaticCallable(callee) => {
-                        if let Callee::Anonymous(function) = callee.as_ref() {
-                            captures_list |= function.captures.contains(&0);
-                        }
-                    }
-                    ExprKind::Call {
-                        callee: Callee::Anonymous(function),
-                        ..
-                    } => captures_list |= function.captures.contains(&0),
-                    ExprKind::Index { base, .. } if base.local_read() == Some(0) => supported += 1,
-                    ExprKind::Call {
-                        callee, arguments, ..
-                    } => {
-                        if let [arg] = arguments.as_slice()
-                            && arg.value.local_read() == Some(0)
-                            && let Some(target) = callee.declaration()
-                        {
-                            let made = self.instances.find_call(self.program, callee, arguments);
-                            pending.push((target, made.map(|instance| instance.position())));
-                            supported += 1;
-                        }
-                    }
-                    _ if expr.named_local() == Some(0) => reads += 1,
-                    _ => {}
-                },
-                _ => {}
-            };
-            walk_statement_nodes(&body.statements, &mut check);
-            // FN-20: guards have their own locals with the same parameters.
-            if let Some(guards) = guards {
-                for line in &guards.lines {
-                    line.condition.walk_nodes(&mut check);
-                }
-            }
-            if captures_list || reads != supported {
-                return None;
-            }
+            pending.extend_from_slice(calls);
         }
         Some(readers)
     }

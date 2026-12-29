@@ -161,9 +161,10 @@ impl Emitter<'_> {
         self.piece.text = within(namespace.as_deref(), &format!("{comment}{text}"));
 
         // FN-12: reuse the emitted body verbatim. Only the parameter changes.
-        // Calls request this overload after checking every use of the list.
+        // Lowering rules out functions that keep the list. The caller
+        // checks the remaining chain of forwarded calls.
         if let [parameter] = signature.parameters.as_slice()
-            && !parameter.var
+            && lowered.list_calls.is_some()
             && let Type::List {
                 element,
                 size: None,
