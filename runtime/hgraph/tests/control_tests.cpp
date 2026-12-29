@@ -448,6 +448,29 @@ TEST_CASE("the copies of what follows a selection make its calls once, and each 
     CHECK(hglrt::provided<&provided_count>(1) == 4);
 }
 
+TEST_CASE("a module constant first read in one copy of what follows takes no call of the next (UNIT-13, CTRL-5)") {
+    provided_calls = 0;
+    (void)visits_after([](hgraph::Wiring& wiring) {
+        const auto inner = []() -> const i64& {
+            static const i64 value = hglrt::module_constant([] { return hglrt::provided<&provided_count>(1); });
+            return value;
+        };
+        const auto constant = [&]() -> const i64& {
+            static const i64 value =
+                hglrt::module_constant([&] { return inner() + hglrt::provided<&provided_count>(1); });
+            return value;
+        };
+        const hglrt::SharedContinuation shared{1};
+        for (int copy = 0; copy < 3; ++copy) {
+            const hglrt::Continuation tail{1};
+            CHECK(constant() == 3);
+            CHECK(hglrt::provided<&provided_count>(5) == 7);
+            CHECK(count_visit(wiring) == 0);
+        }
+    });
+    CHECK(provided_calls == 7);
+}
+
 TEST_CASE("the calls that a provider's function makes are part of its own (FN-3, NATIVE-7)") {
     provided_calls = 0;
     CHECK(visits_after([](hgraph::Wiring& wiring) {

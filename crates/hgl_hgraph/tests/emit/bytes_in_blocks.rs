@@ -177,7 +177,12 @@ fn given(x: i64, const own: bytes) -> bool {
 }
 "#,
     );
-    let made = |ty: &str| format!("static const {ty} value_ = ::hglrt::constant_value<{ty}>(");
+    let made = |ty: &str| {
+        format!(
+            "static const {ty} value_ = ::hglrt::module_constant([&]() -> {ty} {{ \
+             return ::hglrt::constant_value<{ty}>("
+        )
+    };
     has(&unit, &made("::hglrt::bytes"), 2);
     has(&unit, &made("::hgraph::Bool"), 2);
     has(&unit, &made("::hglrt::list<::hglrt::bytes>"), 1);
@@ -187,6 +192,8 @@ fn given(x: i64, const own: bytes) -> bool {
         1,
     );
     has(&unit, "constant_value<", 6);
+    // UNIT-13, CTRL-5: each that is no literal keeps its calls to itself.
+    has(&unit, "value_ = ::hglrt::module_constant(", 8);
 }
 
 /// TYPE-24, condition 2, FN-6: the member is read of a value, and of what a

@@ -103,14 +103,17 @@ inline thread_local bool wiring_continues = false;
 /// Keeps what the call that `call_made` was last asked for gives.
 void keep_call(WiredCall call, std::string_view key, const std::any& given);
 
-/// While it lives, a call that is kept is being made. The calls that it makes are
-/// part of it: it is not made again, and so neither are they.
-class CallBeingMade {
+/// While it lives, the calls made are not kept: those that a kept call makes are part
+/// of it, and those of a module constant's value are made at its first read alone.
+class CallsNotKept {
   public:
-    CallBeingMade() { wiring_continues = false; }
-    ~CallBeingMade() { wiring_continues = true; }
-    CallBeingMade(const CallBeingMade&) = delete;
-    CallBeingMade& operator=(const CallBeingMade&) = delete;
+    CallsNotKept() : before_(std::exchange(wiring_continues, false)) {}
+    ~CallsNotKept() { wiring_continues = before_; }
+    CallsNotKept(const CallsNotKept&) = delete;
+    CallsNotKept& operator=(const CallsNotKept&) = delete;
+
+  private:
+    bool before_;
 };
 
 /// What `make` gives, which is called unless wiring has made this call before.
@@ -129,13 +132,13 @@ std::invoke_result_t<Make> wired_call(WiredCall call, std::string_view key, Make
     }
     if constexpr (std::is_void_v<Given>) {
         {
-            const CallBeingMade being_made;
+            const CallsNotKept being_made;
             make();
         }
         keep_call(call, key, {});
     } else {
         Given given = [&] {
-            const CallBeingMade being_made;
+            const CallsNotKept being_made;
             return make();
         }();
         keep_call(call, key, given);
@@ -165,6 +168,15 @@ struct Provided<Function, Result (*)(Parameters...) noexcept(NoExcept)> {
 /// The function `Function` of a provider, as generated code calls it (NATIVE-7).
 template <auto Function>
 inline constexpr detail::Provided<Function> provided{};
+
+/// The value of a module constant (UNIT-13), which `make` evaluates at its first read.
+/// Of the copies of a tail only the first has that read, so its calls are none of the
+/// copy's: the next copy would take them for its own.
+template <class Make>
+[[nodiscard]] std::invoke_result_t<Make> module_constant(Make make) {
+    const detail::CallsNotKept unkept;
+    return make();
+}
 
 /// The branches of a returning selection and what follows it, while they are wired.
 class SharedContinuation {
