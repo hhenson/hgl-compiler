@@ -588,9 +588,9 @@ impl<'a> Typer<'a> {
     /// where it is called in turn.
     ///
     /// The candidate that answers may state requirements of its own,
-    /// which are answered with it. That ends: a candidate is selected
-    /// only where each of its requirements was told to hold, which is
-    /// tested no deeper than [`REQUIRING`].
+    /// which are answered with it. GEN-16d excludes active candidates
+    /// on a repeat, and GEN-13 bounds the active requirement instances
+    /// of one operator at [`REQUIRING`].
     pub(in crate::values) fn answers(
         &mut self,
         module: usize,
@@ -912,10 +912,8 @@ impl<'a> Typer<'a> {
                 // The candidate's own requirements are answered
                 // with this one under test, as they were tested
                 // when it was selected (GEN-7e, GEN-16d).
-                let pushed = tested.is_some();
-                if let Some(key) = tested {
-                    self.solver.push_selected(*key, (module, declaration));
-                }
+                let selected = (module, declaration);
+                let pushed = tested.is_some_and(|key| self.solver.push_selected(*key, selected));
                 let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
                     self.answers_at(module, declaration, &generics, &[], site)
                 });
@@ -1861,7 +1859,18 @@ impl<'a> Typer<'a> {
         let unjudged = self.solver.replace_unjudged(earlier);
         if testing_requirement && !generic {
             let why = unjudged.as_ref().filter(|_| untold).cloned();
-            self.solver.cache_cycle(before, why);
+            self.solver.cache_cycle(before, why.clone());
+            // GEN-13: another candidate can ask the same growing question.
+            // A nullable tie or a changed outer reading needs its own trial.
+            if untold
+                && !negated
+                && self.nullable_ties.count() == ties_before
+                && self.nullable_ties.read_operands().is_none()
+                && let Some(key) = key.as_ref()
+            {
+                self.solver
+                    .cache_independent(before, key.clone(), None, why);
+            }
         }
         if untold && let Some(unjudged) = unjudged {
             self.solver.note_unjudged(unjudged);
@@ -1923,10 +1932,15 @@ impl<'a> Typer<'a> {
             }
             _ => Answered::Unmet,
         };
-        // A cache hit cannot reproduce a new cycle, replay record or
-        // bound charge. Each test also notes its own provisional answers.
-        if self.solver.footprint() == before && !provisional {
-            self.solver.cache_answer(key, &answered);
+        // GEN-16d: selection may have recorded direct exclusions for
+        // smaller types (FMT-5). Those answers can still serve siblings.
+        if !provisional {
+            if self.solver.footprint() == before {
+                self.solver.cache_answer(key, &answered);
+            } else if let Some(key) = key.filter(|_| !generic) {
+                self.solver
+                    .cache_independent(before, key, Some(&answered), None);
+            }
         }
         Some(answered)
     }

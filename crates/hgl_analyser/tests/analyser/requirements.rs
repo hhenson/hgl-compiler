@@ -56,6 +56,26 @@ fn a_stated_requirement_keeps_the_candidate_justified_by_a_fallback() {
     }
 }
 
+/// GEN-7e, GEN-16d: keep the fallback's own answer on changed inputs.
+/// The solver test checks the same selections at the GEN-13 bound.
+#[test]
+fn a_fallback_keeps_its_evidence_on_changed_inputs() {
+    let checked = module(concat!(
+        "struct Wrap<T> { x: T }\n",
+        "operator p<A, B>(a: A, b: B) -> i64\n",
+        "impl const fn p<T>(a: i64, b: Wrap<T>) -> i64 requires p(i64, Wrap<T>) -> i64 => 1\n",
+        "impl const fn p<A, T>(a: A, b: Wrap<T>) -> i64 requires p(bool, T) -> i64 => 2\n",
+        "impl const fn p(a: bool, b: str) -> i64 => 3\n",
+        "const fn via<A, B>(a: A, b: B) -> i64 requires p(A, B) -> i64 => p(a, b)\n",
+        "const fn value(b: Wrap<str>) -> i64 => via(1, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        answers(&checked, "value"),
+        ["p(i64, Wrap<T>) [p(A, Wrap<T>) [p(bool, str)]]"]
+    );
+}
+
 /// GEN-16d: a candidate's guard can itself need recursive evidence.
 #[test]
 fn another_operators_guard_keeps_the_more_specific_answer() {
