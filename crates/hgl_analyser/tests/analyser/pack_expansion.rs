@@ -490,8 +490,8 @@ impl const fn op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bo
 /// argument, a positional argument and a caller's whole named spread.
 #[test]
 fn operator_tuple_entries_retain_their_keys() {
-    let declared = r#"operator op_defaults<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
-impl const fn op_defaults<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    let declared = r#"operator op_defaults<...Ks{1}>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+impl const fn op_defaults<...Ks{1}>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
     requires "side" in arg_keys(Ks) => true
 "#;
     accepts(&format!(
@@ -523,6 +523,29 @@ test named {{
         ),
         "operator/operator.no_candidate",
     );
+}
+
+/// GEN-8b, GEN-32. A fixed generic prefix leaves the named pack to
+/// the tuple. The public requirement sees the candidate's forwarded keys.
+#[test]
+fn a_public_operator_requirement_reads_a_whole_spread() {
+    let source = r#"operator keyed<T, ...Ks{1}>(tag: T, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks)
+impl const fn keyed<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "KEY" in arg_keys(Us) => keyedPREFIX(0, xs, ...named)
+"#;
+    for prefix in ["", "<i64>"] {
+        let relay = source.replace("PREFIX", prefix);
+        let valid = relay.replace("KEY", "side");
+        accepts(&format!("{valid}test t {{ assert relay((10,), side: 20) }}"));
+        rejects_with(
+            &relay.replace("KEY", "other"),
+            "operator/operator.no_candidate",
+        );
+        let too_few = valid.replace("Ks{1}", "Ks{2}");
+        rejects_with(&too_few, "type/pack.cardinality");
+    }
 }
 
 /// GEN-17a, GEN-32. A forwarding callback determines the candidate's names.

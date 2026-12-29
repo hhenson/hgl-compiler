@@ -2651,12 +2651,19 @@ impl<'a> Typer<'a> {
             .enumerate()
             .filter(|(_, parameter)| parameter.pack.is_some())
             .all(|(index, parameter)| {
+                let bounds = pack_bounds(parameter, &signature.generics, None);
+                if wanted.named_spread.is_some()
+                    && let Some(pack) = packs::forwarded(signature, type_packs, index)
+                {
+                    let caller = &self.env.signature.generics;
+                    let widths = tuple_pack_cardinality(pack, caller, self.env.program);
+                    return super::unification::widths_fit(widths, bounds);
+                }
                 let count = bound
                     .iter()
                     .filter(|place| place.parameter() == Some(index))
                     .count() as u64;
-                let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
-                count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
+                super::unification::widths_fit((count, Some(count)), bounds)
             })
             && self.fixed_candidate_inputs_supplied(
                 (signature, written),
@@ -4362,9 +4369,9 @@ fn add_value_packs(
         let Some(generic) = type_pack(parameter, &public.generics) else {
             continue;
         };
-        if slot.is_none() {
+        let Some(candidate_slot) = slot else {
             continue;
-        }
+        };
         if let Some(pack) = packs.iter_mut().find(|pack| pack.parameter == generic) {
             if parameter.pack == Some(Pack::Named) {
                 let names: Vec<_> = given
@@ -4373,7 +4380,13 @@ fn add_value_packs(
                     .filter(|(_, place)| place.parameter() == slot)
                     .map(|(argument, _)| argument.key.name())
                     .collect();
-                if width(pack) == Some(names.len() as u64) {
+                if names.is_empty()
+                    && let Some(source) = packs::forwarded(taken, type_packs, candidate_slot)
+                    && pack.forwarded_from == source.forwarded_from
+                    && pack.types == source.types
+                {
+                    pack.keys_forwarded = true;
+                } else if width(pack) == Some(names.len() as u64) {
                     super::arguments::capture_named_pack_keys(pack, names.into_iter());
                 }
             }

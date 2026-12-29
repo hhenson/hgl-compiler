@@ -308,7 +308,7 @@ impl<'a> Typer<'a> {
         let (result, named_tuple) = match &self.env.program.modules[module].details[declaration] {
             Detail::Callable(signature) => (
                 signature.result.as_ref(),
-                given.is_none() && self.named_tuple_spread(list, signature).is_some(),
+                self.named_tuple_spread(list, signature).is_some(),
             ),
             _ => (None, false),
         };

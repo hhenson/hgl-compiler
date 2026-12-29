@@ -83,15 +83,24 @@ const fn use_fixed_origin<const Saved: tuple<i64, str>>() -> bool => fixed_origi
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 
-const fn forward_named<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
+const fn forward_named<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
+
+operator has_a<...Ts{1}>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+impl const fn has_a<...Ts{1}>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+    requires "a" in arg_keys(Ts) => true
+
+const fn forward_to_operator<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> bool
+    requires "a" in arg_keys(Us) => has_a(rest, ...named)
 
 test forwarding_keys {
     assert forward_named((10,), a: 20) == 1
+    assert forward_to_operator((10,), a: 20)
 }
 
 # GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
-const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+operator tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+impl const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
     requires 0 in arg_keys(Ts) => true
 
 test positional_key_from_argument {

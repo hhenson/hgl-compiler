@@ -2602,15 +2602,20 @@ fn a_function_after_a_forwarded_tuple_is_held_to_the_function_that_binds_the_pac
 #[test]
 fn a_whole_named_spread_preserves_a_required_key() {
     let source = r#"module m
-const fn need<...Ts>(rest: tuple<...Ts>, EXTRA named: ...{Ts}) -> i64
+const fn need<...Ts{1}>(rest: tuple<...Ts>, EXTRA named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 const fn relay<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => need(rest, ...named)
 test t { assert relay((10,), a: 20) == 1 }
 "#;
     for extra in ["", "extra: i64 = 0, ", "extra: i64 = 0, ignored: ...i64, "] {
-        accepts(&source.replace("EXTRA ", extra));
+        let bounded = source.replace("EXTRA ", extra);
+        accepts(&bounded);
+        accepts(&bounded.replace("Ts{1}", "Ts"));
     }
+    let (declarations, _) = source.split_once("test t").unwrap();
+    let too_few = declarations.replace("EXTRA ", "").replace("Ts{1}", "Ts{2}");
+    rejects(&too_few, "type/pack.cardinality");
 }
 
 /// FN-19, GEN-17c: excluding the keys that other slots could consume
@@ -2650,12 +2655,23 @@ const fn relay<...Us{{2}}>(rest: tuple<...Us>, named: ...{{Us}}) -> bool
         if name != "rest" {
             exclusions.push_str(r#" && !("rest" in arg_keys(Us))"#);
         }
+        if name == "extra" {
+            let prefixed = source.replace("=> need(", "=> need<0>(");
+            rejects(
+                &prefixed.replace("EXCLUDE", &exclusions),
+                "constraint/requires.unmet",
+            );
+        }
         rejects(
             &source.replace("EXCLUDE", &exclusions),
             "constraint/requires.unmet",
         );
         exclusions.push_str(&format!(r#" && !("{name}" in arg_keys(Us))"#));
-        accepts(&source.replace("EXCLUDE", &exclusions));
+        let valid = source.replace("EXCLUDE", &exclusions);
+        accepts(&valid);
+        if name == "extra" {
+            accepts(&valid.replace("=> need(", "=> need<0>("));
+        }
     }
 }
 

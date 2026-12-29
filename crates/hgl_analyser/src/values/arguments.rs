@@ -24,6 +24,7 @@ use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ti
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
+use super::pack_lengths::pack_lengths;
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
 use crate::types::{
@@ -104,6 +105,8 @@ pub(super) fn tuple_named_parameter(
 
 /// Pack destinations available after the fixed positional slots.
 struct PackRouting<'a> {
+    /// The callable whose named pack can receive a whole spread.
+    signature: Option<&'a crate::types::Signature>,
     /// The dependent pack's slot and the slot of the function it is for.
     dependent: Option<(usize, Option<usize>)>,
     /// A named pack whose types can come from a tuple already supplied.
@@ -129,6 +132,7 @@ impl<'a> Typer<'a> {
             takes,
             places.aside,
             PackRouting {
+                signature: places.callable.map(|(_, _, signature)| signature),
                 dependent,
                 tuple_named: &named,
             },
@@ -179,7 +183,9 @@ impl<'a> Typer<'a> {
 
     /// GEN-7c, GEN-32. Before expansion a tuple and a whole spread can
     /// already identify the same pack. Judge the keys at the declaration
-    /// while leaving the actual entries for the instance.
+    /// while leaving the actual entries for the instance. GEN-8b excludes
+    /// this named pack from Signature::written_generics, so a written
+    /// generic prefix still leaves it to the tuple.
     pub(super) fn named_tuple_spread(
         &self,
         list: &SourceUse,
@@ -501,6 +507,7 @@ impl<'a> Typer<'a> {
         aside: &[&str],
     ) -> Vec<Assigned> {
         let routing = PackRouting {
+            signature: None,
             dependent: None,
             tuple_named: &|_| None,
         };
@@ -521,6 +528,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
         aside: &[&str],
         PackRouting {
+            signature,
             dependent,
             tuple_named,
         }: PackRouting<'_>,
@@ -811,6 +819,16 @@ impl<'a> Typer<'a> {
             }
         }
         for index in [positional_pack, named_pack].into_iter().flatten() {
+            if Some(index) == named_pack
+                && let Some(signature) = signature
+                && let Some(source) = self.named_tuple_spread(list, signature)
+            {
+                // hold_call_pack checks the type pack's bounds against
+                // the tuple. Check only the value parameter's own bounds here.
+                let input = &signature.parameters[index];
+                self.check_spread_bounds(list, &input.name, input.pack_bounds, source);
+                continue;
+            }
             if let Some(caller) = slots[index].written_out
                 && !computed
             {
@@ -857,6 +875,30 @@ impl<'a> Typer<'a> {
             ),
             "GEN-8",
         ));
+    }
+
+    /// GEN-10, FN-19. Every possible width of a whole named spread must
+    /// fit its receiver, even before the instance has individual entries.
+    pub(super) fn check_spread_bounds(
+        &mut self,
+        list: &SourceUse,
+        name: &str,
+        bounds: (u64, Option<u64>),
+        source: Location,
+    ) {
+        if bounds == (0, None) {
+            return;
+        }
+        let widths = pack_lengths(self.env.program, source).unwrap_or((0, None));
+        if !super::unification::widths_fit(widths, bounds) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::PACK_CARDINALITY,
+                list.list_at(),
+                format!("the forwarded pack does not guarantee the cardinality of `{name}`"),
+                "GEN-10",
+            ));
+        }
     }
 
     /// FN-19, GEN-7: a deferred computed spread can still supply missing

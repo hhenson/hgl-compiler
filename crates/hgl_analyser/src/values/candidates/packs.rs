@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// GEN-32. Only a whole spread checked by bind_tuple_pack carries its
+/// keys through the candidate's corresponding named parameter.
+pub(super) fn forwarded<'a>(
+    signature: &Signature,
+    packs: &'a [hir::TypePackArgument],
+    slot: usize,
+) -> Option<&'a hir::TypePackArgument> {
+    let parameter = &signature.parameters[slot];
+    if parameter.pack != Some(Pack::Named) {
+        return None;
+    }
+    let generic = type_pack(parameter, &signature.generics)?;
+    packs.iter().find(|pack| {
+        pack.parameter == generic && pack.keys_forwarded && pack.forwarded_from.is_some()
+    })
+}
+
 pub(super) fn bind_tuple_pack(
     typer: &Typer<'_>,
     signature: &Signature,

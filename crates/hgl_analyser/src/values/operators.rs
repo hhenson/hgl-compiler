@@ -250,7 +250,7 @@ impl<'a> Typer<'a> {
             match &self.env.program.modules[operator.module].details[operator.declaration] {
                 Detail::Callable(signature) => (
                     signature.result.as_ref(),
-                    generics.is_none() && self.named_tuple_spread(list, signature).is_some(),
+                    self.named_tuple_spread(list, signature).is_some(),
                 ),
                 _ => (None, false),
             };
@@ -1354,7 +1354,7 @@ impl<'a> Typer<'a> {
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
-            named_spread: if call.supposed.is_none() && call.generics.is_none() {
+            named_spread: if call.supposed.is_none() {
                 self.named_tuple_spread(list, public)
             } else {
                 None
@@ -3233,7 +3233,14 @@ impl<'a> Typer<'a> {
             if let Some(caller) = written_out {
                 self.check_written_out_count(list, &parameter.name, caller, captured);
             }
-            self.check_pack_count(list, &parameter.name, bounds, captured);
+            if parameter.pack == Some(Pack::Named)
+                && supposed.is_none()
+                && let Some(source) = self.named_tuple_spread(list, public)
+            {
+                self.check_spread_bounds(list, &parameter.name, bounds, source);
+            } else {
+                self.check_pack_count(list, &parameter.name, bounds, captured);
+            }
         }
         arguments
     }
