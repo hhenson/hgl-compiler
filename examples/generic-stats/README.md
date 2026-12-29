@@ -356,6 +356,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -797,13 +799,31 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A fill side can expose `is_buy` through a program-defined member
+candidate. Dot syntax and the constant-name call select the same
+candidate ([GEN-19][generics]).
+
+```hgl
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:275 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:277 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -827,8 +847,9 @@ passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::a_pair_fixes_the_type_of_its_totals
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
+passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 23 passed, 0 failed, 0 not run
+executable cases: 24 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

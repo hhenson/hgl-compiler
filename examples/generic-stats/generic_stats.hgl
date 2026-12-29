@@ -164,6 +164,8 @@ test summary_runs_for_money {
 test mean_of_fixed_size_lists {
     let pair: list<f64, 2> = [2.0, 5.0]
     let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    # EXPR-17, GEN-5d: three passes give mean its N.
+    assert mean([for i in 0..<3: trio[i]]) == 3.0
     assert mean(pair) == 3.5
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
@@ -492,4 +494,16 @@ test an_audit_row_passes_a_check_of_its_cells {
     let unnamed = Money(currency: "", minor: 250)
     assert row_passes(complete<str, i64>, audit_row(before, after))
     assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
+
+# GEN-19: a constant member name selects the program's candidate.
+enum FillSide { buy, sell }
+
+impl const fn getattr_(value: FillSide, const name: str) -> bool =>
+    value == FillSide.buy && name == "is_buy"
+
+test reads_a_fill_side_member {
+    let side = FillSide.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
 }
