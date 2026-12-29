@@ -1,5 +1,6 @@
 // The children of a growing list and of a dictionary made of connections
 // (EXPR-9, EXPR-17), each in step with the connection it was given.
+// Indexed writes switch one child to the assigned connection (IDX-7).
 
 #include <hglrt/made.h>
 
@@ -178,6 +179,104 @@ void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSIn
         keyed_detail::withdraw_value(target);
     }
     keyed_detail::pass_keys_on(target);
+}
+
+namespace {
+/// IDX-7: switching producers needs a sample even when the new producer is
+/// silent. A continuing producer gives only its changes (TIME-7, SET-1).
+void write_child(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool switched) {
+    if (source.valid() && (switched || !target.valid())) {
+        keyed_detail::sample_map_entry(target, source);
+    } else if (has_news(source)) {
+        keyed_detail::forward_map_entry(target, source);
+    } else {
+        follow_keys(target, source);
+    }
+}
+} // namespace
+
+void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& book,
+                 const hgraph::ValueView& key, const hgraph::ValueView& previous,
+                 const hgraph::TSInputView& part) {
+    const auto input = book.as_dict();
+    const auto entries = target.as_dict();
+    const auto now = target.evaluation_time();
+    // IDX-7: retire a key added by the last write only if the original
+    // still lacks it. Snapshot the keys before mutating the dictionary.
+    std::vector<hgraph::Value> gone;
+    for (const auto held : entries.keys()) {
+        if (!(key.valid() && held == key) && !input.contains(held)) {
+            gone.emplace_back(held);
+        }
+    }
+    for (const auto& held : gone) {
+        keyed_detail::drop_key(target, held.view());
+    }
+    bool some = false;
+    const auto give = [&](const hgraph::ValueView& name, const hgraph::TSInputView& child, bool switched) {
+        const auto entry = keyed_detail::hold_key(target, name);
+        some = some || child.valid();
+        if (child.valid() && (switched || !entry.valid() || has_news(child))) {
+            auto mutation = entries.begin_mutation(now);
+            write_child({target.output(), mutation.at(name), now}, child, switched);
+        } else {
+            write_child(entry, child, switched);
+        }
+    };
+    for (const auto& [name, child] : input.items()) {
+        if (!(key.valid() && name == key)) {
+            give(name, child, book.delta_is_sampled_rebind() || (previous.valid() && name == previous));
+        }
+    }
+    if (key.valid()) {
+        give(key, part, !previous.valid() || !(key == previous));
+    }
+    if (!some) {
+        if (entries.empty() && book.valid()) {
+            if (!target.valid()) {
+                entries.begin_mutation(now).touch();
+            }
+        } else {
+            keyed_detail::withdraw_value(target);
+        }
+    }
+    keyed_detail::pass_keys_on(target);
+}
+
+void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputView& list,
+                    std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part) {
+    // IDX-7: resolve against the original, never the extension we published.
+    const auto count = list.data_view().indexed_child_count();
+    if (index && *index < 0) {
+        index = static_cast<i64>(list_position(*index, count, std::source_location::current()));
+    }
+    const auto size = index && part.valid() ? std::max(count, static_cast<std::size_t>(*index) + 1) : count;
+    const auto held = target.data_view().indexed_child_count();
+    if (size < held) {
+        withdraw_tail(target, size);
+    } else if (size > held) {
+        target.as_list().resize(size);
+    }
+    for (std::size_t at = 0; at < size; ++at) {
+        const auto position = static_cast<i64>(at);
+        const auto child = target.indexed_child_at(at);
+        if (index == position) {
+            write_child(child, part, previous != index);
+        } else if (at < count) {
+            write_child(child, list.indexed_child_at(at), previous == position || list.delta_is_sampled_rebind());
+        } else if (at < held) {
+            // An earlier extension or original position is now a hole.
+            keyed_detail::withdraw_entry(child);
+        }
+    }
+    if (size == 0) {
+        if (!list.valid()) {
+            keyed_detail::withdraw_entry(target);
+        } else if (!target.valid()) {
+            target.data_view().begin_mutation(target.evaluation_time()).mark_empty_delta();
+        }
+    }
+    previous = index;
 }
 
 } // namespace hglrt::detail

@@ -256,6 +256,10 @@ struct GivenFacts {
     /// A source of `parts`, in the wiring of the connection. Empty where each is
     /// of that wiring already.
     Reach reach{};
+    /// A moving write requires a read of the result, even at a fixed key.
+    bool follows = false;
+    /// Other parts may come from a collection of unknown contents.
+    bool open_parts = false;
 };
 
 /// `facts` of a connection in a child graph, which reaches a part by `reach` as

@@ -5,9 +5,7 @@ use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons::{WIRE_CHILD, WIRE_PLACE};
 use hgl_lower::wire::shape::IndexSource;
-use hgl_lower::wire::{
-    Follow, Member, Operand, Parts, Position, Replacement, Selector, Unwritten, Wire,
-};
+use hgl_lower::wire::{Follow, Member, Operand, Parts, Position, Selector, Unwritten, Wire};
 
 use super::{Emitter, Printer, Scope, WIRING, reasons, runtime};
 use crate::emit::lists::fixed_list;
@@ -18,6 +16,8 @@ pub(in crate::emit) enum Slot {
     Field(usize),
     /// The C++ of an index into a fixed list, evaluated once already.
     Element(String),
+    /// GEN-21g: the saved key connection and its build-time source set.
+    Indexed(String),
 }
 
 impl Slot {
@@ -26,6 +26,7 @@ impl Slot {
         let ns = runtime::NAMESPACE;
         match self {
             Self::Field(index) => format!("::{ns}::field_port<{index}>({parent})"),
+            Self::Indexed(key) => format!("::{ns}::indexed_child({parent}, {key})"),
             Self::Element(index) => format!("::{ns}::element_port({parent}, {index})"),
         }
     }
@@ -35,10 +36,20 @@ impl Slot {
         let ns = runtime::NAMESPACE;
         match self {
             Self::Field(index) => format!("::{ns}::replaced_field<{index}>({parent}, {part})"),
+            Self::Indexed(key) => format!("::{ns}::replaced_index({parent}, {key}, {part})"),
             Self::Element(index) => {
                 format!("::{ns}::replaced_element({parent}, {index}, {part})")
             }
         }
+    }
+}
+
+/// TIME-9a.1: reads and writes resolve an ordinary offset the same way.
+fn source_name(source: IndexSource) -> &'static str {
+    match source {
+        IndexSource::Fixed => "fixed",
+        IndexSource::Moving => "moving",
+        IndexSource::AtBuild => "at_build",
     }
 }
 
@@ -181,11 +192,7 @@ impl Printer<'_> {
             Type::Dict { .. } => "given_entry",
             _ => "given_element",
         };
-        let source = match source {
-            IndexSource::Fixed => "fixed",
-            IndexSource::Moving => "moving",
-            IndexSource::AtBuild => "at_build",
-        };
+        let source = source_name(source);
         let ns = runtime::NAMESPACE;
         let (ordinary, key) = match self.constant_value(key) {
             Some((value, ty, at)) => {
@@ -240,30 +247,34 @@ impl Printer<'_> {
                 // GEN-21e.2: "each key is evaluated once, in written order,
                 // then the value assigned".
                 let mut slots = Vec::new();
-                for position in place.iter().flat_map(Replacement::positions) {
+                for (position, parent) in place.iter().flat_map(|place| {
+                    let parents = std::iter::once(ty).chain(place.path.iter().map(|(_, ty)| ty));
+                    place.positions().zip(parents)
+                }) {
                     slots.push(match position {
                         Position::Member(index) => Slot::Field(*index),
-                        Position::Indexed { .. } => {
-                            // GEN-21e.2: a nested replacement needs the
-                            // selected child only if its parents can be
-                            // rebuilt. The final position is never read.
-                            let refusal = emitter.missing_reason(at, &WIRE_PLACE);
-                            if let Ok(place) = place {
-                                for (position, parent) in place.path.iter().rev() {
-                                    if !emitter.rebound_parent(parent) {
-                                        break;
-                                    }
-                                    if let Position::Indexed {
-                                        live_growing_index: Some(index),
-                                        ..
-                                    } = position
-                                    {
-                                        emitter.refuse(*index, &reasons::LIVE_LIST_INDEX);
-                                        break;
-                                    }
-                                }
+                        Position::Indexed { key, source } => {
+                            if fixed_list(parent) {
+                                return emitter.missing_reason(at, &WIRE_PLACE);
                             }
-                            return refusal;
+                            let ns = runtime::NAMESPACE;
+                            let source = source_name(*source);
+                            let (port, ordinary) = match key.as_ref() {
+                                Ok(Operand::Value { value, .. }) => {
+                                    let ty = &value.value.ty;
+                                    let Some(written) = emitter.written_type(ty, at) else {
+                                        return "0".into();
+                                    };
+                                    let text = emitter.ordinary(scope, value);
+                                    let held = Self::hold(emitter, scope, "key", &written, text);
+                                    (emitter.temporal_constant(ty, &held, at), format!("&{held}"))
+                                }
+                                key => (self.supply(emitter, scope, key), "nullptr".into()),
+                            };
+                            let port = Self::hold(emitter, scope, "selector", "auto", port);
+                            Slot::Indexed(format!(
+                                "{port}, {ordinary}, ::{ns}::IndexSource::{source}"
+                            ))
                         }
                         Position::At(index) => {
                             let index = emitter.ordinary(scope, index);

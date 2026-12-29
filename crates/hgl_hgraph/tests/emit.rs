@@ -2693,8 +2693,8 @@ fn a_live_index_selects_a_lists_child() {
 /// field or a tuple position of a `var` connection, at any depth, is a new
 /// structural port that the `var` is given; the `let` taken before keeps
 /// the port it took (#944). A fixed list's element is replaced in the same
-/// way, at the index read before the value (GEN-21e, #1577). An unsized
-/// list's is not written yet.
+/// way, at the index read before the value (GEN-21e, #1577). A growing
+/// list uses a write node (IDX-7).
 #[test]
 fn a_field_assignment_rebinds_the_var() {
     let emitted = emit_with(
@@ -2725,12 +2725,14 @@ fn a_field_assignment_rebinds_the_var() {
         ],
         &hgl_hgraph::runtime::provides,
     );
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:10:5 the hgraph target does not write an assignment to this part of a connection yet"
-        ]
-    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let growing = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap();
+    assert!(growing.text.contains("::hglrt::replaced_index(held_hgl,"));
     let unit = &emitted
         .output
         .files

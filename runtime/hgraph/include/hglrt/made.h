@@ -1,7 +1,8 @@
 // A connection made of connections: a struct, a tuple, a list and a
 // dictionary written out in a graph with an entry that is a connection
 // (TYPE-5, EXPR-8, EXPR-9), a list that a loop makes (EXPR-17), and a fixed
-// list with one element replaced (EXPR-15).
+// list with one element replaced (EXPR-15). A write through a dictionary
+// or growing list follows its key or index as the inputs change (IDX-7).
 //
 // A struct, a tuple and a fixed list are structural ports: each child is the
 // connection given, and no node is made. hgraph has no structural port of a
@@ -15,6 +16,7 @@
 #include <hglrt/key_ticks.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/references.h>
 #include <hglrt/sources.h>
 #include <hglrt/structs.h>
 #include <hglrt/values.h>
@@ -22,6 +24,7 @@
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <optional>
 #include <source_location>
 #include <span>
 #include <type_traits>
@@ -174,7 +177,7 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
         // TIME-9a.1: a reader of a position in this graph has what it was given.
         for (auto& part : made_of) {
             children.push_back(detail::declared_view(part.source, hgraph::schema_descriptor<C>::ts_meta()));
-            given.emplace_back(hgraph::Value{}, std::move(part));
+            given.emplace_back(hgraph::Value{static_cast<i64>(given.size())}, std::move(part));
         }
     } else {
         children = std::move(made_of);
@@ -305,10 +308,10 @@ hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const 
         return detail::selected_of<V>(values, select);
     }
     if (index == nullptr || moves(source, *index)) {
-        return detail::selected_from<V>(*parts, select);
+        return values.facts()->open_parts ? select() : detail::selected_from<V>(*parts, select);
     }
-    if (*index >= 0 && static_cast<std::size_t>(*index) < parts->size()) {
-        return values.part((*parts)[static_cast<std::size_t>(*index)].second);
+    if (auto given = detail::given_at(values, *index, select)) {
+        return *given;
     }
     return select();
 }
@@ -324,14 +327,182 @@ hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const s
         return detail::selected_of<V>(book, select);
     }
     if (key == nullptr || source == IndexSource::moving) {
-        return detail::selected_from<V>(*parts, select);
+        return book.facts()->open_parts ? select() : detail::selected_from<V>(*parts, select);
     }
-    for (const auto& [held, given] : *parts) {
-        if (held.view().template checked_as<K>() == *key) {
-            return book.part(given);
-        }
+    if (auto given = detail::given_at(book, *key, select)) {
+        return *given;
     }
     return select();
+}
+
+namespace detail {
+
+/// IDX-7: publish one replacement over the current input collection.
+void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& book,
+                 const hgraph::ValueView& key, const hgraph::ValueView& previous, const hgraph::TSInputView& part);
+void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputView& list,
+                    std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part);
+
+/// The saved key is the only state. The value at the old key comes from
+/// this cycle's input, including changes masked by the previous write.
+template <class S, class Key>
+struct IndexedWrite {
+    using V = part_schema_t<S>;
+    using K = schema_value_t<Key>;
+    using Saved = configured<std::optional<K>>;
+    static constexpr auto name = "hgl.indexed_write";
+
+    static void start(hgraph::State<Saved> saved, hgraph::Out<S> out) {
+        saved.set(Saved{});
+        if constexpr (!list_schema<S>::value) {
+            keyed_detail::drop_left_keys(out.base());
+        }
+    }
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"part", V, hgraph::InputValidity::Unchecked> part,
+                     hgraph::State<Saved> saved, hgraph::Out<S> out) {
+        auto& previous = saved.modify().held;
+        auto current = whole<Key>::read(key);
+        if constexpr (list_schema<S>::value) {
+            write_position(out.base(), original.base(), current, previous, part.base());
+        } else {
+            const auto wanted = current ? hgraph::Value{*current} : hgraph::Value{};
+            const auto left = previous ? hgraph::Value{*previous} : hgraph::Value{};
+            write_entry(out.base(), original.base(), wanted.view(), left.view(), part.base());
+            previous = std::move(current);
+        }
+    }
+};
+
+/// SET-1: a change of keys anywhere inside either input can be silent.
+template <class S, class Key>
+struct KeyedWrite {
+    using Write = IndexedWrite<S, Key>;
+    static constexpr auto name = "hgl.keyed_write";
+
+    static void start(hgraph::State<typename Write::Saved> saved, hgraph::Out<S> out) {
+        Write::start(std::move(saved), std::move(out));
+    }
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"part", part_schema_t<S>, hgraph::InputValidity::Unchecked> part,
+                     hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::State<typename Write::Saved> saved, hgraph::Out<S> out) {
+        Write::eval(std::move(original), std::move(key), std::move(part), std::move(saved), std::move(out));
+    }
+};
+
+/// TIME-9a.1: apply Position::written_shape to the known parts. An empty
+/// key stands for a part not named individually. A moving write leaves
+/// the old source possible and the reader must follow the new output.
+template <class S, class K>
+void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const K* key,
+                   IndexSource source, const hgraph::Port<part_schema_t<S>>& part) {
+    using V = part_schema_t<S>;
+    bool moving = key == nullptr || source == IndexSource::moving;
+    if constexpr (list_schema<S>::value) {
+        moving = moving || moves(source, *key);
+    }
+    GivenParts parts;
+    if (const auto* old = original.parts()) {
+        for (const auto& [name, given] : *old) {
+            if (!moving && name.has_value() && name.view().template checked_as<K>() == *key) {
+                continue;
+            }
+            parts.emplace_back(name.has_value() ? hgraph::Value{name.view()} : hgraph::Value{},
+                               original.part(given).given());
+        }
+    }
+    if (moving) {
+        const auto* declared = hgraph::schema_descriptor<V>::ts_meta();
+        for (auto& [name, given] : parts) {
+            SelectedStruct selected{declared};
+            if constexpr (plain_abstract<V>) {
+                selected.take(given);
+                selected.take(part.given());
+            }
+            given.source = declared_view(given.source, declared);
+            given.facts = std::make_shared<const GivenFacts>(GivenFacts{
+                .known = selected.common(), .none = plain_abstract<V> && selected.none(), .follows = true});
+        }
+        parts.emplace_back(hgraph::Value{}, part.given());
+    } else {
+        parts.emplace_back(hgraph::Value{*key}, part.given());
+    }
+    const bool open = original.parts() == nullptr ? !original.stands_for_none() : original.facts()->open_parts;
+    made.set_facts({.parts = std::make_shared<const GivenParts>(std::move(parts)), .open_parts = open});
+}
+
+/// GEN-21e.2: a nested write reads the intermediate child once using
+/// exactly the selector saved for the write back.
+template <class S, class Key>
+struct IndexedRead;
+
+template <class V, class Key>
+struct IndexedRead<hgraph::TSL<V>, Key> {
+    static constexpr auto name = "hgl.read_position";
+    static void eval(hgraph::In<"parent", hgraph::TSL<V>, hgraph::InputValidity::Unchecked> parent,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key, hgraph::Out<hgraph::REF<V>> out) {
+        hglrt::select_element(parent, key, out);
+    }
+};
+
+template <class K, class V, class Key>
+struct IndexedRead<hgraph::TSD<K, V>, Key> {
+    static constexpr auto name = "hgl.read_entry";
+    static void start(hgraph::State<EntryWatch> watch) { watch.set(EntryWatch{}); }
+    static void eval(hgraph::In<"parent", hgraph::TSD<K, V>, hgraph::InputActivity::Structural,
+                                hgraph::InputValidity::Unchecked> parent,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
+                     hgraph::State<EntryWatch> watch, hgraph::Out<hgraph::REF<V>> out) {
+        hglrt::select_entry(parent, key, watch.modify(), out);
+    }
+};
+} // namespace detail
+
+/// EXPR-15, IDX-7: the new binding, leaving earlier aliases untouched.
+template <class S, class Key>
+hgraph::Port<S> replaced_index(const hgraph::Port<S>& original, const hgraph::Port<Key>& key,
+                               const schema_value_t<Key>* ordinary, IndexSource source,
+                               const hgraph::Port<detail::part_schema_t<S>>& part) {
+    auto& wiring = original.checked_wiring();
+    using V = detail::part_schema_t<S>;
+    auto made = [&] {
+        if constexpr (key_ticks::KeyTicks<S>::any) {
+            std::vector<hgraph::Port<void>> keys{key_ticks::KeyTicks<S>::of(wiring, original)};
+            if constexpr (key_ticks::KeyTicks<V>::any) {
+                keys.push_back(key_ticks::KeyTicks<V>::of(wiring, part));
+            }
+            return hgraph::wire<detail::KeyedWrite<S, Key>>(wiring, original, key, part,
+                                                             key_ticks::all_key_ticks(wiring, keys)).template as<S>();
+        } else {
+            return hgraph::wire<detail::IndexedWrite<S, Key>>(wiring, original, key, part).template as<S>();
+        }
+    }();
+    if constexpr (detail::holds_abstract<S>) {
+        detail::written_parts(made, original, ordinary, source, part);
+    }
+    return made;
+}
+
+/// GEN-21e.2: read a parent needed for a nested write.
+template <class S, class Key>
+hgraph::Port<detail::part_schema_t<S>> indexed_child(const hgraph::Port<S>& original, const hgraph::Port<Key>& key,
+                                                   const schema_value_t<Key>* ordinary, IndexSource source) {
+    const auto read = [&] {
+        return hgraph::wire<detail::IndexedRead<S, Key>>(original.checked_wiring(), original, key)
+            .template as<detail::part_schema_t<S>>();
+    };
+    if constexpr (!detail::holds_abstract<S>) {
+        return read();
+    } else if constexpr (detail::list_schema<S>::value) {
+        return given_element(original, ordinary, source, read);
+    } else {
+        return given_entry(original, ordinary, source, read);
+    }
 }
 
 } // namespace hglrt

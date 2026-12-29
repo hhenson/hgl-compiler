@@ -1,7 +1,6 @@
 module given.held
 
-# TIME-9a's example, but for `moved` and `moved_end`: a write at a key or an
-# index that moves is not written for hgraph (GEN-21g).
+# TIME-9a, GEN-21g: what each connection was given through indexed writes.
 
 abstract struct Shape { name: str }
 
@@ -91,6 +90,25 @@ fn each(round: Round, square: Square) -> f64 {
     return radius(map(by_graph, shapes)[0])
 }
 
+fn moved(key: str, round: Round, square: Square) -> f64 {
+    var book: dict<str, Shape> = {"x": round}
+    book[key] = square
+    return radius(book["x"])
+}
+
+fn moved_end(row: list<Shape>, round: Round, square: Square) -> f64 {
+    var xs = row
+    xs[0] = round
+    xs[-1] = square
+    return radius(xs[0])
+}
+
+fn fixed_key(round: Round, square: Square) -> f64 {
+    var book: dict<str, Shape> = {"x": square}
+    book["x"] = round
+    return radius(book["x"])
+}
+
 fn fixed_end(row: list<Shape, 1>, square: Square) -> f64 {
     var xs = row
     xs[-1] = square
@@ -124,7 +142,14 @@ test shape_held {
         eval mixed(side: [true], round: [round], square: [square])
     }
     assert eval each(round: [round], square: [square]) == [2.0]
+    assert raises("struct.unknown") {
+        eval moved(key: ["x"], round: [round], square: [square])
+    }
+    assert raises("struct.unknown") {
+        eval moved_end(row: [[round], [round, round]], round: [round], square: [square])
+    }
+    assert eval fixed_key(round: [round], square: [square]) == [2.0]
     assert eval fixed_end(row: [[round]], square: [square]) == [0.0]
 }
 
-# eval-run: compiler, 1 test: TIME-9a's example on the hgraph runtime but for moved and moved_end, whose writes it does not have #3967 #4054
+# eval-run: compiler, 1 test: TIME-9a's example including moving and fixed writes #3967 #4054

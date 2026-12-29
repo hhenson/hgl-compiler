@@ -211,6 +211,10 @@ the leaf. Even if the right operand rebinds the root, `Parts::Compound`
 uses the original parents (GEN-21e.3, EXPR-18). Both forms consume
 `SavedParents` innermost first (Core IDX-7). The printer holds each
 intermediate port once for both the read and the replacement.
+A dictionary or growing list write wires `hglrt::replaced_index` (GEN-21g).
+It remembers the previous selector so a move samples the original child
+at the old position even if that child was silent. The graph keeps the
+possible sources of each part for struct tests and casts (TIME-9a).
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
 the graph's struct. Lowering supplies the ordinary body, the input

@@ -648,11 +648,13 @@ analyser: unscheduled
 lowering: partial
 
 - A graph assignment to a struct field or a tuple position, at any depth, saves each parent at the read and writes back innermost first (GEN-21e.2, `hgl_lower::wire::children`).
-- Left: dictionary and list element writes, atomic member writes and the list-write option.
+- Plain indexed writes retain each key and its source set in `Position::Indexed` (GEN-21g, TIME-9a).
+- Left are compound indexed writes through dynamic collections, atomic member writes and the list-write option.
 
-hgraph: unscheduled
+hgraph: partial
 
-- Structural dictionary/list writes, nested and atomic member writes, and the list-write option.
+- A graph can replace a dictionary entry or a growing list position, including a nested structural write. The node restores the previous selection, follows a negative offset and withdraws temporary extensions (`hglrt::replaced_index`, `demo.rebind_place`).
+- Fixed lists support an ordinary index. Live fixed-list indices, compound writes through dynamic collections, nullable and atomic parents and the list-write option remain.
 
 ## IDX-8
 

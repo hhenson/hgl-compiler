@@ -612,8 +612,8 @@ hgraph: partial
   even if the right operand rebinds the root (EXPR-18).
 - A read of a growing list at a live index is a node that resolves the index against the current
   length (`hglrt::select_element`, #2171).
-- Left: writes through growing-list, dictionary and live indices or atomic fields
-  (`LIVE_LIST_INDEX`: a nested write that reads a growing list at a live index).
+- GEN-21g, IDX-7. A plain write through a dictionary or growing list follows the selection and restores what it leaves. Nested writes read intermediate children once (`demo.rebind_place`).
+- Live indices of fixed lists, compound writes through dynamic collections and atomic fields remain unsupported.
 
 ## GEN-22
 
