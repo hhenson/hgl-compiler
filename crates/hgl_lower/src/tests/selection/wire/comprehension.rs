@@ -518,8 +518,14 @@ fn nested_blocks_are_one_pass() {
             } else {
                 format!("item{level}")
             };
+            // The block stands in the loop around it, whose item it reads.
+            let around = if level + 2 == depth {
+                "outer".to_string()
+            } else {
+                format!("item{}", level + 1)
+            };
             entry = format!(
-                "{{\n let other{level} = {item}\n {{\n let inner{level} = [for {item} in xs: \
+                "{{\n let other{level} = {around}\n {{\n let inner{level} = [for {item} in xs: \
                  {entry}]\n inner{level}[0]\n }}\n}}"
             );
         }
