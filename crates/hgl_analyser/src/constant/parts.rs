@@ -830,7 +830,7 @@ fn argument<'s>(
             for entry in written_inputs(at) {
                 let entry = at.to(entry.value);
                 let labelled = operand(entry, Operand::Key).is_some_and(|key| {
-                    walk::name(at.body, key.value).is_some_and(|label| &*label.text == name)
+                    walk::field_name(at.body, key.value).is_some_and(|label| &*label.text == name)
                 });
                 if labelled {
                     given = given.or(operand(entry, Operand::Value).map(|value| value.value));

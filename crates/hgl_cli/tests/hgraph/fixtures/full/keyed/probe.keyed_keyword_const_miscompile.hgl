@@ -1,0 +1,22 @@
+module probe.keyed_keyword_const_miscompile
+
+struct Limits {
+    if: i64 = 99
+    opt: i64?
+    return: i64?
+    max: i64
+}
+
+const C: Limits = {if: 1, return: 7, max: 2}
+
+const fn echo<const N: i64>() -> i64 => N
+const fn is_none<const N: i64?>() -> bool => N == null
+
+# TYPE-5, LEX-9, UNIT-13, GEN-8c: field reads and constant generic
+# arguments both use the supplied values of reserved-word fields.
+test keyed_keyword_compile_vs_runtime {
+    assert C.if == 1
+    assert C.return == 7
+    assert echo<C.if>() == 1
+    assert !is_none<C.return>()
+}
