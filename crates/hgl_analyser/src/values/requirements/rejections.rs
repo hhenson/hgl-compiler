@@ -125,7 +125,7 @@ pub(in crate::values) fn rejected_call(program: &Program, value: &hir::Expr) -> 
 
 /// True where the typer recorded the rejection of this call
 /// ([`Program::rejected_instances`]).
-pub(super) fn recorded_rejection(
+pub(in crate::values) fn recorded_rejection(
     program: &Program,
     (callee, at): ((usize, usize), Location),
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),

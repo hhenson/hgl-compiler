@@ -2677,7 +2677,7 @@ impl<'a> Typer<'a> {
     }
 
     /// True where an error is already reported inside `node` (ERR-9).
-    fn reported_within(&self, node: &SourceUse) -> bool {
+    pub(super) fn reported_within(&self, node: &SourceUse) -> bool {
         let span = node.span();
         self.results.diagnostics.as_slice().iter().any(|report| {
             report.severity == Severity::Error

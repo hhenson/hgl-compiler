@@ -2647,6 +2647,9 @@ impl<'a> Typer<'a> {
             .filter_map(|(at, value)| value.as_ref().map(|value| (at, value)))
             .collect();
         let mut rejected = Vec::new();
+        let mut mismatches = Vec::new();
+        let selects_position =
+            super::position_selection::is_position_selection(self.env.program, operator);
         for (argument, parameter) in inputs {
             let ty = packs.project(&parameter.ty, &bindings);
             let ty = placed(ty.unwrap_or(Type::Unknown), &own);
@@ -2667,6 +2670,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let mark = self.mark();
+            let mut fit_from = None;
             if argument.by_function {
                 if let Type::Function(template) = &ty {
                     self.operator_function_argument(
@@ -2694,30 +2698,80 @@ impl<'a> Typer<'a> {
                     && !self.lifted_atomic(&ty, true, &value, Takes::Parameters)
                     && !self.lifted_fixed_list(&ty, &value)
                 {
+                    fit_from = Some(self.results.diagnostics.len());
                     let ty = fitted_input_pattern(&value, &ty).unwrap_or(ty);
                     let place = format!("the parameter `{}`", parameter.name);
                     self.fit_input(value, &ty, &place);
                 }
             }
-            rejected.extend(
-                self.results.diagnostics.as_slice()[mark.results.diagnostics..]
-                    .iter()
-                    .filter(|diagnostic| {
-                        diagnostic.severity == Severity::Error
-                            && diagnostic.code.as_str() != codes::READING_LIMIT
-                    })
-                    .cloned(),
-            );
+            let from = mark.results.diagnostics;
+            let reports = self.results.diagnostics.as_slice()[from..].to_vec();
             self.take_back(mark, false);
+            let independent = self.unplaced_input_reports(argument, &reports, (from, fit_from));
+            for (index, report) in reports.into_iter().enumerate() {
+                if report.severity != Severity::Error
+                    || report.code.as_str() == codes::READING_LIMIT
+                {
+                    continue;
+                }
+                let signature_fit = if argument.by_function {
+                    report.rule == Some("FN-17")
+                        && report.primary.span.start == argument.source().span().start
+                } else {
+                    fit_from.is_some_and(|fit| from + index >= fit)
+                        || independent.as_ref().is_some_and(|reports| {
+                            !reports.iter().any(|other| {
+                                other.primary == report.primary && other.code == report.code
+                            })
+                        })
+                };
+                if !selects_position
+                    && signature_fit
+                    && report.code.as_str() == codes::TYPE_MISMATCH
+                {
+                    mismatches.push(report);
+                } else {
+                    rejected.push(report);
+                }
+            }
         }
-        let fits = rejected.is_empty();
-        // MAP-2: core's private position selection is handled by the
-        // compiler and checks its input directly.
-        let selects_position =
-            super::position_selection::is_position_selection(self.env.program, operator);
-        let (mismatches, other): (Vec<_>, Vec<_>) = rejected
-            .into_iter()
-            .partition(|report| !selects_position && report.code.as_str() == codes::TYPE_MISMATCH);
+        self.report_written_input_faults(name, mismatches, rejected)
+    }
+
+    /// ERR-9: a contextual reread can encounter a fault in the operand
+    /// itself. Compare against a reading without the public input type.
+    fn unplaced_input_reports(
+        &mut self,
+        argument: &Given,
+        reports: &[Diagnostic],
+        (from, fit_from): (usize, Option<usize>),
+    ) -> Option<Vec<Diagnostic>> {
+        if argument.by_function
+            || !argument.retried
+            || !reports.iter().enumerate().any(|(index, report)| {
+                fit_from.is_none_or(|fit| from + index < fit)
+                    && report.code.as_str() == codes::TYPE_MISMATCH
+            })
+            || !self.may_reread()
+        {
+            return None;
+        }
+        let mark = self.mark();
+        self.read_source(argument.source(), None);
+        let independent = self.results.diagnostics.as_slice()[from..].to_vec();
+        self.take_back(mark, false);
+        Some(independent)
+    }
+
+    /// GEN-2b, ERR-9: report signature mismatches at the operator and
+    /// preserve diagnostics owned by the operand expressions.
+    fn report_written_input_faults(
+        &mut self,
+        name: &TokenSite,
+        mismatches: Vec<Diagnostic>,
+        rejected: Vec<Diagnostic>,
+    ) -> bool {
+        let fits = rejected.is_empty() && mismatches.is_empty();
         if !mismatches.is_empty() {
             let mut report = error(
                 Category::Operator,
@@ -2734,7 +2788,7 @@ impl<'a> Typer<'a> {
             }
             self.results.diagnostics.emit(report);
         }
-        for diagnostic in other {
+        for diagnostic in rejected {
             self.results.diagnostics.emit(diagnostic);
         }
         fits

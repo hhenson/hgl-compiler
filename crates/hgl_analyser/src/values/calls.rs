@@ -786,13 +786,20 @@ impl<'a> Typer<'a> {
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
-        // ERR-9: a concrete value call with an unknown input after a
-        // rejection cannot make an instance from its expected result alone.
+        // ERR-9: a rejected input cannot make an instance from the
+        // expected result alone.
         if judgement.invalid_positions
             || read.read.unknown
-                && !self.modes.graph()
-                && self.env.signature.generics.is_empty()
-                && self.results.diagnostics.has_errors()
+                && read.read.arguments.iter().any(|argument| {
+                    self.flow.reads_rejected_local(&argument.value)
+                        || self.results.diagnostics.as_slice().iter().any(|report| {
+                            report.severity == hgl_diagnostics::Severity::Error
+                                && super::requirements::contains_location(
+                                    argument.value.at,
+                                    report.primary,
+                                )
+                        })
+                })
         {
             return (unread_call_kind(read.read.arguments), Type::Unknown);
         }
@@ -1547,30 +1554,45 @@ impl<'a> Typer<'a> {
             let unfit = |position: &Type| {
                 substitute(position).is_some_and(|placed| connection_in_ordinary(program, &placed))
             };
-            let rejected = if value {
-                inputs().chain(&signature.result).any(unfit)
+            let rule = if value {
+                inputs()
+                    .chain(&signature.result)
+                    .any(unfit)
+                    .then_some("FN-1")
             } else {
-                signature.parameters.iter().any(|parameter| {
-                    parameter.constant && unfit(&parameter.ty)
-                        || nested_ordinary_position_rejects(
-                            &parameter.ty,
-                            !parameter.constant && parameter.pack.is_none(),
-                            &unfit,
-                        )
-                }) || signature
-                    .result
+                signature
+                    .parameters
                     .iter()
-                    .any(|result| nested_ordinary_position_rejects(result, false, &unfit))
+                    .find_map(|parameter| {
+                        if parameter.constant
+                            && substitute(&parameter.ty).is_some_and(|placed| {
+                                connection_in_ordinary(program, &placed)
+                                    || placed
+                                        .any_part(&|part| matches!(part, Type::Signal), &|_| false)
+                            })
+                        {
+                            Some("GEN-1a, FN-1")
+                        } else {
+                            nested_ordinary_position_rejection(
+                                &parameter.ty,
+                                !parameter.constant && parameter.pack.is_none(),
+                                &unfit,
+                            )
+                        }
+                    })
+                    .or_else(|| {
+                        signature.result.iter().find_map(|result| {
+                            nested_ordinary_position_rejection(result, false, &unfit)
+                        })
+                    })
             };
-            if !rejected {
+            let Some(rule) = rule else {
                 // GEN-1a, FN-16: the mark applies to the whole resolved
                 // type. A ref result can be no window, and a ref input
                 // can be neither a window nor a signal.
                 let invalid_ref = |position: &Type, input| {
-                    let forbidden = |ty: &Type| {
-                        matches!(ty.omission_removed(), Type::RollingWindow { .. })
-                            || input && *ty.omission_removed() == Type::Signal
-                    };
+                    let forbidden =
+                        |ty: &Type| super::instance_types::invalid_ref_target(ty, input);
                     !forbidden(position)
                         && substitute(position).is_some_and(|ty| {
                             if let (Some(_), Type::Tuple(entries)) = (&pack_types, &ty) {
@@ -1591,19 +1613,15 @@ impl<'a> Typer<'a> {
                                 .iter()
                                 .any(|result| invalid_ref(result, false)))
                 {
-                    self.results.diagnostics.emit(error(
-                        Category::FunctionKind,
-                        codes::REF_POSITION,
-                        at,
-                        format!(
-                            "the type bound to `{}` of `{name}` cannot be marked `ref`",
-                            generic.name
-                        ),
-                        "GEN-1a, FN-16",
-                    ));
+                    self.results
+                        .diagnostics
+                        .emit(super::instance_types::ref_position_error(
+                            at,
+                            format!("this call binds `{}` of `{name}` to a type", generic.name),
+                        ));
                 }
                 continue;
-            }
+            };
             let problem = match given {
                 Some(Argument::Type(ty)) => format!("`{ty}` is not an ordinary value type"),
                 _ => "a pack member is not an ordinary value type".to_string(),
@@ -1622,7 +1640,7 @@ impl<'a> Typer<'a> {
                             "temporal declaration "
                         },
                     ),
-                    "FN-1",
+                    rule,
                 )
                 .with_note(
                     "this occurrence of the generic parameter requires an ordinary value type",
@@ -4267,7 +4285,7 @@ impl<'a> Typer<'a> {
                 self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
             // GEN-3, ERR-9: a rejected application supplies no type to
             // another call. A provisional read still waits for its instance.
-            if !deferred && super::requirements::unmet_within(self.results.diagnostics, at) {
+            if !deferred && self.rejected_construction(at, &ty, inferring) {
                 return (unread_call_kind(arguments), Type::Unknown);
             }
         }
@@ -4298,29 +4316,68 @@ impl<'a> Typer<'a> {
         };
         (kind, ty)
     }
+
+    /// GEN-3, ERR-9: use the recorded outcome of this struct application.
+    fn rejected_construction(&self, at: Location, ty: &Type, inferred: bool) -> bool {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            widths,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        let program = self.env.program;
+        let callee = (*module, *declaration);
+        let packs = crate::key_types::construction_packs(
+            program,
+            callee,
+            arguments,
+            widths.as_deref(),
+            inferred,
+        );
+        let slots = super::requirements::requirement_slots(program, callee, arguments, &packs);
+        super::requirements::recorded_rejection(program, (callee, at), (&slots, &packs), None)
+    }
 }
 
 /// GEN-1a: test the parts of a temporal signature type that require an
 /// ordinary value type. A nullable temporal input can mark omission.
-fn nested_ordinary_position_rejects(
+fn nested_ordinary_position_rejection(
     position: &Type,
     omissible: bool,
     unfit: &impl Fn(&Type) -> bool,
-) -> bool {
+) -> Option<&'static str> {
+    let rule = std::cell::Cell::new(None);
     position.any_part(
-        &|part| match part {
-            Type::Function(function) if function.value => function.types().any(unfit),
-            Type::Atomic(payload) | Type::Set(payload) => unfit(payload),
-            Type::RollingWindow { value, .. } => unfit(value),
-            Type::Result { value, error } => unfit(value) || unfit(error),
-            Type::Dict { key, .. } => unfit(key),
-            Type::Nullable(payload) if !omissible || !std::ptr::eq(position, part) => {
-                unfit(payload)
-            }
-            _ => false,
+        &|part| {
+            let rejected = match part {
+                Type::Function(function) if function.value && function.types().any(unfit) => {
+                    Some("FN-1")
+                }
+                Type::Atomic(payload) | Type::Set(payload) if unfit(payload) => {
+                    Some("GEN-1a, TYPE-9")
+                }
+                Type::RollingWindow { value, .. } if unfit(value) => Some("GEN-1a, TYPE-11"),
+                Type::Result { value, error } if unfit(value) || unfit(error) => {
+                    Some("GEN-1a, TYPE-13")
+                }
+                Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
+                Type::Nullable(payload)
+                    if (!omissible || !std::ptr::eq(position, part)) && unfit(payload) =>
+                {
+                    Some("GEN-1a, TYPE-14")
+                }
+                _ => None,
+            };
+            rule.set(rejected);
+            rejected.is_some()
         },
         &|_| false,
-    )
+    );
+    rule.get()
 }
 
 /// The value a function call gives the parameter `parameter` of its callee.

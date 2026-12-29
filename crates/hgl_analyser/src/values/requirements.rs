@@ -80,6 +80,7 @@ pub(in crate::values) use instances::{
     report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{MakingCall, emit_labeled_instance_report, instance_name};
+pub(in crate::values) use rejections::recorded_rejection;
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
 use std::borrow::Cow;

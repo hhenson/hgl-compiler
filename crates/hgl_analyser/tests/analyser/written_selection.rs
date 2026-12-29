@@ -595,6 +595,25 @@ const fn invalid(n: i64) -> f64 => g<f64>(n, 2)",
     );
 }
 
+/// ERR-9, GEN-2b: an error inside a block operand belongs to the block.
+#[test]
+fn a_written_generic_keeps_an_error_in_an_operand_block() {
+    let checked = module(
+        "operator take_value<T>(x: T) -> T
+impl const fn take_value<T>(x: T) -> T => x
+const fn rejected() -> f64 => take_value<f64>({
+    let item: i64 = \"wrong\"
+    2
+})",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:21 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
 /// payload type gives both the literal and the null branch their place.
 #[test]

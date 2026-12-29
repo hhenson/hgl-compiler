@@ -20,22 +20,24 @@ fn marked<T>(ref a: T) -> i64 { when { return 1 } }
 fn ordinary(x: i64) -> i64 => configured(x)
 fn optional(x: rolling_window<f64, 3>) -> i64 => configured(x)
 fn collection(x: rolling_window<f64, 3>) -> i64 => collected(x)
+fn const_signal(x: signal) -> i64 => configured(x)
 fn atomic_payload(y: atomic<Quote>) -> i64 => nested(y, y)
 fn ref_window(x: rolling_window<f64, 3>) -> i64 => marked(x)
 fn ref_signal(x: signal) -> i64 => marked(x)",
     );
     let codes: Vec<_> = checked
         .judging()
-        .map(|finding| finding.code.as_str())
+        .map(|finding| (finding.code.as_str(), finding.rule))
         .collect();
     assert_eq!(
         codes,
         [
-            "type/type.not_ordinary",
-            "type/type.not_ordinary",
-            "type/type.not_ordinary",
-            "function-kind/ref.position",
-            "function-kind/ref.position",
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+            ("function-kind/ref.position", "FN-16"),
+            ("function-kind/ref.position", "FN-16"),
         ],
         "{}",
         checked.report,
