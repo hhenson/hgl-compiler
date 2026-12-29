@@ -40,7 +40,7 @@ use super::shared_packs::{
 };
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::{Fact, Typer, Written};
-use crate::constant::{Fault, Typed};
+use crate::constant::{Fault, Typed, Unvalued};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ExprKind, UnaryOperator, ValueCategory};
@@ -726,6 +726,11 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TYPE-11: use declared parameter types for both written and inferred arguments.
+    pub(super) fn value_type_from_signature(&self, value: &ConstantValue) -> Option<Type> {
+        self.inferred_value_type(value, &|at| self.declared_parameter_type(at))
+    }
+
     /// The type of `value`, a constant an argument's type gives: of one
     /// that forwards a value parameter of the declaration being read, or
     /// names a module's constant, the type declared for it (TYPE-11), and
@@ -881,19 +886,12 @@ impl<'a> Typer<'a> {
         slot: Option<Type>,
         expected: &Type,
     ) -> Option<String> {
-        let declared = |at| {
-            self.env
-                .signature
-                .generics
-                .iter()
-                .find_map(|generic| match &generic.kind {
-                    GenericKind::Value(ty) if generic.at == at => Some(ty.clone()),
-                    _ => None,
-                })
-        };
         let read = Typed::of(
             value.clone(),
-            slot.or_else(|| self.inferred_value_type(value, &declared)),
+            // GEN-13b: an unmarked struct parameter has the type of
+            // its argument. Its placeholder must not hide that type.
+            slot.filter(|ty| *ty != Type::Unknown)
+                .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
@@ -1042,10 +1040,18 @@ impl<'a> Typer<'a> {
                         let dependent = names_parameter(declared)
                             && (self.typed_value(default.view(), Some(&expected)))
                                 .is_ok_and(|read| read.evaluation_failed());
-                        if dependent || default_fails(&constant, &own, found) {
+                        let known = (self.env.program, &self.constants);
+                        let failure = if dependent {
+                            Some(Unvalued::Fails)
+                        } else {
+                            let given = crate::constant::given_to(&own, found);
+                            crate::constant::default_failure(&constant.value, &given, known)
+                        };
+                        if let Some(failure) = failure {
                             self.results.diagnostics.emit(failing_default(
                                 &generic.name,
                                 &constant.text,
+                                &failure,
                                 at,
                             ));
                             // What has been reported says nothing more (ERR-9).
@@ -1056,7 +1062,6 @@ impl<'a> Typer<'a> {
                             changed = true;
                             continue;
                         }
-                        let written = constant.value.clone();
                         if let Some(Argument::Constant(mut constant)) =
                             defaulted_argument(self.env.program, constant, index, &own, found)
                         {
@@ -1066,14 +1071,12 @@ impl<'a> Typer<'a> {
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
-                                let known = (self.env.program, &self.constants);
                                 self.results
                                     .diagnostics
                                     .emit(crate::constant::unworked_default(
-                                        (&generic.name, &constant.text, &written),
+                                        &generic.name,
+                                        &constant.text,
                                         at,
-                                        &crate::constant::given_to(&own, found),
-                                        known,
                                     ));
                                 constant.value = ConstantValue::Unknown;
                             }
@@ -1281,7 +1284,11 @@ impl<'a> Typer<'a> {
         faulty |= self.misforwarded(
             &name.text,
             generics,
-            slots.iter().copied().zip(supplied.unwrap_or_default()),
+            slots
+                .iter()
+                .copied()
+                .zip(supplied.unwrap_or_default())
+                .map(|(slot, (at, argument))| (slot, argument, move || *at)),
         );
         let mut pack = None;
         if let Some(index) = positional
@@ -4301,22 +4308,18 @@ pub(super) fn defaulted_argument(
     Some(Argument::Constant(constant))
 }
 
-/// GEN-2d, GEN-8c: whether `default`, of a declaration whose generic
-/// parameters are declared at `own`, fails when it is evaluated with what
-/// a call has `found` for them: `100 // parts` with `parts` 0 has no value
-/// (NUM-2, NUM-12). One that fails whatever the call gives, `10 // 0`, is
-/// reported where it is declared (`signatures`).
-pub(super) fn default_fails(
-    default: &Constant,
-    own: &[Location],
-    found: &[Option<Argument>],
-) -> bool {
-    crate::constant::fails_when_given(&default.value, &crate::constant::given_to(own, found))
-}
-
 /// The rejection of the call at `at`, which leaves the generic value
-/// parameter `name` to a default, `text`, that [`default_fails`] for it.
-pub(super) fn failing_default(name: &str, text: &str, at: Location) -> hgl_diagnostics::Diagnostic {
+/// parameter `name` to a default, `text`, that has no value for it
+/// because of `failure` ([`crate::constant::default_failure`]).
+pub(super) fn failing_default(
+    name: &str,
+    text: &str,
+    failure: &Unvalued,
+    at: Location,
+) -> hgl_diagnostics::Diagnostic {
+    if let Unvalued::Repeats(repeated) = failure {
+        return repeated.default_report(name, text, at);
+    }
     error(
         Category::Type,
         codes::GENERIC_ARGUMENT_CONSTANT,

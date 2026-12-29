@@ -481,7 +481,9 @@ pub enum GenericArg {
 }
 
 impl GenericArg {
-    fn of(program: &Program, argument: &Argument) -> GenericArg {
+    /// The identity of a single argument, including the structure of
+    /// an open type or a constant whose value is still unknown (GEN-13).
+    pub fn of(program: &Program, argument: &Argument) -> GenericArg {
         match argument {
             Argument::Type(ty) => GenericArg::Type(TypeKey::of(program, ty)),
             Argument::Constant(constant) => GenericArg::Value(ConstKey::of(program, constant)),
@@ -589,6 +591,7 @@ impl AnswerKey {
                 generics,
                 type_packs,
                 requirements,
+                ..
             } => AnswerKey::Candidate {
                 operator: *operator,
                 declaration: (*module, *declaration),

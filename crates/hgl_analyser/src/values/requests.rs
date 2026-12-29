@@ -10,7 +10,7 @@ use super::dependent_packs::{
 use super::fit::{fitted_input_pattern, fixed_list_for_parameter, negated, open, placed, whole};
 use super::held::held_type;
 use super::inference::{
-    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
+    defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
@@ -24,6 +24,7 @@ use super::unification::{
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
+use crate::constant::Unvalued;
 use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
@@ -100,8 +101,13 @@ impl Requested {
 pub(super) enum Unfit {
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
-    /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
-    Fails { generic: usize, text: String },
+    /// GEN-2d, GEN-8c: the default, `text`, has no value for what the call
+    /// gives.
+    Fails {
+        generic: usize,
+        text: String,
+        failure: Unvalued,
+    },
     /// GEN-13: the default does not fit the parameter's concrete type.
     Mismatch {
         generic: usize,
@@ -126,9 +132,11 @@ impl Unfit {
                     "GEN-8",
                 )
             }
-            Self::Fails { generic, text } => {
-                failing_default(&public.generics[*generic].name, text, at)
-            }
+            Self::Fails {
+                generic,
+                text,
+                failure,
+            } => failing_default(&public.generics[*generic].name, text, failure, at),
             Self::Mismatch {
                 generic,
                 described,
@@ -531,10 +539,12 @@ impl<'a> Typer<'a> {
                 .is_some_and(|ty| mentions(ty, &[generic.at]))
             {
                 let read = self.read_default(default, ty, (&own_generics, &found));
-                if default_fails(&read.constant, &own_generics, &found) {
+                let known = (self.env.program, &self.constants);
+                if let Some(failure) = read.failure(&own_generics, &found, known) {
                     return Requested::rejected(Unfit::Fails {
                         generic: *index,
                         text: read.constant.text,
+                        failure,
                     });
                 }
             }

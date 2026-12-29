@@ -1842,6 +1842,8 @@ fn place_callee(
                 declaration,
                 generics,
                 type_packs,
+                defaulted,
+                operator_defaulted,
                 requirements,
             }) = instance.requirements.get(*requirement)
             {
@@ -1853,7 +1855,8 @@ fn place_callee(
                     declaration: *declaration,
                     generics: generics.clone(),
                     type_packs: type_packs.clone(),
-                    defaulted: Vec::new(),
+                    defaulted: defaulted.clone(),
+                    operator_defaulted: operator_defaulted.clone(),
                     requirements: requirements.clone(),
                     test_candidates: instance.test_candidates,
                 };

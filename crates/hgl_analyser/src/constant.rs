@@ -909,6 +909,18 @@ fn non_null(ty: &Type) -> &Type {
     }
 }
 
+/// TYPE-3, TYPE-14: a struct or its nullable form. Inheritance applies
+/// at this boundary, never inside a collection's element type.
+pub(crate) fn struct_place(ty: &Type) -> bool {
+    matches!(
+        non_null(ty),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
 /// The enum `ty` is, under any `?`.
 fn enum_place(ty: &Type) -> Option<(usize, usize)> {
     match ty {
@@ -1962,7 +1974,7 @@ fn constant_expression(
 
 /// The type a constant's declaration, or a generic value parameter's,
 /// writes, as far as it can be read before the program's types are:
-/// a scalar, an enum, a generic parameter, and a nullable, list, set,
+/// a scalar, an enum, a plain struct, a parameter, and a nullable, list, set,
 /// dictionary or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
 /// written type: its owner, that owner's body and its use there.
@@ -2065,14 +2077,30 @@ pub(crate) fn written_type(
                 Binding::Declarations {
                     module,
                     declarations,
-                } => declarations
-                    .iter()
-                    .copied()
-                    .find(|&declaration| {
-                        program.modules[*module].declarations[declaration].kind
-                            == DeclarationKind::Enum
-                    })
-                    .map(|declaration| enum_type(program, (*module, declaration))),
+                } => declarations.iter().find_map(|&declaration| {
+                    // GEN-8, EXPR-5: keep the nominal type on both sides of
+                    // a written argument even before signatures are read.
+                    let declared = &program.modules[*module].declarations[declaration];
+                    match declared.kind {
+                        DeclarationKind::Enum => Some(enum_type(program, (*module, declaration))),
+                        DeclarationKind::Struct => {
+                            // A bare application taking defaults still needs
+                            // the full type reader for its arguments.
+                            let body = body_of(program, declared.owner?)?;
+                            if !body.declaration.generics.is_empty() {
+                                return None;
+                            }
+                            Some(Type::Named {
+                                name: declared.name.clone(),
+                                module: *module,
+                                declaration,
+                                arguments: Vec::new(),
+                                kind: NamedKind::Struct,
+                            })
+                        }
+                        _ => None,
+                    }
+                }),
                 Binding::Local { .. } => None,
             }
         }
@@ -3905,6 +3933,7 @@ impl Refused {
 
 /// Why an argument has no value for the call that gives its parameters
 /// theirs ([`unvalued_when_given`]).
+#[derive(Clone)]
 pub(crate) enum Unvalued {
     /// Its evaluation fails (ERR-9).
     Fails,
@@ -3943,6 +3972,7 @@ impl Unvalued {
 
 /// EXPR-9, GEN-7l: a member or a key which is the same constant as one
 /// before it with what a call gives a generic value parameter.
+#[derive(Clone)]
 pub(crate) struct Repeated {
     kind: Keyed,
     /// Where the first and the second are written.
@@ -4065,19 +4095,27 @@ pub(crate) fn given_to(
     }
 }
 
-/// The rejection of the call at `at`, which leaves the generic value parameter
-/// `name` to a default, `value` written as `text`, that with what it gives is
-/// no compile-time constant (GEN-2d, condition 7), or repeats a member or a
-/// key (EXPR-9).
-pub(crate) fn unworked_default(
-    (name, text, value): (&str, &str, &ConstantValue),
-    at: Location,
+/// GEN-2d, GEN-8c: why `default`, a generic value parameter's, has no value
+/// with what `given` gives the parameters it names: `100 // parts` with
+/// `parts` 0 fails (NUM-2, NUM-12), and `{N, 2}` with `N` 2 repeats a member
+/// (EXPR-9). `None` where it has one, or is not worked out. One that fails
+/// whatever the call gives, `10 // 0`, is reported where it is declared
+/// (`signatures`).
+pub(crate) fn default_failure(
+    default: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-) -> Diagnostic {
-    if let Some(repeated) = repeated_when_given(value, given, known) {
-        return repeated.default_report(name, text, at);
+) -> Option<Unvalued> {
+    if fails_when_given(default, given) {
+        return Some(Unvalued::Fails);
     }
+    repeated_when_given(default, given, known).map(Unvalued::Repeats)
+}
+
+/// The rejection of the call at `at`, which leaves the generic value parameter
+/// `name` to a default, written as `text`, that with what it gives is no
+/// compile-time constant (GEN-2d, condition 7).
+pub(crate) fn unworked_default(name: &str, text: &str, at: Location) -> Diagnostic {
     crate::error(
         Category::Type,
         codes::GENERIC_ARGUMENT_CONSTANT,

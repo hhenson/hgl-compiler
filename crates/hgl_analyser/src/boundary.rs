@@ -270,7 +270,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // EXPR-9: braces with pairs are a dictionary where its type,
     // `dict<K, V>`, is expected (#2266).
     ("constant.rs", 51),
-    ("constant/parts.rs", 18),
+    ("constant/parts.rs", 17),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
     ("values.rs", 0),
@@ -1425,6 +1425,9 @@ mod tests {
                         "bindings"
                         | "decided"
                         | "uses"
+                        // Keep the GEN-14 publication list with its keyed table
+                        // when freezing and installing a core scope (#3221).
+                        | "decisions"
                         | "written"
                         | "call_arguments"
                         | "annotation_slots"

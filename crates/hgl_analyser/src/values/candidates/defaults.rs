@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::body::terms::{Operand, Predicate};
-use crate::constant::ConstantSubstitution;
+use crate::constant::{ConstantSubstitution, Unvalued};
 use crate::substitution::Specialization;
 use crate::values::inference::{failing_default, generic_value_place};
 use crate::values::operands::DeclarationOperands;
@@ -19,6 +19,8 @@ pub(super) type CandidateDefault<'a> =
 pub(in crate::values) struct TakenDefault {
     /// The candidate's generic parameters left to a default, by position.
     slots: Vec<usize>,
+    /// Public slots supplying inherited or public-only defaults (GEN-6g).
+    operator_slots: Box<[usize]>,
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
@@ -44,9 +46,9 @@ pub(in crate::values) enum Read {
 pub(in crate::values) struct ReadDefault {
     /// The value it comes to, of the parameters it names.
     pub(in crate::values) constant: Constant,
-    /// Whether it fails whatever those are, read in the type the call
+    /// Why it has no value whatever those are, read in the type the call
     /// resolves: `9223372036854775807 + 1` is an `f64`, and no `i64`.
-    fails: bool,
+    failure: Option<Unvalued>,
 }
 
 /// A default a call takes, and what is known of it there.
@@ -57,20 +59,23 @@ pub(in crate::values) struct JudgedDefault {
     text: String,
     /// Whether it comes to a known value for the call.
     settled: bool,
-    /// Whether it fails when it is evaluated for the call.
-    fails: bool,
+    /// Why it has no value for the call, where it fails or repeats a member
+    /// or a key (EXPR-9).
+    failure: Option<Unvalued>,
     /// Whether an instance of the enclosing declaration may fail it.
     left: bool,
     /// The parameters it names, and whether it reads each.
     reads: Vec<(String, Read)>,
 }
 
-/// A default a call takes that fails when it is evaluated for that call.
+/// A default a call takes that has no value for that call.
 pub(in crate::values) struct FailedDefault {
     /// The parameter left to it.
     name: String,
     /// The default as it is written.
     text: String,
+    /// Why it has none.
+    failure: Unvalued,
     /// The operator's name, and where the candidate that takes the
     /// default is declared.
     candidate: (String, Location),
@@ -120,24 +125,192 @@ impl Typer<'_> {
             .collect()
     }
 
+    /// GEN-13: a generic value parameter has an ordinary
+    /// type, and the default it takes is of that type as
+    /// this call resolves it: the `2` of
+    /// `<T, const fallback: T = 2>` is no `str`. A default
+    /// that is not of the type as it is declared is reported
+    /// there, and a call that takes it is not judged
+    /// (ERR-9): `true` for one. `None` where each default taken fits.
+    pub(in crate::values) fn unfit_default_taken(
+        &self,
+        trial: &CandidateTrial<'_>,
+        written: Option<&[Option<Argument>]>,
+    ) -> Option<bool> {
+        let program = self.env.program;
+        let (module, index) = trial.candidate;
+        let candidate = &program.modules[module].declarations[index];
+        let operator =
+            &program.modules[trial.operator.module].declarations[trial.operator.declaration];
+        let signature = trial.declared;
+        let implementation = ((candidate, signature), (operator, trial.public));
+        trial.defaulted.iter().find_map(|&index| {
+            let generic = &signature.generics[index];
+            let default = self.candidate_default(implementation, generic)?;
+            let law = crate::laws::default_parameter(signature, default.body(), default.used);
+            if law.is_some() {
+                return None;
+            }
+            let GenericKind::Value(resolved) = &trial.taken.generics[index].kind else {
+                return None;
+            };
+            let GenericKind::Value(declared) = &generic.kind else {
+                return None;
+            };
+            if !whole(resolved) {
+                return None;
+            }
+            let fits = |ty: &Type| {
+                self.typed_value(default.view(), Some(ty))
+                    .and_then(|read| crate::constant::fit(read, Some(ty), program))
+            };
+            match fits(resolved) {
+                Ok(_) => None,
+                // GEN-13: a call that cannot be folded still has a type.
+                // Check the complete expression in its defining module.
+                Err(Fault::NotConstant)
+                    if default.operations().any(|node| {
+                        matches!(
+                            node.term(),
+                            Term::Apply {
+                                head: Head::Callable(_),
+                                ..
+                            }
+                        )
+                    }) =>
+                {
+                    if candidate.requirement(program).is_some_and(|condition| {
+                        condition
+                            .generic_reads(program)
+                            .any(|at| at == signature.generics[index].at)
+                    }) {
+                        return Some(true);
+                    }
+                    (!self.default_expression_fits(trial, written, &default, resolved))
+                        .then_some(false)
+                }
+                Err(_) => Some(fits(declared).is_err()),
+            }
+        })
+    }
+
+    /// GEN-13, UNIT-8: check a non-foldable default without publishing
+    /// trial diagnostics. A repeated omission is for the cycle walk.
+    fn default_expression_fits(
+        &self,
+        trial: &CandidateTrial<'_>,
+        written: Option<&[Option<Argument>]>,
+        default: &SourceUse,
+        expected: &Type,
+    ) -> bool {
+        let at = default.at();
+        if self.checking_defaults.contains(&at) {
+            return true;
+        }
+        let program = self.env.program;
+        let _apart = program.read_apart();
+        // GEN-6g: the source refers to siblings by their declaration
+        // locations. Match inherited options by name before projection.
+        let (module, index) = trial.candidate;
+        let candidate = &program.modules[module].declarations[index];
+        let public;
+        let (module, owner, signature, arguments) = if candidate.owner == Some(default.owner) {
+            (
+                &program.modules[module],
+                candidate,
+                trial.declared,
+                trial.generics,
+            )
+        } else {
+            let (asked, _) = self.public_arguments(
+                trial.operator,
+                trial.public,
+                trial.taken,
+                (trial.place, written),
+                trial.given,
+            );
+            public = trial
+                .public
+                .generics
+                .iter()
+                .enumerate()
+                .map(|(slot, parameter)| {
+                    trial
+                        .declared
+                        .generics
+                        .iter()
+                        .position(|own| own.name == parameter.name)
+                        .and_then(|i| trial.generics.get(i))
+                        .or_else(|| asked.get(slot))
+                        .cloned()
+                        .unwrap_or(Argument::Type(Type::Unknown))
+                })
+                .collect::<Vec<_>>();
+            let unit = &program.modules[trial.operator.module];
+            (
+                unit,
+                &unit.declarations[trial.operator.declaration],
+                trial.public,
+                public.as_slice(),
+            )
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|g| g.at)
+            .zip(arguments)
+            .collect();
+        let signature = in_instance(signature, &map);
+        // GEN-8: explicit arguments inside the initializer use the same
+        // substitution as references to the surrounding generic parameters.
+        crate::values::tables::project_operand(
+            module,
+            &[default.view()],
+            !map.is_empty(),
+            |arg| crate::substitution::placed(arg, &map),
+            |ty| program.specialize_type(ty, &map),
+            |tables| {
+                let env = crate::values::Env::new(program, module, owner, &signature, tables)
+                    .with_arguments(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect());
+                let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+                let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
+                reader.checking_defaults.clone_from(&self.checking_defaults);
+                reader.checking_defaults.push(at);
+                reader.fits_place(default, expected, true)
+            },
+        )
+    }
+
     /// GEN-6g: the default the candidate's `generic` takes, as written:
     /// its own, or else the one the operator writes for the parameter of
     /// that name.
     pub(in crate::values) fn candidate_default(
         &self,
-        ((candidate, _), (operator, public)): Implementation<'_>,
+        implementation: Implementation<'_>,
         generic: &GenericParameter,
     ) -> Option<SourceUse> {
+        self.candidate_default_source(implementation, generic)
+            .map(|(_, source)| source)
+    }
+
+    /// GEN-6g: keep the public slot when the operator supplies the default.
+    pub(super) fn candidate_default_source(
+        &self,
+        ((candidate, _), (operator, public)): Implementation<'_>,
+        generic: &GenericParameter,
+    ) -> Option<(Option<usize>, SourceUse)> {
         let program = self.env.program;
-        generic_default(program, candidate, generic).or_else(|| {
-            let theirs = public.generics.iter().find(|theirs| {
-                theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
-            })?;
-            generic_default(program, operator, theirs)
-                // GEN-18: a law of the operator's own callback parameter is
-                // read with the candidate that writes it.
-                .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())
-        })
+        if let Some(own) = generic_default(program, candidate, generic) {
+            return Some((None, own));
+        }
+        let (slot, theirs) = public.generics.iter().enumerate().find(|(_, theirs)| {
+            theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
+        })?;
+        // GEN-18: a law of the operator's own callback parameter is
+        // read with the candidate that writes it.
+        generic_default(program, operator, theirs)
+            .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())
+            .map(|source| (Some(slot), source))
     }
 
     /// GEN-2d, EXPR-5: `default`, of the generic value parameter declared
@@ -173,7 +346,7 @@ impl Typer<'_> {
                 text: constant_text(default),
                 value,
             },
-            fails,
+            failure: fails.then_some(Unvalued::Fails),
         }
     }
 
@@ -231,7 +404,9 @@ impl Typer<'_> {
                 _ => None,
             }
         };
-        read.fails |= crate::constant::fails_when_given(&read.constant.value, &given);
+        let known = (self.env.program, &self.constants);
+        read.failure = (read.failure)
+            .or_else(|| crate::constant::default_failure(&read.constant.value, &given, known));
         read.constant.value = read.constant.value.substituted(&given);
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
@@ -297,7 +472,7 @@ impl Typer<'_> {
                      read: ReadDefault,
                      default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            let fails = read.fails(&own, found);
+            let failure = read.failure(&own, found, (program, &self.constants));
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
@@ -326,11 +501,11 @@ impl Typer<'_> {
             JudgedDefault {
                 name: generic.name.clone(),
                 text: read.constant.text,
-                settled: !fails
+                settled: failure.is_none()
                     && !matches!(value, ConstantValue::Unknown)
                     && crate::constant::worked_out(&value),
-                fails,
-                left: !fails && self.may_fail_in_an_instance(&value),
+                left: failure.is_none() && self.may_fail_in_an_instance(&value),
+                failure,
                 reads,
             }
         };
@@ -382,7 +557,7 @@ impl Typer<'_> {
                     name: generic.name.clone(),
                     text: given.text.clone(),
                     settled: true,
-                    fails: false,
+                    failure: None,
                     left: self.may_fail_in_an_instance(&given.value),
                     reads: Vec::new(),
                 });
@@ -604,13 +779,21 @@ impl Chosen<'_> {
     pub(in crate::values) fn defaulted(&self) -> &[usize] {
         &self.default.slots
     }
+
+    /// GEN-6g: defaults read in the public operator's scope.
+    pub(in crate::values) fn operator_defaulted(&self) -> Box<[usize]> {
+        self.default.operator_slots.clone()
+    }
 }
 
 impl TakenDefault {
     /// With the parameters it is of, `slots`.
-    pub(super) fn of(self, slots: &[usize]) -> Self {
-        let slots = slots.to_vec();
-        TakenDefault { slots, ..self }
+    pub(super) fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
+        TakenDefault {
+            slots: slots.to_vec(),
+            operator_slots: operator_slots.into_boxed_slice(),
+            ..self
+        }
     }
 
     /// GEN-2d: what is known of the defaults a call takes, `judged`, with a
@@ -645,11 +828,14 @@ impl TakenDefault {
             taken.left_required |=
                 default.left && required || default.in_doubt() && read == Read::InSomeInstance;
             // One admission reads rejects the call whichever is selected.
-            if default.fails && (taken.failed.is_none() || required && !taken.required) {
+            if let Some(failure) = default.failure
+                && (taken.failed.is_none() || required && !taken.required)
+            {
                 taken.required = required;
                 taken.failed = Some(FailedDefault {
                     name: default.name,
                     text: default.text,
+                    failure,
                     candidate: (candidate.0.to_string(), candidate.1),
                 });
             }
@@ -666,15 +852,23 @@ impl TakenDefault {
 impl JudgedDefault {
     /// Whether it fails, or may in an instance of the enclosing declaration.
     pub(in crate::values) fn in_doubt(&self) -> bool {
-        self.fails || self.left
+        self.failure.is_some() || self.left
     }
 }
 
 impl ReadDefault {
-    /// GEN-2d: whether it fails for a call that has `found` for the
-    /// parameters at `own` it may name.
-    pub(in crate::values) fn fails(&self, own: &[Location], found: &[Option<Argument>]) -> bool {
-        self.fails || default_fails(&self.constant, own, found)
+    /// GEN-2d: why it has no value for a call that has `found` for the
+    /// parameters at `own` it may name
+    /// ([`crate::constant::default_failure`]).
+    pub(in crate::values) fn failure(
+        &self,
+        own: &[Location],
+        found: &[Option<Argument>],
+        known: (&Program, &crate::constant::Constants),
+    ) -> Option<Unvalued> {
+        let given = crate::constant::given_to(own, found);
+        (self.failure.clone())
+            .or_else(|| crate::constant::default_failure(&self.constant.value, &given, known))
     }
 }
 
@@ -684,7 +878,7 @@ impl FailedDefault {
     /// report names it.
     pub(in crate::values) fn report(&self, at: Location) -> Diagnostic {
         let (operator, candidate) = &self.candidate;
-        failing_default(&self.name, &self.text, at).with_related(
+        failing_default(&self.name, &self.text, &self.failure, at).with_related(
             *candidate,
             format!("this candidate of `{operator}` takes the default"),
         )

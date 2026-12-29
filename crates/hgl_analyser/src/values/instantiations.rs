@@ -123,6 +123,20 @@ fn materialize_module(
                     {
                         return Vec::new();
                     }
+                    // GEN-8, TYPE-3: check inheritance and applied structs
+                    // inside this role's trial, before materialization.
+                    let given = signature.written_generics().into_iter().zip(&arguments);
+                    if typer.misforwarded(
+                        &callee_decl.name,
+                        &signature.generics,
+                        given.enumerate().map(|(index, (slot, argument))| {
+                            (slot, argument, move || {
+                                crate::read::generic_location(body, check.request, index, check.at)
+                            })
+                        }),
+                    ) {
+                        return Vec::new();
+                    }
                     match callee_decl.kind {
                         DeclarationKind::Function(_)
                         | DeclarationKind::Mesh
@@ -786,7 +800,8 @@ impl<'r> Requested<'r> {
                     return Err(Box::new(unfit.diagnostic(public, at)));
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
-                if !read.fails(&own, asked) {
+                let known = (typer.env.program, &typer.constants);
+                let Some(failure) = read.failure(&own, asked, known) else {
                     return Ok(defaulted_argument(
                         typer.env.program,
                         read.constant,
@@ -794,7 +809,7 @@ impl<'r> Requested<'r> {
                         &own,
                         asked,
                     ));
-                }
+                };
                 if public
                     .result
                     .as_ref()
@@ -803,6 +818,7 @@ impl<'r> Requested<'r> {
                     return Err(Box::new(failing_default(
                         &generic.name,
                         &read.constant.text,
+                        &failure,
                         at,
                     )));
                 }
@@ -889,7 +905,8 @@ impl<'r> Requested<'r> {
                 }
                 let default = generic_default(typer.env.program, operator, generic)?;
                 let read = typer.read_default(&default, declared, (&theirs, all));
-                if read.fails(&theirs, all) {
+                let known = (typer.env.program, &typer.constants);
+                if read.failure(&theirs, all, known).is_some() {
                     // Preserve the failure for judged_defaults (GEN-2d.7).
                     return Some(Argument::Constant(unsaid()));
                 }
@@ -1408,7 +1425,8 @@ fn fill_defaults(
         }
         let asked = || request.public_arguments(typer, implementation, found);
         let read = typer.candidate_default_constant(implementation, generic, found, &asked)?;
-        let fails = read.fails(&own, found);
+        let known = (typer.env.program, &typer.constants);
+        let fails = read.failure(&own, found, known).is_some();
         Some((read.constant, fails))
     };
     typer.settle_candidate_omitted(
