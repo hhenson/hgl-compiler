@@ -180,4 +180,35 @@ test no_cycle_in_the_chosen_graph {
     assert eval level() == [_, 1, 2, 3]
 }
 
-# eval-run: compiler, 9 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# SVC-23 items 1 and 2, CTRL-1. The channel observes key changes
+# without deciding their timing. Its arrival takes one step (SVC-25).
+channel changes() -> i64
+fn enabled() -> bool { when { return true } }
+fn one() -> i64 { when { return 1 } }
+
+adaptor selected_count{on: bool} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = if enabled() { if on { n } else { one() } } else { one() }
+    changes = n
+}
+adaptor observer serves pending { pending = changes() }
+
+fn observe(key: i64) -> i64 {
+    let entry = scaled(key)
+    return pending()
+}
+
+test an_ordinary_choice_keeps_the_capture {
+    bind selected_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test an_ordinary_choice_leaves_out_the_capture {
+    bind selected_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# eval-run: compiler, 11 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

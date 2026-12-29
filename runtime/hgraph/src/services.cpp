@@ -17,6 +17,10 @@
 #include <stdexcept>
 
 namespace hglrt::services {
+namespace {
+void check_calls(const detail::Set& set);
+}
+
 namespace detail {
 
 namespace {
@@ -432,16 +436,18 @@ std::shared_ptr<Set> composing() noexcept {
     return current;
 }
 
-Within::Within(std::shared_ptr<Set> set) noexcept
+Within::Within(std::shared_ptr<Set> set, std::optional<std::size_t> adaptor) noexcept
     : before_(std::exchange(current, std::move(set))), counts_before_(std::exchange(current_counts, &counts_)) {
     if (current) {
         ++current->compositions;
+        adaptor_before_ = std::exchange(current->building, adaptor);
         noted_before_ = std::exchange(current->in_children, {});
     }
 }
 
 Within::~Within() {
     if (current) {
+        current->building = adaptor_before_;
         current->in_children = std::move(noted_before_);
     }
     current = std::move(before_);
@@ -559,7 +565,12 @@ Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
 /// SVC-39 item 4 judges even a call whose result is unused.
 void called_by_adaptor(Instance& instance) {
     if (current->building && instance.kind != Kind::channel) {
-        current->calls[*current->building].insert(&instance);
+        const bool added = current->calls[*current->building].insert(&instance).second;
+        // At activation the root calls have been checked. A new edge
+        // can close a cycle through them, even for an unused result.
+        if (added && instance.closed) {
+            check_calls(*current);
+        }
     }
 }
 
@@ -569,7 +580,7 @@ void composed_later(std::initializer_list<Held> held) {
             note_in_child(call.name);
             const auto at = current->instances.find(call.name);
             if (at != current->instances.end()) {
-                called_by_adaptor(at->second);
+                // A potential client needs a rank and a capture watch only.
                 watch_feed(at->second);
             }
         }
@@ -610,8 +621,10 @@ void note_in_child(std::string_view name) {
     current->in_children.emplace(name);
 }
 
-bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance) {
-    called_by_adaptor(instance);
+bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance, bool client) {
+    if (client) {
+        called_by_adaptor(instance);
+    }
     const bool child = wiring.kind() != hgraph::WiringKind::TopLevel;
     if (child) {
         instance.client_in_child = true;
@@ -916,7 +929,7 @@ void check_cycles() {
         roots.push_back({after});
     }
     upstream(std::move(roots), joins, true);
-    set.calls.clear();
+    // Retain actual calls for children composed later (SVC-39 item 4).
 }
 
 void close(hgraph::Wiring& wiring, std::string_view name) {

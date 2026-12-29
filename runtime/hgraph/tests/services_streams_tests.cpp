@@ -401,6 +401,44 @@ TEST_CASE("a client in a child follows the output an adaptor designates (SVC-4, 
 
 // ---- A child that an ordinary value leaves a client out of -----------------------------
 
+/// The selected call is unused, so only the SVC-39 item 4 check can
+/// detect a cycle. Neither feed output depends on the child.
+template <bool own>
+struct DeferredCall {
+    static Port<TS<i64>> compose(Wiring& wiring, Port<TS<i64>> input) {
+        services::feed<TS<i64>>(wiring, own ? recent : scaled);
+        return hgraph::wire<ValidUnless0>(wiring, input);
+    }
+};
+
+TEST_CASE("a deferred choice counts only the calls its adaptor makes (CTRL-1, SVC-39, RUN-4)") {
+    const auto run = [](const auto& branch, bool calls_back) {
+        using Child = std::remove_cvref_t<decltype(branch)>;
+        return ran([=](Wiring& wiring) {
+            services::open_feed<TS<i64>>(recent);
+            services::open_feed<TS<i64>>(scaled);
+            const auto on = replayed(wiring, Dense<i64>{1});
+            services::begin_adaptor({recent});
+            services::serve_feed(wiring, recent, on);
+            const auto child = child_node<TS<i64>>(wiring, switched<Child>(wiring, on, on, true));
+            services::holds(wiring, child, {recent, scaled});
+            services::end_adaptor(wiring);
+            services::begin_adaptor({scaled});
+            if (calls_back) {
+                services::feed<TS<i64>>(wiring, recent);
+            }
+            services::serve_feed(wiring, scaled, on);
+            services::end_adaptor(wiring);
+            services::check_cycles();
+            services::close(wiring, recent);
+            services::close(wiring, scaled);
+        });
+    };
+    CHECK(run(DeferredCall<false>{}, false).cycles == 1);
+    CHECK_THROWS_WITH(run(DeferredCall<true>{}, false), doctest::Contains("adaptors"));
+    CHECK_THROWS_WITH(run(DeferredCall<false>{}, true), doctest::Contains("adaptors"));
+}
+
 /// `if near { a() } else { b() }`, of two feeds: one is composed.
 template <bool near>
 struct OneFeed {

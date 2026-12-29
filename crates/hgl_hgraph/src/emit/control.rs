@@ -577,6 +577,18 @@ impl Emitter<'_> {
         }
     }
 
+    /// CTRL-1, SVC-23: evaluate the marker in the ordinary arm itself.
+    /// A captured connection excluded by that choice is no input.
+    pub(super) fn read_capture(&self, local: usize, port: String) -> String {
+        if let Some(context) = &self.temporal
+            && context.traced_inputs.contains(&local)
+        {
+            format!("::hglrt::services::SelectionReads::read({local}, {port})")
+        } else {
+            port
+        }
+    }
+
     /// Prints `selection` as hgraph's `switch_` over its key, with a child
     /// graph for each branch, each giving a connection of its result, or
     /// nothing (CTRL-3). The struct that wires it is written into the
@@ -699,6 +711,21 @@ impl Emitter<'_> {
         if given && holds.any() {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
+        // SVC-23: a capture mentioned only in an ordinary arm may never
+        // be read. Eager branches can settle that before wiring the host.
+        let mut traced = Vec::new();
+        if self.trace_feedbacks
+            && !given
+            && output.is_some()
+            && selection.branches.iter().all(|b| !b.built.on_activation())
+        {
+            for &local in inputs {
+                if locals[local].kind != LocalKind::Var {
+                    traced.push(local);
+                }
+            }
+            self.piece.services |= !traced.is_empty();
+        }
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -767,6 +794,7 @@ impl Emitter<'_> {
                 &branch_ref_ports,
                 demand,
                 inputs,
+                &traced,
             )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
@@ -914,24 +942,45 @@ impl Emitter<'_> {
             wiring.push_str(&format!(
                 "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
             ));
+            if !traced.is_empty() {
+                wiring.push_str(&format!("{deeper}::hglrt::services::SelectionReads reads_;\n"));
+            }
             for graph in &compiled {
                 wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
             }
+            if !traced.is_empty()
+                && let Some(graph) = &mut fallback
+            {
+                wiring.push_str(&format!("{deeper}auto fallback_ = {graph};\n"));
+                *graph = "::std::move(fallback_)".to_string();
+            }
+            // Preserve both routes of a captured reference (FN-16).
+            let inherited = self.temporal.as_ref()?.traced_inputs.clone();
+            let input = |local: usize, port: &str| {
+                if !traced.contains(&local) {
+                    port.to_string()
+                } else if inherited.contains(&local) {
+                    format!("reads_.input({WIRING}, {local}, {port}, true)")
+                } else {
+                    format!("reads_.input({WIRING}, {local}, {port})")
+                }
+            };
             let mut erased: Vec<String> = inputs
                 .iter()
                 .zip(&ports)
                 .map(|(local, (port, schema))| {
-                    if switch_refs.preserved.contains(local)
-                        && !switch_refs.projected.contains(local)
-                    {
-                        self.preserved_port(&locals[*local].ty, schema, port.clone())
+                    let port = input(*local, port);
+                    let preserve = switch_refs.preserved.contains(local);
+                    if preserve && !switch_refs.projected.contains(local) {
+                        self.preserved_port(&locals[*local].ty, schema, port)
                     } else {
                         format!("{port}.erased()")
                     }
                 })
                 .collect();
             for (local, ref_port, schema) in &dual_ports {
-                erased.push(self.preserved_port(&locals[*local].ty, schema, ref_port.clone()));
+                let port = input(*local, ref_port);
+                erased.push(self.preserved_port(&locals[*local].ty, schema, port));
             }
             wiring.push_str(&format!(
                 "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
@@ -1018,17 +1067,18 @@ impl Emitter<'_> {
         };
         let mut given = vec![WIRING.to_string(), key_arg];
         for (local, (port, _)) in inputs.iter().zip(&ports) {
-            if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
-                given.push(
-                    scope
-                        .ref_ports
-                        .get(local)
-                        .cloned()
-                        .unwrap_or_else(|| port.clone()),
-                );
+            let preserve = switch_refs.preserved.contains(local);
+            let route = if preserve && !switch_refs.projected.contains(local) {
+                scope.ref_ports.get(local).unwrap_or(port)
             } else {
-                given.push(port.clone());
-            }
+                port
+            };
+            // Nested eager selections report only the inputs they take.
+            given.push(if traced.contains(local) {
+                route.clone()
+            } else {
+                self.read_capture(*local, route.clone())
+            });
         }
         for (local, _, _) in &dual_ports {
             given.push(
@@ -1131,6 +1181,7 @@ impl Emitter<'_> {
         branch_ref_ports: &std::collections::BTreeMap<usize, String>,
         demand: &RouteDemands,
         inputs: &[usize],
+        traced: &[usize],
     ) -> Option<(String, bool)> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1200,6 +1251,7 @@ impl Emitter<'_> {
         }
         context.owns_result = branch.built.on_activation();
         context.selection_branch = true;
+        context.traced_inputs = traced.to_vec();
         let mut branch_scope = Scope::child(self.program, scope);
         for (&local, ref_port) in branch_ref_ports {
             branch_scope.ref_ports.insert(local, ref_port.clone());

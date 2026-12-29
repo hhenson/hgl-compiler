@@ -335,7 +335,7 @@ lowering: done
 
 hgraph: done
 
-- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance.
+- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. Eager temporal branches record the captures their ordinary choices read (CTRL-1).
 
 hgl-rust: partial
 
@@ -494,7 +494,7 @@ lowering: partial
 hgraph: partial
 
 - Construction rejects a selected call cycle containing a non-request, or a connection cycle left after the chosen feedbacks (RUN-4).
-- A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
+- An eager temporal child ranks only the clients it composes (CTRL-15). For item 4, a deferred child records its actual calls under the owning adaptor when it composes.
 - Left: a child composed while the run is under way is ranked by each client written in it, so one left out may close a cycle there (#2733). Such a run fails its construction and says so.
 
 ## SVC-40

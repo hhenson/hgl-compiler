@@ -1047,10 +1047,12 @@ impl<'a> Printer<'a> {
                         emitter.missing_reason(at, &reasons::CAST_CONNECTION),
                     ));
                 }
-                return Some(Ports {
-                    value: scope.local(*local),
-                    reference: scope.ref_ports.get(local).cloned(),
-                });
+                let value = emitter.read_capture(*local, scope.local(*local));
+                let reference = scope
+                    .ref_ports
+                    .get(local)
+                    .map(|port| emitter.read_capture(*local, port.clone()));
+                return Some(Ports { value, reference });
             }
             Operand::Input { index, .. } => {
                 return self

@@ -406,6 +406,11 @@ it follows a request result to its argument. Keys and requests select
 delivery in their books. A published dictionary follows a reference to
 the selected side of the feedback (SVC-53).
 
+For an eagerly composed temporal selection, `SelectionReads` records
+which captures its ordinary choices use (CTRL-1). An unused slot in
+the shared boundary gets a silent port. Each actual input still leads
+to every output of the host (TIME-2, SVC-23).
+
 After composing the entry, `check_cycles` rejects a cycle of adaptor
 calls containing any non-request service, even an unused call. It also
 checks the graph with each client joined to its instance, omitting
@@ -422,7 +427,9 @@ instances through `deferred_composer`.
 leave some out of it (CTRL-15), so it ranks and counts only those that the
 child composed; an `if` or a `switch` says where its children begin
 (`Children`). What a child composed later has is not known before, so it is
-ranked by all of them (#2733).
+ranked by all of them (#2733). These possible clients supply ranks only.
+The deferred composer restores its owning adaptor. Each new call it
+composes is checked against the calls already made (SVC-39 item 4).
 
 A client of a `subscribe` follows its entry with the node that
 `dictionary[key]` has in a graph (SVC-37, TIME-10), so sampling, a missing

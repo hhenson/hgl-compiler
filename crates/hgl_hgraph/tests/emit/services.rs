@@ -226,6 +226,43 @@ test settled {
     assert!(text.contains("open_subscribe"));
 }
 
+/// CTRL-1, SVC-23: the ordinary arm alone reads the capture. Register
+/// it while composing the branch, before wiring the shared inputs.
+#[test]
+fn wiring_tracks_captures_used_by_an_ordinary_choice() {
+    let text = written(
+        "subscribe held(key: i64) -> i64
+feed observed_count() -> i64
+fn table() -> dict<i64, i64> { when { } }
+fn size(keys: set<i64>) -> i64 { when { } }
+fn enabled() -> bool { when { return true } }
+fn one() -> i64 { when { return 1 } }
+const fn deep(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+adaptor maybe{on: bool} serves held, observed_count {
+    let n = size(held.keys)
+    held = table()
+    observed_count = if enabled() { if on { n } else { one() } } else { one() }
+}
+test selected {
+    bind maybe{on: deep(3)}
+    assert eval observed_count() == [1]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            "SelectionReads reads_",
+            "reads_.input(",
+        ],
+    );
+}
+
 /// RUN-2, SVC-11 items 7 and 8, SVC-39: a test whose run fails admission is
 /// left out with the report of it, and the others of the program are not.
 #[test]

@@ -569,13 +569,14 @@ using Counts = std::map<std::tuple<const hgraph::Wiring*, std::string, std::size
 /// a child of it that is composed later.
 class Within {
   public:
-    explicit Within(std::shared_ptr<Set> set) noexcept;
+    explicit Within(std::shared_ptr<Set> set, std::optional<std::size_t> adaptor = {}) noexcept;
     ~Within();
     Within(const Within&) = delete;
     Within& operator=(const Within&) = delete;
 
   private:
     std::shared_ptr<Set> before_;
+    std::optional<std::size_t> adaptor_before_;
     std::set<std::string, std::less<>> noted_before_{};
     Counts counts_{};
     Counts* counts_before_;
@@ -603,7 +604,7 @@ Instance& opened(std::string_view name, Kind kind, std::type_index types);
 /// The instance `name` of the thread's set, which was opened so.
 Instance& found(std::string_view name, Kind kind, std::type_index types);
 /// Notes that `wiring` composes a client of `instance`: whether in a child.
-bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance);
+bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance, bool client = true);
 
 /// Notes that a child composes a client of `name`, or its call.
 void note_in_child(std::string_view name);
@@ -1096,6 +1097,56 @@ class Composing {
     detail::Within within_;
 };
 
+/// CTRL-1, SVC-23: eager branches share a boundary large enough for
+/// every ordinary choice. Only ports read in the composed branches
+/// connect the host to the surrounding graph (TIME-2).
+class SelectionReads {
+  public:
+    SelectionReads() : previous_(std::exchange(current_, this)) {
+        if (const auto set = detail::composing()) {
+            for (const auto* input : set->group) {
+                if (input->choose) {
+                    tracing_ = true;
+                    break;
+                }
+            }
+        }
+    }
+    ~SelectionReads() { current_ = previous_; }
+    SelectionReads(const SelectionReads&) = delete;
+    SelectionReads& operator=(const SelectionReads&) = delete;
+
+    template <class S>
+    static const hgraph::Port<S>& read(std::size_t local, const hgraph::Port<S>& port) {
+        if (current_ && current_->tracing_) {
+            current_->used_.insert(local);
+        }
+        return port;
+    }
+
+    /// A silent port preserves the common boundary schema without a
+    /// spurious dependency on an input excluded by ordinary control flow.
+    template <class S>
+    hgraph::Port<S> input(hgraph::Wiring& wiring, std::size_t local, const hgraph::Port<S>& port,
+                          bool inherited = false) const {
+        if (tracing_ && !used_.contains(local)) {
+            return hglrt::never<S>(wiring);
+        }
+        // Only a capture of the enclosing selection in the same body
+        // shares a local number with its source.
+        if (inherited && previous_ && previous_->tracing_) {
+            previous_->used_.insert(local);
+        }
+        return port;
+    }
+
+  private:
+    inline static thread_local SelectionReads* current_ = nullptr;
+    SelectionReads* previous_;
+    bool tracing_ = false;
+    std::set<std::size_t> used_{};
+};
+
 /// The children of one `if` or `switch`, from before they are composed until
 /// `holding` has named their node: it finds what they hold, and nothing that the
 /// graphs around them composed before.
@@ -1145,9 +1196,13 @@ template <class Compose>
 std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)>
 deferred_composer(Compose&& compose, std::initializer_list<Held> held) {
     detail::composed_later(held);
+    // The owning adaptor outlives its initial composition. An ordinary
+    // choice in the child decides which calls it makes (CTRL-1, SVC-39).
+    const auto set = detail::composing();
+    const auto owner = set ? set->building : std::nullopt;
     return hglrt::deferred_composer(
-        [set = detail::composing(), compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
-            const detail::Within resumed(set);
+        [set, owner, compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
+            const detail::Within resumed(set, owner);
             return compose(live);
         });
 }
@@ -1160,7 +1215,7 @@ void open_feed(std::string_view name) {
     auto& instance = detail::opened(name, detail::Kind::feed, typeid(S));
     instance.watch_feed = [&instance, id = std::string{name}](
                               hgraph::Wiring& parent, hglrt::detail::CaptureWiring::Pulse ticks) {
-        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance));
+        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance, false));
         return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
     };
 }
