@@ -1023,12 +1023,7 @@ impl<'a> Typer<'a> {
                     super::fit::not_null(Some(&pattern)),
                     Some(Type::Result { .. })
                 );
-            // GEN-8, EXPR-5: tuples can contain literals without brackets.
-            let tuple = fixed
-                && matches!(super::fit::not_null(Some(&pattern)), Some(Type::Tuple(_)))
-                && super::operands::branch_has_tail(argument.source(), |node| {
-                    node.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
-                });
+            let tuple = fixed && written_tuple_tail(&pattern, argument.source());
             if !tagged && !tuple && !contains_sequence(argument.source().view()) {
                 continue;
             }
@@ -3456,6 +3451,14 @@ fn has_any_slot(pattern: &Type) -> bool {
     pattern.any_part(&any, &|_| false)
 }
 
+/// GEN-8, EXPR-5: tuples can contain literals without brackets.
+fn written_tuple_tail(pattern: &Type, node: &SourceUse) -> bool {
+    matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
+        && super::operands::branch_has_tail(node, |tail| {
+            tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
+        })
+}
+
 /// CTRL-10, GEN-8: the first read joins the arms before candidate selection.
 /// Give their literals the written element types already, or a mismatch
 /// such as `[7]` beside a `list<f64>?` prevents the contextual reread.
@@ -3469,7 +3472,7 @@ fn written_branch_collection(
         return None;
     }
     let node = node.ungrouped();
-    if !(node.conditional() || node.block()) || !contains_sequence(node.view()) {
+    if !(node.conditional() || node.block()) {
         return None;
     }
     let parameter = written_input_parameter(public, key)?;
@@ -3479,6 +3482,9 @@ fn written_branch_collection(
         return None;
     }
     let pattern = substitute_within(&parameter.ty, &bindings);
+    if !contains_sequence(node.view()) && !written_tuple_tail(&pattern, &node) {
+        return None;
+    }
     (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)
 }
 

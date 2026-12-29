@@ -252,12 +252,18 @@ fn a_candidate_can_infer_the_payload_of_a_written_nullable() {
 impl const fn held<U>(x: U) -> i64 requires U is f64 => 2
 operator lists<T>(x: T) -> i64
 impl const fn lists<U>(x: U) -> i64 requires U is list<f64> => 2
+operator tuples<T>(x: T) -> i64
+impl const fn tuples<U>(x: U) -> i64 requires U is tuple<f64> => 2
 operator pair<T>(x: T, y: list<f64>) -> i64
 impl const fn pair<U>(x: U, y: list<U>) -> i64 => 2
 const fn number(q: bool, v: f64?) -> i64 => held<f64?>(if q { v } else { 7 })
 const fn items(q: bool, v: list<f64>?) -> i64 => lists<list<f64>?>(if q { v } else { [7] })
 const fn reversed(q: bool, v: list<f64>?) -> i64 =>
     lists<list<f64>?>({ if q { [7] } else { v } })
+const fn product(q: bool, v: tuple<f64>?) -> i64 =>
+    tuples<tuple<f64>?>(if q { v } else { (7,) })
+const fn product_first(q: bool, v: tuple<f64>?) -> i64 =>
+    tuples<tuple<f64>?>({ if q { (7,) } else { v } })
 const fn repeated(q: bool, xs: list<f64>, v: f64?) -> i64 =>
     pair<f64?>(if q { v } else { 7 }, xs)
 const fn literal(q: bool, v: f64?) -> i64 => pair<f64?>(if q { v } else { 7 }, [1.0])",
@@ -268,6 +274,8 @@ const fn literal(q: bool, v: f64?) -> i64 => pair<f64?>(if q { v } else { 7 }, [
         ("number", "f64", true),
         ("items", "list<f64>", true),
         ("reversed", "list<f64>", true),
+        ("product", "tuple<f64>", true),
+        ("product_first", "tuple<f64>", true),
         ("repeated", "f64", true),
         ("literal", "f64?", false),
     ] {
