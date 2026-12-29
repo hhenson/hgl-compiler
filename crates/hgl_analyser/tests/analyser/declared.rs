@@ -1839,6 +1839,7 @@ fn applied_default(checked: &Checked, structure: &str, name: &str) -> String {
         .expect("the member exists");
     let default = member.default.expect("the member has a default");
     let ty = Type::Named {
+        widths: None,
         name: structure.to_string(),
         module: here,
         declaration: index,

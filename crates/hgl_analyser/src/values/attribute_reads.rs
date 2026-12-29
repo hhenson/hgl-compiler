@@ -83,13 +83,8 @@ impl<'a> Typer<'a> {
         // CTRL-15, GEN-7: in a generic body the loop's passes are composed
         // only in each instance, which reads the name as its constant. Here
         // the read of the value looped over is that pass's field value.
-        let local = self.local_use(name.ungrouped())?;
-        let (over, item) = self
-            .flow
-            .field_names()
-            .iter()
-            .find(|(bound, ..)| *bound == local)
-            .map(|(_, over, item)| (over.clone(), item.clone()))?;
+        let (field, selector) = self.loop_field_selector(name)?;
+        let (over, item) = (field.over.clone(), field.ty());
         let base = self.expression_use(value, None);
         // GEN-8: each instance holds the second to its pass's field.
         let written = self.written_types(call, callee, public, generics);
@@ -99,11 +94,13 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let ty = match item {
-            Some(item) if base.ty == over => item,
-            _ => Type::Unknown,
+        let ty = if base.ty == over {
+            self.membership_type(item)
+        } else {
+            Type::Unknown
         };
-        Some((ExprKind::Unread, ty))
+        let (kind, _) = self.awaited_member(base, name, selector);
+        Some((kind, ty))
     }
 
     /// IDX-1, GEN-7/8: apply the same owner and result checks at
