@@ -28,7 +28,11 @@ fn check(declaration: &str, cases: &[(&str, &str, &[&str])]) {
         assert_eq!(early, *codes, "{call} with {chosen}, directly");
         let checked = late_pack_call(&declarations, chosen, call);
         let late = call_codes(&checked);
-        assert_eq!(late, *codes, "{call} with {chosen}, in a graph");
+        assert_eq!(
+            late, *codes,
+            "{call} with {chosen}, in a graph\n{}",
+            checked.report
+        );
         if codes.is_empty() {
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, call);
