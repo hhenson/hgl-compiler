@@ -134,6 +134,29 @@ struct Inner {
     hglrt::recursive<Outer<T>> back;
 };
 
+struct InnerBaseField {
+    hglrt::recursive<Outer<char>> back;
+};
+
+template <>
+struct Inner<char> : InnerBaseField {};
+
+template <>
+struct Inner<unsigned short> {
+    int id{};
+    hglrt::recursive<Outer<unsigned short>> back;
+};
+
+using InnerPair = std::pair<int, hglrt::recursive<Outer<unsigned short>>>;
+
+[[maybe_unused]] bool operator==(const InnerPair& a, const Inner<unsigned short>& b) {
+    return a.first == b.id;
+}
+
+[[maybe_unused]] bool operator==(const Inner<unsigned short>& a, const InnerPair& b) {
+    return a.id == b.first;
+}
+
 template <>
 struct Inner<short> {
     int id{};
@@ -473,6 +496,12 @@ struct hglrt::fields<Inner<short>> {
     static constexpr auto members = std::tuple{&Inner<short>::id, &Inner<short>::back};
 };
 
+template <>
+struct hglrt::fields<Inner<unsigned short>> {
+    using Peer = Inner<unsigned short>;
+    static constexpr auto members = std::tuple{&Peer::id, &Peer::back};
+};
+
 template <class T>
 struct hglrt::fields<ByValueOuter<T>> {
     static constexpr auto members = std::tuple{&ByValueOuter<T>::value};
@@ -801,8 +830,12 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // TYPE-6, TYPE-8: an unrelated overload cannot compare two peers,
     // and checking a peer with a final destructor must not derive from it.
     check_missing_equality(Outer<bool>{Inner<bool>{}});
-    // TYPE-8: comparing an id in either direction cannot compare two peers.
+    // TYPE-6, TYPE-8: the reflected back edge belongs to a base class.
+    static_assert(std::same_as<decltype(&Inner<char>::back), decltype(&InnerBaseField::back)>);
+    check_missing_equality(Outer<char>{Inner<char>{}});
+    // TYPE-8: neither an id nor a pair of all fields can compare two peers.
     check_missing_equality(Outer<short>{Inner<short>{}});
+    check_missing_equality(Outer<unsigned short>{Inner<unsigned short>{}});
     check_missing_equality(Outer<str>{Inner<str>{}});
     // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.
     // Entering through the peer must not select the member first.

@@ -447,10 +447,20 @@ consteval bool check_arguments() {
 template <class T>
 consteval bool check_free() {
     if constexpr (std::is_aggregate_v<T>) {
-        // Use the complete initializer so an overload comparing just the
-        // first field with T cannot stand in for same-type equality.
-        return []<class... Fields>(const std::tuple<Fields T::*...>&) {
-            return check_arguments<T, Fields...>();
+        // TYPE-6: an inherited member pointer names its declaring base.
+        // As in member_edges, deduce that class independently of T.
+        return []<class Owner, class First, class... Rest>(
+                   const std::tuple<First Owner::*, Rest Owner::*...>&) {
+            if constexpr (check_arguments<T, First, Rest...>()) {
+                return true;
+            } else if constexpr (sizeof...(Rest) != 0 && requires(const First& field) { T{field}; }) {
+                // The full list may also construct an unrelated type such
+                // as a pair. A shorter initializer that still constructs T
+                // can rule out that overload without selecting T's operator.
+                return check_arguments<T, First>();
+            } else {
+                return false;
+            }
         }(fields<T>::members);
     } else {
         // Non-aggregates need no constructor accepting their fields.
