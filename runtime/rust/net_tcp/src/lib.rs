@@ -1,7 +1,9 @@
 //! Nonblocking TCP for a single engine loop (#3547). The owner polls for
 //! readiness between graph cycles and supplies bytes only on a writer turn.
-//! This crate has no knowledge of the format of those bytes.
+//! [peer] joins this carrier to the service protocol and the engine wait.
 #![cfg(unix)]
+
+pub mod peer;
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::net::{self, AddressFamily, SocketType, sockopt};
@@ -99,19 +101,33 @@ pub const CONTROL: usize = 4096;
 /// Largest reported socket buffer compatible with those reservations.
 pub const SOCKET_LIMIT: usize = QUEUE - 2 * BLOCK - CONTROL;
 
+fn check_capacity(capacity: usize) -> io::Result<()> {
+    if capacity > SOCKET_LIMIT {
+        return Err(io::Error::other("send buffer exceeds writer budget"));
+    }
+    Ok(())
+}
+
 impl Driver {
     /// Take a connected socket. Linux doubles SO_SNDBUF, so read it back.
     pub fn new(stream: TcpStream) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
+        let capacity = Self::configure(&stream)?;
+        Self::with_buffer(stream, capacity)
+    }
+
+    // The engine lends buffers to its proactor instead of polling here.
+    fn configure(stream: &TcpStream) -> io::Result<usize> {
         stream.set_nodelay(true)?;
         let request = if cfg!(target_os = "linux") {
             SOCKET_LIMIT / 2
         } else {
             2 * BLOCK
         };
-        sockopt::set_socket_send_buffer_size(&stream, request)?;
-        let capacity = sockopt::socket_send_buffer_size(&stream)?;
-        Self::with_buffer(stream, capacity)
+        sockopt::set_socket_send_buffer_size(stream, request)?;
+        let capacity = sockopt::socket_send_buffer_size(stream)?;
+        check_capacity(capacity)?;
+        Ok(capacity)
     }
 
     /// Wait for input or a stalled write. After the final read only
@@ -124,9 +140,7 @@ impl Driver {
 // The same cursor and turn limits drive scripted streams in unit tests.
 impl<S: Read + Write> Driver<S> {
     fn with_buffer(stream: S, capacity: usize) -> io::Result<Self> {
-        if capacity > SOCKET_LIMIT {
-            return Err(io::Error::other("send buffer exceeds writer budget"));
-        }
+        check_capacity(capacity)?;
         Ok(Self {
             stream,
             finishing: false,

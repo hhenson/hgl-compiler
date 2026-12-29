@@ -468,7 +468,7 @@ pub(crate) fn statement(
             ))))
         }
         // An `if` over an ordinary value that stands as a statement, with
-        // a returning `if` or `switch` in a branch: what follows it is
+        // a returning temporal selection in a branch: what follows it is
         // written in each branch, so that the one in it has its other path
         // (CTRL-5).
         Stmt::Expr(
@@ -1372,6 +1372,7 @@ fn child(
             at: taken_at,
             steps: last.steps,
             ends: false,
+            discarded_call: false,
         });
     }
     (body, sources)

@@ -102,6 +102,7 @@ pub struct Reduction {
 
 fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
+        KeyedMapProblem::MeshAsk(at) => Unwritten::new(at, &reasons::MAP_MESH),
         KeyedMapProblem::ConstantKey(at) => Unwritten::new(at, &reasons::MAP_CONST_KEY),
         KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
     }
@@ -437,6 +438,7 @@ impl Builder<'_, '_> {
                     at: call.at,
                     steps: child.steps,
                     ends: false,
+                    discarded_call: false,
                 }],
                 gives: returned.into_iter().collect(),
                 holds_sink: false,

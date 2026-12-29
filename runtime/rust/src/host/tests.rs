@@ -311,6 +311,39 @@ fn a_key_without_a_value_from_outside_is_told_to_no_member() {
     assert_eq!(cycles[1].1.told, 0);
 }
 
+/// CRUN-4, MAP-10. Retiring later wakes must not build up work behind the
+/// earliest member wake (DESIGN §2).
+#[test]
+fn bounded_member_timer_retirement() {
+    let n = if cfg!(miri) { 10 } else { 1000 };
+    let mut wiring = Wiring::new();
+    let mut changes = vec![(0, vec![Set(1, 3 * n)])];
+    for tick in 1..=n {
+        let start = 2 * tick - 1;
+        changes.push((start, vec![Set(2, 4 * n - start)]));
+        changes.push((start + 1, vec![Remove(2)]));
+    }
+    changes.push((2 * n + 1, vec![Remove(1)]));
+    let d = dict(&mut wiring, changes);
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (delay,)| {
+        inner.node::<crate::common::timed::Asks>((), (delay,))
+    });
+    wiring.result(made);
+    let cycles = counted::<Dict<i64, i64>>(wiring, |_| {});
+    assert_eq!(cycles.len() as i64, 2 * n + 2);
+    assert_eq!(cycles[0].1.member_hints, 1);
+    let (pairs, final_cycles) = cycles[1..].as_chunks::<2>();
+    for pair in pairs {
+        assert_eq!(pair[0].1.member_hints, 2);
+        assert_eq!(pair[1].1.member_hints, 1);
+        assert_eq!(pair[1].1.hint_lookups, 1);
+    }
+    let [(_, final_cycle)] = final_cycles else {
+        panic!("expected one final removal cycle");
+    };
+    assert_eq!((final_cycle.member_hints, final_cycle.hint_lookups), (0, 0));
+}
+
 /// A key whose member stopped gets another one in the same turn, as a `mesh` may
 /// ask (#3022). It takes another slot: it has a number of its own, its wake
 /// comes, and that of the old member does not.

@@ -11,7 +11,7 @@ use std::any::{Any, TypeId};
 use super::{Edge, Edges, Heard, Hooks, Kind, NodeId, Sources, Wire, Wiring};
 use crate::memory::{Layout, Link, Off, Records, Room, Stored};
 use crate::numbers::ByNumber;
-use crate::refs::{self, Follower, KeyedLink, NamedLink, Ref, Resolver, Source};
+use crate::refs::{self, Follower, KeyedLink, NamedLink, Ref, Resolver, Selected, Source};
 use crate::table::endpoint::Dict;
 
 /// One endpoint, or one dictionary of endpoints, that a reference may name.
@@ -194,7 +194,7 @@ impl<T: Stored> Default for ResolversOf<T> {
     }
 }
 
-impl<T: Stored + Copy + Default> Kind for ResolversOf<T> {
+impl<T: Selected> Kind for ResolversOf<T> {
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
         self.0[node as usize].at = Some(layout.place());
         room.add::<Resolver<T>>(readers);
@@ -239,7 +239,7 @@ impl Wiring {
     /// observe the endpoint that the node names (TIME-10).
     ///
     /// Panics if the wire is of another `Wiring`.
-    pub fn follow<T: Stored + Copy + Default>(&mut self, wire: Wire<Ref<T>>) -> Wire<T> {
+    pub fn follow<T: Selected>(&mut self, wire: Wire<Ref<T>>) -> Wire<T> {
         let source = wire.node.of(self.layout.id());
         if let Some(known) = self.graph.refs.follows.get(&source) {
             return self.wire(*known);
@@ -257,11 +257,7 @@ impl Wiring {
     /// in each cycle, and nothing while it has none (TIME-10).
     ///
     /// Panics if a wire is of another `Wiring`.
-    pub fn select<T: Stored + Copy + Default>(
-        &mut self,
-        dict: Wire<Dict<i64, T>>,
-        key: Wire<i64>,
-    ) -> Wire<T> {
+    pub fn select<T: Selected>(&mut self, dict: Wire<Dict<i64, T>>, key: Wire<i64>) -> Wire<T> {
         let dict = dict.node.of(self.layout.id());
         let candidates = vec![Some(Candidate::new::<T>(dict, true))];
         let resolver = self.resolver(key.node, candidates, true);
@@ -270,7 +266,7 @@ impl Wiring {
         resolver
     }
 
-    fn resolver<T: Stored + Copy + Default>(
+    fn resolver<T: Selected>(
         &mut self,
         source: NodeId,
         mut candidates: Vec<Option<Candidate>>,

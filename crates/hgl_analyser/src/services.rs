@@ -20,6 +20,7 @@
 
 use crate::key_types::UnstableFloats;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use hgl_source::{FileId, Span};
@@ -102,9 +103,9 @@ pub(crate) fn response<'t>(program: &Program, ty: &'t Type) -> Option<(&'t Type,
 /// with the arguments `given` writes in place: the interface's `T` in
 /// `const n: T` is what the `serves` gives T (SVC-35 item 1).
 pub(crate) fn served_value_type(program: &Program, given: &Served, place: usize) -> Option<Type> {
-    let interface = given.interface?;
-    let ty = generic_value_type(program, interface, place)?;
-    let map: Vec<(Location, &Argument)> = signature_of(program, interface)?
+    let signature = signature_of(program, given.interface?)?;
+    let ty = generic_value_type(program, signature, place)?;
+    let map: Vec<(Location, &Argument)> = signature
         .generics
         .iter()
         .map(|generic| generic.at)
@@ -157,12 +158,11 @@ pub(crate) fn lone_parameter(argument: &Argument) -> Option<Location> {
     }
 }
 
-/// The type of value parameter `place` of the declaration `id`: the one
-/// it writes, or the one its places in the signature give it (SVC-35
-/// item 1). `None` where a call's argument gives it (item 2), and for a
+/// The type of value parameter `place` of the callable: the one
+/// it writes, or the one its places in the signature give it (GEN-13a,
+/// SVC-35 item 1). `None` where a call's argument gives it (item 2), and for a
 /// parameter that is no value.
-fn generic_value_type(program: &Program, id: Id, place: usize) -> Option<Type> {
-    let signature = signature_of(program, id)?;
+fn generic_value_type(program: &Program, signature: &Signature, place: usize) -> Option<Type> {
     let generic = signature.generics.get(place)?;
     match &generic.kind {
         GenericKind::Value(Type::Unknown) => {}
@@ -172,76 +172,216 @@ fn generic_value_type(program: &Program, id: Id, place: usize) -> Option<Type> {
     if generic.inferred_list_size {
         return Some(Type::Scalar(Scalar::I64));
     }
+    signature_placed_value_types(program, signature, generic.at, true)
+        .into_iter()
+        .next()
+}
+
+/// GEN-13a: a callable's signature can give a bare value parameter
+/// its type through a struct argument.
+pub(crate) fn callable_value_pattern(
+    program: &Program,
+    signature: &Signature,
+    index: usize,
+) -> Option<Type> {
+    callable_value_patterns(program, signature, index)
+        .into_iter()
+        .next()
+}
+
+/// Whether this pattern was inferred from a struct placement.
+pub(crate) fn inferred_value_place(signature: &Signature, index: usize, pattern: &Type) -> bool {
+    *pattern != Type::Unknown && signature.generics[index].kind == GenericKind::Value(Type::Unknown)
+}
+
+/// GEN-13a: every struct placement of an unmarked value parameter constrains it.
+pub(crate) fn callable_value_patterns(
+    program: &Program,
+    signature: &Signature,
+    index: usize,
+) -> Vec<Type> {
+    let generic = &signature.generics[index];
+    match &generic.kind {
+        GenericKind::Value(Type::Unknown) => {
+            let mut types = signature_placed_value_types(program, signature, generic.at, false);
+            if types.is_empty() {
+                types.push(Type::Unknown);
+            }
+            types
+        }
+        GenericKind::Value(ty) => vec![ty.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// GEN-13a: the type a generic struct in the callable's signature gives
+/// the value parameter declared at `at`.
+fn signature_placed_value_types(
+    program: &Program,
+    signature: &Signature,
+    at: Location,
+    first_only: bool,
+) -> Vec<Type> {
     let mut types = signature
         .parameters
         .iter()
         .map(|parameter| &parameter.ty)
         .chain(&signature.result);
-    placed_type(program, &mut types, generic.at, &RefCell::new(Vec::new()))
+    PlacementLookup {
+        program,
+        first_only,
+        cache: RefCell::new(HashMap::new()),
+        active: RefCell::new(Vec::new()),
+    }
+    .placed_types(&mut types, at)
 }
 
-/// The type the struct parameters give the value parameter declared at
-/// `at`, where `types` write it as an argument of one (GEN-13b), with
-/// the arguments written there in place of that struct's parameters:
-/// `n` of `Held<i64, n>` is an `i64` for `struct Held<T, const n: T>`.
-/// `followed` holds the struct parameters being asked, so that structs
-/// that name each other end.
-fn placed_type(
-    program: &Program,
-    types: &mut dyn Iterator<Item = &Type>,
+/// Caches declaration-local results before substituting application arguments.
+struct PlacementLookup<'a> {
+    program: &'a Program,
+    first_only: bool,
+    cache: RefCell<HashMap<Location, Vec<PlacementResult>>>,
+    active: RefCell<Vec<PlacementFrame>>,
+}
+
+#[derive(Default)]
+struct PlacementTrace {
+    visited: HashSet<Location>,
+    blocked: HashSet<Location>,
+}
+
+struct PlacementFrame {
     at: Location,
-    followed: &RefCell<Vec<Location>>,
-) -> Option<Type> {
-    // A cell, so that the walk's shared closure can write the answer.
-    let found = RefCell::new(None);
-    let placed = |part: &Type| {
-        let Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
-            ..
-        } = part
-        else {
-            return false;
-        };
-        let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-            return false;
-        };
-        for (generic, argument) in read.generics.iter().zip(arguments) {
-            if lone_parameter(argument) != Some(at) || followed.borrow().contains(&generic.at) {
-                continue;
+    trace: PlacementTrace,
+}
+
+struct PlacementResult {
+    types: Vec<Type>,
+    trace: PlacementTrace,
+}
+
+impl PlacementLookup<'_> {
+    /// Reuse a result if the current path blocks the same lookups.
+    /// Ancestors the original search never reached cannot affect it.
+    fn struct_placements(&self, types: &mut dyn Iterator<Item = &Type>, at: Location) -> Vec<Type> {
+        let mut active = self.active.borrow_mut();
+        if active.iter().any(|frame| frame.at == at) {
+            if let Some(parent) = active.last_mut() {
+                parent.trace.blocked.insert(at);
             }
-            let ty = match &generic.kind {
-                _ if generic.inferred_list_size => Some(Type::Scalar(Scalar::I64)),
-                GenericKind::Value(Type::Unknown) => {
-                    followed.borrow_mut().push(generic.at);
-                    let fields = read.fields.iter().filter_map(|field| field.ty.as_ref());
-                    placed_type(
-                        program,
-                        &mut fields.chain(&read.parents),
-                        generic.at,
-                        followed,
-                    )
-                }
-                GenericKind::Value(ty) => Some(ty.clone()),
-                _ => None,
-            };
-            if let Some(ty) = ty {
-                let given = read.generics.iter().map(|generic| generic.at);
-                let map: Vec<(Location, &Argument)> = given.zip(arguments).collect();
-                *found.borrow_mut() = Some(substitute_within(&ty, &map));
-                return true;
+            return Vec::new();
+        }
+        if let Some(result) = self.cache.borrow().get(&at).and_then(|results| {
+            results.iter().find(|result| {
+                active
+                    .iter()
+                    .all(|frame| !result.trace.visited.contains(&frame.at))
+                    && result
+                        .trace
+                        .blocked
+                        .iter()
+                        .all(|blocked| active.iter().any(|frame| frame.at == *blocked))
+            })
+        }) {
+            if let Some(parent) = active.last_mut() {
+                parent.trace.merge(&result.trace);
             }
+            return result.types.clone();
         }
-        false
-    };
-    for ty in types {
-        if ty.any_part(&placed, &|_| false) {
-            break;
+        active.push(PlacementFrame {
+            at,
+            trace: PlacementTrace::default(),
+        });
+        drop(active);
+        let types = self.placed_types(types, at);
+        let mut active = self.active.borrow_mut();
+        let mut trace = active.pop().expect("the current placement frame").trace;
+        trace.visited.insert(at);
+        trace.blocked.remove(&at);
+        if let Some(parent) = active.last_mut() {
+            parent.trace.merge(&trace);
         }
+        self.cache
+            .borrow_mut()
+            .entry(at)
+            .or_default()
+            .push(PlacementResult {
+                types: types.clone(),
+                trace,
+            });
+        types
     }
-    found.into_inner()
+
+    /// SVC-35 and GEN-13a: look up struct slots that receive this value,
+    /// including ones nested in an input, a result or another struct.
+    fn placed_types(&self, types: &mut dyn Iterator<Item = &Type>, at: Location) -> Vec<Type> {
+        // The type walk takes a shared closure.
+        let found = RefCell::new(Vec::new());
+        let placed = |part: &Type| {
+            let Type::Named {
+                module,
+                declaration,
+                arguments,
+                kind: NamedKind::Struct,
+                ..
+            } = part
+            else {
+                return false;
+            };
+            let Some(Detail::Struct(read)) =
+                self.program.modules[*module].details.get(*declaration)
+            else {
+                return false;
+            };
+            for (generic, argument) in read.generics.iter().zip(arguments) {
+                if lone_parameter(argument) != Some(at) {
+                    continue;
+                }
+                let types = match &generic.kind {
+                    _ if generic.inferred_list_size => vec![Type::Scalar(Scalar::I64)],
+                    GenericKind::Value(Type::Unknown) => {
+                        let fields = read.fields.iter().filter_map(|field| field.ty.as_ref());
+                        self.struct_placements(&mut fields.chain(&read.parents), generic.at)
+                    }
+                    GenericKind::Value(ty) => vec![ty.clone()],
+                    _ => Vec::new(),
+                };
+                if types.is_empty() {
+                    continue;
+                }
+                let map: Vec<_> = read
+                    .generics
+                    .iter()
+                    .map(|generic| generic.at)
+                    .zip(arguments)
+                    .collect();
+                let mut found = found.borrow_mut();
+                for ty in types {
+                    let ty = substitute_within(&ty, &map);
+                    if !found.contains(&ty) {
+                        found.push(ty);
+                    }
+                }
+                if self.first_only {
+                    return true;
+                }
+            }
+            false
+        };
+        for ty in types {
+            if ty.any_part(&placed, &|_| false) {
+                break;
+            }
+        }
+        found.into_inner()
+    }
+}
+
+impl PlacementTrace {
+    fn merge(&mut self, child: &Self) {
+        self.visited.extend(&child.visited);
+        self.blocked.extend(&child.blocked);
+    }
 }
 
 // ---- The declarations ----
@@ -252,6 +392,16 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
     for (module, unit) in program.modules.iter().enumerate() {
         for (index, declaration) in unit.declarations.iter().enumerate() {
             match declaration.kind {
+                // MESH-1 borrows the subscribe key rules, without becoming bindable.
+                DeclarationKind::Mesh => {
+                    interface(
+                        program,
+                        store,
+                        (module, index),
+                        InterfaceKind::Subscribe,
+                        diagnostics,
+                    );
+                }
                 DeclarationKind::Interface(kind) => {
                     interface(program, store, (module, index), kind, diagnostics);
                 }
@@ -321,6 +471,11 @@ fn interface(
         return;
     }
     shape.parameters();
+    if declaration.kind == DeclarationKind::Mesh {
+        shape.mesh();
+        shape.parameter_type();
+        return;
+    }
     shape.options();
     shape.result();
     shape.timeout_default();
@@ -365,11 +520,55 @@ impl<'a> Shape<'a> {
         Location::new(self.declaration.at.file, self.body.origin(written.at).span)
     }
 
+    /// MESH-1, MESH-9: only the key has the shape of a subscription.
+    fn mesh(&mut self) {
+        for option in &self.signature.parameters {
+            if option.configuration && option.name == INTERFACE_PATH && !option.unwritten() {
+                self.reject(
+                    option.at,
+                    "a mesh already has the option `path`".to_string(),
+                    "MESH-9",
+                );
+            }
+        }
+        let result = self.signature.result.as_ref();
+        if matches!(result, Some(Type::Result { error, .. }) if **error == Type::Error)
+            && !self.signature.reference
+        {
+            return;
+        }
+        let at = self
+            .body
+            .root(Slot::Result)
+            .map_or(self.declaration.at, |ty| self.at(ty));
+        if !reported(self.diagnostics, at) {
+            self.diagnostics.emit(error(
+                Category::Type,
+                codes::MESH_RESULT,
+                at,
+                format!(
+                    "mesh `{}` must give `result<T, error>` with the standard error type",
+                    self.declaration.name
+                ),
+                "MESH-1",
+            ));
+        }
+    }
+
+    /// MESH-1 borrows the form of a subscribe key, including its diagnostics.
+    fn parameter_form(&self) -> (&'static str, &'static str) {
+        if self.declaration.kind == DeclarationKind::Mesh {
+            ("mesh", "MESH-1")
+        } else {
+            (self.kind.as_str(), "SVC-2")
+        }
+    }
+
     /// SVC-2 items 1 to 3 and 8: how many parameters the kind has, each a
     /// plain one.
     fn parameters(&mut self) {
         let name = &self.declaration.name;
-        let word = self.kind.as_str();
+        let (word, rule) = self.parameter_form();
         let mut sent = self.sent();
         let (first, second) = (sent.next(), sent.next());
         if self.kind == InterfaceKind::Feed {
@@ -378,27 +577,27 @@ impl<'a> Shape<'a> {
                     "a `feed` has no parameter, and `{name}` declares `{}`",
                     first.name
                 );
-                self.reject(first.at, message, "SVC-2");
+                self.reject(first.at, message, rule);
             }
             return;
         }
         if first.is_none() {
             let message = format!("a `{word}` has one parameter, and `{name}` declares none");
-            self.reject(self.declaration.at, message, "SVC-2");
+            self.reject(self.declaration.at, message, rule);
         }
         if let Some(second) = second {
             let message = format!(
                 "a `{word}` has one parameter, and `{}` is one more",
                 second.name
             );
-            self.reject(second.at, message, "SVC-2");
+            self.reject(second.at, message, rule);
         }
         self.plain();
     }
 
     /// SVC-2 item 5: "The parameter in parentheses is a plain one".
     pub(crate) fn plain(&mut self) {
-        let word = self.kind.as_str();
+        let (word, rule) = self.parameter_form();
         for parameter in self.sent() {
             let marked = if parameter.constant {
                 "is marked `const`"
@@ -419,7 +618,7 @@ impl<'a> Shape<'a> {
                 "the parameter of a `{word}` is a plain one, and `{}` {marked}",
                 parameter.name
             );
-            self.reject(parameter.at, message, "SVC-2");
+            self.reject(parameter.at, message, rule);
         }
     }
 
@@ -780,6 +979,14 @@ pub(crate) fn instance_parameter(
     }
 }
 
+/// MESH-1, SVC-42: projected keys use the same test as written keys.
+fn parameter_kind(program: &Program, id: Id) -> Option<InterfaceKind> {
+    match program.modules[id.0].declarations[id.1].kind {
+        DeclarationKind::Mesh => Some(InterfaceKind::Subscribe),
+        kind => kind.interface(),
+    }
+}
+
 /// The report at `at` of the interface `id`'s parameter as `project`
 /// gives its type; `None` where nothing is wrong with it, or where the
 /// declaration itself rejects.
@@ -789,7 +996,7 @@ pub(crate) fn projected_fault(
     at: Location,
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Option<Diagnostic> {
-    let kind = kind_of(program, id)?;
+    let kind = parameter_kind(program, id)?;
     if kind == InterfaceKind::Channel {
         return crate::channels::instance_fault(program, id, at, project);
     }
@@ -808,7 +1015,7 @@ pub(crate) fn projected_fault(
 /// True for an interface whose instances are tested (SVC-41, SVC-42
 /// item 5, SVC-54 item 4): each that has a parameter.
 pub(crate) fn tests_instances(program: &Program, id: Id) -> bool {
-    kind_of(program, id).is_some_and(|kind| kind != InterfaceKind::Feed)
+    parameter_kind(program, id).is_some_and(|kind| kind != InterfaceKind::Feed)
         && signature_of(program, id).is_some_and(|signature| !signature.generics.is_empty())
 }
 
@@ -1256,16 +1463,15 @@ fn stray_outputs(
     for output in assignments(module, (owner, body), program, module.files[file].file) {
         let (of, index) = output.binding;
         let kind = program.modules[of].declarations[index].kind;
+        // EXPR-3 checks assignments to qualified non-interface declarations.
+        if kind.interface().is_none() {
+            continue;
+        }
         diagnostics.emit(output_report(
             output.at,
             format!(
-                "`{}` is {} `{}`, which only an adaptor that serves it assigns",
+                "`{}` is a `{}`, which only an adaptor that serves it assigns",
                 output.name,
-                if kind.interface().is_some() {
-                    "a"
-                } else {
-                    "no interface: it is a"
-                },
                 kind.describe()
             ),
             "SVC-10",

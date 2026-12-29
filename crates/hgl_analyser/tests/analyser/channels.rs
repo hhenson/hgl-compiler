@@ -1481,27 +1481,47 @@ adaptor temporal serves heard {
     );
 }
 
+/// CTRL-6, FN-7: exercise declaration-time coverage and duplicate checks
+/// with the implementations written between the switches.
+#[track_caller]
+fn check_configured_labels_at_declaration(implementations: &str) {
+    channels(&format!(
+        r#"const fn covered(fast: bool) -> i64 {{
+    switch fast {{
+        case 0 =={{forced: false}} 0: return 1
+        case true: return 2
+    }}
+}}
+{implementations}
+const fn repeated(fast: bool) -> i64 {{
+    switch fast {{
+        case 0 =={{forced: true}} 0: return 1
+        case true: return 2 #! type/switch.duplicate_label CTRL-6
+        default: return 3
+    }}
+}}
+"#,
+    ));
+}
+
 /// CTRL-6, FN-7: declaration checks see a same-module implementation
 /// even before its written definition and without any call to the function.
 #[test]
 fn configured_labels_decide_coverage_and_duplicates_at_declaration() {
-    channels(
-        r#"const fn covered(fast: bool) -> i64 {
-    switch fast {
-        case 0 =={forced: false} 0: return 1
-        case true: return 2
-    }
-}
-impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
-const fn repeated(fast: bool) -> i64 {
-    switch fast {
-        case 0 =={forced: true} 0: return 1
-        case true: return 2 #! type/switch.duplicate_label CTRL-6
-        default: return 3
-    }
-}
-"#,
+    check_configured_labels_at_declaration(
+        "impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced",
     );
+}
+
+/// CTRL-6, GEN-5: the implementation used by a label can call another
+/// configured implementation, in either declaration order.
+#[test]
+fn configured_labels_follow_implementation_dependencies() {
+    let add = "impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset";
+    let eq = "impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => ((lhs +{offset: 0} rhs) < 1) && forced";
+    for (first, second) in [(add, eq), (eq, add)] {
+        check_configured_labels_at_declaration(&format!("{first}\n{second}"));
+    }
 }
 
 /// CTRL-6, GEN-7 I8: a builtin consumes a configured result on reread
@@ -1556,6 +1576,81 @@ adaptor possible{fast: bool} serves heard {
     heard = quiet<i64>(1)
     if [fast || false][0] { } else { wire(wire(1)) } #! local:type/channel.call SVC-13
     if Flag(on: fast && true).on { wire(wire(1)) } #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
+/// EXPR-6, EXPR-7, SVC-13: a known entry selects the branch, and
+/// composed siblings still contribute their channel calls.
+#[test]
+fn ordinary_projections_keep_known_entries_with_unknown_siblings() {
+    for (binding, lookup, opening, separator, closing) in [
+        ("let flags", "flags[0]", "[", ", ", "]"),
+        ("let flags", "flags[0]", "(", ", ", ")"),
+        (
+            "let settings: dict<str, bool>",
+            r#"settings["set"]"#,
+            r#"["set": "#,
+            r#", "other": "#,
+            "]",
+        ),
+    ] {
+        let collection =
+            |selected, sibling| format!("{opening}{selected}{separator}{sibling}{closing}");
+        let known = collection("fast || true", "fast");
+        let unknown = collection("fast || false", "fast");
+        let sibling_call = collection(
+            "fast || true",
+            "{ sink(1)
+        fast }",
+        );
+        channels(&format!(
+            r#"adaptor skipped{{fast: bool}} serves heard {{
+    heard = quiet<i64>(1)
+    {binding} = {known}
+    if {lookup} {{ }} else {{ wire(wire(1)) }}
+}}
+adaptor guaranteed{{fast: bool}} serves heard {{
+    heard = quiet<i64>(1)
+    {binding} = {known}
+    if {lookup} {{ sink(1) }}
+    sink(2) #! local:type/channel.call SVC-13
+}}
+adaptor possible{{fast: bool}} serves heard {{
+    heard = quiet<i64>(1)
+    {binding} = {unknown}
+    if {lookup} {{ sink(1) }} else {{ wire(wire(1)) }} #! local:type/channel.call SVC-13
+    sink(2)
+}}
+adaptor composed{{fast: bool}} serves heard {{
+    heard = quiet<i64>(1)
+    {binding} = {sibling_call}
+    if {lookup} {{ sink(2) }} #! local:type/channel.call SVC-13
+}}
+"#,
+        ));
+    }
+}
+
+/// EXPR-7, EXPR-9, SVC-13: a matching entry supersedes earlier
+/// possible matches, and a later unknown key can replace it.
+#[test]
+fn ordinary_dictionary_projection_respects_entry_order() {
+    channels(
+        r#"adaptor last_known{fast: bool, key: str} serves heard {
+    heard = quiet<i64>(1)
+    let settings: dict<str, bool> = [key: fast, "set": fast || true]
+    if settings["set"] { } else { wire(wire(1)) }
+}
+adaptor later_possible{fast: bool, key: str} serves heard {
+    heard = quiet<i64>(1)
+    let settings: dict<str, bool> = ["set": fast || true, key: fast]
+    if settings["set"] { } else { wire(wire(1)) } #! local:type/channel.call SVC-13
+}
+adaptor duplicate{fast: bool} serves heard {
+    heard = quiet<i64>(1)
+    let settings: dict<str, bool> = ["set": fast, "set": true] #! type/dict.duplicate_key EXPR-9
 }
 "#,
     );

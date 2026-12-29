@@ -114,6 +114,62 @@ fn a_constant_computed_from_it_is_no_compile_time_constant() {
     );
 }
 
+/// GEN-2d.7: a dependent default with no compile-time value is the
+/// sole rejection, regardless of whether the requirement reads it.
+#[test]
+fn a_generic_default_with_no_compile_time_value_precedes_requires() {
+    for requires in ["", " requires !(size == 3)", " requires size != 3"] {
+        let source = format!(
+            "const opens: zoned_datetime = @2026-01-01T09:00[Europe/London]\n\
+             const hour: i64 = opens.hour\n\
+             const fn shifted<const a: i64, const size: i64 = a + hour>() -> i64{requires} => size\n\
+             test t {{ assert shifted<1>() == 10 }}\n",
+        );
+        let checked = checked(&source);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:17 type/generic.argument_constant GEN-8"],
+            "{requires}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2d.7: a default can depend on its type without reading a parameter.
+#[test]
+fn a_generic_defaults_type_can_make_it_dependent() {
+    let checked = checked(concat!(
+        "const opens: zoned_datetime = @2026-01-01T09:00[Europe/London]\n",
+        "const hour: i64 = opens.hour\n",
+        "const fn shifted<T, const size: T = hour>() -> T => size\n",
+        "test t { assert shifted<i64>() == 10 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:17 type/generic.argument_constant GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2d.7, EXPR-6: a skipped read of a caller parameter cannot
+/// defer the rejection of a default that already gives no constant.
+#[test]
+fn a_skipped_generic_read_does_not_defer_a_default_diagnostic() {
+    let checked = checked(concat!(
+        "const opens: zoned_datetime = @2026-01-01T09:00[Europe/London]\n",
+        "const hour: i64 = opens.hour\n",
+        "const fn shifted<const a: i64, const flag: bool, const size: bool = (a + hour == 3) || (false && flag)>() -> bool => size\n",
+        "const fn forward<const flag: bool>() -> bool => shifted<1, flag>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:49 type/generic.argument_constant GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
 #[test]
 fn a_struct_that_holds_it_is_unknown_and_its_other_parts_are_not() {
     let given = concat!(

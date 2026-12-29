@@ -503,10 +503,9 @@ fn a_word_followed_by_no_name_begins_no_declaration() {
 }
 
 #[test]
-fn a_declarations_word_and_name_stand_on_one_line() {
-    // LEX-10 and LEX-5: the word begins a declaration only where a name
-    // follows it on its line; after a line break each is a statement of
-    // its own, here of a test.
+fn contextual_service_words_continue_at_file_scope() {
+    // LEX-10 and LEX-5: a contextual word on its own line in a test
+    // can finish a statement.
     assert_eq!(
         declarations("test t {\nlet adaptor = 1\nadaptor\nf()\n}"),
         "TestDecl[\"test\" \"t\" Block[\"{\" LocalDecl[\"let\" \"adaptor\" \"=\" Literal[\"1\"]] \
@@ -528,11 +527,21 @@ fn a_declarations_word_and_name_stand_on_one_line() {
         "InterfaceDecl[\"export\" \"feed\" \"ticks\" ParamList[\"(\" \")\"] \
          ReturnType[\"->\" ScalarType[\"i64\"]]]"
     );
-    // `native` and `adaptor` stand on one line too.
-    assert_eq!(
-        rejected(Entry::Declarations, "native\nadaptor x serves y {\n}")[0],
-        "- 1:1: expected a declaration, found `native`"
-    );
+    // LEX-5: file-level declarations may continue across one break.
+    for (head, tail) in [
+        ("feed", "ticks() -> i64"),
+        ("export feed", "ticks() -> i64"),
+        ("adaptor", "live serves ticks {}"),
+        ("native", "adaptor fix serves ticks"),
+        ("native adaptor", "fix serves ticks"),
+        ("bind", "market::fix"),
+    ] {
+        assert_eq!(
+            declarations(&format!("{head}\n{tail}")),
+            declarations(&format!("{head} {tail}")),
+        );
+        assert!(!rejected(Entry::Declarations, &format!("{head}\n\n{tail}")).is_empty());
+    }
 }
 
 #[test]

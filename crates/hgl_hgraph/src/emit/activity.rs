@@ -164,21 +164,35 @@ impl Family for Activity {
         if !admitted {
             return Some(emitter.missing(value.at, &format!("`{}` here", operation.name())));
         }
-        let view = match inputs.as_deref() {
+        let (input, view) = match inputs.as_deref() {
             Some([input]) if emitter.role(*input) == Role::Input => {
-                emitter.view(&scope.body.locals, *input)
+                (*input, emitter.view(&scope.body.locals, *input))
             }
-            _ => None,
+            _ => {
+                return Some(emitter.missing(value.at, &format!("`{}` of this", operation.name())));
+            }
         };
         let Some(view) = view else {
             return Some(emitter.missing(value.at, &format!("`{}` of this", operation.name())));
         };
+        let library = runtime::NAMESPACE;
+        let written = format!("::{library}::{native}({view})");
         // A change of activity does something: a `?` after it in its
         // statement is not run before it (EXPR-13).
         if changes {
             scope.acted = true;
+            // TIME-10, END-5: the observed list's designation has a separate
+            // subscription, which follows the activity of its ordinary input.
+            if emitter
+                .temporal
+                .as_ref()
+                .is_some_and(|context| context.observed.contains(&input))
+            {
+                let observer = super::names::input_observer(input);
+                return Some(format!("({written}, ::{library}::{native}({observer}))"));
+            }
         }
-        Some(format!("::{}::{native}({view})", runtime::NAMESPACE))
+        Some(written)
     }
 
     // END-5: `activate(data)` and `passivate(data)` stand as statements

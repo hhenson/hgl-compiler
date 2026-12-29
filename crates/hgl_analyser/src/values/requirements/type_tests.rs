@@ -277,7 +277,8 @@ impl Typer<'_> {
         });
         for part in parts {
             let tests_value = |inner: SourceUse| {
-                inner.predicate() == Some(Predicate::Is) && !self.tests_type(&inner)
+                matches!(inner.predicate(), Some(Predicate::Is | Predicate::Cast))
+                    && !self.tests_type(&inner)
             };
             let key_branch = part
                 .parent()

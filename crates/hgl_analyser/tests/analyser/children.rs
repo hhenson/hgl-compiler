@@ -2002,3 +2002,189 @@ fn pick_apart(a: i64, b: i64) -> i64 => pick<0>(a, b) #! phase/payload.unguarded
 "#,
     )]);
 }
+
+/// GEN-7, EXPR-7, TIME-1, TIME-9, FN-16: a dependent dot path can name
+/// an endpoint. A concrete constraint permits checking admission at declaration.
+#[test]
+fn dependent_dot_members_name_child_endpoints() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book { quote: Quote }
+
+fn observed<T>(book: T) -> i64 requires T == Book {
+    when valid(book.quote.bid) && valid([]) {
+        let changed = modified(book.quote.bid)
+        let last = last_modified(book.quote.bid)
+        let change = delta_value(book.quote.bid)
+        return book.quote.bid
+    }
+}
+fn designated<T>(ref quote: T) -> ref i64 requires T in {Quote} {
+    when { return quote.bid }
+}
+fn sibling<T>(quote: T) -> i64 requires T == Quote {
+    when valid(quote.bid) && valid([]) { return quote.ask } #! phase/payload.unguarded TIME-1
+}
+fn unguarded<T>(quote: T) -> i64 requires T == Quote {
+    when valid([]) { return quote.bid } #! phase/payload.unguarded TIME-1
+}
+fn ref_payload<T>(ref quote: T) -> i64 requires T == Quote {
+    when { return quote.bid } #! phase/ref.read FN-16
+}
+fn atomic_property<T>(data: T) -> bool requires T in {bytes} {
+    when { return valid(data.is_contiguous) } #! phase/endpoint.argument TIME-9
+}
+
+struct Buffer { data: bytes }
+
+fn nested_atomic_property<T>(buffer: T) -> bool requires T == Buffer {
+    when { return valid(buffer.data.is_contiguous) } #! phase/endpoint.argument TIME-9
+}
+fn scalar_all_valid<T>(quote: T) -> bool requires T == Quote {
+    when { return all_valid(quote.bid) } #! phase/endpoint.argument TIME-9
+}
+
+fn observe(book: Book) -> i64 => observed<Book>(book)
+fn designate(quote: Quote) -> i64 => designated<Quote>(quote)
+"#,
+    )]);
+}
+
+/// GEN-7, GEN-19, TIME-1, TIME-9, FN-16: dependent child paths retain
+/// brackets, recognize constant member calls, and prove known ancestors.
+#[test]
+fn dependent_child_paths_keep_selectors_and_ancestor_guards() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book { quotes: list<Quote, 2> }
+struct Wrap<T> { item: T }
+
+fn indexed<T>(book: T) -> i64 requires T == Book {
+    when valid(book.quotes[0]) && valid(book.quotes[0].bid) && valid([]) {
+        return book.quotes[0].bid
+    }
+}
+
+fn indexed_ref<T>(ref book: T) -> ref Quote requires T == Book {
+    when { return book.quotes[0] }
+}
+fn named<T>(quote: T) -> i64 requires T == Quote {
+    when valid(quote.bid) && valid([]) { return getattr_(quote, "bid") }
+}
+fn ancestor<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid(w.item.bid) && valid([]) {
+        let change = delta_value(w.item)
+        return 1
+    }
+}
+
+fn read_index(book: Book) -> i64 => indexed<Book>(book)
+fn read_reference(book: Book) -> Quote => indexed_ref<Book>(book)
+fn read_named(quote: Quote) -> i64 => named<Quote>(quote)
+fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
+"#,
+    )]);
+}
+
+/// EXPR-1, TIME-4: grouping and expression blocks preserve the field
+/// selected by a validity guard.
+#[test]
+fn guarded_fields_read_through_groups_and_branch_blocks() {
+    let checked = module(
+        "struct Quote { bid: i64
+    ask: i64 }
+fn grouped(quote: Quote) -> i64 {
+    when valid(quote.bid) { return (quote.bid) + 2 }
+}
+fn branch(quote: Quote, choose: bool) -> i64 {
+    when valid(quote.bid) { return if choose { 5 } else { quote.bid } }
+}
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// ERR-14, GEN-7, TIME-1, TIME-9: the alias guard admits known ancestors
+/// even when the instance still has to supply the field's position.
+#[test]
+fn a_dependent_child_alias_admits_its_known_ancestors() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct OtherQuote {
+    ask: i64
+    bid: i64
+}
+struct Wrap<T> { item: T }
+
+fn held<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) {
+            let change = delta_value(w.item)
+            return 1
+        }
+    }
+}
+fn open_path<T>(w: Wrap<T>) -> i64 requires T in {Quote, OtherQuote} {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) {
+            let change = delta_value(w.item)
+            return 1
+        }
+    }
+}
+fn sibling<T>(w: Wrap<T>) -> i64 requires T == Quote {
+    when valid([]) {
+        let b = w.item.bid
+        if valid(b) { return w.item.ask } #! phase/payload.unguarded TIME-1
+    }
+}
+fn read_held(w: Wrap<Quote>) -> i64 => held<Quote>(w)
+fn read_open_path(w: Wrap<OtherQuote>) -> i64 => open_path<OtherQuote>(w)
+"#,
+    )]);
+}
+
+/// GEN-7, GEN-8c, GEN-19b, TIME-9: both the receiver and the name can
+/// await fitting. A fitted name still has to identify an existing field.
+#[test]
+fn a_generic_field_name_on_a_generic_input_names_a_child() {
+    let declaration = r#"
+struct Quote {
+    bid: i64
+    f: i64
+}
+fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
+    when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
+}
+"#;
+    let accepted = common::module(&format!(
+        "{declaration}fn use_name(q: Quote) -> i64 => by_name<Quote, \"bid\">(q)\n"
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+
+    let rejected = common::module(&format!(
+        "{declaration}fn use_name(q: Quote) -> i64 => by_name<Quote, \"missing\">(q)\n"
+    ));
+    assert!(
+        rejected
+            .summary()
+            .iter()
+            .any(|report| report.contains("name/member.unknown EXPR-7")),
+        "{}",
+        rejected.report
+    );
+}

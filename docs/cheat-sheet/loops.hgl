@@ -59,6 +59,40 @@ fn bid_spread(quote: atomic<Quote>?, reference: atomic<Quote>?) -> i64 {
 fn spreads(quotes: dict<str, atomic<Quote>>, reference: atomic<Quote>) -> dict<str, i64> =>
     map(bid_spread, quotes, reference: reference)
 
+# CTRL-16, GEN-7j: a field name and a type test can select together.
+const fn selected_field<T>(row: Quote, value: T) -> i64 {
+    for name in row {
+        if T is i64 && name == "bid" { return row.bid }
+    }
+    return 0
+}
+
+# CTRL-16, GEN-7j: the instance supplies the name to look for.
+const fn named_field<const Key: str>(row: Quote) -> i64 {
+    for name in row { if name == Key { return row.bid } }
+    return 0
+}
+
+test field_pass_selection {
+    assert selected_field(Quote(bid: 5), 1) == 5
+    assert selected_field(Quote(bid: 5), "ignored") == 0
+    assert named_field<"bid">(Quote(bid: 5)) == 5
+    assert named_field<"ask">(Quote(bid: 5)) == 0
+}
+
+# GEN-8, GEN-17, CTRL-16: each pass supplies its own generic value argument.
+const fn position<const Key: i64>() -> i64 => Key + 1
+
+const fn sum_positions<...Ps>() -> i64 {
+    var total = 0
+    for k in arg_keys(Ps) { total += position<k>() }
+    return total
+}
+
+test pack_key_arguments {
+    assert sum_positions<i64, str>() == 3
+}
+
 test in_a_graph {
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
     assert eval both(pair: [[1, 2]]) == [[2, 4]]

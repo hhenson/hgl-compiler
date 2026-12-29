@@ -314,4 +314,68 @@ TEST_CASE("a window written before a failure holds the arrival (ERR-8)") {
                          });
 }
 
+using Maybe = std::optional<i64>;
+
+/// `fn keep(reading: i64) -> rolling_window<i64?, ...>`: a reading of zero
+/// arrives as a null, one of two as the nullable's delta, and any other as
+/// itself (TIME-7).
+template <class W>
+struct CollectNullable {
+    static constexpr auto name = "test::collect_nullable";
+
+    static void eval(hgraph::In<"reading", hgraph::TS<i64>> reading, hgraph::Out<W> out) {
+        hglrt::WindowArrival<hgraph::Out<W>> arrival{out};
+        const i64 value = hglrt::checked_value(reading);
+        arrival.run([&] {
+            if (value == 0) {
+                arrival.hold(std::nullopt);
+            } else if (value == 2) {
+                arrival.hold(hglrt::nullable_delta<i64, i64>{value});
+            } else {
+                arrival.hold(value);
+            }
+        });
+    }
+};
+
+struct SeenNullable {
+    Maybe delta;
+    std::optional<Maybe> removed;
+    list<Maybe> held;
+
+    friend bool operator==(const SeenNullable&, const SeenNullable&) = default;
+};
+
+std::vector<SeenNullable> nullable_seen;
+
+template <class W>
+struct WatchNullable {
+    static constexpr auto name = "test::watch_nullable_window";
+
+    static void eval(hgraph::In<"readings", W, hgraph::InputValidity::Unchecked> readings) {
+        const hglrt::nullable_delta<i64, i64> delta = hglrt::fn_delta_value(readings);
+        std::optional<Maybe> removed;
+        if (const hglrt::result<Maybe> left = hglrt::fn_removed_value_checked(readings); left.has_value()) {
+            removed.emplace(*left);
+        }
+        nullable_seen.push_back({delta.value, removed, hglrt::window_value(readings)});
+    }
+};
+
+TEST_CASE("a null arrives at a window of a nullable, is held and leaves (TYPE-11, END-9)") {
+    using W = hgraph::TSW<Maybe, 2, 1>;
+    nullable_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        auto replayed = hgraph::wire<hglrt_test::Replay>(
+            wiring, hglrt::testing::replay_items(Dense<i64>{1, 0, 2, 3}, start));
+        hgraph::wire<WatchNullable<W>>(wiring, hgraph::wire<CollectNullable<W>>(wiring, replayed));
+    });
+    CHECK(nullable_seen == std::vector<SeenNullable>{
+                               {1, std::nullopt, list<Maybe>{1}},
+                               {std::nullopt, std::nullopt, list<Maybe>{1, std::nullopt}},
+                               {2, std::optional<Maybe>{std::in_place, 1}, list<Maybe>{std::nullopt, 2}},
+                               {3, std::optional<Maybe>{std::in_place, std::nullopt}, list<Maybe>{2, 3}},
+                           });
+}
+
 } // namespace

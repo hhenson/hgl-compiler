@@ -533,41 +533,8 @@ impl TypeStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    let map: Vec<_> = read.single_arguments(&arguments);
-                    // The arguments the pack declared at `at` takes.
-                    let held = |at| {
-                        let slot = read.generics.iter().position(|generic| {
-                            generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-                        })?;
-                        Some(&arguments[read.taken(slot, arguments.len())])
-                    };
-                    let pack = |at| -> Option<Vec<Type>> {
-                        held(at)?
-                            .iter()
-                            .map(|argument| match argument {
-                                Argument::Type(ty) => Some(ty.clone()),
-                                _ => None,
-                            })
-                            .collect()
-                    };
-                    let member = |at, _: &str, key: &crate::Constant| {
-                        let ConstantValue::Int(index) = key.value else {
-                            return None;
-                        };
-                        program.stored_pack_member(index, held(at)?)
-                    };
-                    let weight = arguments
-                        .iter()
-                        .map(crate::declared::argument_weight)
-                        .fold(0, usize::saturating_add)
-                        .max(1);
-                    for field in &read.members {
-                        pending.push_back(
-                            crate::declared::substitute_storage(
-                                &field.ty, &map, &member, &pack, weight,
-                            )
-                            .ok_or(TypeStorageLimit)?,
-                        );
+                    for projected in program.project_storage(read, &arguments) {
+                        pending.push_back(projected.ok_or(TypeStorageLimit)?);
                     }
                 }
                 Type::Tuple(types) => pending.extend(types),

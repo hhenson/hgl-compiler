@@ -329,8 +329,9 @@ mod__i64_i64(i64 lhs, i64 rhs,
     return remainder;
 }
 
-/// `floordiv_<zero>(lhs: f64, rhs: f64)`: the floor of the quotient
-/// (NUM-1). It admits every policy, and defaults to `.ieee` (NUM-12: "Under
+/// `floordiv_<zero>(lhs: f64, rhs: f64)`: the remainder method for finite
+/// operands and the floor of the IEEE quotient for non-finite ones (NUM-1).
+/// It admits every policy, and defaults to `.ieee` (NUM-12: "Under
 /// `.ieee` a floor division or a modulo with an `f64` operand is what IEEE
 /// arithmetic makes of the zero divisor"): a zero divisor gives what it
 /// gives `div__f64_f64`, `7.0 // 0.0` positive infinity.

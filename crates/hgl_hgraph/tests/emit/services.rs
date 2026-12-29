@@ -4,7 +4,7 @@
 //! that fails admission is reported by lowering, and is not written. What
 //! the programs do when they run is tested with `hgl_cli`.
 
-use super::{Emitted, analysed, emit_with};
+use super::{Emitted, analysed, emit_with, in_order};
 use hgl_hgraph::provider::{Committed, FORMAT, ProviderFiles, ProviderRoot};
 
 /// The interfaces a program below reaches, and what serves them.
@@ -42,17 +42,6 @@ fn written(text: &str) -> String {
         .map(|file| file.text.as_str())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// Asserts that `text` holds each of `parts`, in this order.
-fn in_order(text: &str, parts: &[&str]) {
-    let mut from = 0;
-    for part in parts {
-        let at = text[from..]
-            .find(part)
-            .unwrap_or_else(|| panic!("no `{part}` after the ones before it in\n{text}"));
-        from += at + part.len();
-    }
 }
 
 /// Declaring interfaces and adaptors reaches none.
@@ -720,7 +709,7 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             "{.names = {\"socket\", \"wire\", \"\"}, .max_pending = ",
             ".max_status_pending = ",
             "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
-            ".wake)",
+            ".wake, [] {",
         ],
     );
 }

@@ -331,6 +331,7 @@ pub(crate) struct Template<K> {
 
 /// What the steps of a turn work on.
 struct Turn<'t, K> {
+    node: u32,
     /// The walk of the enclosing instance at this time.
     walk: u64,
     now: Time,
@@ -806,6 +807,8 @@ impl<K: Key> Template<K> {
             valid: member.current(),
             started: now,
             stops: false,
+            mesh: None,
+            step: (turn.node, slot),
             others: Some(others),
         };
         let mut frame = frame.inside(&up);
@@ -831,8 +834,7 @@ impl<K: Key> Template<K> {
             } else {
                 own.members.len()
             };
-            own.hints
-                .reserve_for_flip(plan.nodes(), plan.starts.len(), frames);
+            own.hints.reserve_for_flip(plan.nodes(), frames);
         }
         let member = &mut own.members[slot as usize];
         let number = number(slot, turn.keys.generation(slot));
@@ -841,6 +843,7 @@ impl<K: Key> Template<K> {
         let mut cx = Cx::new(now, number, &mut own.hints, true).of(plan, turn.given);
         cx.walk = turn.walk;
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
+            own.hints.retire(number);
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
                 own.unstopped.get_or_insert(self.of_member(*stop, key));
@@ -866,6 +869,7 @@ impl<K: Key> Template<K> {
         let started = turn.started(slot);
         let own = &mut *turn.own;
         own.due.remove(slot);
+        own.hints.retire(number(slot, turn.keys.generation(slot)));
         own.wants.leave(slot);
         own.members[slot as usize].flags &= !Member::LIVE;
         let (frame, _) = turn.slab.one(slot);
@@ -880,6 +884,8 @@ impl<K: Key> Template<K> {
             valid: own.members[slot as usize].validity(),
             started,
             stops: true,
+            mesh: None,
+            step: (turn.node, slot),
             others: None,
         };
         let mut frame = frame.inside(&up);
@@ -902,6 +908,7 @@ impl<K: Key> Template<K> {
         &self,
         turn: &mut Turn<'_, K>,
         parent: Option<Report<'_>>,
+        waiting: &mut Vec<u32>,
     ) -> Option<Result<Walked, Box<Failure>>> {
         #[cfg(test)]
         self.disturb_for_trial(turn);
@@ -922,6 +929,8 @@ impl<K: Key> Template<K> {
             valid: own.members[slot as usize].validity(),
             started,
             stops: false,
+            mesh: None,
+            step: (turn.node, slot),
             others: Some(others),
         };
         let mut frame = frame.inside(&up);
@@ -935,7 +944,7 @@ impl<K: Key> Template<K> {
         }
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
         if matches!(walked, Ok(Walked::Waits)) {
-            own.due.add(slot);
+            waiting.push(slot);
         }
         // Also where it waits or failed: what it wrote stands (ERR-8).
         let (news, valid) = (self.result)(&frame.read(), turn.now, cx.report());
@@ -974,12 +983,34 @@ impl<K: Key> Template<K> {
             self.replace(turn)?;
             turn.own.walking = true;
         }
-        while let Some(walked) = self.walk_next(turn, parent) {
+        // MESH-5. Drain the pass before putting any waiter back. A map
+        // with no waiting member allocates nothing.
+        let mut waiting = Vec::new();
+        while let Some(walked) = self.walk_next(turn, parent, &mut waiting) {
             match walked {
                 Ok(Walked::Done) => {}
-                Ok(Walked::Waits) => return Ok(Walked::Waits),
+                Ok(Walked::Waits) => {
+                    // A walk outside a mesh can also pause in an engine
+                    // trial. Preserve its original member order.
+                    let mut frame = turn.host;
+                    while let Some(up) = frame.up {
+                        if up.mesh.is_some() {
+                            break;
+                        }
+                        frame = up.host;
+                    }
+                    if frame.up.is_none() {
+                        break;
+                    }
+                }
                 Err(failure) => turn.own.fail(failure)?,
             }
+        }
+        if !waiting.is_empty() {
+            for slot in waiting {
+                turn.own.due.add(slot);
+            }
+            return Ok(Walked::Waits);
         }
         turn.own.walking = false;
         turn.own.failed.take().map_or(Ok(Walked::Done), Err)
@@ -1008,7 +1039,13 @@ impl<K: Key> Template<K> {
             keys.reserve_for_flip();
             wants.reserve_for_flip();
         }
-        let first = hints.first_wake(|at, hint| find(&self.plan, (keys, slab), members, at, hint));
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.member_hints = counts.member_hints.max(hints.len()));
+        let first = hints.first_wake(|at, hint| {
+            #[cfg(test)]
+            crate::trial::count(|counts| counts.hint_lookups += 1);
+            find(&self.plan, (keys, slab), members, at, hint)
+        });
         wakes.pending = first.unwrap_or(NEVER);
         wakes.after(turn.now + 1, cx);
     }
@@ -1191,6 +1228,7 @@ impl<K: Key, V: Stored> Host<K, V> {
             splits[split] = found[split].map(|dict| dict as _);
         }
         Turn {
+            node: cx.node,
             walk: cx.walk,
             now,
             host,
@@ -1209,6 +1247,7 @@ impl<K: Key, V: Stored> Host<K, V> {
         let (host, Node { out, own }) = frame.split(self.at);
         own.wakes.before(now);
         let mut out = Out::new(out, now);
+        out.mesh_result(&host, self.at.link());
         let mut turn = self.turn(host, out.inside(), own, cx);
         let failed = match self.template.run(&mut turn, cx.report()) {
             Ok(Walked::Done) => None,
@@ -1260,6 +1299,13 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
                 if let Err(failure) = self.template.stop(&mut turn) {
                     return Flow::Fail(failure);
                 }
+            }
+            Job::Mesh(frame, path) => {
+                let Node { out, own } = frame.split(self.at).1;
+                let slot = path[0].1;
+                let (_, slab) = out.inside_mut().members();
+                crate::mesh::wake(&self.template.plan, slab.one(slot).0, &path[1..]);
+                own.due.add(slot);
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);

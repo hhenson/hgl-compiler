@@ -338,6 +338,7 @@ fn project(
             index: Box::new(read(index)?),
         },
         ExprKind::Widen(inner) => ExprKind::Widen(Box::new(read(inner)?)),
+        ExprKind::NullableValue(inner) => ExprKind::NullableValue(Box::new(read(inner)?)),
         ExprKind::Raised { result, .. } => ExprKind::Raised {
             result: Box::new(read(result)?),
             raise: Raise::Build,

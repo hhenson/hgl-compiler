@@ -42,6 +42,36 @@ fn a_value_function_returns_through_generic_labels() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// ERR-3, CTRL-6, GEN-7 I8: only a reachable default needs its own guard.
+#[test]
+fn generic_labels_can_make_an_unguarded_default_unreachable() {
+    let price = |second: &str| {
+        format!(
+            "const fn price<const Key: bool>(b: bool, q: result<i64, str>) -> i64 {{\n\
+                 switch b {{\n\
+                     case Key: if is_err(q) {{ return 0 }}\n\
+                     {second}\n\
+                     default: {{}}\n\
+                 }}\n\
+                 return q.value\n\
+             }}\n"
+        )
+    };
+    let mut both = price("case !Key: if is_err(q) { return 1 }");
+    both.push_str("const fn first() -> i64 => price<true>(true, ok(5))\n");
+    both.push_str("const fn second() -> i64 => price<false>(true, ok(5))\n");
+    let checked = module(&both);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let partial = module(&price(""));
+    let summary = partial.summary();
+    assert!(
+        summary.len() == 1 && summary[0].ends_with("type/result.required_variant ERR-3"),
+        "{}",
+        partial.report
+    );
+}
+
 /// CTRL-6, GEN-7: an arm that returns for good takes no part in the type of
 /// an `if` (CTRL-10), and what follows such a `switch` is not reached.
 #[test]

@@ -9,13 +9,13 @@ namespace hgl::demo_hgl::temporal_hgl::m_
 namespace w_
 {
 // add_one(value: i64) -> i64 (graph), module demo.temporal, line 7
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> add_one_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> add_one_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
 {
 // scaled(value: f64) -> f64 (graph), module demo.temporal, line 12
-::hgraph::Port<::hgraph::TS<::hgraph::Float>> scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Float>> scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -39,7 +39,7 @@ namespace w_
 namespace w_
 {
 // counted_ticks(const values: list<i64>) -> i64 (graph), module demo.temporal, line 40
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -63,7 +63,7 @@ namespace w_
 namespace w_
 {
 // compose(value: i64) -> i64 (graph), module demo.temporal, line 62
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -75,7 +75,7 @@ namespace w_
 namespace w_
 {
 // chosen(value: bool) -> bool (graph), module demo.temporal, line 72
-::hgraph::Port<::hgraph::TS<::hgraph::Bool>> chosen_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl);
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> chosen_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 namespace w_
@@ -87,7 +87,7 @@ namespace w_
 namespace w_
 {
 // startup_pair() -> tuple<i64, str> (graph), module demo.temporal, line 130
-::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> startup_pair_hgl(::hgraph::Wiring& wiring_);
+::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> startup_pair_hgl(::hgraph::Wiring& wiring_, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_
 
 }  // namespace hgl::demo_hgl::temporal_hgl::m_

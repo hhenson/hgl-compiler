@@ -1,13 +1,12 @@
 //! Fixed children of a temporal switch or if. Each has its own wiring,
 //! but all ports are inputs of one host in the enclosing plan (CTRL-2).
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::{Edge, Heard, Hooks, HostPlace, Kind, Sources, Uses, Wire, Wiring};
+use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
 use crate::branch::{Branch, Host, Nested, State, nested_switch};
-use crate::memory::{Layout, Records, Room, Stored};
+use crate::memory::{Records, Stored};
 use crate::piece::NodeDesc;
 
 /// Each branch or member collects just the hosts placed in its plan
@@ -142,7 +141,7 @@ impl Wiring {
             // wakes before its enclosing branch saves the storage.
             uses.stops = true;
         }
-        let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<K, V>>();
+        let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<Pending<K, V>>>();
         let index = hosts.len() as u32;
         hosts.push(Pending {
             desc,
@@ -162,33 +161,23 @@ struct Pending<K, V> {
     place: HostPlace<V, State>,
 }
 
-struct Hosts<K, V>(Vec<Pending<K, V>>);
-
-impl<K, V> Default for Hosts<K, V> {
-    fn default() -> Self {
-        Self(Vec::new())
+impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> PendingHost for Pending<K, V> {
+    type Output = V;
+    type State = State;
+    type Record = Host<K, V>;
+    fn place(&mut self) -> &mut HostPlace<Self::Output, Self::State> {
+        &mut self.place
     }
-}
-
-impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hosts<K, V> {
-    fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks {
-        self.0[node as usize]
-            .place
-            .reserve::<Host<K, V>>(readers, layout, room)
+    fn placed(&self) -> &HostPlace<Self::Output, Self::State> {
+        &self.place
     }
-
-    fn link(&self, node: u32, into: &mut dyn Any) {
-        self.0[node as usize].place.link(into);
-    }
-
-    fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
-        let host = &self.0[node as usize];
-        let at = host.place.at();
+    fn record(&self, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
+        let at = self.place.at();
         if let Some(hosts) = &from.kinds.nested {
             hosts.borrow_mut().push(nested_switch(at));
         }
         let selector = from.next();
-        let branches: Box<[_]> = host
+        let branches: Box<[_]> = self
             .branches
             .take()
             .into_iter()
@@ -207,7 +196,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
             .collect();
         to.push(
             Host::<K, V> {
-                desc: host.desc,
+                desc: self.desc,
                 at,
                 selector,
                 frame_bytes: branches
@@ -216,7 +205,7 @@ impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> Kind for Hos
                     .max()
                     .unwrap_or(0),
                 branches,
-                omitted_else: host.omitted_else,
+                omitted_else: self.omitted_else,
             },
             readers.all,
         );

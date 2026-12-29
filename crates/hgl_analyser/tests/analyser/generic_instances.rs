@@ -1,21 +1,18 @@
-//! How a `requires`, an operator's candidate and a generic argument are
-//! judged for each concrete instance of a generic function (GEN-3,
-//! GEN-5, GEN-6, GEN-8, ERR-9, UNIT-13). A condition that is not known
-//! where the generic is declared is neither accepted nor rejected there:
-//! it is judged where an instance makes it known. Each test cites its
-//! rule.
+//! Analyser tests for generic declarations and instances. GEN-7 checks
+//! declarations first and defers only what needs concrete arguments.
 
 mod admitted_uses;
+mod declaration_checks;
+mod generic_arguments;
 mod late_arguments;
 mod pack_replay;
+mod pass_selection;
 mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
 
-use crate::common;
-
-use common::{Checked, body, module};
+use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
 use hgl_analyser::{Argument, ConstantValue, Detail};
 
@@ -5230,6 +5227,23 @@ fn settled_pack_gives_a_late_ordinary_input_priority_over_a_written_value() {
     );
 }
 
+/// GEN-2b, GEN-13a: replay fits a generic value placed in a result struct.
+#[test]
+fn settled_pack_refits_a_value_placed_in_a_struct() {
+    let checked = late_written_call(
+        "struct Held<T, const n: T> { v: T }\nconst fn f<U, x, ...Ps>(tag: tuple<...Ps>, a: U) -> Held<U, x> => Held<U, x>(v: a)",
+        "2.5",
+        "f((1,), chosen, x: 1)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(1.0))),
+        "{arguments:?}"
+    );
+}
+
 /// GEN-10b, GEN-13: a variadic witness decides the type of the
 /// written constant and the default that copies it.
 #[test]
@@ -5361,8 +5375,7 @@ fn settled_pack_fits_a_sized_constant_after_an_ordinary_input() {
     );
 }
 
-/// GEN-2, TYPE-5, ERR-2 and EXPR-9: a contextual aggregate can
-/// supply a generic through its fields, keys, or selected payload.
+/// GEN-2, TYPE-5, ERR-2, EXPR-9: infer a generic from a field, key or selected payload.
 #[test]
 fn settled_pack_infers_from_contextual_children() {
     for (ty, value) in [
@@ -5372,6 +5385,7 @@ fn settled_pack_infers_from_contextual_children() {
         ),
         ("dict<U, tuple<...Ps>?>", "[chosen: null]"),
         ("result<U, tuple<...Ps>>", "ok(chosen)"),
+        ("result<tuple<...Ps>, U>", "err(chosen)"),
         ("set<tuple<U, tuple<...Ps>?>>", "{(chosen, null),}"),
     ] {
         let declaration = format!(
@@ -6341,8 +6355,9 @@ fn graph_instances_follow_completed_function_calls_for_admission() {
         "impl const fn predicate<T>(input: T) -> bool => true\n",
         "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
         "struct OnlyText<U> requires U in {str} { value: U }\n",
+        "struct Wrapped<U> { value: U\n proof: OnlyText<U>? }\n",
         "const fn through<U>(value: U) -> U {\n",
-        "    let held = OnlyText<U>(value: value)\n",
+        "    let held = Wrapped<U>(value: value)\n",
         "    return held.value\n",
         "}\n",
         "fn wrapped<T>(const input: T) -> i64 {\n",
@@ -6364,10 +6379,10 @@ fn graph_instances_follow_completed_function_calls_for_admission() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:15:21 constraint/requires.unmet GEN-3",
-            "m.hgl:16:23 constraint/requires.unmet GEN-3",
-            "m.hgl:23:30 constraint/requires.unmet GEN-3",
-            "m.hgl:24:32 constraint/requires.unmet GEN-3",
+            "m.hgl:17:21 constraint/requires.unmet GEN-3",
+            "m.hgl:18:23 constraint/requires.unmet GEN-3",
+            "m.hgl:25:30 constraint/requires.unmet GEN-3",
+            "m.hgl:26:32 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report
@@ -6391,12 +6406,14 @@ impl const fn predicate<T>(input: T) -> bool => true
 impl fn predicate(input: i64) -> bool { when { return input > 0 } }
 struct Box<U> { value: U }
 struct OnlyText<U> requires U in {str} { value: U }
+struct Wrapped<U> { value: U
+ proof: OnlyText<U>? }
 impl const fn add_<U>(lhs: Box<U>, rhs: Box<U>) -> U {
-    let held = OnlyText<U>(value: lhs.value)
+    let held = Wrapped<U>(value: lhs.value)
     return held.value
 }
 impl const fn neg_<U>(value: Box<U>) -> U {
-    let held = OnlyText<U>(value: value.value)
+    let held = Wrapped<U>(value: value.value)
     return held.value
 }
 fn binary<T>(const input: T) -> i64 {
@@ -6429,10 +6446,10 @@ fn admitted() -> str => text("s")"#,
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:26:12 constraint/requires.unmet GEN-3",
-            "m.hgl:30:12 constraint/requires.unmet GEN-3",
-            "m.hgl:38:32 constraint/requires.unmet GEN-3",
-            "m.hgl:39:31 constraint/requires.unmet GEN-3",
+            "m.hgl:28:12 constraint/requires.unmet GEN-3",
+            "m.hgl:32:12 constraint/requires.unmet GEN-3",
+            "m.hgl:40:32 constraint/requires.unmet GEN-3",
+            "m.hgl:41:31 constraint/requires.unmet GEN-3",
         ],
         "{}",
         checked.report
@@ -7615,6 +7632,30 @@ fn a_settled_conditional_marks_the_branch_widened_to_it() {
         }
     });
     assert_eq!(tails, [true]);
+}
+
+/// FN-15, GEN-7: a dependent member's type waits for an instance,
+/// while the declaration can already check the argument's root place.
+#[test]
+fn a_dependent_member_argument_requires_a_place_at_declaration() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Counter { count: i64 }
+const fn set_count(var n: i64) { n = 1 }
+
+export const fn immutable_base<T>(counter: T) requires T == Counter {
+    set_count(counter.count) #! name/binding.immutable FN-15
+}
+export const fn rvalue_base<T>(var counter: T) requires T == Counter {
+    set_count((if true { counter } else { counter }).count) #! type/argument.place FN-15
+}
+const fn mutable_base<T>(var counter: T) requires T == Counter {
+    set_count(counter.count)
+}
+const fn update(var counter: Counter) { mutable_base<Counter>(counter) }
+"#,
+    )]);
 }
 
 /// EXPR-1, GEN-5, GEN-7: replay a grouped operator once the type of

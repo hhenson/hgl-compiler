@@ -252,19 +252,14 @@ impl const fn pick(x: f64) -> i64 => 2
 const fn nested(q: bool, r: bool, v: f64?) -> i64 =>
     pick<f64?>(if q {{ v }} else {{ if r {{ {seven} }} else {{ 2.0 }} }})
 const fn null_branch(q: bool) -> i64 => pick<f64?>(if q {{ null }} else {{ {seven} }})
+const fn mixed(q: bool, v: f64?) -> i64 => pick<f64?>(if q {{ v }} else {{ {seven} }})
 const fn real(q: bool) -> i64 => pick<f64?>(if q {{ 1.0 }} else {{ {seven} }})"
         ));
         assert_eq!(selected(&checked, "nested"), ["pick(f64?)"], "{seven}");
         assert_eq!(selected(&checked, "null_branch"), ["pick(f64?)"], "{seven}");
+        assert_eq!(selected(&checked, "mixed"), ["pick(f64?)"], "{seven}");
         assert_eq!(selected(&checked, "real"), ["pick(f64)"], "{seven}");
     }
-    // What its first reading rejects is reported once.
-    let checked = module(
-        "operator pick<T>(x: T) -> i64
-impl const fn pick(x: f64?) -> i64 => 1
-const fn mixed(q: bool, v: f64?) -> i64 => pick<f64?>(if q { v } else { 7 })",
-    );
-    assert_eq!(checked.summary(), ["m.hgl:4:71 type/type.mismatch CTRL-10"]);
 }
 
 /// EXPR-5, GEN-8c: a value after the operator's name has the type the
@@ -282,23 +277,65 @@ impl const fn rates(x: any) -> i64 => 2
 operator side<const s: Side>(x: bool) -> i64
 impl const fn side<const s: Side = .buy>(x: bool) -> i64 => 1
 impl const fn side(x: any) -> i64 => 2
-operator typed<T, const v: T>(x: bool) -> i64
-impl const fn typed<T, const v: T>(x: bool) -> i64 requires T == f64 => 1
-impl const fn typed(x: any) -> i64 => 2
+operator typed<T, const v: T>{flag: bool = true}(x: bool) -> i64
+impl const fn typed<T, const v: T>{flag: bool}(x: bool) -> i64 requires T == f64 => 1
+impl const fn typed{flag: bool}(x: any) -> i64 => 2
+operator sized<const N: i64, const Items: list<f64, N>>{flag: bool = true}(x: bool) -> i64
+impl const fn sized<const N: i64, const Items: list<f64, N>>{flag: bool}(x: bool) -> i64 => 1
 const fn whole() -> i64 => score<1>(true)
 const fn real() -> i64 => score<1.0>(true)
+const fn named_whole() -> i64 => score(true, rate: 1)
+const fn named_real() -> i64 => score(true, rate: 1.0)
 const fn negative() -> i64 => score<-1>(true)
 const fn passed_on<const n: f64>() -> i64 => score<n>(true)
 const fn listed() -> i64 => rates<[1, 2]>(true)
 const fn member() -> i64 => side<.sell>(true)
-const fn dependent() -> i64 => typed<f64, 2>(true)",
+const fn dependent() -> i64 => typed<f64, 2>(true)
+const fn named_dependent() -> i64 => typed<f64>(true, v: 2)
+const fn size_first() -> i64 => sized(true, N: 1, Items: [1])
+const fn size_last() -> i64 => sized(true, Items: [1], N: 1)",
     );
-    for function in ["whole", "real", "negative", "passed_on"] {
+    for function in [
+        "whole",
+        "real",
+        "named_whole",
+        "named_real",
+        "negative",
+        "passed_on",
+    ] {
         assert_eq!(selected(&checked, function), ["score(bool)"], "{function}");
     }
     assert_eq!(selected(&checked, "listed"), ["rates(bool)"]);
     assert_eq!(selected(&checked, "member"), ["side(bool)"]);
-    assert_eq!(selected(&checked, "dependent"), ["typed(bool)"]);
+    assert_eq!(selected(&checked, "dependent"), ["typed(bool, bool)"]);
+    assert_eq!(selected(&checked, "named_dependent"), ["typed(bool, bool)"]);
+    // GEN-6g: the public configuration default keeps the call's bindings.
+    let expected_list = ConstantValue::List(vec![ConstantValue::Float(1.0)]);
+    for (name, expected) in [
+        ("named_dependent", ConstantValue::Float(2.0)),
+        ("size_first", expected_list.clone()),
+        ("size_last", expected_list),
+    ] {
+        assert_public_value(&checked, name, &expected);
+    }
+}
+
+/// Checks the second public generic binding retained for configuration.
+fn assert_public_value(checked: &Checked, name: &str, expected: &ConstantValue) {
+    let call = returned(checked, name);
+    let ExprKind::Call { callee, .. } = &call.kind else {
+        panic!("expected an operator call");
+    };
+    let generics = match callee {
+        Callee::Candidate {
+            operator_generics, ..
+        } => operator_generics,
+        _ => panic!("expected a selected operator candidate"),
+    };
+    let Some(Argument::Constant(constant)) = generics.get(1) else {
+        panic!("expected a generic constant");
+    };
+    assert_eq!(constant.value.same(expected), Some(true), "{name}");
 }
 
 /// The same with one candidate: an `f64` is no argument for the `i64` one, as
@@ -332,6 +369,10 @@ fn mixed(value: f64) -> i64 => 7
 const fn two(a: i64, b: i64) -> i64 => a + b
 fn two(a: i64, b: i64) -> i64 => a * b
 const fn same<T>(value: T) -> T => value
+const fn one<T>(x: T) -> i64 => 2
+fn one<T>(x: T) -> i64 => 3
+const fn many(xs: ...i64) -> i64 => 2
+fn many(xs: ...i64) -> i64 => 3
 operator made<R>() -> R
 impl const fn made() -> i64 => 21
 impl const fn made() -> f64 => 2.5
@@ -343,6 +384,8 @@ fn named(t: i64) -> i64 => t + doubled(value: made())
 fn nested(t: i64) -> i64 => t + doubled(doubled(made()))
 fn through(t: i64) -> i64 => t + doubled(same(made()))
 fn differing(t: i64) -> i64 => t + mixed(made())
+fn explicit(t: i64) -> i64 => t + one<i64>(made())
+fn packed(t: i64) -> i64 => t + many(made())
 fn connection(t: i64) -> i64 => doubled(live(t))
 fn beside(t: i64) -> i64 => two(made(), t)",
     );
@@ -351,6 +394,69 @@ fn beside(t: i64) -> i64 => two(made(), t)",
     }
     assert_eq!(roles(&checked, "nested", "doubled"), [Role::Value; 2]);
     assert_eq!(roles(&checked, "differing", "mixed"), [Role::Value]);
+    assert_eq!(roles(&checked, "explicit", "one"), [Role::Value]);
+    assert_eq!(roles(&checked, "packed", "many"), [Role::Value]);
     assert_eq!(roles(&checked, "connection", "doubled"), [Role::Temporal]);
     assert_eq!(roles(&checked, "beside", "two"), [Role::Temporal]);
+}
+
+/// EXPR-5, GEN-5h, GEN-8: fixing i64 rules out the floating-point
+/// reading of a literal, including one in a block or a conditional.
+#[test]
+fn a_literal_fixed_to_i64_fits_no_float_candidate() {
+    for argument in ["7", "{ 7 }", "if q { 7 } else { 8 }"] {
+        let checked = module(&format!(
+            "operator real<T>(x: T) -> i64
+impl const fn real(x: f64) -> i64 => 1
+const fn rejected(q: bool) -> i64 => real<i64>({argument})"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:38 operator/operator.no_candidate GEN-5"],
+            "{argument}"
+        );
+    }
+}
+
+/// EXPR-5, GEN-8: a written type also fixes a homogeneous pack element.
+#[test]
+fn a_packed_literal_fixed_to_i64_fits_no_float_candidate() {
+    let checked = module(
+        "operator real<T>(xs: ...T) -> i64
+impl const fn real(xs: ...f64) -> i64 => 1
+const fn rejected(q: bool) -> i64 => real<i64>(7)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:38 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// FN-8, GEN-8: forwarded elements also fit the written public pack type.
+#[test]
+fn a_forwarded_float_fits_no_public_integer_pack() {
+    let checked = module(
+        "operator real<T>(xs: ...T) -> i64
+impl const fn real(xs: ...f64) -> i64 => 1
+const fn relay(xs: ...f64) -> i64 => real<i64>(...xs)
+const fn rejected() -> i64 => relay(2.0)",
+    );
+    let summary = checked.summary();
+    let mismatched = summary
+        .iter()
+        .any(|line| line.contains("type/type.mismatch"));
+    assert!(mismatched, "{summary:?}");
+}
+
+/// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
+/// payload type gives both the literal and the null branch their place.
+#[test]
+fn a_written_payload_types_a_literal_beside_null() {
+    let checked = accepted(
+        "operator which<T>(x: T?) -> i64
+impl const fn which(x: i64?) -> i64 => 1
+impl const fn which(x: f64?) -> i64 => 2
+const fn chosen(q: bool) -> i64 => which<f64>(if q { 7 } else { null })",
+    );
+    assert_eq!(selected(&checked, "chosen"), ["which(f64?)"]);
 }

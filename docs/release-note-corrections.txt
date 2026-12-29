@@ -1,0 +1,2 @@
+# For a correction to existing release notes, add a new line with the version,
+# a space, and a reason for the correction.

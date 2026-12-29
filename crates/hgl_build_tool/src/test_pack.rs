@@ -10,13 +10,16 @@ use std::os::unix::fs::symlink;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Result, list_checks, packed::children};
+use crate::{
+    Result, list_checks,
+    packed::{self, children, programs::Report},
+};
 
 const MANIFEST: &str = "target/debug/programs.json";
 
@@ -31,11 +34,14 @@ pub(crate) enum PackCommand {
         /// The number of shards that will run this pack.
         #[arg(long, default_value_t = 1)]
         shards: usize,
+        /// Leave out the tests that `check-lists --no-pins` has passed on this pack.
+        #[arg(long)]
+        lists_passed: bool,
     },
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate or full suite of SDK cases.
-    Sdk { suite: String },
+    Sdk { suite: packed::Suite },
     /// Run a command from the unpacked source tree.
     Run {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -49,6 +55,16 @@ struct Program {
     kind: String,
     label: String,
     path: PathBuf,
+}
+
+impl Program {
+    fn id(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace('@', ":")
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -195,6 +211,9 @@ fn docs(
         "--config",
         &setting,
     ]))?;
+    // keep-doc-test uses a PID for uniqueness. Number each crate's
+    // doctests in the pack instead of publishing process IDs to the tester.
+    let mut counts = std::collections::HashMap::new();
     for file in fs::read_dir(doc)? {
         let file = file?;
         let name = file.file_name();
@@ -208,7 +227,9 @@ fn docs(
                 .ok_or("missing doctest crate")?
                 .to_string_lossy()
         );
-        let path = Path::new("target/debug/tests").join(name);
+        let number = counts.entry(encoded.to_owned()).or_insert(0);
+        *number += 1;
+        let path = Path::new("target/debug/tests").join(format!("{encoded}-doc-{number}"));
         copy(&file.path(), &tree.join(&path))?;
         pack.binaries.push(path.clone());
         pack.programs.push(Program {
@@ -277,6 +298,8 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
     Ok(())
 }
 
+/// Move the unpacked `tree` to a directory whose path is as long as the one
+/// compiled into the programs, and write that path into them.
 fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
     let fill = pack
         .place
@@ -284,7 +307,14 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
         .checked_sub(root.as_os_str().len() + 1)
         .filter(|fill| (1..=255).contains(fill))
         .ok_or("pack location does not leave 1 to 255 bytes for the relocated source directory")?;
-    let tree = root.join("x".repeat(fill));
+    // The tester gives a step the files of the step it needs, so the tree that
+    // `check-lists` relocated can be here already (#3954). Only the length of
+    // the name counts: take a free one and leave what is there.
+    let tree = ('a'..='z')
+        .rev()
+        .map(|letter| root.join(letter.to_string().repeat(fill)))
+        .find(|tree| fs::symlink_metadata(tree).is_err())
+        .ok_or("no free name for the relocated source directory")?;
     fs::rename(root.join("tree"), &tree)?;
     fs::create_dir_all(tree.join("target/tmp"))?;
     let before = pack.place.as_bytes();
@@ -306,7 +336,9 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
         if changed {
             fs::write(&path, bytes)?;
             if cfg!(target_os = "macos") {
-                checked(
+                // codesign can print a successful signature replacement
+                // before the plan, which must be the first line.
+                crate::output(
                     Command::new("/usr/bin/codesign")
                         .args(["--force", "--sign", "-"])
                         .arg(path),
@@ -320,8 +352,8 @@ fn relocate(root: &Path, pack: &Pack) -> Result<PathBuf> {
 // The second group must be able to send its result back to the main thread.
 type HarnessResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-// Unix shells report a signal as 128 plus its number.
-fn exit_code(status: ExitStatus) -> u8 {
+/// Unix shells report a signal as 128 plus its number.
+pub(crate) fn exit_code(status: ExitStatus) -> u8 {
     let code = status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap());
@@ -332,7 +364,8 @@ fn test(
     tree: &Path,
     program: &Program,
     threads: usize,
-    passes: Option<&Mutex<list_checks::Passes>>,
+    lists_passed: bool,
+    report: &Report,
 ) -> HarnessResult<u8> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
@@ -346,20 +379,23 @@ fn test(
     } else {
         format!("     Running {} ({})", program.label, path.display())
     };
-    // Keep each Cargo record together. Only stdout can earn list credit.
-    let mut log = tempfile::tempfile()?;
-    command.stdout(log.try_clone()?);
-    let credit = passes
-        .filter(|_| program.kind != "doc")
-        .zip(program.path.file_name().and_then(|name| name.to_str()));
-    if credit.is_none() {
-        command.stderr(log.try_clone()?);
+    if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
+        let passed = list_checks::static_tests(name);
+        if !passed.is_empty() {
+            // `--exact` holds for what is skipped too.
+            command.arg("--exact");
+            command.args(passed.iter().flat_map(|test| ["--skip", *test]));
+        }
     }
+    // Keep each Cargo record together.
+    let mut log = Report::capture(&mut command)?;
     let child = match children::spawn(&mut command) {
         Ok(child) => child,
         Err(error) if children::stopped() => return Err(error.into()),
         Err(error) => {
-            eprintln!("error: could not start {}: {error}", path.display());
+            let mut output = io::stdout().lock();
+            writeln!(output, "error: could not start {}: {error}", path.display())?;
+            report.result(output, &program.id(), false)?;
             return Ok(1);
         }
     };
@@ -367,12 +403,7 @@ fn test(
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
-    if let Some((passes, harness)) = credit {
-        let names = list_checks::collect_passes(BufReader::new(log)).map_err(|e| e.to_string())?;
-        passes.lock().unwrap().insert(harness.into(), names);
-    } else {
-        io::copy(&mut log, &mut output)?;
-    }
+    report.replay(BufReader::new(log), &mut output)?;
     if children::stopped() {
         writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
         output.flush()?;
@@ -387,15 +418,20 @@ fn test(
             program.crate_dir.display()
         )?;
     }
+    report.result(output, &program.id(), status.success())?;
     Ok(exit_code(status))
 }
 
-fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Result<u8> {
+fn run_programs(
+    tree: &Path,
+    programs: Vec<&Program>,
+    lists_passed: bool,
+    report: Report,
+) -> Result<u8> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
     children::watch()?;
-    let passes = check_lists.then(|| Mutex::new(list_checks::Passes::new()));
     let jobs = ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
         .into_iter()
         .filter_map(|key| env::var(key).ok())
@@ -407,17 +443,15 @@ fn run_programs(tree: &Path, programs: Vec<&Program>, check_lists: bool) -> Resu
     if jobs == 0 {
         return Err("test thread count must be positive".into());
     }
-    let code = groups(programs, jobs, |program, threads| {
-        test(tree, program, threads, passes.as_ref())
-    })
-    .map_err(|error| error as Box<dyn std::error::Error>)?;
-    if let Some(passes) = passes {
-        let passed = list_checks::finish_workspace(tree, code == 0, passes.into_inner().unwrap())?;
-        if code == 0 && !passed {
-            return Ok(1);
-        }
-    }
-    Ok(code)
+    let run = |program: &Program, threads| test(tree, program, threads, lists_passed, &report);
+    let error = |e| e as Box<dyn std::error::Error>;
+    report.run(
+        io::stdout(),
+        &programs,
+        Program::id,
+        || groups(programs.clone(), jobs, run).map_err(error),
+        |program| run(program, jobs).map_err(error),
+    )
 }
 
 /// #3812: at six threads, the analyser and the rest of the workspace
@@ -486,7 +520,7 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let code = run_programs(&source, programs.iter().collect(), false)?;
+    let code = run_programs(&source, programs.iter().collect(), false, Report::default())?;
     workspace_status(code, cargo_doctests(args))
 }
 
@@ -584,26 +618,23 @@ fn read_pack(tree: &Path) -> Result<Pack> {
     Ok(serde_json::from_slice(&fs::read(tree.join(MANIFEST))?)?)
 }
 
-/// Run the ordinary harnesses in a relocated workspace, then credit their
-/// exact passes to Linux's static list checks.
-pub(crate) fn workspace() -> Result<u8> {
-    let tree = env::current_dir()?;
-    let pack = read_pack(&tree)?;
-    run_programs(
-        &tree,
-        pack.programs.iter().collect(),
-        cfg!(target_os = "linux"),
-    )
-}
-
 /// Relocate the pack once, then run programs with libtest's fixed thread count.
 pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     let pack = read_pack(&root.join("tree"))?;
     let tree = relocate(root, &pack)?;
+    let lists_passed = matches!(
+        mode,
+        PackCommand::All {
+            lists_passed: true,
+            ..
+        }
+    );
+    let mut report = Report::default();
     let programs = match mode {
-        PackCommand::All { shard, shards } => {
+        PackCommand::All { shard, shards, .. } => {
+            report = Report::from_env()?;
             if shard == 0 || shard > shards {
                 return Err("expected 1 <= shard <= shards".into());
             }
@@ -621,35 +652,12 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
                 .collect()
         }
         PackCommand::Sdk { suite } => {
-            let mode = match suite.as_str() {
-                "gate" => "--gate",
-                "full" => "--full",
-                _ => return Err("expected SDK suite gate or full".into()),
-            };
-            let jobs: usize = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
-                .unwrap_or_else(|_| "1".into())
-                .parse()?;
-            let cases = if cfg!(target_os = "macos") {
-                jobs
-            } else {
-                jobs.min(8)
-            };
             let program = pack
                 .programs
                 .iter()
                 .find(|p| p.path.ends_with("hgl_cli-test-hgraph"))
                 .ok_or("pack has no SDK harness")?;
-            return Err(Command::new(tree.join("scripts/check-hgraph-sdk.sh"))
-                .current_dir(&tree)
-                .args([
-                    jobs.to_string(),
-                    cases.to_string(),
-                    mode.into(),
-                    "--packed".into(),
-                ])
-                .arg(&program.path)
-                .exec()
-                .into());
+            return packed::sdk(suite, &tree, Some(&program.path));
         }
         PackCommand::Run { command } => {
             // Resolve a program path against the relocated pack before exec searches PATH.
@@ -666,7 +674,33 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
                 .into());
         }
     };
-    run_programs(&tree, programs, false)
+    run_programs(&tree, programs, lists_passed, report)
+}
+
+/// #3954: a step starts with what the step it needs left. Its own tree goes
+/// beside that, under a path of the same length, and nothing is removed.
+#[test]
+fn a_tree_is_relocated_beside_that_of_an_earlier_step() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let pack = Pack {
+        place: "p".repeat(root.as_os_str().len() + 1 + 8),
+        binaries: Vec::new(),
+        programs: Vec::new(),
+    };
+    // Rename would replace an empty directory.
+    fs::create_dir(root.join("zzzzzzzz"))?;
+    let mut trees = Vec::new();
+    for step in ["first", "second"] {
+        fs::create_dir(root.join("tree"))?;
+        fs::write(root.join("tree").join(step), "")?;
+        let tree = relocate(root, &pack)?;
+        assert_eq!(tree.as_os_str().len(), pack.place.len());
+        trees.push(tree.join(step));
+    }
+    assert!(trees.iter().all(|file| file.is_file()));
+    assert_eq!(fs::read_dir(root.join("zzzzzzzz"))?.count(), 0);
+    Ok(())
 }
 
 /// #3812: every group runs even after a failure. A single job stays

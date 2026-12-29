@@ -458,6 +458,12 @@ impl Miscount {
     }
 }
 
+/// GEN-10c.4: an inferred application must meet the same bounds as a
+/// written one, including spreads in its parents and fields.
+pub(super) fn valid_struct_counts(program: &Program, ty: &Type) -> bool {
+    application_fault(program, ty, (&[], 0), &mut Vec::new()).is_none()
+}
+
 /// The first miscounted struct application in `ty`, a type with the
 /// instance's arguments in place, itself or in the fields of a struct it
 /// applies. `path` is the fields followed to it, and `depth` how many

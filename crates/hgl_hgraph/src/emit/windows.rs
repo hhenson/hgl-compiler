@@ -7,6 +7,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>`; `rolling_window<Side, 2>` of an enum, `rolling_window<Quote, 2>` of a struct TYPE-9 holds as a bundle | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
+//! | `rolling_window<f64?, 3>` of a nullable enum or scalar other than `timezone?` and `zoned_time?`; `rolling_window<set<i64>, 3>` of a collection or a tuple | `::hgraph::TSW<::std::optional<::hgraph::Float>, 3, 3>`; `::hgraph::TSW<::hglrt::set<::hgraph::Int>, 3, 3>`: each value held whole, as an `atomic<V>` holds it (`wholes`). A null is a value that arrives (TYPE-11) |
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
 //! | A source's `yield` to a window (TIME-7) | `::hglrt::window_push(view, value);`: the V arrives |
 //! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::window_value(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::window_value_checked(view)` |
@@ -16,20 +17,23 @@
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
 //! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
-//! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; a struct V's trace is of `::hglrt::atomic_trace<V>`, whose delta is the whole struct; a source's payload a V |
+//! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; the trace of a V whose own delta is by parts, a struct's, a collection's or a tuple's, is of `::hglrt::atomic_trace<V>`, whose delta is the whole V; a source's payload a V |
 //!
 //! `valid` of a node's own window asks its pending arrival directly. Reads of
 //! its window use a detached preview through `WindowArrival::observe` (TIME-7,
 //! END-9). What it publishes in the cycle is not read (TIME-9).
-//! The target reports windows of nullables, lists, other compound V and unbundled structs, and windows whose bounds
-//! are unknown, handlers that select on their own window result, a
-//! native call borrowing that window in a `when`, and a window given whole
-//! inside another value ([`refuses_whole`], hgl-compiler#2417).
+//! The target reports windows of `timezone?` and `zoned_time?`, of nullable
+//! composites and native types, of `any` and of unbundled
+//! structs, a struct field that holds a window of a nullable, a collection or a
+//! tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
+//! select on their own window result, a native call borrowing that window in a
+//! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Pass};
+use hgl_lower::types::fixed_list_size;
 
 use hgl_lower::nodes::When;
 
@@ -144,10 +148,54 @@ fn holds_window(program: &Program, ty: &Type) -> bool {
     )
 }
 
+/// True where `value`, the V of a window, is a nullable, a collection or a
+/// tuple: what hgraph holds as a value of the library's own C++ type.
+fn whole_element(value: &Type) -> bool {
+    matches!(
+        value,
+        Type::Nullable(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
+    )
+}
+
+/// TYPE-9, TYPE-11: true where `field`, a field of a struct, is or holds a
+/// window of a nullable, a collection or a tuple. The struct's bundle has
+/// the samples as hgraph's own `Optional`s, lists and sets
+/// (`structs::bundle_field`), where the window holds the library's value of
+/// each, and one struct cannot name both.
+pub(super) fn held_apart(program: &Program, field: &Type) -> bool {
+    holds_part(
+        program,
+        field,
+        &|part| matches!(part, Type::RollingWindow { value, .. } if whole_element(value)),
+        &mut Vec::new(),
+    )
+}
+
+/// True where hgraph maps every part of `value`, a tuple or a fixed list,
+/// which it holds natively and not as one opaque value: no part is an
+/// `any`, or a struct whose TYPE-9 bundle is declined.
+fn mapped(program: &Program, value: &Type) -> bool {
+    !holds_part(
+        program,
+        value,
+        &|part| match part {
+            Type::Scalar(Scalar::Any) => true,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => bundled(program, part).is_none(),
+            _ => false,
+        },
+        &mut Vec::new(),
+    )
+}
+
 /// `ty` as a window this family writes, where it is one: a window of a
-/// scalar the scalars' family writes, of an enum, or of a struct TYPE-9
-/// holds as a bundle (`structs::bundled`), with bounds known when the
-/// program is compiled. TYPE-11: "Omitted minimum equals maximum".
+/// scalar the scalars' family writes, of an enum, of a nullable of either
+/// (other than `timezone?` and `zoned_time?`, which are declined),
+/// of a struct TYPE-9 holds as a bundle (`structs::bundled`), or of a
+/// collection or a tuple, with bounds known when the program is compiled.
+/// TYPE-11: "Omitted minimum equals maximum".
 fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     let Type::RollingWindow {
         value,
@@ -157,11 +205,10 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     else {
         return None;
     };
-    // A window of a nullable V publishes and reads its V's delta
-    // (TYPE-11), and is not written yet: a scalar's, an enum's and a
-    // bundled struct's are, each held whole as hgraph's value of its C++
-    // type, as a scalar's `TS` holds it. A struct whose TYPE-9 bundle is
-    // declined (an atomic tuple position, for example) is not written.
+    // Each V is held whole as hgraph's value of its C++ type, as the `TS`
+    // of a scalar or of an `atomic<V>` holds it (TYPE-9). A struct whose
+    // TYPE-9 bundle is declined (an atomic tuple position, for example) is
+    // not written, nor is a nullable of a composite.
     let element = match value.as_ref() {
         Type::Scalar(Scalar::Any) => return None,
         Type::Scalar(_) => cpp_type(emitter.program, value)?,
@@ -174,6 +221,26 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
             kind: NamedKind::Struct,
             ..
         } if bundled(emitter.program, value).is_some() => cpp_type(emitter.program, value)?,
+        // TYPE-11: "It holds what arrived, a null among them": the
+        // optional, whose null is a value of the window as any other is.
+        Type::Nullable(inner)
+            if matches!(
+                **inner,
+                Type::Scalar(scalar)
+                    if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
+            ) || enumeration(emitter.program, inner) =>
+        {
+            cpp_type(emitter.program, value)?
+        }
+        Type::Set(_) | Type::Dict { .. } => cpp_type(emitter.program, value)?,
+        // TYPE-10: a growing list is one opaque value, and a fixed one is
+        // mapped as a tuple is.
+        Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none() => {
+            cpp_type(emitter.program, value)?
+        }
+        Type::List { .. } | Type::Tuple(_) if mapped(emitter.program, value) => {
+            cpp_type(emitter.program, value)?
+        }
         _ => return None,
     };
     let minimum = minimum.as_ref().unwrap_or(maximum);
@@ -300,14 +367,19 @@ fn selects(handler: &When, out: usize) -> bool {
     super::nodes::reads_out(&tested, |id| id == out)
 }
 
-/// True where `ty` is a struct, whose delta is no whole struct (TYPE-16).
-fn is_struct(ty: &Type) -> bool {
+/// True where the delta of `ty`, the V of a window, is by parts and no whole
+/// V (TYPE-16): a struct's, a collection's and a tuple's.
+fn by_parts(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        }
+        Type::List { .. }
+            | Type::Set(_)
+            | Type::Dict { .. }
+            | Type::Tuple(_)
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
     )
 }
 
@@ -442,8 +514,10 @@ impl Family for Windows {
         let written = emitter.named_type(value)?;
         // A struct's own delta is field by field, and an arrival at a
         // window is the whole struct (TYPE-11): its trace is one of
-        // `atomic_trace<S>`, as an atomic struct's is.
-        Some(if is_struct(value) {
+        // `atomic_trace<S>`, as an atomic struct's is. So is that of a
+        // collection or a tuple. A nullable scalar's is of the optional,
+        // whose delta is the window's (`nullable_delta`).
+        Some(if by_parts(value) {
             format!("{}<{written}>", library("atomic_trace"))
         } else {
             written
@@ -458,15 +532,26 @@ impl Family for Windows {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
-        _publication: Publication,
+        publication: Publication,
     ) -> Option<String> {
         window(emitter, ty)?;
         let made = emitter.expression(scope, value);
         let Type::RollingWindow { value: held, .. } = ty else {
             return None;
         };
-        // The cell of a struct's trace is the whole struct (`payload`).
-        if is_struct(held) {
+        // TIME-7, TST-5: a nullable's cell is the optional that arrives, or
+        // the one that the delta written holds, a null among them.
+        if matches!(**held, Type::Nullable(_)) {
+            let written = emitter.named_type(held)?;
+            return Some(if publication.is_delta() {
+                format!("{written}{{({made}).value}}")
+            } else {
+                format!("{written}{{{made}}}")
+            });
+        }
+        // The cell of a struct's trace is the whole struct (`payload`), and
+        // so is a collection's or a tuple's.
+        if by_parts(held) {
             let written = emitter.named_type(held)?;
             let testing = names::testing("");
             return Some(format!(

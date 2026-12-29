@@ -10,7 +10,10 @@ struct Order {
     lots: i64
 }
 
-struct Box<T> {
+# TYPE-3, TYPE-9: the held projection must have the same parents as Box.
+abstract struct Base {}
+
+struct Box<T> : Base {
     value: T
     count: i64
 }

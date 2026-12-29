@@ -78,6 +78,16 @@ impl Program {
 }
 
 impl<'a> Typer<'a> {
+    /// ERR-7 and ERR-8: this application supplies the boundary's callable
+    /// and options. An application nested inside an argument does not.
+    pub(super) fn names_captured_call(&self, call: Written<'_>) -> bool {
+        self.modes.callable().is_some_and(|site| {
+            call.arguments()
+                .next()
+                .is_some_and(|(_, first)| first.site() == site)
+        })
+    }
+
     /// EXPR-2: omit the callable already supplied by a capture.
     pub(super) fn supplied<'b>(
         &self,
@@ -342,7 +352,7 @@ impl<'a> Written<'a> {
             && walk::form(self.body(), self.used) == crate::body::WrittenForm::Keyed
     }
 
-    /// ERR-13: only an unqualified, ungrouped tag selects the result side.
+    /// ERR-13: an unqualified tag selects the result side through EXPR-1 grouping.
     pub(super) fn tagged_payload(self) -> Option<(bool, Self)> {
         let Term::Apply {
             head: Head::Callable(callee),
@@ -354,7 +364,7 @@ impl<'a> Written<'a> {
         if walk::written_callee(self.body(), self.used).is_some() {
             return None;
         }
-        let callee = self.to(*callee).own();
+        let callee = self.to(*callee).ungrouped();
         if callee.used.at != self.body().term_site(callee.used.term) {
             return None;
         }

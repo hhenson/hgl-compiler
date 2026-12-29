@@ -156,6 +156,7 @@ impl<'a> Typer<'a> {
                 name,
                 key,
                 by_position,
+                sequence,
             } => {
                 let mut resolved = Type::PackMember {
                     pack: *pack,
@@ -169,6 +170,12 @@ impl<'a> Typer<'a> {
                         key.clone()
                     },
                     by_position: *by_position,
+                    sequence: sequence.as_ref().map(|types| {
+                        types
+                            .iter()
+                            .map(|ty| self.resolve_deferred_in_type_inner(at, ty))
+                            .collect()
+                    }),
                 };
                 crate::values::pack_lengths::normalize_pack_members(
                     self.env.program,

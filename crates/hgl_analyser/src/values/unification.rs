@@ -10,6 +10,16 @@ use crate::types::{
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
 
+/// GEN-3, GEN-6: two readings fix the same argument only when equality
+/// is known, including the value of a constant argument.
+pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
+    match (one, two) {
+        (Argument::Type(one), Argument::Type(two)) => crate::declared::same_type(one, two),
+        (Argument::Constant(one), Argument::Constant(two)) => one.value.same(&two.value),
+        _ => Some(one == two),
+    }
+}
+
 /// Finds what generic parameters stand for from a field's type,
 /// `pattern`, and the type of the value the field is given, `actual`:
 /// `T` is `i64` when `list<T>` is given a `list<i64>`, and `N` is 2
@@ -23,6 +33,33 @@ pub(super) fn infer(
     found: &mut [Option<Argument>],
 ) {
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
+}
+
+/// [`infer`], for the type of a callback. GEN-2b, item 4: a type known in
+/// part decides no pack, so each pack still undecided takes the first of its
+/// occurrences that is whole, an input's or the result's.
+pub(super) fn infer_whole_packs(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    let undecided: Vec<_> = found.iter().map(Option::is_none).collect();
+    let mut captures = Vec::new();
+    infer_with_parts(pattern, actual, generics, found, &mut |at, ty| {
+        captures.push((at, ty.clone()));
+    });
+    for (index, generic) in generics.iter().enumerate() {
+        if undecided[index]
+            && matches!(generic.kind, GenericKind::Pack { .. })
+            && matches!(&found[index], Some(Argument::Type(ty)) if !whole(ty))
+        {
+            found[index] = captures
+                .iter()
+                .find(|(at, ty)| *at == generic.at && whole(ty))
+                .map(|(_, ty)| Argument::Type(ty.clone()));
+        }
+    }
 }
 
 /// What a requested output decides about the result's type (GEN-2).

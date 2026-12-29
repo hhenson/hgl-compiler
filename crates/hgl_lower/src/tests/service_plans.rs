@@ -209,6 +209,42 @@ fn an_instance_called_and_not_bound_fails() {
     );
 }
 
+/// CTRL-1, CTRL-15, SVC-11 item 7: bind only the instance an ordinary
+/// choice composes, including where a switch selects its default.
+#[test]
+fn an_ordinary_choice_only_requires_the_selected_service() {
+    for body in [
+        "let chosen = LIVE\n        return if chosen { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
+        "let chosen = ROUTE\n        switch chosen { case 1: return quotes{path: \"a\"}()
+                         default: return quotes{path: \"b\"}() }",
+        "switch ROUTE { case 2: return quotes{path: \"b\"}()
+                         default: return quotes{path: \"a\"}() }",
+    ] {
+        let text = format!(
+            r#"module m
+const LIVE: bool = true
+const ROUTE: i64 = 1
+feed quotes() -> i64
+adaptor prices serves quotes {{ quotes = 7 }}
+fn first() -> i64 {{ {body} }}
+test t {{
+    bind prices at "a"
+    let seen = eval first()
+}}
+"#
+        );
+        let failed = failures(&[("m.hgl", &text)]);
+        assert!(failed.is_empty(), "{failed:#?}");
+        let wrong_bind = text.replace("bind prices at \"a\"", "bind prices at \"b\"");
+        let failed = failures(&[("m.hgl", &wrong_bind)]);
+        assert_eq!(failed.len(), 1, "{failed:#?}");
+        assert!(
+            failed[0].starts_with("admission.not_bound SVC-11 `quotes{path: \"a\"}()`"),
+            "{failed:#?}"
+        );
+    }
+}
+
 /// SVC-11 item 7: a channel that the body of a bound adaptor calls is an
 /// instance called.
 #[test]
@@ -358,6 +394,8 @@ fn sum<T>(a: T, b: T) -> T {
     audit(1.0)
     return a
 }
+const LIVE: bool = false
+fn optional<const K: i64>(s: str) -> f64 => if LIVE { quotes(s) } else { 1.0 * K }
 fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
 fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
 fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
@@ -604,6 +642,13 @@ fn a_bound_adaptor_with_no_instance_fails() {
     }
     assert!(unmade("bind fix_lots<N + 1>", "lots<N + 1>(s)").is_empty());
     assert!(unmade("bind fix_lots", "lots<N + 1>(s)").is_empty());
+}
+
+/// SVC-11 item 7 and CTRL-1: a graph whose instance is missing only
+/// triggers the service admission check if it may compose a service call.
+#[test]
+fn an_unmade_graph_skips_its_dead_service_call() {
+    assert!(unmade("", "optional<N + 1>(s)").is_empty());
 }
 
 /// GEN-7: a symbol that a declared body leaves to its instances is taken to be
@@ -1070,6 +1115,11 @@ fn picks(on: bool) -> i64 {
 }
 fn each(items: dict<str, i64>) -> dict<str, i64> => map(d, items)
 fn nested(items: dict<str, i64>) -> dict<str, i64> => map(fn(x: i64) => d(x) + a(), items)
+const LIVE: bool = true
+fn selected(items: dict<str, i64>) -> dict<str, i64> {
+    let chosen = LIVE
+    return map(fn(x: i64) => if chosen { d(x) } else { a() }, items)
+}
 "#;
     planned(&[("m.hgl", text)], |lowered| {
         let names = instances(lowered);
@@ -1093,6 +1143,11 @@ fn nested(items: dict<str, i64>) -> dict<str, i64> => map(fn(x: i64) => d(x) + a
             ("a b c".to_string(), vec!["If: b c".to_string()])
         );
         assert_eq!(of("each"), ("d".to_string(), vec!["Map: d".to_string()]));
+        // CTRL-1 and FN-14 select the branch through an immutable capture.
+        assert_eq!(
+            of("selected"),
+            ("d".to_string(), vec!["Map: d".to_string()])
+        );
         assert_eq!(
             of("nested"),
             ("a d".to_string(), vec!["Map: a d".to_string()])

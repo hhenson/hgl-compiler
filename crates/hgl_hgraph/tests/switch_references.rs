@@ -1345,9 +1345,9 @@ fn a_graph_with_both_uses_has_a_refs_form() {
     assert!(
         whole.contains("struct impl_refs_")
             && cpp.contains(&format!(
-                "unpack_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> probe_hgl, ::hgraph::Port<{PAIR}> p_hgl, ::hgraph::Port<{PAIR}> ref_01_)"
+                "unpack_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> probe_hgl, ::hgraph::Port<{PAIR}> p_hgl, ::hgraph::Port<{PAIR}> ref_01_, ::std::source_location call_site_"
             ))
-            && cpp.contains("unpack_hgl::impl_refs_::compose(wiring_, probe_hgl, p_hgl, ref_01_)"),
+            && cpp.contains("unpack_hgl::impl_refs_::compose(wiring_, probe_hgl, p_hgl, ref_01_, call_site_)"),
         "{whole}"
     );
     // The second form gives `read` the designation and projects the value.

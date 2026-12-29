@@ -117,6 +117,8 @@ pub enum Entry {
     /// I8: a rule that rejects for the value of a constant, where a
     /// generic argument decides it (UNIT-13).
     ValueCheck,
+    /// I9: a hook reads a member of a delta whose layout may change.
+    DeltaMember,
     /// I11, and I9 of a read: what the body does with a type parameter
     /// bound to `signal` (TYPE-12, TYPE-16).
     Signal,
@@ -133,6 +135,7 @@ impl Entry {
             Entry::ConstantIndex => "I5",
             Entry::Pass => "I6",
             Entry::ValueCheck => "I8",
+            Entry::DeltaMember => "I9",
             Entry::Signal => "I11",
         }
     }
@@ -187,9 +190,10 @@ pub struct Obligation {
 /// named operator requirements its declaration states.
 #[derive(Debug, Clone, Default)]
 pub struct RequirementUses {
-    /// The requirements that state a use, whatever options either names, by
-    /// their positions among those of the declaration.
+    /// The requirements credited with a use, by their positions in the declaration.
     pub stated: std::collections::HashSet<usize>,
+    /// Requirements passed over because another requirement matched a use's options.
+    pub other_options: std::collections::HashSet<usize>,
     /// The uses of an operator of which it is known which requirements state
     /// them, or that none does: by the operator and where the first operand
     /// is written, or the operator's name where it is given as a function.
@@ -206,6 +210,7 @@ pub struct RequirementUses {
 #[derive(Debug, Clone)]
 enum RequirementUse {
     Stated(usize),
+    OtherOptions(usize),
     Judged(((usize, usize), Location)),
     Asked(usize),
 }
@@ -220,6 +225,13 @@ impl RequirementUses {
     pub fn state(&mut self, index: usize) {
         if self.stated.insert(index) {
             self.inserted.push(RequirementUse::Stated(index));
+        }
+    }
+
+    /// Record a requirement passed over in favor of an option match.
+    pub fn skip_options(&mut self, index: usize) {
+        if self.other_options.insert(index) {
+            self.inserted.push(RequirementUse::OtherOptions(index));
         }
     }
 
@@ -244,6 +256,9 @@ impl RequirementUses {
             match key {
                 RequirementUse::Stated(index) => {
                     self.stated.remove(&index);
+                }
+                RequirementUse::OtherOptions(index) => {
+                    self.other_options.remove(&index);
                 }
                 RequirementUse::Judged(site) => {
                     self.judged.remove(&site);
@@ -653,6 +668,39 @@ pub struct Index(pub Vec<(OwnerId, u32, usize)>);
 
 // Module tables of typing (GEN-3, GEN-7, FN-7): filled by `values`.
 
+/// The place of an operator's call given to a value function that lifting
+/// calls (FN-12). GEN-5c, condition 6: such a place is asked of the value
+/// that lifting passes, and what the call writes of the connection itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiftedPlace {
+    /// What the value function's parameter expects.
+    pub place: Type,
+    /// The operator's result with what the call writes and what the place
+    /// binds put in, and the rest unknown. A candidate's result meets this as
+    /// it is: a type parameter the place binds is the type so bound.
+    pub known: Type,
+}
+
+impl LiftedPlace {
+    /// The place with each of its types as `project` has it, as an instance
+    /// puts its generic arguments in them (GEN-7).
+    pub fn project(&self, project: impl Fn(&Type) -> Type) -> Self {
+        Self {
+            place: project(&self.place),
+            known: project(&self.known),
+        }
+    }
+
+    /// The place of a call that asks for `requested` itself, by what it writes
+    /// or a default it takes (GEN-5c): that is asked of the connection.
+    pub fn asking(self, requested: Option<&Type>) -> Self {
+        Self {
+            known: requested.cloned().unwrap_or(self.known),
+            ..self
+        }
+    }
+}
+
 /// A call of an operator, in the body of a generic declaration, that
 /// an applicable generic candidate or a stated membership authorises.
 /// Each instance selects its own with its types (`values::Typer::select_per_instance`;
@@ -682,6 +730,9 @@ pub struct Selecting {
     /// Whether `place` is the type the call writes for the operator's
     /// result (`values::candidates::Wanted::explicit_result`).
     pub explicit_result: bool,
+    /// The parameter of a value function that takes the call's result as
+    /// lifting passes it (`values::candidates::Wanted::lifted`).
+    pub lifted: Option<LiftedPlace>,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).
     pub graph: bool,

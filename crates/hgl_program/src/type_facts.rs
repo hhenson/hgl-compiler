@@ -618,8 +618,13 @@ pub fn names_one_of(ty: &Type, declared: &[Location]) -> bool {
     ty.any_part(
         &|part| match part {
             Type::Parameter { at, .. } => declared.contains(at),
-            Type::PackMember { pack, key, .. } => {
-                declared.contains(pack) || key.value.names_one_of(declared)
+            Type::PackMember {
+                pack,
+                key,
+                sequence,
+                ..
+            } => {
+                (sequence.is_none() && declared.contains(pack)) || key.value.names_one_of(declared)
             }
             _ => false,
         },
@@ -668,7 +673,11 @@ fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
     ty.any_part(
         &|part| match part {
             Type::Parameter { at, .. } => named(*at),
-            Type::PackMember { pack, .. } => named(*pack),
+            Type::PackMember {
+                pack,
+                sequence: None,
+                ..
+            } => named(*pack),
             _ => false,
         },
         &|constant| constant.value.names_where(named),

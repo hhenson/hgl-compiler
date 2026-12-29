@@ -85,7 +85,13 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
-                    pack.keys_forwarded &= given.keys_forwarded;
+                    // GEN-17a: the whole source supplies the keys, even
+                    // when it replaces a single marker with a single type.
+                    if pack.keys_forwarded {
+                        pack.keys.clone_from(&given.keys);
+                        pack.keys_forwarded = given.keys_forwarded;
+                        pack.keys_from_arguments = given.keys_from_arguments;
+                    }
                     match (&pattern, source) {
                         (Some(pattern), Some(source)) => types.extend(
                             given
@@ -111,7 +117,7 @@ impl<'p> PackTypes<'p> {
             }
             // GEN-32 (proposed): keys a named pack took from the call keep
             // their names once the source gives as many types.
-            if pack.keys.len() != types.len() {
+            if !pack.keys_from_arguments && pack.keys.len() != types.len() {
                 pack.keys = (0..types.len())
                     .map(crate::hir::PackKey::Position)
                     .collect();
@@ -442,9 +448,16 @@ pub(crate) fn normalize_type_pack_members(
             pack,
             key,
             by_position,
+            sequence,
             ..
         } => {
             normalize_constant_pack_members(&mut key.value, lookup);
+            if let Some(sequence) = sequence {
+                for element in sequence {
+                    normalize_type_pack_members(element, lookup);
+                }
+                return;
+            }
             if let Some((keyed_by_name, fixed_len)) = lookup(*pack) {
                 if !keyed_by_name {
                     *by_position = false;
