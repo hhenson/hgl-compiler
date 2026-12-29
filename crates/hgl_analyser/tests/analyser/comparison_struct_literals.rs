@@ -339,3 +339,48 @@ fn wired(quote: atomic<Pair>) -> i64 {{
         }
     }
 }
+
+/// EXPR-2, EXPR-3, EXPR-13: a keyed literal is read where it is written, so
+/// an assignment in an argument after it does not reach it, and one in an
+/// argument before it does. Each spelling takes the dictionary the generic
+/// candidate asks for, not the struct of the other (#4083).
+#[test]
+fn a_keyed_literal_is_read_before_a_later_argument_assigns() {
+    let checked = |count: &str, expression: &str| {
+        module(&format!(
+            r#"
+struct Left {{ name: i64 }}
+impl const fn mul_<K, V>(lhs: dict<K, V>, rhs: i64) -> str requires V == i64 => "dict"
+impl const fn mul_(lhs: Left, rhs: i64) -> i64 => 1
+const fn kind(name: str, size: i64) -> str {{
+    var count: i64{count}
+    let found = {expression}
+    return found
+}}
+"#
+        ))
+    };
+    let block = "{\n        count = 5\n        size\n    }";
+    let before = [
+        format!("({{name: count}}) * ({block})"),
+        format!("mul_({{name: count}}, {block})"),
+    ];
+    for expression in &before {
+        let assigned = checked(" = 1", expression);
+        assert_eq!(
+            assigned.summary(),
+            NONE,
+            "{expression}: {}",
+            assigned.report
+        );
+        let unassigned = checked("", expression);
+        let codes: Vec<_> = unassigned
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, ["name/binding.unassigned"], "{}", unassigned.report);
+    }
+    let after = checked("", &format!("mul_(rhs: {block}, lhs: {{name: count}})"));
+    assert_eq!(after.summary(), NONE, "{}", after.report);
+}
