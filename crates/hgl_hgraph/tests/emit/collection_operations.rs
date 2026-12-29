@@ -83,6 +83,29 @@ fn squared(w: rolling_window<i64, 3, 1>) -> list<i64> => squares(w)
     has(body, "::hglrt::list<::hgraph::Int> comprehension_items_", 1);
 }
 
+/// FN-12, EXPR-3: an unrelated local list in the same reader keeps its
+/// ordinary type even when the window reaches the call through two aliases.
+#[test]
+fn only_aliases_of_window_parameters_follow_the_view_type() {
+    let unit = written(
+        "module m
+const fn offset(xs: list<i64>) -> i64 {
+    let ys = xs
+    let zs = ys
+    var items: list<i64> = [1]
+    append(items, 2)
+    let view = items
+    return zs[0] + view[0]
+}
+fn shifted(w: rolling_window<i64, 3, 1>) -> i64 => offset(w)
+",
+    );
+    has(&unit, "offset_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "const auto& zs_hgl = ys_hgl;", 2);
+    let ordinary = "const ::hglrt::list<::hgraph::Int>& view_hgl = items_hgl;";
+    has(&unit, ordinary, 2);
+}
+
 /// FN-12: the same callee can borrow two windows together or just one.
 #[test]
 fn window_overloads_are_selected_by_the_borrowed_slots() {

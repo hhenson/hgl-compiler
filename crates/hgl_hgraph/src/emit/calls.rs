@@ -477,8 +477,7 @@ impl Emitter<'_> {
         // FN-12: when sequencing a forwarded list, retain its actual
         // representation (owned list or immutable window view).
         let ty = if argument.pass == Pass::Refer
-            && value.local().is_some()
-            && matches!(argument.held, Type::List { size: None, .. })
+            && scope.window_list(value)
             && argument.held == value.ty
         {
             "auto".to_string()

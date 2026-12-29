@@ -26,7 +26,7 @@
 use hgl_analyser::hir::{Body, Expectations};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Block, Function, Propagation, Reads};
+use hgl_lower::code::{Block, Function, Reads};
 use hgl_lower::optimise::constant_with_bytes;
 
 use super::Emitter;
@@ -187,14 +187,13 @@ impl Emitter<'_> {
             );
             (expectations, names)
         });
+        let scope = Scope::with_names(program, body, local_names).for_function(lowered);
         if self
             .guarded_value_body(
-                body,
-                &local_names,
+                scope,
                 signature.result.as_ref(),
                 declaration.at,
                 &lowered.body,
-                lowered.propagates,
                 guarded
                     .as_ref()
                     .map(|(expectations, names)| (*expectations, names, lowered)),
@@ -233,39 +232,26 @@ impl Emitter<'_> {
         text: &mut String,
     ) -> Option<()> {
         let typed = self.value_block(&body.statements, &body.locals);
-        let propagates = Propagation::of(&body.statements);
-        self.guarded_value_body(
-            body,
-            local_names,
-            result,
-            at,
-            &typed,
-            propagates,
-            None,
-            text,
-        )
+        let scope = Scope::with_names(self.program, body, local_names.clone());
+        self.guarded_value_body(scope, result, at, &typed, None, text)
     }
 
-    /// Writes `block`, the statements of `body`, with the guards of the
+    /// Writes `block`, the statements of the body, with the guards of the
     /// function's `expect` lines, `guarded`, with the names of their locals,
     /// before them (FN-20). A condition that raises a contextual failure, a
     /// `result<T, error>` given where its T is expected, returns it as the
     /// function's own (ERR-5), as the body's do: the guards are inside the
-    /// same catch, which `propagates` asks for.
-    #[allow(clippy::too_many_arguments)]
+    /// same catch, which the scope's propagation plan asks for.
     fn guarded_value_body(
         &mut self,
-        body: &Body,
-        local_names: &names::LocalNames,
+        mut scope: Scope,
         result: Option<&Type>,
         at: Location,
         block: &Block,
-        propagates: Propagation,
         guarded: Option<(&Expectations, &names::LocalNames, &Function)>,
         text: &mut String,
     ) -> Option<()> {
-        let mut scope =
-            Scope::with_names(self.program, body, local_names.clone()).propagating(propagates);
+        let propagates = scope.propagation();
         scope.result = result.cloned();
         let guard = |emitter: &mut Self, depth: usize, text: &mut String| {
             if let Some((expectations, names, function)) = guarded {

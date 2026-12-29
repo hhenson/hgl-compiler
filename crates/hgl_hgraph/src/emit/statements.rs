@@ -47,6 +47,9 @@ pub(super) struct Scope<'b> {
     /// What its `let`s and loops are bound to (the copy rule).
     // Cow borrows the test plan's result or owns a typed body's analysis.
     pub(super) copies: Cow<'b, Copies>,
+    /// FN-12: list parameters that may receive a window view and their
+    /// immutable aliases in the shared body of a value function.
+    window_lists: std::collections::BTreeSet<LocalId>,
     /// The body plans for target-independent optimisations.
     optimisations: Optimisations,
     /// True in a named test, where a statement is a test's (TST-3).
@@ -115,6 +118,24 @@ impl<'b> Scope<'b> {
         self
     }
 
+    /// The function's body and its guards share the same parameter slots.
+    pub(super) fn for_function(mut self, function: &hgl_lower::code::Function) -> Self {
+        for (slot, calls) in function.list_calls.iter().enumerate() {
+            if calls.is_some() {
+                self.window_lists.insert(slot);
+            }
+        }
+        self.propagating(function.propagates)
+    }
+
+    /// Whether a direct read can have either list representation (FN-12).
+    pub(super) fn window_list(&self, value: &Value) -> bool {
+        let Some(id) = value.local() else {
+            return false;
+        };
+        self.window_lists.contains(&id)
+    }
+
     /// The scope for a body and its locally bound places.
     pub(super) fn cold(program: &Program, body: &'b Body) -> Scope<'b> {
         let local_names = names::LocalNames::of(&body.locals);
@@ -150,6 +171,7 @@ impl<'b> Scope<'b> {
             body,
             propagation: Default::default(),
             copies,
+            window_lists: Default::default(),
             optimisations: Optimisations::of(body),
             testing: false,
             before: Vec::new(),
@@ -176,6 +198,7 @@ impl<'b> Scope<'b> {
     pub(super) fn child(program: &Program, parent: &Scope<'b>) -> Scope<'b> {
         let mut scope = Self::with_names(program, parent.body, parent.local_names.clone());
         scope.casts.clone_from(&parent.casts);
+        scope.window_lists.clone_from(&parent.window_lists);
         scope
     }
 
@@ -630,11 +653,8 @@ impl Emitter<'_> {
             Some(Bind::Own) => format!("const {ty} {name} = {written};"),
             // EXPR-3, FN-12: a direct list alias can name either an owned
             // list or a borrowed window in the same value function body.
-            Some(Bind::Refer)
-                if value.local().is_some()
-                    && declared.ty == value.ty
-                    && matches!(declared.ty, Type::List { size: None, .. }) =>
-            {
+            Some(Bind::Refer) if scope.window_list(value) && declared.ty == value.ty => {
+                scope.window_lists.insert(local);
                 format!("const auto& {name} = {written};")
             }
             Some(Bind::Refer) => format!("const {ty}& {name} = {written};"),
