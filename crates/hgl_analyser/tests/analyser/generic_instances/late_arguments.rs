@@ -118,7 +118,9 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
     check(
         "const fn f<...Ps>(a: tuple<...Ps>, b: Box<tuple<...Ps>>) -> bool => true",
         &[
-            ("1", "f((1, [chosen]), mk((1, [])))", &[]),
+            // EXPR-9: select the whole ordinary list so its type is
+            // unsized and the later empty list can take its element type.
+            ("[1]", "f((1, chosen), mk((1, [])))", &[]),
             (
                 "1",
                 "f((1, [chosen]), mk((1, if true { if true { [1] } else { [2] } })))",
@@ -130,7 +132,7 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
                 "f((1, [chosen]), (mk((1, if true { if true { [1] } else { [2] } }))))",
                 &[],
             ),
-            ("1", "f((1, [chosen]), mk((1, id([]))))", &[]),
+            ("[1]", "f((1, chosen), mk((1, id([]))))", &[]),
             ("1", "f((1, [chosen]), mk((1, [\"a\"])))", MISMATCH),
         ],
     );
@@ -373,6 +375,17 @@ fn a_null_beside_a_late_value_is_kept_in_an_open_place() {
             assert_eq!(checked.summary(), NONE, "{kept}: {}", checked.report);
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, &kept);
+            // EXPR-9, TYPE-10: the field supplies the literal's list
+            // shape even when the connected entry settled first.
+            if payload == "L<i64?>" {
+                let mut lists = Vec::new();
+                walk_statements(&instance.statements, &mut |value| {
+                    if matches!(value.kind, hgl_analyser::hir::ExprKind::Sequence(_)) {
+                        lists.push(value.ty.to_string());
+                    }
+                });
+                assert_eq!(lists, ["list<i64?>"]);
+            }
         } else {
             let codes = checked.findings.iter().map(|finding| finding.code.as_str());
             assert!(codes.clone().next().is_some(), "{kept} as {payload}");

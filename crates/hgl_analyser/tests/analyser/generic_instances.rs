@@ -565,6 +565,72 @@ fn the_instances_one_call_makes_are_followed_up_to_one_bound() {
     );
 }
 
+/// GEN-13d, FN-7: a local anonymous function makes the same instances
+/// as a direct call, even though execution stops after three steps.
+#[test]
+fn a_let_bound_function_cannot_hide_unbounded_instances() {
+    let checked = module(concat!(
+        "const fn climb<const N: i64>(x: i64) -> i64 {\n",
+        "    let next = fn(y: i64) => climb<N + 1>(y)\n",
+        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "}\n",
+        "test endless { assert climb<0>(3) == 3 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:23 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
+    );
+    let finite = module(concat!(
+        "const fn turn<const N: i64>(x: i64) -> i64 {\n",
+        "    let next = fn(y: i64) => turn<((N + 1) % 4)>(y)\n",
+        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "}\n",
+        "test bounded { assert turn<0>(3) == 3 }\n",
+    ));
+    assert_eq!(finite.summary(), NONE, "{}", finite.report);
+}
+
+/// FN-7, GEN-13d: a test has no lexical caller. The initializer is
+/// the only place that starts the unbounded chain of instances.
+#[test]
+fn a_test_reaches_a_generic_root_in_a_local_function() {
+    let checked = module(concat!(
+        "const fn climb<const N: i64>(x: i64) -> i64 =>\n",
+        "    if x <= 0 { N } else { climb<N + 1>(x - 1) }\n",
+        "test endless {\n",
+        "    let next = fn(y: i64) => climb<0>(y)\n",
+        "    assert next(3) == 3\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:30 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13d: the argument doubles until substitution reaches its bound.
+/// An unknown type at that point cannot end the walk as a known instance.
+#[test]
+fn tuple_growth_in_a_generic_call_reports_the_instance_limit() {
+    let checked = module(concat!(
+        "const fn nest<T>(x: i64, v: T) -> i64 {\n",
+        "    if x <= 0 { return 0 }\n",
+        "    return nest<tuple<T, T>>(x - 1, (v, v))\n",
+        "}\n",
+        "const fn a() -> i64 => nest(3, 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:24 type/generic.instance_limit GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-3: "A membership of a type parameter in a set of types, `requires
 /// T in {i64, f64}`, authorizes in the body (GEN-7) an operation that each
 /// listed type has a candidate for, `a < b` there, and each instance
@@ -1697,11 +1763,8 @@ fn graph_instances_propagate_inferred_list_types() {
 /// type of an inferred list, but does not change a contextual type.
 #[test]
 fn graph_instances_join_pending_list_elements() {
-    let checked = module(
-        r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => true
-impl fn predicate(input: i64) -> bool { when { return input > 0 } }
-
+    let checked = late(
+        r#"
 fn recovered<T>(const input: T) -> f64 {
     let chosen = if predicate(input) { 2.5 }
     let forward = [1, chosen]
@@ -1754,13 +1817,13 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
     );
     let instance = instance_called_by(&checked, body(&checked, "accepted"));
     for (name, expected) in [
-        ("forward", "list<f64>"),
-        ("reverse", "list<f64>"),
-        ("copied", "list<f64>"),
+        ("forward", "list<f64, 2>"),
+        ("reverse", "list<f64, 2>"),
+        ("copied", "list<f64, 2>"),
         ("explicit", "list<f64, 2>"),
-        ("nullable", "list<f64?>"),
-        ("wrapped_null", "list<f64?>"),
-        ("known_float", "list<f64>"),
+        ("nullable", "list<f64?, 3>"),
+        ("wrapped_null", "list<f64?, 3>"),
+        ("known_float", "list<f64, 3>"),
     ] {
         let local = instance
             .locals
@@ -1808,11 +1871,8 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
 /// type from a sibling that settles in the instance.
 #[test]
 fn graph_instances_resolve_implied_members_of_inferred_lists() {
-    let checked = module(
-        r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => true
-impl fn predicate(input: i64) -> bool { when { return input > 0 } }
-enum Side { buy, sell }
+    let checked = late(
+        r#"enum Side { buy, sell }
 
 fn values<T>(const input: T) -> i64 {
     let chosen = if predicate(input) { Side.buy }
@@ -1839,16 +1899,15 @@ fn invalid() -> i64 => bad(3)"#,
         "{}",
         checked.report
     );
-    for (name, element, category) in [
-        ("temporal", "Side", ValueCategory::Connection),
-        ("ordinary", "Side?", ValueCategory::Value),
+    for (name, expected, category) in [
+        ("temporal", "list<Side, 2>", ValueCategory::Connection),
+        ("ordinary", "list<Side?>", ValueCategory::Value),
     ] {
         let instance = instance_called_by(&checked, body(&checked, name));
         let mut members = Vec::new();
         let mut block = false;
         walk_statements(&instance.statements, &mut |value| {
             if let ExprKind::Sequence(entries) = &value.kind {
-                let expected = format!("list<{element}>");
                 assert_eq!(value.ty.to_string(), expected, "{name}");
                 assert_eq!(value.category, category, "{name}");
                 members.push(entries.iter().position(|entry| {
@@ -2717,14 +2776,11 @@ fn admitted() -> Side => through(1)"#;
 }
 
 /// GEN-7 and CTRL-15: settled sequence types reach the iteration
-/// binding and its local reads. A written list or a tuple that settles to
-/// a connection rejects.
+/// binding and its local reads. A connected literal has a fixed count
+/// (EXPR-9). A connection of an unsized list or a tuple rejects.
 #[test]
 fn graph_instances_settle_iteration_binding_types() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+    let checked = late(concat!(
         "fn list_loop<T>(const input: T) -> i64 {\n",
         "    for item in [if predicate(input) { 1 }] { let copied = item }\n",
         "    return 0\n",
@@ -2742,7 +2798,7 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn ordinary() -> i64 => list_loop(\"s\")\n",
-        "fn growing() -> i64 => list_loop(1)\n",
+        "fn inferred() -> i64 => list_loop(1)\n",
         "fn keyed() -> i64 => dict_loop(\"s\")\n",
         "fn rejected() -> i64 => wrong(1)\n",
         "fn fixed_loop<T>(const input: T) -> i64 {\n",
@@ -2751,18 +2807,25 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn connected() -> i64 => fixed_loop(1)\n",
+        "fn unsized_loop<T>(const input: T) -> i64 {\n",
+        "    let entries: list<i64> = [1]\n",
+        "    for item in (if predicate(input) { entries }) { let copied = item }\n",
+        "    return 0\n",
+        "}\n",
+        "fn growing() -> i64 => unsized_loop(1)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:22:24 type/for.sequence CTRL-15",
             "m.hgl:24:25 type/for.sequence CTRL-15",
+            "m.hgl:36:24 type/for.sequence CTRL-15",
         ],
         "{}",
         checked.report
     );
     for (name, ty, category) in [
         ("ordinary", "i64?", ValueCategory::Value),
+        ("inferred", "i64", ValueCategory::Connection),
         ("connected", "i64", ValueCategory::Connection),
     ] {
         let instance = instance_called_by(&checked, body(&checked, name));
