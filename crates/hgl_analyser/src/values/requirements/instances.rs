@@ -1241,6 +1241,7 @@ pub(in crate::values) fn instances_hold(
                         .with_test_candidates(test_candidates);
                     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
                     let before = typer.results.diagnostics.len();
+                    let mut unmet = false;
                     for (&root, call) in from.iter().zip(&root_calls) {
                         if forwarded {
                             check_forwarded_call(
@@ -1263,10 +1264,10 @@ pub(in crate::values) fn instances_hold(
                                 chain.paths(program, [call]).pop().unwrap_or_default()
                             };
                             let places = (call.outermost(), at);
-                            typer.instance_met(places, callee, &generics, &path);
+                            unmet |= typer.instance_met(places, callee, &generics, &path);
                         }
                     }
-                    if forwarded && typer.results.diagnostics.len() != before {
+                    if unmet || forwarded && typer.results.diagnostics.len() != before {
                         continue;
                     }
                 }

@@ -2437,6 +2437,68 @@ const fn make<U>(u: U) -> i64 {
     );
 }
 
+/// GEN-7g, GEN-7p: the instance judges the selected type under a membership
+/// too, and a graph's report names the calls that led there as a value
+/// function's does.
+#[test]
+fn a_membership_and_a_graph_leave_the_selected_type_to_the_instance() {
+    let declared = r#"module m
+operator read<A, R>(value: A) -> R
+impl const fn read<A>(value: A) -> i64 => 1
+impl const fn read(value: str) -> bool => true
+const REQUIRED: Type = type(true)
+struct Only<const K: Type> requires K == REQUIRED { n: i64? }
+"#;
+    let value = r#"const fn place<T>(v: T) -> i64 requires T in {i64, str} {
+    let checked = Only<type(read(v))>()
+    return 1
+}
+const fn relay<T>(v: T) -> i64 requires T in {i64, str} => place(v)
+"#;
+    let graph = r#"fn place<T>(x: i64, const v: T) -> i64 {
+    let chosen = read(v)
+    let checked = Only<type(read(v))>()
+    return x
+}
+fn relay<T>(x: i64, const v: T) -> i64 => place(x, v)
+"#;
+    for (body, fits, fails, primary) in [
+        (
+            value,
+            "const fn run() -> i64 => relay(\"s\")\n",
+            "const fn run() -> i64 => relay(2)\n",
+            "relay(2)",
+        ),
+        (
+            graph,
+            "fn run(x: i64) -> i64 => relay(x, \"s\")\n",
+            "fn run(x: i64) -> i64 => relay(x, 2)\n",
+            "relay(x, 2)",
+        ),
+    ] {
+        for call in ["", fits] {
+            let checked = check(&[("m.hgl", &format!("{declared}{body}{call}"))]);
+            assert!(checked.judged().is_empty(), "{}", checked.report);
+        }
+        let checked = check(&[("m.hgl", &format!("{declared}{body}{fails}"))]);
+        let found: Vec<_> = checked.judging().collect();
+        assert_eq!(found.len(), 1, "{}", checked.report);
+        assert_eq!(found[0].code, "constraint/requires.unmet");
+        assert_eq!(found[0].primary, primary);
+        for instance in ["relay<i64>", "place<i64>"] {
+            let made = format!("this call makes the instance `{instance}`");
+            assert!(checked.report.contains(&made), "{}", checked.report);
+        }
+        assert!(
+            !checked
+                .report
+                .contains("this destination in the generic graph"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// TYPE-18 and UNIT-13: `type(L.items)` is the declared type of `items`, so a
 /// cold query of a field depends on the constants written in that field's
 /// type, and a cycle through one rejects, also after an index such as
