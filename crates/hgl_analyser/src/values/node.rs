@@ -107,11 +107,8 @@ impl<'a> Typer<'a> {
             }
         }
         self.plain_cycle_reads(&statements);
-        // TIME-7, END-4, GEN-7q.5: check the declaration once. A concrete
-        // instance may turn an input passed on into a whole value.
-        if self.env.inputs.arguments.is_none()
-            && let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result)
-        {
+        // TIME-7, END-4: an instance may settle which positions overlap.
+        if let (Some(out), Some(result)) = (self.flow.out(), &self.env.signature.result) {
             let node = invalidated::Node {
                 fields: &|ty| self.env.program.field_types(ty),
                 locals: self.flow.locals(),
@@ -119,11 +116,7 @@ impl<'a> Typer<'a> {
                 out,
                 result,
                 reference: self.env.signature.reference,
-                inputs: self
-                    .temporal_inputs()
-                    .into_iter()
-                    .map(|local| (local, self.env.signature.parameters[local].ty.clone()))
-                    .collect(),
+                inputs: self.invalidation_inputs(),
                 entry: &|read| self.packed_input(read),
                 constants: &self.delta_constants,
                 position: &|of, index| match self.step(of, index) {
@@ -145,6 +138,32 @@ impl<'a> Typer<'a> {
             locals: self.flow.take_locals(),
             statements,
         })
+    }
+
+    /// TIME-7, GEN-7q.5: a relay of `a: T` is accepted in every instance.
+    /// Keep that parameter symbolic even through an inferred alias. Use
+    /// concrete aggregate shapes so a tuple pack can settle a child read
+    /// and its position from the end (GEN-10, EXPR-7).
+    fn invalidation_inputs(&self) -> Vec<(LocalId, Type)> {
+        let declared = self.env.inputs.arguments.as_ref().and_then(|_| {
+            match self.env.module.details.get(self.env.declaration_index()?)? {
+                Detail::Callable(signature) => Some(signature),
+                _ => None,
+            }
+        });
+        self.temporal_inputs()
+            .into_iter()
+            .map(|local| {
+                let input = &self.env.signature.parameters[local];
+                let ty = declared
+                    .and_then(|signature| signature.parameters.get(local))
+                    .filter(|parameter| parameter.at == input.at)
+                    .map(|parameter| &parameter.ty)
+                    .filter(|ty| matches!(ty, Type::Parameter { .. }))
+                    .unwrap_or(&input.ty);
+                (local, ty.clone())
+            })
+            .collect()
     }
 
     /// The body of a source (SOURCE-1): "a node that produces its

@@ -205,15 +205,18 @@ fn an_input_passed_on_is_left_to_the_run() {
 /// TIME-7, GEN-7q.5: reading the body again for a constant argument
 /// cannot turn the generic relay into a declaration error.
 #[test]
-fn a_generic_relay_is_checked_at_declaration() {
-    assert_eq!(
-        rejected(
-            "fn relay<T>(a: T, const k: i64) -> T {\n inject out\n when {\n\
-             invalidate(out)\n return a\n }\n}\n\
-             fn call_relay(x: i64) -> i64 => relay(x, 1)\n"
-        ),
-        [0; 0]
-    );
+fn a_generic_relay_keeps_its_declared_input_type() {
+    for relay in ["return a", "let held = a\nreturn held"] {
+        assert_eq!(
+            rejected(&format!(
+                "fn relay<T>(a: T, const k: i64) -> T {{\n inject out\n when {{\n\
+                 invalidate(out)\n {relay}\n }}\n}}\n\
+                 fn call_relay(x: i64) -> i64 => relay(x, 1)\n"
+            )),
+            [0; 0],
+            "{relay}"
+        );
+    }
 }
 
 /// TIME-7, ERR-14: taking the nullable form of a checked input or child
