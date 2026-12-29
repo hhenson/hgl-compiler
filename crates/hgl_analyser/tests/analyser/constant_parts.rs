@@ -1247,6 +1247,41 @@ fn a_field_of_a_generic_struct_is_judged_with_its_type() {
     );
 }
 
+/// TYPE-14, FN-1, GEN-7l, ERR-9: what is written for a nullable struct is
+/// judged as what is written for the struct (#2414).
+#[test]
+fn a_field_of_a_nullable_struct_is_judged_with_its_type() {
+    let shared = format!(
+        "{COMPUTED}struct Held<T> {{ value: T }}\n\
+         struct Nest {{ held: Held<i64>? }}\n\
+         const fn take(const b: Held<i64>?) -> i64 => 1\n\
+         const fn nest(const n: Nest?) -> i64 => 1\n\
+         const fn waits<const M: i64>() -> i64 => take({{value: 4 // M}})\n"
+    );
+    // The cases start on line 41.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take({{value: 4 // 2}}) + take(null) + waits<2>()\n\
+             const fn b() -> i64 => nest({{held: {{value: 4 // 2}}}}) + nest({{held: null}})\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take({{value: 4 // 0}})\n\
+             const fn b() -> i64 => waits<0>()\n\
+             const fn c() -> i64 => nest({{held: {{value: 4 // 0}}}})\n\
+             const fn d() -> i64 => take(Held<i64>(value: 4 // 0))\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+        ]
+    );
+}
+
 /// EXPR-2, GEN-7l, ERR-9: an argument and a `let`'s initializer are evaluated
 /// whether or not their value is read, so an instance in which one fails is
 /// rejected (#2414).
@@ -1317,6 +1352,106 @@ fn each_value_of_an_if_has_the_type_of_its_place() {
             "38 type/generic.argument_constant",
             "39 type/type.mismatch",
         ]
+    );
+}
+
+/// EXPR-2, CTRL-10, GEN-7l, ERR-9: a value of an `if` that fails where it is
+/// evaluated fails there too when nothing reads it (#2414).
+#[test]
+fn a_failing_value_of_an_unread_if_waits_for_its_instance() {
+    let shared = format!(
+        "{COMPUTED}const fn ignore(x: i64) -> i64 => 1\n\
+         const fn unread(b: bool) -> i64 {{\n    if b {{\n        let unused = 4 // 0\n    }}\n    \
+         return 1\n}}\n\
+         const fn argument<const B: bool>() -> i64 => \
+         sized<f64, ignore(if B {{ 4 // 0 }} else {{ 2 }})>(1.0)\n\
+         const fn other<const B: bool>() -> i64 => \
+         sized<f64, ignore(if B {{ 2 }} else {{ 4 // 0 }})>(1.0)\n\
+         const fn statement<const B: bool>() -> i64 => sized<f64, unread(B)>(1.0)\n"
+    );
+    // The cases start on line 46.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<false>() + other<true>() + statement<false>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<true>()\n\
+             const fn b() -> i64 => other<false>()\n\
+             const fn c() -> i64 => statement<true>()\n"
+        )),
+        [
+            "46 type/constant.failure",
+            "47 type/constant.failure",
+            "48 type/constant.failure",
+        ]
+    );
+}
+
+/// EXPR-2, CTRL-10: a call in a value of an `if` that is not evaluated is
+/// held to its function's signature, whether or not the function is one that
+/// is followed (#2414).
+#[test]
+fn a_call_that_is_not_evaluated_is_held_to_its_signature() {
+    let shared = format!(
+        "{COMPUTED}const fn text(x: i64) -> str => \"t\"\n\
+         const fn length(s: str, by: i64 = 1) -> i64 => 3\n\
+         const fn first<T>(x: T, n: i64) -> i64 => n\n\
+         const fn maybe(x: i64?) -> i64 => 3\n\
+         const fn real(x: f64) -> i64 => 3\n"
+    );
+    // The cases start on line 41.
+    let place = |value: &str, name: &str| {
+        format!(
+            "const fn {name}() -> i64 => sized<f64, (if true {{ 4 }} else {{ {value} }})>(1.0)\n"
+        )
+    };
+    let accepted = [
+        "down(100000)",
+        "double(down(100000))",
+        "double(4 // 0)",
+        "length(\"a\")",
+        "length(by: 2, s: text(1))",
+        "first<str>(\"a\", 2)",
+        "first(\"a\", n: 2)",
+        "maybe()",
+        "maybe(null)",
+        "maybe(1)",
+        "real(1)",
+        "depth_of(Settings(width: 1))",
+    ];
+    for value in accepted {
+        let source = format!("{shared}{}", place(value, "a"));
+        assert_eq!(found(&source), [""; 0], "{value}");
+    }
+    let rejected = [
+        "double(\"bad\")",
+        "1 + double(\"bad\")",
+        "double(double(\"bad\"))",
+        "double(text(1))",
+        "double(null)",
+        "double()",
+        "double(1, 2)",
+        "double(y: 1)",
+        "double<i64>(1)",
+        "length(\"a\", by: \"b\")",
+        "first<str>(\"a\", \"b\")",
+        "depth_of(Settings(width: \"bad\"))",
+        "if double(\"bad\") > 0 { 1 } else { 2 }",
+    ];
+    for value in rejected {
+        let source = format!("{shared}{}", place(value, "a"));
+        assert_eq!(
+            found(&source),
+            ["41 type/generic.argument_constant"],
+            "{value}"
+        );
+    }
+    assert_eq!(
+        found(&format!("{shared}{}", place("text(1)", "a"))),
+        ["41 type/type.mismatch"]
     );
 }
 

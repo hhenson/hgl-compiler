@@ -51,6 +51,11 @@ pub(in crate::values) fn all_known(generics: &[Argument]) -> bool {
     })
 }
 
+/// GEN-7c: a list mark with no unresolved element type or size.
+pub(super) fn known_list(ty: &Type) -> bool {
+    matches!(ty, Type::List { .. }) && known_type(ty)
+}
+
 /// Whether no part of a type waits ([`all_known`]).
 fn known_type(ty: &Type) -> bool {
     !ty.any_part(

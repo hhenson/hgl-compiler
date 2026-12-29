@@ -711,26 +711,11 @@ fn scalar(at: At) -> Option<Scalar> {
     }
 }
 
-/// The type the written type `place` is, as far as it can be read before
-/// the program's types are: what [`written_type`] reads, and a struct
-/// with no generic parameters.
+/// Resolve a field's parameter bindings before reading its written type.
 fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
     let Place {
         at: place, file, ..
     } = place.clone().resolved(scope);
-    if place.form() == WrittenForm::NamedType
-        && let Some((module, declaration)) = struct_of(place, scope.program)
-    {
-        let unit = &scope.program.modules[module];
-        let body = super::body_of(scope.program, unit.declarations[declaration].owner?)?;
-        return body.declaration.generics.is_empty().then(|| Type::Named {
-            name: unit.declarations[declaration].name.clone(),
-            module,
-            declaration,
-            arguments: Vec::new(),
-            kind: NamedKind::Struct,
-        });
-    }
     written_type(
         (place.owner, place.body, place.used),
         scope.program,
@@ -1106,7 +1091,7 @@ fn keyed_fields<'s>(at: At<'s>) -> Option<Vec<(&'s str, Use)>> {
 
 /// What is written inside a value, with the type of its place where that is
 /// known here.
-type Inside<'s> = Vec<(At<'s>, Option<Type>)>;
+pub(super) type Inside<'s> = Vec<(At<'s>, Option<Type>)>;
 
 /// Each field the constructor `at` of a struct writes, with the type it is
 /// declared with where that is known here: `{width: 3}` constructs what
@@ -1122,7 +1107,8 @@ pub(super) fn constructed_fields<'s>(
     let Term::Apply { head, inputs } = at.term() else {
         return None;
     };
-    let place = match expected {
+    // TYPE-14: what is written for a `T?` constructs a T.
+    let place = match expected.map(super::non_null) {
         Some(Type::Named {
             module,
             declaration,
@@ -1201,10 +1187,7 @@ pub(super) fn elements<'s>(at: At<'s>, expected: Option<&Type>) -> Option<Inside
     else {
         return None;
     };
-    let mut expected = expected?;
-    while let Type::Nullable(inner) = expected {
-        expected = inner;
-    }
+    let expected = super::non_null(expected?);
     let written = (inputs.iter())
         .filter(|input| input.role == Role::Positional)
         .map(|input| at.to(input.value));

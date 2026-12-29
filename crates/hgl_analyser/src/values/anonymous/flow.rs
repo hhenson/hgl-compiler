@@ -295,26 +295,29 @@ impl Flow<'_, '_> {
                         }
                     }
                 }
-                _ => {
-                    let Some((operator @ (BinaryOperator::And | BinaryOperator::Or), left, right)) =
-                        value.kind.binary()
-                    else {
-                        return Ok(true);
-                    };
+                // EXPR-6, EXPR-20: only a scalar link can skip a subtree.
+                // Walk calls normally, including the configuration between operands.
+                ExprKind::Binary {
+                    operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                    left,
+                    right,
+                    ..
+                } => {
                     self.expression(left, controlled)?;
                     match self.known().condition(left) {
-                        Some(value) if value == (operator == BinaryOperator::And) => {
+                        Some(value) if value == (*operator == BinaryOperator::And) => {
                             self.expression(right, controlled)?;
                         }
                         Some(_) => {}
                         None => {
                             let controlled = controlled || self.reads_live(left);
-                            self.alternatives([Some(right), None], |flow, value| {
+                            self.alternatives([Some(right.as_ref()), None], |flow, value| {
                                 flow.maybe_expression(value, controlled)
                             })?;
                         }
                     }
                 }
+                _ => return Ok(true),
             }
             Ok(false)
         })

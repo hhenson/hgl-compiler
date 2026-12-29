@@ -22,19 +22,19 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Function, "_dict_get", &["dict<K, T>", "K"], Some("result<T, error>")).of(&["K", "T"]),
     Operation::new(Candidate, "get", &["GlobalState", "str"], Some("result<V, error>")).of(&["V"]),
     Operation::new(Candidate, "has", &["GlobalState", "str"], Some("bool")),
-    Operation::new(Candidate, "put", &["GlobalState", "str", "V"], None),
+    Operation::new(Candidate, "put", &["GlobalState", "str", "V"], None).of(&["V"]),
     Operation::new(Function, "_store_put", &["GlobalState", "str", "V"], None).of(&["V"]),
 
     // <core>/native/collection_operations.hgl
-    Operation::new(Candidate, "len", &["list<T>"], Some("i64")),
-    Operation::new(Candidate, "len", &["set<T>"], Some("i64")),
-    Operation::new(Candidate, "len", &["dict<K, V>"], Some("i64")),
+    Operation::new(Candidate, "len", &["list<T>"], Some("i64")).of(&["T"]),
+    Operation::new(Candidate, "len", &["set<T>"], Some("i64")).of(&["T"]),
+    Operation::new(Candidate, "len", &["dict<K, V>"], Some("i64")).of(&["K", "V"]),
     Operation::new(Candidate, "len", &["str"], Some("i64")),
     Operation::new(Candidate, "len", &["bytes"], Some("i64")),
-    Operation::new(Candidate, "has", &["dict<K, V>", "K"], Some("bool")),
-    Operation::new(Candidate, "has", &["set<T>", "T"], Some("bool")),
-    Operation::new(Candidate, "remove", &["dict<K, V>", "K"], None),
-    Operation::new(Candidate, "remove", &["set<T>", "T"], None),
+    Operation::new(Candidate, "has", &["dict<K, V>", "K"], Some("bool")).of(&["K", "V"]),
+    Operation::new(Candidate, "has", &["set<T>", "T"], Some("bool")).of(&["T"]),
+    Operation::new(Candidate, "remove", &["dict<K, V>", "K"], None).of(&["K", "V"]),
+    Operation::new(Candidate, "remove", &["set<T>", "T"], None).of(&["T"]),
 
     // <core>/native/endpoints.hgl
     Operation::new(Function, "valid", &["endpoint<T>"], Some("bool")).of(&["T"]),
@@ -54,8 +54,8 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Function, "_format", &["str", "str", "str", "Clock", "endpoint<As>", "endpoint<Ks>"], Some("str")).of(&["As", "Ks"]),
 
     // <core>/native/key_sets.hgl
-    Operation::new(Candidate, "keys", &["dict<K, V>"], Some("set<K>")),
-    Operation::new(Wired, "keys", &["dict<K, V>"], Some("set<K>")),
+    Operation::new(Candidate, "keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
+    Operation::new(Wired, "keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
     Operation::new(Function, "_dict_keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
 
     // <core>/native/lists.hgl
@@ -71,10 +71,10 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join"], None),
-    Operation::new(Wired, "reduce", &["fn(V, V) -> V", "list<V>", "V?"], Some("V")),
-    Operation::new(Wired, "reduce", &["fn(V, V) -> V", "set<V>", "V?"], Some("V")),
-    Operation::new(Wired, "reduce", &["fn(V, V) -> V", "dict<K, V>", "V?"], Some("V")),
-    Operation::new(Wired, "reduce", &["fn(L, R) -> L", "list<R>", "L"], Some("L")),
+    Operation::new(Wired, "reduce", &["fn(V, V) -> V", "list<V>", "V?"], Some("V")).of(&["V"]),
+    Operation::new(Wired, "reduce", &["fn(V, V) -> V", "set<V>", "V?"], Some("V")).of(&["V"]),
+    Operation::new(Wired, "reduce", &["fn(V, V) -> V", "dict<K, V>", "V?"], Some("V")).of(&["K", "V"]),
+    Operation::new(Wired, "reduce", &["fn(L, R) -> L", "list<R>", "L"], Some("L")).of(&["L", "R"]),
 
     // <core>/native/output.hgl
     Operation::new(Function, "write", &["str", "Stream", "bool"], None),
@@ -146,7 +146,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "floordiv_", &["duration", "duration"], Some("result<i64, error>")),
     Operation::new(Candidate, "mod_", &["duration", "duration"], Some("duration")),
     Operation::new(Candidate, "mod_", &["duration", "duration"], Some("result<duration, error>")).total(),
-    Operation::new(Candidate, "eq_", &["T", "T"], Some("bool")),
+    Operation::new(Candidate, "eq_", &["T", "T"], Some("bool")).of(&["T"]),
     Operation::new(Candidate, "eq_", &["i64", "i64", "f64", "f64"], Some("bool")),
     Operation::new(Candidate, "eq_", &["f64", "f64", "f64", "f64"], Some("bool")),
     Operation::new(Candidate, "eq_", &["i64", "f64", "f64", "f64"], Some("bool")),

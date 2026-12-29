@@ -11,7 +11,20 @@ use crate::Program;
 
 /// Install the resolved view before semantic passes inspect the body.
 pub fn select(program: &mut Program) -> Arc<BodyStore> {
-    for index in (0..program.body_tree.owners.len()).rev() {
+    select_after(program, &[])
+}
+
+/// Install the selected owners of a fixed core prefix, then decide
+/// GEN-14 choices in the remaining owners as usual.
+pub fn select_after(program: &mut Program, prefix: &[Arc<OwnerBody>]) -> Arc<BodyStore> {
+    // With no alternatives the builder already shared every owner. Avoid
+    // copying the store and its headers just to reinstall identical Arcs.
+    for (index, selected) in prefix.iter().enumerate() {
+        if !Arc::ptr_eq(selected, &program.body_tree.owners[index]) {
+            Arc::make_mut(&mut program.body_tree).owners[index] = Arc::clone(selected);
+        }
+    }
+    for index in (prefix.len()..program.body_tree.owners.len()).rev() {
         let owner = OwnerId(index as u32);
         let original = program.body_tree.owner(owner);
         let child_changed = original

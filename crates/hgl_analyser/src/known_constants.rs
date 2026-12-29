@@ -2105,6 +2105,8 @@ const OK: bool = 1.0 == 1
             declaration: core_compare,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
+            operator_defaulted: Box::default(),
             requirements: Vec::new(),
         };
         let user_answer = Answer::Candidate {
@@ -2113,6 +2115,8 @@ const OK: bool = 1.0 == 1
             declaration: user_compare,
             generics: Vec::new(),
             type_packs: Vec::new(),
+            defaulted: Vec::new(),
+            operator_defaulted: Box::default(),
             requirements: Vec::new(),
         };
 
