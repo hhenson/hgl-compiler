@@ -137,6 +137,31 @@ integration_test conflate_in_a_child {
     bind channels::rest
     assert texts(run{length: 30s} channels::listened()) == ["3", "8"]
 }
+# FN-3: a choice that is computed, and so could fail, is made in wiring too
+# (hgl-compiler#2733).
+adaptor computed{by: i64} serves channels::heard {
+    let open = ticks([true])
+    let x = ticks([7])
+    let y = ticks([8])
+    let got = if open { if 6 / by > 2 { channels::wire(x) } else { conflate(channels::wire(y)) } }
+    channels::heard = channels::shown(got)
+}
+integration_test a_computed_choice_of_the_first_site {
+    bind computed{by: 2}
+    bind channels::socket{count: 3}
+    bind channels::hearing
+    bind channels::ear{answers: "4"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["1", "2", "3", "7"]
+}
+integration_test a_computed_choice_of_the_second_site {
+    bind computed{by: 3}
+    bind channels::socket{count: 3}
+    bind channels::hearing
+    bind channels::ear{answers: "2"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["3", "8"]
+}
 adaptor watches_a_child{use_a: bool} serves channels::heard {
     let open = ticks([true])
     if open {

@@ -96,7 +96,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     let (status, said) = hgl(&["test", "--integration", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
     for wanted in [
-        "executable cases: 55 passed, 6 failed, 0 not run",
+        "executable cases: 57 passed, 5 failed, 0 not run",
         // SVC-13 item 2, RUN-4.
         "failing.hgl:14:9: a graph has a second call of the channel demo.channels::wire",
         // SVC-20 item 1.
@@ -107,9 +107,6 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
         "failing.hgl:29:9: its `make` gives no adaptor (in socket serving wire, start",
         // SVC-13 item 2: the two calls name two instances.
         "failing.hgl:41:9: a graph has a second call of the channel demo.channels::link",
-        // SVC-40, #2733.
-        "failing.hgl:53:9: a part of the graph that is composed while the run is under way has two calls of the \
-         channel demo.channels::wire",
     ] {
         assert!(said.contains(wanted), "{wanted:?} in {said}");
     }
