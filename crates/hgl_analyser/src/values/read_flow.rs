@@ -515,7 +515,14 @@ impl Flow {
 
     /// Whether an expression's root reads an already rejected binding.
     pub(super) fn reads_rejected_local(&self, value: &Expr) -> bool {
-        matches!(value.place_root().kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+        let root = value.place_root();
+        if let ExprKind::Block {
+            value: Some(tail), ..
+        } = &root.kind
+        {
+            return self.reads_rejected_local(tail);
+        }
+        matches!(root.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
             if self.locals.get(local).is_some_and(|local| self.rejected_locals.contains(&local.at)))
     }
 

@@ -222,7 +222,7 @@ fn f1(tick: signal? = null) -> f64 => local(tick)
             "15:30 type/signal.position",
             "16:38 type/signal.position",
             "17:30 type/signal.position",
-            "18:34 type/signal.position",
+            "18:34 type/type.not_ordinary",
             "19:30 type/signal.position",
             "20:39 type/signal.position",
         ]

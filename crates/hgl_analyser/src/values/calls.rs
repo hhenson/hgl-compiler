@@ -1552,7 +1552,10 @@ impl<'a> Typer<'a> {
                 })
             };
             let unfit = |position: &Type| {
-                substitute(position).is_some_and(|placed| connection_in_ordinary(program, &placed))
+                substitute(position).is_some_and(|placed| {
+                    connection_in_ordinary(program, &placed)
+                        || placed.any_part(&|part| matches!(part, Type::Signal), &|_| false)
+                })
             };
             let rule = if value {
                 inputs()
@@ -1564,13 +1567,7 @@ impl<'a> Typer<'a> {
                     .parameters
                     .iter()
                     .find_map(|parameter| {
-                        if parameter.constant
-                            && substitute(&parameter.ty).is_some_and(|placed| {
-                                connection_in_ordinary(program, &placed)
-                                    || placed
-                                        .any_part(&|part| matches!(part, Type::Signal), &|_| false)
-                            })
-                        {
+                        if parameter.constant && unfit(&parameter.ty) {
                             Some("GEN-1a, FN-1")
                         } else {
                             nested_ordinary_position_rejection(
@@ -4285,7 +4282,11 @@ impl<'a> Typer<'a> {
                 self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
             // GEN-3, ERR-9: a rejected application supplies no type to
             // another call. A provisional read still waits for its instance.
-            if !deferred && self.rejected_construction(at, &ty, inferring) {
+            if !deferred
+                && self.results.diagnostics.as_slice()[checked_from..]
+                    .iter()
+                    .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+            {
                 return (unread_call_kind(arguments), Type::Unknown);
             }
         }
@@ -4315,31 +4316,6 @@ impl<'a> Typer<'a> {
             ordinary_place(self.env.program, &ty).into_owned()
         };
         (kind, ty)
-    }
-
-    /// GEN-3, ERR-9: use the recorded outcome of this struct application.
-    fn rejected_construction(&self, at: Location, ty: &Type, inferred: bool) -> bool {
-        let Type::Named {
-            module,
-            declaration,
-            arguments,
-            widths,
-            ..
-        } = ty
-        else {
-            return false;
-        };
-        let program = self.env.program;
-        let callee = (*module, *declaration);
-        let packs = crate::key_types::construction_packs(
-            program,
-            callee,
-            arguments,
-            widths.as_deref(),
-            inferred,
-        );
-        let slots = super::requirements::requirement_slots(program, callee, arguments, &packs);
-        super::requirements::recorded_rejection(program, (callee, at), (&slots, &packs), None)
     }
 }
 

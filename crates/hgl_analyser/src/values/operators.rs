@@ -2650,6 +2650,12 @@ impl<'a> Typer<'a> {
         let mut mismatches = Vec::new();
         let selects_position =
             super::position_selection::is_position_selection(self.env.program, operator);
+        let at = Location::new(self.env.file, name.span);
+        let pattern = if selects_position {
+            super::expressions::ExpressionFit::InputPattern
+        } else {
+            super::expressions::ExpressionFit::OperatorInput(at)
+        };
         for (argument, parameter) in inputs {
             let ty = packs.project(&parameter.ty, &bindings);
             let ty = placed(ty.unwrap_or(Type::Unknown), &own);
@@ -2684,7 +2690,7 @@ impl<'a> Typer<'a> {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
-                        super::expressions::ExpressionFit::InputPattern,
+                        pattern,
                     )
                 } else {
                     argument.value.clone()
@@ -2707,7 +2713,6 @@ impl<'a> Typer<'a> {
             let from = mark.results.diagnostics;
             let reports = self.results.diagnostics.as_slice()[from..].to_vec();
             self.take_back(mark, false);
-            let independent = self.unplaced_input_reports(argument, &reports, (from, fit_from));
             for (index, report) in reports.into_iter().enumerate() {
                 if report.severity != Severity::Error
                     || report.code.as_str() == codes::READING_LIMIT
@@ -2719,15 +2724,11 @@ impl<'a> Typer<'a> {
                         && report.primary.span.start == argument.source().span().start
                 } else {
                     fit_from.is_some_and(|fit| from + index >= fit)
-                        || independent.as_ref().is_some_and(|reports| {
-                            !reports.iter().any(|other| {
-                                other.primary == report.primary && other.code == report.code
-                            })
-                        })
                 };
-                if !selects_position
-                    && signature_fit
-                    && report.code.as_str() == codes::TYPE_MISMATCH
+                if report.primary == at && report.code.as_str() == codes::OPERATOR_NO_CANDIDATE
+                    || !selects_position
+                        && signature_fit
+                        && report.code.as_str() == codes::TYPE_MISMATCH
                 {
                     mismatches.push(report);
                 } else {
@@ -2736,31 +2737,6 @@ impl<'a> Typer<'a> {
             }
         }
         self.report_written_input_faults(name, mismatches, rejected)
-    }
-
-    /// ERR-9: a contextual reread can encounter a fault in the operand
-    /// itself. Compare against a reading without the public input type.
-    fn unplaced_input_reports(
-        &mut self,
-        argument: &Given,
-        reports: &[Diagnostic],
-        (from, fit_from): (usize, Option<usize>),
-    ) -> Option<Vec<Diagnostic>> {
-        if argument.by_function
-            || !argument.retried
-            || !reports.iter().enumerate().any(|(index, report)| {
-                fit_from.is_none_or(|fit| from + index < fit)
-                    && report.code.as_str() == codes::TYPE_MISMATCH
-            })
-            || !self.may_reread()
-        {
-            return None;
-        }
-        let mark = self.mark();
-        self.read_source(argument.source(), None);
-        let independent = self.results.diagnostics.as_slice()[from..].to_vec();
-        self.take_back(mark, false);
-        Some(independent)
     }
 
     /// GEN-2b, ERR-9: report signature mismatches at the operator and
@@ -2784,7 +2760,11 @@ impl<'a> Typer<'a> {
                 "GEN-5",
             );
             for mismatch in mismatches {
-                report = report.with_related(mismatch.primary, mismatch.message);
+                if mismatch.code.as_str() == codes::TYPE_MISMATCH {
+                    report = report.with_related(mismatch.primary, mismatch.message);
+                } else {
+                    report.related.extend(mismatch.related);
+                }
             }
             self.results.diagnostics.emit(report);
         }

@@ -614,6 +614,23 @@ const fn rejected() -> f64 => take_value<f64>({
     );
 }
 
+/// ERR-9: a contextual type can reject a nested call's input without
+/// making that diagnostic an input fit error of the enclosing operator.
+#[test]
+fn a_written_generic_keeps_an_error_in_a_contextual_inner_call() {
+    let checked = module(
+        "operator take_value<T>(x: T) -> T
+impl const fn take_value<T>(x: T) -> T => x
+const fn keep_input<T>(x: T) -> T => x
+const fn rejected(n: i64) -> f64 => take_value<f64>({ keep_input(n) })",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(finding.primary, "n", "{}", checked.report);
+}
+
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
 /// payload type gives both the literal and the null branch their place.
 #[test]
