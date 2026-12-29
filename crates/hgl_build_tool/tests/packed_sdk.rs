@@ -17,6 +17,20 @@ fn script(path: &Path, body: &str) {
 }
 
 fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
+    // The gate checks the mock runner's results against the source inventory.
+    let docs = root.join("spec/hgl_core/hgl");
+    fs::create_dir_all(&docs).unwrap();
+    let source = docs.join("m.hgl");
+    fs::write(&source, "module m\n\ntest example { assert true }\n").unwrap();
+    let report = |outcome: &str, reason: Option<&str>| {
+        serde_json::json!([{
+            "module": "m", "name": "example", "kind": "executable",
+            "place": {"file": source, "line": 3, "column": 6},
+            "outcome": outcome, "reason": reason, "cause": null
+        }])
+        .to_string()
+    };
+
     let debug = root.join("target/debug");
     fs::create_dir_all(&debug).unwrap();
     fs::create_dir(root.join("scripts")).unwrap();
@@ -36,6 +50,8 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
         .current_dir(root)
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
         .env("FIXTURE", root)
+        .env("DOC_PASS", report("passed", None))
+        .env("DOC_FAIL", report("failed", Some("broken example")))
         .env("TMPDIR", root)
         .args(["packed-sdk", "gate"])
         .stdin(Stdio::piped())
@@ -60,7 +76,7 @@ fn reports_job_cpu_and_keeps_a_missing_ninja_log_nonfatal() {
         1,
         r#"printf 'warning\tworkspace/.ninja_log: missing\nunit\t0\t20\n' > "$HGL_PACKED_SDK_TIMING/fixture""#,
         "exit 0",
-        r#"echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"passed","reason":null,"cause":null}]' > "$6""#,
+        r#"printf '%s\n' "$DOC_PASS" > "$6""#,
     );
     let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
@@ -101,7 +117,7 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
            else
                echo 'slot clear'
            fi
-           echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"passed","reason":null,"cause":null}]' > "$6""#,
+           printf '%s\n' "$DOC_PASS" > "$6""#,
     );
     let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
@@ -122,7 +138,7 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
         "read -r hold",
         "echo 'stale Core gap' >&2; exit 1",
         r#"echo "${PWD##*/}" > "$FIXTURE/work"
-           echo '[{"module":"m","name":"example","kind":"executable","place":{"file":"m.hgl","line":5,"column":1},"outcome":"failed","reason":"broken example","cause":null}]' > "$6"
+           printf '%s\n' "$DOC_FAIL" > "$6"
            exit 1"#,
     );
     // Core and docs each get a temporary directory. The launcher drops

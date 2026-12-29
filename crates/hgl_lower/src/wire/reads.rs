@@ -200,7 +200,10 @@ impl Builder<'_, '_> {
                 && let Some((module, index)) = callee.declaration()
             {
                 let unit = &self.site.program.modules[module];
+                // GEN-39c, GEN-40: the phase of a mesh or a dispatch is that of
+                // its default block, and another implementation may answer.
                 if unit.phases.get(index).copied().flatten() == Some(Phase::Node)
+                    && !unit.declarations[index].kind.chooses_per_program()
                     && matches!(unit.details.get(index),Some(Detail::Callable(signature)) if !signature.reference)
                 {
                     return Some(self.call(input, Held::default()).map(|operand| {
