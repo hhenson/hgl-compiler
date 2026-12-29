@@ -1,5 +1,7 @@
 module sheet.tests
 
+use sheet.nodes::{costed}
+
 fn doubled(value: i64) -> i64 => value * 2
 fn positive(value: i64) -> i64 {
     when value > 0 { return value }

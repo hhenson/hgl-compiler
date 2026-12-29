@@ -1,5 +1,23 @@
 module sheet.functions
 
+# UNIT-15: an import alias cannot use the wake form's name.
+# expect-error(name, "name.duplicate")
+use sheet.nodes as scheduled
+
+# UNIT-10, TYPE-18: the type query reserves the name on functions.
+# expect-error(name, "name.reserved")
+const fn type(x: i64) -> i64 => x
+
+# UNIT-12: a callback parameter cannot use the query's name.
+# expect-error(name, "name.duplicate")
+const fn use_callback(type: const fn(i64) -> i64) -> i64 => 1
+
+const fn ordinary(type: i64) -> i64 => type
+
+# FN-17, UNIT-5: written names in one callback signature must be distinct.
+# expect-error(name, "name.duplicate")
+const fn duplicate_labels(f: const fn(x: i64, x: i64) -> i64) -> i64 => f(1, 2)
+
 operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => f(...args)
