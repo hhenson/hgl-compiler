@@ -628,6 +628,15 @@ impl Emitter<'_> {
         let line = match bind {
             None => format!("{ty} {name} = {written};"),
             Some(Bind::Own) => format!("const {ty} {name} = {written};"),
+            // EXPR-3, FN-12: a direct list alias can name either an owned
+            // list or a borrowed window in the same value function body.
+            Some(Bind::Refer)
+                if value.local().is_some()
+                    && declared.ty == value.ty
+                    && matches!(declared.ty, Type::List { size: None, .. }) =>
+            {
+                format!("const auto& {name} = {written};")
+            }
             Some(Bind::Refer) => format!("const {ty}& {name} = {written};"),
         };
         text.push_str(&format!("{indent}[[maybe_unused]] {line}\n"));

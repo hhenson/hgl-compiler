@@ -128,7 +128,7 @@ pub(crate) struct Written {
 #[derive(Default)]
 pub(crate) struct Piece {
     /// Alternate prototype and definition for a borrowed list argument.
-    window_overload: Option<(String, String)>,
+    window_overload: Option<Box<values::WindowOverload>>,
     /// What the module's header declares of it: a function's prototype.
     /// Empty for a piece that declares nothing, and for a test, which
     /// its entry unit declares.

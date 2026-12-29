@@ -298,9 +298,7 @@ impl Emitter<'_> {
         if call.assigns && !statement {
             return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
         }
-        if let Some(samples) = self.borrowed_argument(scope, call) {
-            return format!("{called}({samples})");
-        }
+        let mut borrowed = self.borrowed_arguments(scope, call);
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call
@@ -308,6 +306,12 @@ impl Emitter<'_> {
             .as_ref()
             .map_or(call.arguments.len(), |stop| stop.0);
         for (argument, copied) in call.arguments[..bound].iter().zip(&mut copied) {
+            if let Some(samples) = borrowed.remove(&argument.parameter) {
+                scope.read = true;
+                scope.acted = true;
+                written.push(Held::new(samples, "auto"));
+                continue;
+            }
             *copied = self.copies_place(argument);
             match self.argument(scope, argument, *copied, at) {
                 Some(given) => written.push(given),
@@ -470,7 +474,17 @@ impl Emitter<'_> {
         if argument.pass == Pass::Copy {
             self.held_type(&value.ty, at)?;
         }
-        let ty = self.held_type(&argument.held, at)?;
+        // FN-12: when sequencing a forwarded list, retain its actual
+        // representation (owned list or immutable window view).
+        let ty = if argument.pass == Pass::Refer
+            && value.local().is_some()
+            && matches!(argument.held, Type::List { size: None, .. })
+            && argument.held == value.ty
+        {
+            "auto".to_string()
+        } else {
+            self.held_type(&argument.held, at)?
+        };
         let text = match argument.pass {
             Pass::Entries => from_entries(&ty, &text),
             Pass::Copy => format!("{ty}({text})"),

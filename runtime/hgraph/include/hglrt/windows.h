@@ -373,10 +373,10 @@ bool fn_valid(const WindowArrival<E>& arrival) {
 /// FN-12, TYPE-11: a list borrowed for one synchronous value call.
 /// TSWDataView indexes live samples oldest first, across wraparound and
 /// duration expiry. Never retain the view in a publication.
-template <class V, class Data = hgraph::TSWDataView>
+template <class V>
 class window_samples {
   public:
-    explicit window_samples(Data data) : data_(std::move(data)), size_(data_.size()) {}
+    explicit window_samples(hgraph::TSWDataView data) : data_(std::move(data)), size_(data_.size()) {}
 
     std::size_t size() const { return size_; }
     decltype(auto) operator[](std::size_t index) const {
@@ -399,20 +399,20 @@ class window_samples {
     iterator end() const { return {this, size_}; }
 
   private:
-    Data data_;
+    hgraph::TSWDataView data_;
     std::size_t size_;
 };
 
 /// EXPR-7: use the ordinary list bounds and negative index rules.
-template <class V, class Data>
-decltype(auto) item(const window_samples<V, Data>& samples, i64 index,
+template <class V>
+decltype(auto) item(const window_samples<V>& samples, i64 index,
                     std::source_location where = std::source_location::current()) {
     return samples[detail::list_position(index, samples.size(), where)];
 }
 
 /// COLL-1: a length read needs no member access.
-template <class V, class Data>
-i64 len_list_T_(const window_samples<V, Data>& samples,
+template <class V>
+i64 len_list_T_(const window_samples<V>& samples,
                 std::source_location where = std::source_location::current()) {
     return detail::checked_length(samples.size(), where);
 }

@@ -16,7 +16,7 @@
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
-//! | A direct window input to a unary list reader (FN-12, TYPE-11) | `borrow_window(view)` supplies the live samples for iteration, indexing and length, including through other such readers |
+//! | A direct window input to a list reader (FN-12, TYPE-11) | `borrow_window(view)` supplies the live samples for iteration, indexing and length, including through other such readers |
 //! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
 //! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; the trace of a V whose own delta is by parts, a struct's, a collection's or a tuple's, is of `::hglrt::atomic_trace<V>`, whose delta is the whole V; a source's payload a V |
 //!
@@ -29,6 +29,8 @@
 //! tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
 //! select on their own window result, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
@@ -282,18 +284,19 @@ fn window_type(
 }
 
 /// FN-12: declarations and concrete instances reached by a borrowed list.
-pub(super) type Readers = std::collections::HashSet<(usize, usize, Option<String>)>;
+pub(super) type Readers = BTreeSet<(FunctionId, Vec<usize>)>;
 
 /// Write only requested overloads. A caller can follow its callee or be
 /// in another module, so the set is complete only after all calls are written.
 pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
     let readers: Readers = modules
         .iter_mut()
-        .flat_map(|module| module.window_readers.drain())
+        .flat_map(|module| std::mem::take(&mut module.window_readers))
         .collect();
-    for (module, index, suffix) in readers {
+    for (id, slots) in readers {
+        let (module, index) = id.declaration;
         let module = &mut modules[module];
-        let piece = match suffix {
+        let piece = match id.instance {
             None => &mut module.declarations[index],
             Some(suffix) => {
                 let Some((_, _, piece)) = module
@@ -306,7 +309,8 @@ pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
                 piece
             }
         };
-        if let Some((prototype, definition)) = piece.window_overload.take() {
+        if let Some(overload) = &piece.window_overload {
+            let (prototype, definition) = overload.render(&slots);
             piece.declaration.push_str(&prototype);
             piece.text.push('\n');
             piece.text.push_str(&definition);
@@ -315,72 +319,112 @@ pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
 }
 
 impl Emitter<'_> {
-    /// FN-12, TYPE-11: borrow a direct input for a synchronous reader.
-    /// Defaults, converted arguments and staged outputs keep their owned reads.
-    pub(super) fn borrowed_argument(&mut self, scope: &mut Scope, call: &Call) -> Option<String> {
-        let [argument] = call.arguments.as_slice() else {
-            return None;
+    /// FN-12, TYPE-11: plan direct inputs by parameter. The call printer
+    /// still binds and sequences each argument in the usual order.
+    pub(super) fn borrowed_arguments(
+        &mut self,
+        scope: &Scope,
+        call: &Call,
+    ) -> BTreeMap<usize, String> {
+        let mut views = BTreeMap::new();
+        let Some(declaration) = call.declaration else {
+            return views;
         };
-        if !matches!(argument.source, Source::Written)
-            || !matches!(argument.pass, Pass::Value | Pass::Refer)
-            || !reads_endpoints(self.kind())
-        {
-            return None;
+        if !reads_endpoints(self.kind()) || call.stop.is_some() {
+            return views;
         }
-        let local = argument.value.local()?;
-        let locals = &scope.body.locals;
-        if self.role(local) != Role::Input || self.input_reader(local).is_some() {
-            return None;
-        }
-        let ty = window_type(self, locals, local)?;
-        window(self, &ty)?;
-        let view = self.observation_view(locals, local)?;
         let instance = match call.instance {
             Instance::Single => None,
-            Instance::Made(position) => Some(self.instances.at(position)?.suffix.clone()),
-            Instance::Missing(_) => return None,
+            Instance::Made(position) => self.instances.at(position).map(|i| i.suffix.clone()),
+            Instance::Missing(_) => return views,
         };
         let root = FunctionId {
-            declaration: call.declaration?,
+            declaration,
             instance,
         };
-        let readers = self.window_calls(root, &ty)?;
-        self.window_readers.extend(readers);
-        scope.acted = true;
-        scope.read = true;
-        Some(format!("{}({view})", library("borrow_window")))
+        let locals = &scope.body.locals;
+        for arg in &call.arguments {
+            if matches!(arg.source, Source::Written)
+                && matches!(arg.pass, Pass::Value | Pass::Refer)
+                && let Some(local) = arg.value.local()
+                && self.role(local) == Role::Input
+                && self.input_reader(local).is_none()
+                && let Some(ty) = window_type(self, locals, local)
+                && window(self, &ty).is_some()
+                && let Type::RollingWindow { value, .. } = ty
+                && self.reads_samples(&root, arg.parameter, &value)
+                && let Some(view) = self.observation_view(locals, local)
+            {
+                let read = format!("{}({view})", library("borrow_window"));
+                views.insert(arg.parameter, read);
+            }
+        }
+        if !views.is_empty() {
+            self.request_readers(root, views.keys().copied().collect());
+        }
+        views
     }
 
-    /// FN-12: require support for every call identified by value lowering.
-    /// Core's length operation already takes the view directly.
-    fn window_calls(&self, root: FunctionId, window: &Type) -> Option<Readers> {
-        let Type::RollingWindow { value, .. } = window else {
-            return None;
-        };
-        let mut pending = vec![root];
-        let mut readers = Readers::new();
-        while let Some(id) = pending.pop() {
-            let (module, index) = id.declaration;
-            if Some(module) == self.program.core()
-                && names::provider(self.program, self.operations, module, index)
-                    .is_some_and(|(name, _)| name == "len_list_T_")
-            {
+    /// COLL-1: core's length operation takes the view directly.
+    fn list_length(&self, id: &FunctionId) -> bool {
+        let (module, index) = id.declaration;
+        Some(module) == self.program.core()
+            && names::provider(self.program, self.operations, module, index)
+                .is_some_and(|(name, _)| name == "len_list_T_")
+    }
+
+    /// FN-12: an escaping parameter does not prevent borrowing another.
+    fn reads_samples(&self, root: &FunctionId, parameter: usize, value: &Type) -> bool {
+        let mut pending = vec![(root, parameter)];
+        let mut seen = BTreeSet::new();
+        while let Some((id, slot)) = pending.pop() {
+            if !seen.insert((id, slot)) || self.list_length(id) {
                 continue;
             }
-            let function = self.functions.get(id.declaration, id.instance.as_deref())?;
-            if !readers.insert((module, index, id.instance)) {
-                continue;
-            }
-            let calls = function.list_calls.as_ref()?;
-            let Type::List { element, .. } = &function.locals.first()?.ty else {
-                return None;
+            let suffix = id.instance.as_deref();
+            let Some(function) = self.functions.get(id.declaration, suffix) else {
+                return false;
             };
-            if element != value {
-                return None;
+            let Some(Some(calls)) = function.list_calls.get(slot) else {
+                return false;
+            };
+            let Type::List { element, .. } = &function.locals[slot].ty else {
+                return false;
+            };
+            if element.as_ref() != value {
+                return false;
             }
-            pending.extend_from_slice(calls);
+            pending.extend(calls.iter().map(|call| (&call.function, call.parameter)));
         }
-        Some(readers)
+        true
+    }
+
+    /// Group forwarded slots by invocation. Two calls of the same helper
+    /// can borrow different combinations, including through recursion.
+    fn request_readers(&mut self, root: FunctionId, slots: Vec<usize>) {
+        let mut pending = vec![(root, slots)];
+        while let Some((id, mut slots)) = pending.pop() {
+            slots.sort_unstable();
+            slots.dedup();
+            let reader = (id.clone(), slots.clone());
+            if self.list_length(&id) || !self.window_readers.insert(reader) {
+                continue;
+            }
+            let function = self
+                .functions
+                .get(id.declaration, id.instance.as_deref())
+                .expect("checked list reader");
+            let mut forwarded: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+            for slot in slots {
+                for call in function.list_calls[slot].iter().flatten() {
+                    let key = (call.site, call.function.clone());
+                    forwarded.entry(key).or_default().push(call.parameter);
+                }
+            }
+            for ((_, callee), parameters) in forwarded {
+                pending.push((callee, parameters));
+            }
+        }
     }
 }
 

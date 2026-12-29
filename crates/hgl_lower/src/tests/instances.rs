@@ -39,6 +39,13 @@ const fn checked(xs: list<i64>) -> i64
     expect oldest(xs) > 0 raises "input.empty"
 => oldest(xs)
 const fn kept(xs: list<i64>) -> list<i64> => xs
+const fn mixed(xs: list<i64>, saved: list<i64>) -> list<i64> {
+    let ys = xs
+    let zs = ys
+    let held = saved
+    if zs[0] > 0 { return held }
+    return [for x in zs: x * x]
+}
 "#,
     )]);
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
@@ -54,13 +61,17 @@ const fn kept(xs: list<i64>) -> list<i64> => xs
         let index = declaration(&program.modules[module], name);
         lowered.functions.get((module, index), None).unwrap()
     };
-    let calls = find("checked").list_calls.as_ref().unwrap();
+    let calls = find("checked").list_calls[0].as_ref().unwrap();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[0].function, calls[1].function);
     let oldest = declaration(&program.modules[module], "oldest");
-    assert_eq!(calls[0].declaration, (module, oldest));
-    assert!(calls[0].instance.is_some());
-    assert!(find("kept").list_calls.is_none());
+    assert_eq!(calls[0].function.declaration, (module, oldest));
+    assert!(calls[0].function.instance.is_some());
+    assert!(find("kept").list_calls[0].is_none());
+    // EXPR-3, EXPR-17: immutable aliases inherit the use of their source.
+    let mixed = find("mixed");
+    assert!(mixed.list_calls[0].is_some());
+    assert!(mixed.list_calls[1].is_none());
 }
 
 /// TST-1 and UNIT-13: enum constants from different tests identify

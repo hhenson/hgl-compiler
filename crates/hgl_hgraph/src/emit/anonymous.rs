@@ -71,14 +71,9 @@ impl Emitter<'_> {
         name: &str,
     ) -> Option<String> {
         let local_names = names::LocalNames::of(&function.body.locals);
-        let (_, head) = self.head(
-            name,
-            signature,
-            &function.body,
-            &local_names,
-            function.at,
-            None,
-        )?;
+        let (_, head) = self
+            .head(name, signature, &function.body, &local_names, function.at)?
+            .render(&[]);
         let mut text = format!("{head}\n{{\n");
         self.value_body(
             &function.body,

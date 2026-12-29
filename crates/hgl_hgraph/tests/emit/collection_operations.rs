@@ -52,6 +52,52 @@ fn saved(w: rolling_window<i64, 3, 1>) -> list<i64> => keep(w)
     has(&unit, "keep_hgl(::hglrt::window_value(", 1);
 }
 
+/// FN-12, FN-18, EXPR-3, EXPR-17: a scalar beside the list, a forwarded
+/// alias and a comprehension all retain the view. Only the output list
+/// of the comprehension is built in its borrowed overload.
+#[test]
+fn window_arguments_follow_their_parameter_and_aliases() {
+    let unit = written(
+        "module m
+const fn pick(xs: list<i64>, i: i64) -> i64 => xs[i]
+const fn oldest(xs: list<i64>) -> i64 {
+    let ys = xs
+    return pick(i: 0, xs: ys)
+}
+const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
+fn direct(w: rolling_window<i64, 3, 1>) -> i64 => pick(w, 0)
+fn forwarded(w: rolling_window<i64, 3, 1>) -> i64 => oldest(w)
+fn squared(w: rolling_window<i64, 3, 1>) -> list<i64> => squares(w)
+",
+    );
+    has(&unit, "::hglrt::borrow_window(", 3);
+    has(&unit, "::hglrt::window_value(", 0);
+    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 3);
+    has(&unit, "const auto& ys_hgl = xs_hgl;", 2);
+    has(&unit, "pick_hgl(ys_hgl, 0)", 2);
+    let (_, overload) = unit
+        .split_once("squares_hgl([[maybe_unused]] const ::hglrt::window_samples")
+        .expect("borrowed comprehension");
+    let body = overload.split("}()").next().unwrap();
+    has(body, "const auto comprehension_source_", 1);
+    has(body, "::hglrt::list<::hgraph::Int> comprehension_items_", 1);
+}
+
+/// FN-12: the same callee can borrow two windows together or just one.
+#[test]
+fn window_overloads_are_selected_by_the_borrowed_slots() {
+    let unit = written(
+        "module m
+const fn pair(a: list<i64>, b: list<i64>) -> i64 => a[0] + b[0]
+const fn both(xs: list<i64>) -> i64 => pair(xs, xs) + pair(xs, [1])
+fn read(w: rolling_window<i64, 3, 1>) -> i64 => both(w)
+",
+    );
+    has(&unit, "both_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "window_samples<::hgraph::Int>& a_hgl", 2);
+    has(&unit, "window_samples<::hgraph::Int>& b_hgl", 1);
+}
+
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact
 /// `hglrt::` provider names and template arguments, including fixed-size
 /// `list<T, N>` passed to `len<T>(values: list<T>)`.

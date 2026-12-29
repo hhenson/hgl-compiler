@@ -15,6 +15,32 @@
 #include <string>
 #include <vector>
 
+namespace hglrt_test {
+/// A registered window member that counts copies made by the SDK and the reader.
+struct WindowSample {
+    static inline thread_local int copies = 0;
+    hglrt::i64 value{};
+
+    WindowSample() = default;
+    explicit WindowSample(hglrt::i64 number) : value(number) {}
+    WindowSample(const WindowSample& other) : value(other.value) { ++copies; }
+    WindowSample& operator=(const WindowSample& other) {
+        value = other.value;
+        ++copies;
+        return *this;
+    }
+    friend bool operator==(const WindowSample&, const WindowSample&) = default;
+};
+} // namespace hglrt_test
+
+template <>
+struct hgraph::scalar_descriptor<hglrt_test::WindowSample> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return TypeRegistry::instance().register_scalar<hglrt_test::WindowSample>("hglrt_test:window_sample");
+    }
+};
+
 namespace {
 
 using hglrt::datetime;
@@ -25,44 +51,60 @@ using namespace std::chrono_literals;
 
 using hglrt_test::start;
 
-/// Count actual member copies independently of the SDK's value registry.
-struct Sample {
-    int* copies;
-    i64 value;
+using Sample = hglrt_test::WindowSample;
+using SampleWindow = hgraph::TSW<Sample, 3, 3>;
 
-    Sample(int& count, i64 number) : copies(&count), value(number) {}
-    Sample(const Sample& other) : copies(other.copies), value(other.value) { ++*copies; }
+struct CollectSamples {
+    static constexpr auto name = "test::collect_samples";
 
-    template <class V>
-    const V& checked_as() const { return *this; }
+    static void eval(hgraph::In<"reading", hgraph::TS<i64>> reading, hgraph::Out<SampleWindow> out) {
+        hglrt::window_push(out, Sample{hglrt::checked_value(reading)});
+    }
 };
 
-struct Samples {
-    const Sample* first;
+struct ScanSamples {
+    static constexpr auto name = "test::scan_samples";
+    static inline int scans = 0;
 
-    std::size_t size() const { return 3; }
-    const Sample& at(std::size_t index) const { return first[index]; }
+    static void eval(hgraph::In<"window", SampleWindow> window) {
+        if (!hglrt::fn_all_valid(window)) {
+            return;
+        }
+        // Exclude arrivals and graph setup. Include the borrow and both passes.
+        Sample::copies = 0;
+        const auto values = hglrt::borrow_window(window);
+        i64 total = 0;
+        for (const Sample& sample : values) {
+            total += sample.value;
+        }
+        const auto mean = total / hglrt::len_list_T_(values);
+        i64 squared = 0;
+        for (const Sample& sample : values) {
+            squared += (sample.value - mean) * (sample.value - mean);
+        }
+        const auto last = hglrt::item(values, -1).value;
+        const int borrowed_copies = Sample::copies;
+        Sample::copies = 0;
+        const auto owned = hglrt::window_value(window);
+        const int owned_copies = Sample::copies;
+        CHECK(borrowed_copies == 0);
+        CHECK(owned_copies >= 3);
+        REQUIRE(owned.size() == 3);
+        CHECK(last == owned.back().value);
+        CHECK(squared == 2);
+        ++scans;
+    }
 };
 
-TEST_CASE("a two-pass reader copies no window members (FN-12, TYPE-11)") {
-    int copies = 0;
-    const Sample held[]{{copies, 1}, {copies, 2}, {copies, 3}};
-    const hglrt::window_samples<Sample, Samples> values{Samples{held}};
-    i64 total = 0;
-    for (const Sample& sample : values) {
-        total += sample.value;
-    }
-    const auto mean = total / hglrt::len_list_T_(values);
-    i64 squared = 0;
-    for (const Sample& sample : values) {
-        squared += (sample.value - mean) * (sample.value - mean);
-    }
-    CHECK(squared == 2);
-    CHECK(hglrt::item(values, -1).value == 3);
-    CHECK(copies == 0);
-    const list<Sample> owned{held, held + 3};
-    CHECK(owned.size() == 3);
-    CHECK(copies == 3);
+TEST_CASE("a two-pass reader copies no live window members (FN-12, TYPE-11)") {
+    ScanSamples::scans = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const Dense<i64> readings{1, 2, 3, 4};
+        auto replayed =
+            hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(readings, start));
+        hgraph::wire<ScanSamples>(wiring, hgraph::wire<CollectSamples>(wiring, replayed));
+    });
+    CHECK(ScanSamples::scans == 2);
 }
 
 /// `fn collect(reading: i64) -> rolling_window<i64, ...> { when { return

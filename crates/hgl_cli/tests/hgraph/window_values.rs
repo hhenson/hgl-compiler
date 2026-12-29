@@ -150,3 +150,26 @@ test expired { assert eval recent([1, 2]) == [4, 9, _, _, 7] }
 ",
     );
 }
+
+/// FN-12, FN-18, EXPR-3, EXPR-17: borrow through an alias with a named
+/// index and produce an independent result from a list comprehension.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn window_arguments_aliases_and_comprehensions_on_the_sdk() {
+    let _ = run_two_sdk_cases(
+        "window_arguments",
+        "src/audit/arguments.hgl",
+        "module audit.arguments
+const fn pick(xs: list<i64>, i: i64) -> i64 => xs[i]
+const fn oldest(xs: list<i64>) -> i64 {
+    let ys = xs
+    return pick(i: 0, xs: ys)
+}
+const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
+fn indexed(w: rolling_window<i64, 2, 1>) -> i64 => pick(w, -1) + oldest(w)
+fn squared(w: rolling_window<i64, 2, 1>) -> list<i64> => squares(w)
+test indices { assert eval indexed([2, 3, 4]) == [4, 5, 7] }
+test outputs { assert eval squared([2, 3, 4]) == [[4], [4, 9], [9, 16]] }
+",
+    );
+}

@@ -40,6 +40,57 @@ use crate::runtime;
 /// One level of indentation in the generated code.
 pub(super) const INDENT: &str = "    ";
 
+/// FN-12: keep parameter spellings separate so calls can borrow any
+/// combination of lists without generating every possible overload.
+pub(super) struct Head {
+    result_and_name: String,
+    parameters: Vec<String>,
+    borrowed: Vec<Option<String>>,
+}
+
+impl Head {
+    /// The prototype and the corresponding definition's first line.
+    pub(super) fn render(&self, slots: &[usize]) -> (String, String) {
+        let mut parameters = self.parameters.clone();
+        for &slot in slots {
+            parameters[slot] = self.borrowed[slot].clone().expect("a list parameter");
+        }
+        let defined: Vec<_> = parameters
+            .iter()
+            .map(|parameter| format!("[[maybe_unused]] {parameter}"))
+            .collect();
+        let name = &self.result_and_name;
+        (
+            format!("{name}({})", parameters.join(", ")),
+            format!("{name}({})", defined.join(", ")),
+        )
+    }
+}
+
+/// The same function body with a call-specific choice of list parameters.
+pub(super) struct WindowOverload {
+    namespace: Option<String>,
+    head: Head,
+    directive: Option<String>,
+    body: String,
+}
+
+impl WindowOverload {
+    /// Declare and define one requested combination of borrowed arguments.
+    pub(super) fn render(&self, slots: &[usize]) -> (String, String) {
+        let (prototype, head) = self.head.render(slots);
+        let mut definition = format!("{head}\n");
+        if let Some(directive) = &self.directive {
+            definition = super::stamped(directive, &definition);
+        }
+        definition.push_str(&self.body);
+        (
+            within(self.namespace.as_deref(), &format!("{prototype};\n")),
+            within(self.namespace.as_deref(), &definition),
+        )
+    }
+}
+
 impl Emitter<'_> {
     /// Writes value function or value candidate `index` of the module
     /// (FN-1, GEN-4): its prototype for the header and its definition,
@@ -115,11 +166,11 @@ impl Emitter<'_> {
             self.refuse(declaration.at, &reasons::VALUE_FUNCTION_BODY);
             return;
         };
-        let Some((prototype, head)) =
-            self.head(&name, signature, body, &local_names, declaration.at, None)
-        else {
+        let at = declaration.at;
+        let Some(parts) = self.head(&name, signature, body, &local_names, at) else {
             return;
         };
+        let (prototype, head) = parts.render(&[]);
         // Depending on how the native parameters are passed, a debugger
         // may enter on the signature or on the opening brace.
         let mut text = self.debug_stamp(declaration.at, format!("{head}\n"));
@@ -160,35 +211,13 @@ impl Emitter<'_> {
         self.piece.declaration = within(namespace.as_deref(), &format!("{comment}{prototype};\n"));
         self.piece.text = within(namespace.as_deref(), &format!("{comment}{text}"));
 
-        // FN-12: reuse the emitted body verbatim. Only the parameter changes.
-        // Lowering rules out functions that keep the list. The caller
-        // checks the remaining chain of forwarded calls.
-        if let [parameter] = signature.parameters.as_slice()
-            && lowered.list_calls.is_some()
-            && let Type::List {
-                element,
-                size: None,
-            } = &parameter.ty
-            && let Some(element) = self.named_type(element)
-        {
-            let library = runtime::NAMESPACE;
-            let borrowed = format!("const ::{library}::window_samples<{element}>&");
-            let Some((prototype, head)) = self.head(
-                &name,
-                signature,
-                body,
-                &local_names,
-                declaration.at,
-                Some(&borrowed),
-            ) else {
-                return;
-            };
-            let mut overload = self.debug_stamp(declaration.at, format!("{head}\n"));
-            overload.push_str(&text[body_start..]);
-            self.piece.window_overload = Some((
-                within(namespace.as_deref(), &format!("{prototype};\n")),
-                within(namespace.as_deref(), &overload),
-            ));
+        if lowered.list_calls.iter().any(Option::is_some) {
+            self.piece.window_overload = Some(Box::new(WindowOverload {
+                namespace,
+                head: parts,
+                directive: self.debug_position(at),
+                body: text[body_start..].to_string(),
+            }));
         }
     }
 
@@ -303,21 +332,19 @@ impl Emitter<'_> {
         body: &Body,
         local_names: &names::LocalNames,
         at: Location,
-        window_parameter: Option<&str>,
-    ) -> Option<(String, String)> {
+    ) -> Option<Head> {
         let result = match &signature.result {
             Some(ty) => self.written_type(ty, at)?,
             None => "void".to_string(),
         };
         let mut parameters = Vec::new();
-        let mut defined = Vec::new();
+        let mut borrowed = Vec::new();
         for (local, parameter) in signature.parameters.iter().enumerate() {
-            let taken = match (&parameter.ty, window_parameter) {
-                (Type::List { .. }, Some(samples)) => samples.to_string(),
+            let taken = match &parameter.ty {
                 // FN-14, ERR-14: hidden captures hold the endpoint;
                 // the callable decides when to read it.
-                (Type::Endpoint(payload), _) => self.bound_child_type(payload, parameter.at)?,
-                (ty, _) => {
+                Type::Endpoint(payload) => self.bound_child_type(payload, parameter.at)?,
+                ty => {
                     let written = self.written_type(ty, parameter.at)?;
                     parameter_type(self.program, ty, parameter.var, &written)
                 }
@@ -331,14 +358,26 @@ impl Emitter<'_> {
             } else {
                 names::identifier(&parameter.name)
             };
-            let parameter = format!("{taken} {param_name}");
-            defined.push(format!("[[maybe_unused]] {parameter}"));
-            parameters.push(parameter);
+            let samples = match &parameter.ty {
+                Type::List {
+                    element,
+                    size: None,
+                } if !parameter.var => {
+                    let element = self.named_type(element)?;
+                    let library = runtime::NAMESPACE;
+                    let view = format!("::{library}::window_samples<{element}>");
+                    Some(format!("const {view}& {param_name}"))
+                }
+                _ => None,
+            };
+            borrowed.push(samples);
+            parameters.push(format!("{taken} {param_name}"));
         }
-        Some((
-            format!("{result} {name}({})", parameters.join(", ")),
-            format!("{result} {name}({})", defined.join(", ")),
-        ))
+        Some(Head {
+            result_and_name: format!("{result} {name}"),
+            parameters,
+            borrowed,
+        })
     }
 
     /// Writes constant `index` of the module (UNIT-13): a function that
