@@ -1328,3 +1328,15 @@ fn projected_default_calls_use_the_inferred_type() {
         checked.report
     );
 }
+
+/// GEN-16, UNIT-8: a configuration default retains the public options
+/// of a required call, even when no concrete call enters the relay.
+#[test]
+fn open_required_default_in_an_uncalled_relay() {
+    let text = "module m\n\
+        const fn two() -> i64 => 2\n\
+        operator pick<T, const n: i64 = two()>{by: i64 = 1}(v: T) -> T\n\
+        const fn relay<T>(v: T) -> T requires pick(T) -> T => pick(v)\n";
+    let checked = check(&[("m.hgl", text)]);
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+}

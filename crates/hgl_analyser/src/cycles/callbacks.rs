@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use hgl_diagnostics::Location;
 
 use crate::hir::{Answer, Argument, Callee, Expr, ExprKind, Stmt, walk_statements};
+use crate::instance_set::GenericArg;
 use crate::program::{DeclarationKind, Program, Role};
 use crate::types::{Argument as Generic, Detail, Type};
 
@@ -64,6 +65,13 @@ impl Required {
             supplied,
             origin: None,
         }
+    }
+
+    // GEN-16: fixed-point identity must be reflexive even for an
+    // unevaluated constant, including one nested in a type. Keep the
+    // original arguments for substitution when the use is forwarded.
+    fn public_keys<'a>(&'a self, program: &'a Program) -> impl Iterator<Item = GenericArg> + 'a {
+        self.public.iter().map(|arg| GenericArg::of(program, arg))
     }
 
     /// Place the operator's arguments in the calling instance (GEN-7).
@@ -175,7 +183,7 @@ impl CallbackUses {
                 let before = known.len();
                 known.extend(gathered.found);
                 changed |= known.len() != before;
-                changed |= calls.record_required(declaration, None, gathered.required);
+                changed |= calls.record_required(program, declaration, None, gathered.required);
 
                 // UNIT-7: a default has no formal values in scope, but
                 // its calls use the declaration's own requirements.
@@ -192,7 +200,8 @@ impl CallbackUses {
                     default
                         .value
                         .walk(&mut |expr| calls.gather_call(program, expr, &mut used));
-                    changed |= calls.record_required(declaration, Some(slot), used.required);
+                    changed |=
+                        calls.record_required(program, declaration, Some(slot), used.required);
                 }
             }
             if !changed {
@@ -203,6 +212,7 @@ impl CallbackUses {
 
     fn record_required(
         &mut self,
+        program: &Program,
         declaration: Declared,
         slot: Option<usize>,
         uses: Vec<Required>,
@@ -219,7 +229,8 @@ impl CallbackUses {
             });
             if let Some(node) = matching
                 .clone()
-                .find_map(|(_, old)| (old.public == used.public).then_some(old.origin).flatten())
+                .find(|(_, old)| old.public_keys(program).eq(used.public_keys(program)))
+                .and_then(|(_, old)| old.origin)
             {
                 // Existing parents already refer to this node. A new edge
                 // needs no further propagation through the fixed point.
@@ -545,4 +556,27 @@ fn branching_defaults_share_forwarded_requirements() {
     let last = program.modules[module].scope[&format!("f{DEPTH}")][0];
     let first = calls.default_uses((module, last), 0).next().unwrap();
     assert_eq!(calls.initializers(first).len(), 2 * DEPTH);
+}
+
+/// GEN-16, GEN-13: a direct use with an open public argument reaches
+/// a fixed point even though its value cannot be proved equal to itself.
+#[test]
+fn open_required_arguments_stabilize_on_the_second_pass() {
+    use crate::types::{Constant, ConstantValue};
+    use hgl_source::{SourceMap, Span};
+
+    let program = Program::default();
+    let mut sources = SourceMap::new();
+    let at = Location::new(sources.add("m.hgl", "pick").unwrap(), Span::new(0, 4));
+    let mut calls = CallbackUses::default();
+    for value in [ConstantValue::Unknown, ConstantValue::Unevaluated] {
+        let public = [Generic::Constant(Constant {
+            text: "two()".into(),
+            value,
+        })];
+        let direct = || Required::new(at, 0, &public, vec![0]);
+        assert!(calls.record_required(&program, (0, 0), None, vec![direct()]));
+        assert!(!calls.record_required(&program, (0, 0), None, vec![direct()]));
+    }
+    assert_eq!(calls.origins.len(), 2);
 }
