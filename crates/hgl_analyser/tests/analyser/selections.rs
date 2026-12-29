@@ -1602,18 +1602,19 @@ fn mixed_operator_default_through_an_aggregate_result() {
         Scalar::{F64, I64},
         Type,
     };
+    type Shape = fn(Type) -> Type;
     let float = Type::Scalar(F64);
-    let fallible = |value| Type::Result {
+    let fallible: Shape = |value| Type::Result {
         value: Box::new(value),
         error: Box::new(Type::Error),
     };
-    let listed = |value| Type::List {
+    let listed: Shape = |value| Type::List {
         element: Box::new(value),
         size: None,
     };
-    let cases: [(&str, &str, &dyn Fn(Type) -> Type); 2] = [
-        ("result<T, error>", "ok(x)", &fallible),
-        ("list<T>", "[x]", &listed),
+    let cases = [
+        ("result<T, error>", "ok(x)", fallible),
+        ("list<T>", "[x]", listed),
     ];
     for (slot, body, shape) in cases {
         let text = format!(
