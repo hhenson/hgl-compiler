@@ -1,6 +1,6 @@
 module probe.list_whole_selection
 
-# eval-run: compiler, 81 tests: routing replacement and incremental list deltas
+# eval-run: compiler, 86 tests: routing replacement and incremental list deltas
 # TIME-10, TYPE-16, END-3, END-10, TYPE-16e.1, TIME-7
 
 errors { "probe.list_wake" }
@@ -1029,4 +1029,48 @@ fn startup_list(go: bool, x: i64, vacant: i64, ask: i64, choose: bool) -> i64 =>
 
 test an_observed_list_wakes_at_start_beside_an_undesignated_ref {
     assert eval startup_list([false, true], [8, _], [_, _], [_, _], [_, _]) == [8, 8]
+}
+
+# TIME-3, TIME-10: a whole switch gives ordinary readers a tick even
+# when the valid position keeps its connection and does not publish.
+fn seen(q: list<i64, 2>) -> bool {
+    when modified(q) { return valid(q[0]) }
+}
+
+fn bid_value(q: list<i64, 2>) -> i64 {
+    when modified(q) && valid(q[0]) { return q[0] }
+}
+
+fn implicit_bid(q: list<i64, 2>) -> i64 {
+    when valid(q[0]) { return q[0] }
+}
+
+fn quiet_seen(go: bool, x: i64, vacant: i64, ask: i64) -> bool =>
+    seen(quiet_list(go, x, vacant, ask))
+
+fn quiet_value(go: bool, x: i64, vacant: i64, ask: i64) -> i64 =>
+    bid_value(quiet_list(go, x, vacant, ask))
+
+fn quiet_implicit(go: bool, x: i64, vacant: i64, ask: i64) -> i64 =>
+    implicit_bid(quiet_list(go, x, vacant, ask))
+
+test modified_sees_the_quiet_switch {
+    assert eval quiet_seen([false, true, _], [8, _, _], [_, _, 7], [_, _, 9]) == [true, true, true]
+}
+
+test position_read_sees_the_quiet_switch {
+    assert eval quiet_value([false, true, _], [8, _, _], [_, _, 7], [_, _, 9]) == [8, 8, 8]
+}
+
+test modified_ignores_a_repeated_designation {
+    assert eval quiet_seen([false, false, _], [8, _, _], [_, _, 7], [_, _, 9]) == [true, _, true]
+}
+
+test position_read_ignores_a_repeated_designation {
+    assert eval quiet_value([false, false, _], [8, _, _], [_, _, 7], [_, _, 9]) == [8, _, 8]
+}
+
+test default_subscription_sees_the_quiet_switch {
+    assert eval quiet_implicit([false, true, _], [8, _, _], [_, _, 7], [_, _, 9]) == [8, 8, 8]
+    assert eval quiet_implicit([false, false, _], [8, _, _], [_, _, 7], [_, _, 9]) == [8, _, 8]
 }

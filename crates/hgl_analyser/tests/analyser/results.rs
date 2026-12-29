@@ -380,7 +380,7 @@ fn a_guard_proves_a_results_tag() {
             "m.hgl:13:36 type/result.required_variant ERR-3",
             "m.hgl:14:28 type/result.required_variant ERR-3",
             "m.hgl:16:43 type/result.required_variant ERR-3",
-            "m.hgl:31:35 type/result.propagation_type ERR-5",
+            "m.hgl:31:43 name/member.unknown EXPR-7",
             "m.hgl:32:18 type/type.mismatch ERR-3",
         ]
     );
@@ -1755,7 +1755,7 @@ fn deferred_operators_replay_both_operands_under_capture() {
                  let seen = {application}\n\
                  return seen.value\n\
              }}\n\
-             fn run(a: i64) -> i64 => watch(a, \"s\")\n"
+             fn run_watch(a: i64) -> i64 => watch(a, \"s\")\n"
         ));
         assert_eq!(checked.summary(), NONE, "{application}: {}", checked.report);
         let pending = operator(body(&checked, "watch"), direct);
@@ -1768,7 +1768,7 @@ fn deferred_operators_replay_both_operands_under_capture() {
         };
         let Some(Stmt::Return {
             value: Some(call), ..
-        }) = body(&checked, "run").statements.first()
+        }) = body(&checked, "run_watch").statements.first()
         else {
             panic!("expected a return of the concrete graph call");
         };

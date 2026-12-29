@@ -4,7 +4,7 @@
 
 use super::SourceUse;
 use super::call_terms::{CallbackLawInput, ResultRequirement};
-use super::fit::{function_type, matches_template, open, whole};
+use super::fit::{function_type, open, whole};
 use super::modes::Modes;
 use crate::body::Term;
 use crate::body::TokenSite;
@@ -1047,7 +1047,7 @@ impl<'a> Typer<'a> {
         let argument = node.ungrouped();
         let resolved = self.function_target(&argument, template, inputs);
         let (kind, ty) = resolved.map_or((ExprKind::Unread, Type::Unknown), |(callee, actual)| {
-            if !matches_template(self.env.program, template, &actual) {
+            if !self.fits_template(template, &actual) {
                 self.template_mismatch(at, template, &actual);
                 return (ExprKind::Unread, Type::Unknown);
             }
