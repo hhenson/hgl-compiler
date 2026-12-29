@@ -43,6 +43,25 @@ lots(items_in_order)
 */
 const fn lots(items: i64) -> i64 => items // 2
 
+/**
+The calculation proceeds as
+follows:
+
+    lots = items // 2
+
+- modes:
+
+    - ordinary
+
+> quote:
+    Count complete lots.
+
+Notes for display:
+
+    A partial lot is left over.
+*/
+export const fn documented_count(items: i64) -> i64 => lots(items)
+
 /** Checks `whole_lots`. */
 test documented_lots {
     const whole_lots: i64 = 3

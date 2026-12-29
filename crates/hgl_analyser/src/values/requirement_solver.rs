@@ -32,6 +32,14 @@ struct RepeatAnswer {
     children: Vec<ReplayVerdict>,
 }
 
+/// A sibling may need the same independent answer, including the
+/// candidate left unjudged when a growing chain reached GEN-13.
+#[derive(Clone, Debug, PartialEq)]
+enum AdmissionAnswer {
+    Told(Answered),
+    Limit(Option<Unjudged>),
+}
+
 /// What answers a requirement: by candidate admission.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Answered {
@@ -144,7 +152,8 @@ impl Asking {
 /// with, and the output asked of it.
 pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>, Asking);
 
-/// How many times one operator's requirement may be under test at once.
+/// How many requirement instances of one operator may be active at once.
+/// Consecutive exclusions of the same instance share one charge (GEN-16d).
 /// Testing `requires add_(T, T)` tries the candidates of `add_`, one of
 /// which may state a requirement of its own, and so on. A test that comes
 /// back to the same requirement leaves out candidates already under
@@ -511,16 +520,15 @@ pub(in crate::values) struct Solver {
     /// with the types it is supplied and the output asked of it. A test
     /// may revisit one with fewer candidates (GEN-16d).
     under_test: Vec<Tested>,
-    /// The answers already told of requirements one call's candidates
+    /// The answers and GEN-13 limits of requirements one call's candidates
     /// asked while being admitted: two candidates of one call can state
     /// the same requirement (Core's `collection_text_member` `T` and
     /// `T?` both ask `convert(T) -> str`), and the first answer serves
     /// the second, so a nested list's text is read once per depth
     /// (FMT-5, #711) and not once per candidate. `None` while no
-    /// requirement test is underway; each test installs a fresh cache,
-    /// so an answer recorded under one chain of tests is never read
-    /// under another.
-    admission_answered: Option<Vec<(Tested, Answered)>>,
+    /// requirement test is underway. Only consecutive repeats share
+    /// this cache, and only for children independent of the exclusions.
+    admission_answered: Option<Vec<(Tested, AdmissionAnswer)>>,
     /// The named operator requirements being tested, the outermost
     /// first (GEN-10).
     requirements_testing: Vec<Testing>,
@@ -1032,9 +1040,14 @@ impl Solver {
 
     /// Keep the selected candidate active while constructing its nested
     /// GEN-7e evidence. Admission may have tried another candidate last.
-    pub(super) fn push_selected(&mut self, key: Tested, candidate: (usize, usize)) {
+    /// Return whether the caller must pop a new GEN-13 instance.
+    pub(super) fn push_selected(&mut self, key: Tested, candidate: (usize, usize)) -> bool {
         self.testing_candidate(self.admission_frame(), candidate);
+        if self.repeats_instance(&key) {
+            return false;
+        }
         self.push_key(key);
+        true
     }
 
     /// Associates the candidate with the active test owned by its admission (GEN-16).
@@ -1260,10 +1273,10 @@ pub(super) struct LeftOut {
 pub(super) struct RequirementAdmission {
     /// The active test this admission may associate with a candidate.
     pub(super) frame: Option<AdmissionFrame>,
-    tested: bool,
+    pushed_key: bool,
     pushed: bool,
     fresh: bool,
-    outer_cache: Option<Vec<(Tested, Answered)>>,
+    outer_cache: Option<Vec<(Tested, AdmissionAnswer)>>,
     #[cfg(debug_assertions)]
     outer_cache_track: Option<StackTrack>,
     /// The stamp of the answer cache it replaced (`Observers`).
@@ -1412,6 +1425,17 @@ impl Solver {
         }
     }
 
+    /// GEN-13c–d, GEN-16d: excluding another candidate of this very
+    /// instance leaves the same budget for independent child questions.
+    /// A call can start a repeat without having pushed a requirement key.
+    fn repeats_instance(&self, key: &Tested) -> bool {
+        self.under_test.last() == Some(key)
+            && matches!(
+                self.requirements_testing.as_slice(),
+                [.., parent, current] if parent.same_requirement(current)
+            )
+    }
+
     /// A consecutive repeat can reuse answers to independent questions
     /// about a smaller type (FMT-5). The repeat itself uses only the
     /// answers keyed by exclusions (GEN-16d).
@@ -1420,17 +1444,15 @@ impl Solver {
         key: Option<&Tested>,
         step: Option<Testing>,
     ) -> RequirementAdmission {
-        let repeated = matches!(
-            self.requirements_testing.as_slice(),
-            [.., parent, current] if parent.same_requirement(current)
-        );
-        let fresh = key.is_some() && (!repeated || self.admission_answered.is_none());
+        let new_key = key.filter(|key| !self.repeats_instance(key));
+        let fresh = new_key.is_some() || (key.is_some() && self.admission_answered.is_none());
         // Count actual admissions, after the cache lookup, on the
         // uninterrupted self-repeat paths of admission and replay (#2422).
         #[cfg(test)]
-        if repeated
-            && !self.answering
+        if !self.answering
             && let Some((current, outer)) = self.requirements_testing.split_last()
+            && let Some(parent) = outer.last()
+            && parent.same_requirement(current)
         {
             let first = outer
                 .iter()
@@ -1445,10 +1467,9 @@ impl Solver {
             };
             work.set(work.get().max(root.admissions));
         }
-        if let Some(key) = key {
+        if let Some(key) = new_key {
             self.push_key(key.clone());
         }
-        let tested = key.is_some();
         let pushed = step.map(|step| self.push_test(step)).is_some();
         let outer_cache = fresh
             .then(|| self.admission_answered.replace(Vec::new()))
@@ -1461,10 +1482,10 @@ impl Solver {
         if fresh {
             self.observers.answers = next_stamp();
         }
-        let frame = self.admission_frame().filter(|_| tested || pushed);
+        let frame = self.admission_frame().filter(|_| key.is_some() || pushed);
         RequirementAdmission {
             frame,
-            tested,
+            pushed_key: new_key.is_some(),
             pushed,
             fresh,
             outer_cache,
@@ -1484,7 +1505,7 @@ impl Solver {
             }
             self.observers.answers = admission.outer_answers;
         }
-        if admission.tested {
+        if admission.pushed_key {
             self.pop_key();
         }
         if admission.pushed {
@@ -1561,6 +1582,36 @@ impl Solver {
         false
     }
 
+    /// GEN-16d: a direct exclusion recorded inside an independent child
+    /// remains recorded for the whole admission. Rollback truncates the
+    /// sibling cache along with those records. The separate permutation
+    /// cache survives rollback, so it still needs an unchanged footprint.
+    pub(super) fn cache_independent(
+        &mut self,
+        before: SolverFootprint,
+        key: Tested,
+        answer: Option<&Answered>,
+        why: Option<Unjudged>,
+    ) {
+        let after = self.footprint();
+        if self.admission_answered.is_none()
+            || self.speculating
+            || before.root != after.root
+            || before.cycles != after.cycles
+            || self.depends_on_outer()
+        {
+            return;
+        }
+        let kept = match answer {
+            Some(answer) if before.past_requiring == after.past_requiring => {
+                AdmissionAnswer::Told(answer.clone())
+            }
+            None if before.past_requiring < after.past_requiring => AdmissionAnswer::Limit(why),
+            _ => return,
+        };
+        self.save_sibling(key, kept);
+    }
+
     /// Saves an answer for the other candidates of this admission.
     pub(super) fn cache_answer(&mut self, key: Option<Tested>, answer: &Answered) {
         let Some(key) = key else {
@@ -1579,11 +1630,15 @@ impl Solver {
             self.observers.repeats[root].answers.insert(excluded, kept);
             return;
         }
-        if self.depends_on_outer() {
+        if self.admission_answered.is_none() || self.depends_on_outer() {
             return;
         }
+        self.save_sibling(key, AdmissionAnswer::Told(answer.clone()));
+    }
+
+    fn save_sibling(&mut self, key: Tested, answer: AdmissionAnswer) {
         if let Some(cache) = self.admission_answered.as_mut() {
-            cache.push((key, answer.clone()));
+            cache.push((key, answer));
             #[cfg(debug_assertions)]
             if let Some(track) = self.admission_answered_track.as_mut() {
                 track.push();
@@ -1794,8 +1849,8 @@ impl Solver {
             return Some(Some(answer.answer.clone()));
         }
         // GEN-13: types that differ at each step, a list in a list,
-        // are not a return. One operator's requirement is under test
-        // no more than [`REQUIRING`] times at once; a chain through
+        // are not a return. One operator has at most [`REQUIRING`]
+        // active requirement instances at once; a chain through
         // as many distinct operators as the program declares is not
         // bounded here, and ends.
         let instances = self
@@ -1803,7 +1858,7 @@ impl Solver {
             .iter()
             .filter(|(tested, ..)| *tested == key.0)
             .count();
-        if instances >= REQUIRING {
+        if instances >= REQUIRING && !self.repeats_instance(key) {
             // What the bound gives depends on every test standing.
             for observed in &mut self.observers.stack {
                 observed.found_below = true;
@@ -1837,7 +1892,18 @@ impl Solver {
             if !self.observers.stack.is_empty() {
                 self.note_answer(index);
             }
-            return Some(Some(answer));
+            return Some(match answer {
+                AdmissionAnswer::Told(answer) => Some(answer),
+                AdmissionAnswer::Limit(why) => {
+                    // Each caller compares the charge with its own entry
+                    // count. One charge suffices even for a branching chain.
+                    self.note_requirement_limit();
+                    if let Some(why) = why {
+                        self.note_unjudged(why);
+                    }
+                    None
+                }
+            });
         }
         None
     }
@@ -1978,11 +2044,121 @@ mod tests {
         assert_eq!(solver.known_answer(&key(0), false), None);
     }
 
+    // GEN-7e, GEN-13c–d, GEN-16d: prefill the instance stack so the
+    // fallback can spend the last slot on a changed operand. Recording
+    // the selected candidates must leave the same room as admission.
+    #[test]
+    fn only_changing_inputs_spend_the_instance_budget_on_a_direct_path() {
+        let mut solver = Solver::default();
+        let mut parent = testing(0);
+        for _ in 0..REQUIRING - 2 {
+            parent.operands.push(Type::Error);
+            solver.push_key(parent.key());
+        }
+        parent.operands.push(Type::Error);
+        solver.push_test(parent.clone());
+        assert!(solver.push_selected(parent.key(), (0, 1)));
+        let fallback = solver.push_test(parent.clone());
+        assert_eq!(solver.known_answer(&parent.key(), false), None);
+        let repeated = solver.begin_admission(Some(&parent.key()), None);
+        assert_eq!(solver.depth(), REQUIRING - 1);
+        solver.end_admission(repeated);
+        assert!(!solver.push_selected(parent.key(), (0, 2)));
+        assert!(solver.candidate_test(Some(fallback), (0, 2)).is_some());
+
+        parent.operands.push(Type::Error);
+        solver.push_test(parent.clone());
+        assert_eq!(solver.known_answer(&parent.key(), false), None);
+        assert!(solver.push_selected(parent.key(), (0, 3)));
+        assert_eq!(solver.depth(), REQUIRING);
+        solver.push_test(parent.clone());
+        assert_eq!(solver.known_answer(&parent.key(), false), None);
+        let repeated = solver.begin_admission(Some(&parent.key()), None);
+        assert_eq!(solver.depth(), REQUIRING);
+        parent.operands.push(Type::Error);
+        solver.push_test(parent.clone());
+        assert_eq!(solver.known_answer(&parent.key(), false), Some(None));
+        solver.pop_test();
+        solver.end_admission(repeated);
+        assert_eq!(solver.depth(), REQUIRING);
+        assert_eq!(solver.past_requiring(), 1);
+    }
+
+    // FMT-5, GEN-16d: convert on a smaller list can itself leave out
+    // the nullable candidate. Its sibling still gets the answer, even
+    // when it asks from the parent's own nullable repeat.
+    #[test]
+    fn a_direct_exclusion_inside_a_child_does_not_require_another_descent() {
+        let mut solver = Solver::default();
+        let parent = testing(0);
+        let mut child = testing(0);
+        child.operands.push(Type::Error);
+        let frame = solver.push_test(parent.clone());
+        let outer = solver.begin_admission(Some(&parent.key()), None);
+        solver.testing_candidate(Some(frame), (0, 1));
+        solver.push_test(child.clone());
+        let before = solver.footprint();
+        let inner = solver.begin_admission(Some(&child.key()), None);
+        solver.testing_candidate(inner.frame, (0, 2));
+        assert!(solver.repeat(&child).is_some());
+        solver.end_admission(inner);
+        assert!(solver.first_left_out().is_some());
+        solver.cache_independent(before, child.key(), Some(&Answered::Unmet), None);
+        solver.pop_test();
+
+        solver.testing_candidate(Some(frame), (0, 2));
+        assert!(solver.repeat(&parent).is_some());
+        solver.push_test(parent.clone());
+        let repeated = solver.begin_admission(Some(&parent.key()), None);
+        solver.push_test(child.clone());
+        assert_eq!(
+            solver.known_answer(&child.key(), false),
+            Some(Some(Answered::Unmet))
+        );
+        solver.pop_test();
+        solver.end_admission(repeated);
+        solver.pop_test();
+        solver.end_admission(outer);
+        solver.pop_test();
+    }
+
+    // GEN-13: a sibling asking about the next growing type must see
+    // both the bound and the unjudged candidate. A discarded trial
+    // leaves neither behind.
+    #[test]
+    fn a_cached_limit_charges_each_reader_and_rolls_back() {
+        let mut solver = Solver::default();
+        solver.push_test(testing(0));
+        let outer = solver.begin_admission(Some(&key(0)), None);
+        let mut child = testing(0);
+        child.operands.push(Type::Error);
+        solver.push_test(child.clone());
+        let mark = solver.mark();
+        let before = solver.footprint();
+        let why = Unjudged {
+            candidate: (0, 7),
+            unvalued: None,
+            member_report: None,
+        };
+        solver.note_requirement_limit();
+        solver.cache_independent(before, child.key(), None, Some(why.clone()));
+        assert_eq!(solver.known_answer(&child.key(), true), None);
+        assert_eq!(solver.known_answer(&child.key(), false), Some(None));
+        assert_eq!(solver.past_requiring(), 2);
+        assert_eq!(solver.replace_unjudged(None), Some(why));
+        solver.restore(&mark);
+        assert_eq!(solver.known_answer(&child.key(), false), None);
+        assert_eq!(solver.past_requiring(), 0);
+        solver.pop_test();
+        solver.end_admission(outer);
+        solver.pop_test();
+    }
+
     // GEN-16: a discarded public check cannot supply an answer to the
     // requirement a candidate states afterward. Earlier answers still stand.
     #[test]
     fn rollback_truncates_answers_in_an_active_admission() {
-        let original = vec![(key(0), Answered::Stated(0))];
+        let original = vec![(key(0), AdmissionAnswer::Told(Answered::Stated(0)))];
         let mut solver = Solver {
             admission_answered: Some(original.clone()),
             ..Solver::default()
@@ -1992,13 +2168,13 @@ mod tests {
             .admission_answered
             .as_mut()
             .unwrap()
-            .push((key(1), Answered::Unmet));
+            .push((key(1), AdmissionAnswer::Told(Answered::Unmet)));
         let inner = solver.mark();
         solver
             .admission_answered
             .as_mut()
             .unwrap()
-            .push((key(2), Answered::Unmet));
+            .push((key(2), AdmissionAnswer::Told(Answered::Unmet)));
         solver.restore(&inner);
         assert_eq!(solver.admission_answered.as_ref().unwrap().len(), 2);
         solver.restore(&outer);
