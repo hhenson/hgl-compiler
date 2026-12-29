@@ -383,9 +383,10 @@ impl<'a> Typer<'a> {
                 let reported = self.results.diagnostics.len();
                 let context =
                     not_null(expected).filter(|ty| matches!(ty, Type::Set(_)) || open(ty));
-                // An open set place leaves the member type to the entries.
+                // EXPR-9: infer the member type only for an unresolved set.
+                // An explicit `set<any>` still gives its entries their type.
                 let read_as = match context {
-                    Some(Type::Set(element)) if open(element) => Some(&Type::Unknown),
+                    Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
                     other => other,
                 };
                 let (kind, ty) = self.sequence(node, read_as, fit);
