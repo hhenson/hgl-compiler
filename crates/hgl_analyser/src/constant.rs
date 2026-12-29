@@ -682,7 +682,8 @@ pub(crate) fn fit(
         }
         // A sequence read without a set or dictionary type cannot give
         // a value of that type afterwards (`sequence`).
-        (ConstantValue::List(_), Type::Set(_) | Type::Dict { .. }) => {
+        // A typed slot already fixes the container, even for an empty list.
+        (ConstantValue::List(_), Type::Set(_) | Type::Dict { .. }) if read.ty.is_none() => {
             return Ok(ConstantValue::Unevaluated);
         }
         _ => read,

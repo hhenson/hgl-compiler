@@ -4719,10 +4719,11 @@ fn instance<'s>(
                 .iter()
                 .zip(bound)
                 .find_map(|(given, place)| match place {
-                    Place::Parameter(slot) => typer.slot_type(
+                    Place::Parameter(slot) => typer.inferred_slot_type(
                         generic.at,
                         &signature.parameters[*slot].ty,
                         &given.value.ty,
+                        &pack_types,
                     ),
                     _ => None,
                 });

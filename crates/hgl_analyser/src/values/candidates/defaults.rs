@@ -162,6 +162,10 @@ impl Typer<'_> {
                     .and_then(|read| crate::constant::fit(read, Some(ty), program))
             };
             match fits(resolved) {
+                Ok(_) if default.has_value_operator() => {
+                    (!self.default_expression_fits(trial, written, &default, resolved, true))
+                        .then_some(false)
+                }
                 Ok(_) => None,
                 // GEN-13: a call that cannot be folded still has a type.
                 // Check the complete expression in its defining module.
@@ -183,7 +187,7 @@ impl Typer<'_> {
                     }) {
                         return Some(true);
                     }
-                    (!self.default_expression_fits(trial, written, &default, resolved))
+                    (!self.default_expression_fits(trial, written, &default, resolved, false))
                         .then_some(false)
                 }
                 Err(_) => Some(fits(declared).is_err()),
@@ -191,7 +195,7 @@ impl Typer<'_> {
         })
     }
 
-    /// GEN-13, UNIT-8: check a non-foldable default without publishing
+    /// GEN-13, UNIT-8: check a candidate default without publishing
     /// trial diagnostics. A repeated omission is for the cycle walk.
     fn default_expression_fits(
         &self,
@@ -199,9 +203,9 @@ impl Typer<'_> {
         written: Option<&[Option<Argument>]>,
         default: &SourceUse,
         expected: &Type,
+        folded: bool,
     ) -> bool {
-        let at = default.at();
-        if self.checking_defaults.contains(&at) {
+        if self.checking_defaults.contains(&default.at()) {
             return true;
         }
         let program = self.env.program;
@@ -257,15 +261,62 @@ impl Typer<'_> {
             .map(|g| g.at)
             .zip(arguments)
             .collect();
-        let signature = in_instance(signature, &map);
+        self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
+            if folded {
+                reader.default_operator_error(default, expected).is_none()
+            } else {
+                reader.fits_place(default, expected, true)
+            }
+        })
+    }
+
+    /// EXPR-6 skips evaluation only. Select operators with the types
+    /// supplied by the call, even in parts that folding discarded.
+    pub(in crate::values) fn default_operator_error(
+        &mut self,
+        default: &SourceUse,
+        expected: &Type,
+    ) -> Option<Diagnostic> {
+        if default.generic_reads(self.env.program).any(|at| {
+            self.env.signature.generics.iter().any(|generic| {
+                let GenericKind::Value(ty) = &generic.kind else {
+                    return false;
+                };
+                generic.at == at && (!whole(ty) || crate::declared::names_parameter(ty))
+            })
+        }) {
+            return None;
+        }
+        self.read_source(default, Some(expected));
+        self.results
+            .diagnostics
+            .as_slice()
+            .iter()
+            .find(|report| {
+                report.code == hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE)
+            })
+            .cloned()
+    }
+
+    /// Project a default in its defining scope, keeping trial diagnostics private.
+    pub(in crate::values) fn read_default_in_instance<R>(
+        &self,
+        (module, owner, signature): (&crate::Module, &Declaration, &Signature),
+        default: &SourceUse,
+        map: &[(Location, &Argument)],
+        check: impl FnOnce(&mut Typer<'_>) -> R,
+    ) -> R {
+        let at = default.at();
+        let program = self.env.program;
+        let signature = in_instance(signature, map);
         // GEN-8: explicit arguments inside the initializer use the same
         // substitution as references to the surrounding generic parameters.
         crate::values::tables::project_operand(
             module,
             &[default.view()],
             !map.is_empty(),
-            |arg| crate::substitution::placed(arg, &map),
-            |ty| program.specialize_type(ty, &map),
+            |arg| crate::substitution::placed(arg, map),
+            |ty| program.specialize_type(ty, map),
             |tables| {
                 let env = crate::values::Env::new(program, module, owner, &signature, tables)
                     .with_arguments(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect());
@@ -273,7 +324,7 @@ impl Typer<'_> {
                 let mut reader = Typer::from_env(env, tables.selecting, &mut diagnostics);
                 reader.checking_defaults.clone_from(&self.checking_defaults);
                 reader.checking_defaults.push(at);
-                reader.fits_place(default, expected, true)
+                check(&mut reader)
             },
         )
     }

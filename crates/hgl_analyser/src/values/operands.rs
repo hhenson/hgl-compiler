@@ -671,6 +671,19 @@ impl SourceUse {
         ))
     }
 
+    /// Include operators below aggregates and short-circuit connectives.
+    pub(crate) fn has_value_operator(&self) -> bool {
+        self.operations().any(|node| {
+            matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
+                    ..
+                }
+            )
+        })
+    }
+
     /// GEN-3: generic parameters read in this condition.
     pub(crate) fn generic_reads(&self, program: &Program) -> impl Iterator<Item = Location> {
         walk::references(self.body(), self.used).filter_map(move |used| {

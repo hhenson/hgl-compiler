@@ -467,3 +467,166 @@ fn a_written_argument_is_no_default_whatever_it_says() {
         );
     }
 }
+
+/// GEN-8, OPS-2: the result type of equality cannot hide a bad operand.
+#[test]
+fn folded_defaults_check_the_written_operators() {
+    for expression in [
+        r#"[1 + "a"] == [2]"#,
+        r#"1 + "a" == 2"#,
+        "@2026-09-03T09:30+01:00[Europe/London] == 1",
+    ] {
+        let checked = module(&format!(
+            "const fn n<const on: bool = {expression}>() -> bool => on\n"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.at.starts_with("m.hgl:2:")
+                    && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            checked.report
+        );
+    }
+    let checked = module(concat!(
+        "const fn n<const on: bool = [1 + 1] == [2]>() -> bool => on\n",
+        "const fn c() -> bool => n()\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13, EXPR-6: substitution decides the comparison even if the
+/// connective skips it. A skipped division still cannot fail the call.
+#[test]
+fn skipped_comparisons_use_the_omitting_calls_types() {
+    let control = module("const G: bool = true || 1 == \"a\"\n");
+    assert!(control.rejected, "{}", control.report);
+    for left in [
+        "1",
+        "@2026-09-03T09:30+01:00[Europe/London]",
+        "@2026-09-03T09:30[Europe/London]",
+    ] {
+        let checked = module(&format!(
+            "const fn n<T, const x: T, const on: bool = true || {left} == x>() -> bool => on\n\
+             const fn c() -> bool => n<str, \"a\">()\n"
+        ));
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.at.starts_with("m.hgl:3:")
+                    && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            checked.report
+        );
+    }
+    let checked = module(concat!(
+        "const fn n<T, const x: T, const on: bool = true || 1 == x>() -> bool => on\n",
+        "const fn integer() -> bool => n<i64, 2>()\n",
+        "const fn mixed() -> bool => n<f64, 2.0>()\n",
+        "const fn explicit() -> bool => n<str, \"a\", true>()\n",
+        "const fn skip<const x: i64, const on: bool = true || 1 // x == 0>() -> bool => on\n",
+        "const fn safe() -> bool => skip<0>()\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-5, EXPR-6: a candidate must admit the skipped comparison too.
+#[test]
+fn a_skipped_comparison_can_exclude_a_candidate() {
+    for (default, value, valid) in [
+        ("true", "\"a\"", true),
+        ("true || 1 == x", "2", true),
+        ("true || 1 == x", "\"a\"", false),
+    ] {
+        let checked = module(&format!(
+            "operator choose<T, const x: T>(v: T) -> bool\n\
+             impl const fn choose<T, const x: T, const on: bool = {default}>(v: T) -> bool => on\n\
+             const fn c() -> bool => choose({value}, x: {value})\n"
+        ));
+        if valid {
+            assert!(checked.summary().is_empty(), "{}", checked.report);
+        } else {
+            assert!(
+                checked.findings.iter().any(|finding| {
+                    finding.at.starts_with("m.hgl:4:")
+                        && finding.code == "operator/operator.no_candidate"
+                }),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-2b, GEN-10, GEN-13a: inference keeps the type of a marked
+/// struct slot, including a slot after a tuple pack.
+#[test]
+fn inferred_collections_keep_their_slot_type() {
+    for (signature, actual, accepted) in [
+        (
+            "<T, const k: list<i64>, ...As>(a: tuple<...As, Held<T, k>>)",
+            "tuple<i64, bool, Held<list<str>, []>>",
+            "tuple<i64, bool, Held<list<i64>, []>>",
+        ),
+        (
+            "<T, const k: set<str>>(a: Held<T, k>)",
+            "Held<list<i64>, [1]>",
+            "Held<list<i64>, [1]>",
+        ),
+    ] {
+        for operator in [false, true] {
+            let (prefix, code) = if operator {
+                (
+                    "operator take<A>(a: A) -> i64\nimpl ",
+                    "operator/operator.no_candidate",
+                )
+            } else {
+                ("", "type/type.mismatch")
+            };
+            for (ty, valid) in [(actual, false), (accepted, true)] {
+                let signature = if valid {
+                    signature.replace("set<str>", "list<i64>")
+                } else {
+                    signature.to_string()
+                };
+                let checked = module(&format!(
+                    "struct Held<T, const n: T> {{ v: i64 }}\n\
+                     {prefix}const fn take{signature} -> i64 => 1\n\
+                     const fn c(a: {ty}) -> i64 => take(a)\n"
+                ));
+                if valid {
+                    assert!(checked.summary().is_empty(), "{}", checked.report);
+                } else {
+                    assert!(
+                        checked.findings.iter().any(|finding| finding.code == code),
+                        "{}",
+                        checked.report
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// GEN-13b, TYPE-11: an unmarked slot keeps the supplied size's type.
+#[test]
+fn an_inferred_window_size_distinguishes_duration_from_ticks() {
+    for size in ["3", "3s"] {
+        let checked = module(&format!(
+            "struct Un<n> {{ w: rolling_window<f64, n> }}\n\
+             fn ticks<const n: i64>(x: Un<n>) -> i64 {{ when {{ return 1 }} }}\n\
+             fn window(x: Un<{size}>) -> i64 => ticks(x)\n"
+        ));
+        if size == "3" {
+            assert!(checked.summary().is_empty(), "{}", checked.report);
+        } else {
+            assert!(
+                checked.findings.iter().any(|finding| {
+                    finding.at.starts_with("m.hgl:4:") && finding.code == "type/type.mismatch"
+                }),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}

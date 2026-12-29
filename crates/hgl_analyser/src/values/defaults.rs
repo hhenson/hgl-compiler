@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use super::Written;
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
-use super::operands::{written_default_at, written_generic_default};
+use super::operands::{SourceOperands, written_default_at, written_generic_default};
 use super::{PackInputs, PackTypes, Reports, Tables, Typer, tables};
 use crate::body::{
     Slot, Term, TermKey,
@@ -35,12 +35,14 @@ use crate::{codes, error};
 
 /// UNIT-8, TYPE-7: keep the selected calls in generic defaults and enum
 /// numbers for UNIT-13. CORE-11 can also observe these and law identities.
-/// The private reading publishes no additional diagnostics.
+/// GEN-8: publish operator failures in concrete generic defaults even
+/// when the constant reader folded the enclosing expression.
 pub(super) fn header_constants<'a>(
     (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
     signature: &'a Signature,
     found: Tables<'a>,
     reports: Option<&'a Reports>,
+    sink: &mut Diagnostics,
     mut keep: impl FnMut(usize, crate::hir::Expr),
 ) {
     let Some(owner) = declaration.owner else {
@@ -89,13 +91,27 @@ pub(super) fn header_constants<'a>(
             &mut diagnostics,
         );
         let mut typer = typer.report_calls(reports, Part::Default);
-        typer.expression_use(written, ty)
+        let value = typer.expression_use(written, ty);
+        (value, diagnostics)
     };
     for (index, written, ty) in numbers.chain(generics) {
-        keep(
-            index,
-            read(written, Some(ty).filter(|ty| !names_parameter(ty))),
-        );
+        let (value, diagnostics) = read(written, Some(ty).filter(|ty| !names_parameter(ty)));
+        if diagnostics.has_errors()
+            && declaration.kind != DeclarationKind::Enum
+            && !names_parameter(ty)
+            && written.retain().generic_reads(program).next().is_none()
+        {
+            for report in diagnostics.as_slice() {
+                if report.code == hgl_diagnostics::Code::Catalogued(codes::OPERATOR_NO_CANDIDATE)
+                    && !sink.as_slice().iter().any(|previous| {
+                        previous.code == report.code && previous.primary == report.primary
+                    })
+                {
+                    sink.emit(report.clone());
+                }
+            }
+        }
+        keep(index, value);
     }
     let Some(reports) = reports else { return };
     if declaration.kind != DeclarationKind::Operator {
