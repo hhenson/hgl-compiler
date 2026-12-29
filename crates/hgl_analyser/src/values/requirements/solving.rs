@@ -147,7 +147,7 @@ impl<'a> Typer<'a> {
     ) -> (T, Option<Unjudged>) {
         self.independent_selection(|typer| {
             typer.with_requirement_root(at, |typer| {
-                let step = typer.call_step(operator, given, wanted, at);
+                let step = typer.call_step(operator, given, wanted, at, None);
                 let frame = step.map(|step| typer.solver.push_test(step));
                 let earlier = typer.solver.replace_unjudged(None);
                 let result = read(typer, frame);
@@ -1304,13 +1304,16 @@ impl<'a> Typer<'a> {
     /// it asks for is read with its written generic values and its
     /// place taking part (GEN-8), keyed as [`Typer::answered`] keys a
     /// requirement by. `None` where the call meets no candidate at
-    /// all, which no requirement repeats (GEN-5).
+    /// all, which no requirement repeats (GEN-5). `lookup` is what a call
+    /// the compiler makes asks for, FMT-5's conversion: a value candidate,
+    /// also where the code it stands in may select a graph (GEN-16b).
     fn call_step(
         &mut self,
         operator: OperatorRef,
         given: &[Given],
         wanted: &Wanted,
         site: Location,
+        lookup: Option<&Asking>,
     ) -> Option<Testing> {
         let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
@@ -1363,7 +1366,10 @@ impl<'a> Typer<'a> {
         // each operand with the node it is written as, to run the test
         // again both ways where it meets a repeat
         // ([`Typer::flip_check`]).
-        let asking = self.call_asking((operator, public), given);
+        let mut asking = self.call_asking((operator, public), given);
+        if let Some(lookup) = lookup {
+            asking.temporal = lookup.temporal;
+        }
         self.solver.remember_root(|| {
             let operands = supplied
                 .iter()
@@ -1813,7 +1819,7 @@ impl<'a> Typer<'a> {
         } else {
             self.solver
                 .root()
-                .and_then(|site| self.call_step(operator, &given, &wanted, site))
+                .and_then(|site| self.call_step(operator, &given, &wanted, site, Some(asking)))
         };
         let earlier = self.solver.replace_unjudged(None);
         let admission = self.solver.begin_admission(key.as_ref(), step);
