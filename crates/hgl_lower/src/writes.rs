@@ -75,9 +75,16 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::StaticCallable(_)
         | ExprKind::ServiceMember { .. }
         | ExprKind::Unread => Writes::NONE,
-        ExprKind::Receive {
-            max_burst, call, ..
-        } => max_burst
+        ExprKind::Capture {
+            restart: option,
+            call,
+            ..
+        }
+        | ExprKind::Receive {
+            max_burst: option,
+            call,
+            ..
+        } => option
             .as_deref()
             .map_or(Writes::NONE, |limit| expression_writes(limit, out))
             .followed_by(expression_writes(call, out)),
@@ -130,7 +137,6 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::NullRead { value: inner, .. }
         | ExprKind::ProvedStruct(inner)
         | ExprKind::PresentChild(inner)
-        | ExprKind::Capture { call: inner, .. }
         | ExprKind::Captured { capture: inner, .. }
         | ExprKind::ChildEndpoint { child: inner, .. }
         | ExprKind::ChildEndpointOf(inner)

@@ -203,7 +203,9 @@ analyser: done
 
 lowering: done
 
-- The boundary evaluates the option before the arguments of the covered call.
+- The enclosing graph evaluates the option before the arguments of the covered call.
+  Admission and cycle checks include its service calls (SVC-11, SVC-39).
+  Its writes and possible failures count in argument order (EXPR-2, EXPR-3).
 
 hgraph: partial
 
