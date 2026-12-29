@@ -617,7 +617,7 @@ impl Typer<'_> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Some(Vec::new());
         };
-        if domains.contradictory() || self.denies_type_equality(&condition, symbolic) {
+        if domains.contradictory() || self.denies_symbolic_relation(&condition, symbolic) {
             return None;
         }
         let generics = &self.env.signature.generics;
@@ -642,9 +642,9 @@ impl Typer<'_> {
         Some(if too_many { Vec::new() } else { groups })
     }
 
-    /// GEN-3b.5, GEN-7d.1: a conjunct denying a known type equality
-    /// rules out every combination, even without a finite domain.
-    fn denies_type_equality(
+    /// GEN-3b.5, GEN-7d.1: a conjunct denying a known type equality or
+    /// membership rules out every combination, even without a finite domain.
+    fn denies_symbolic_relation(
         &self,
         condition: &SourceUse,
         symbolic: &[(Location, Argument)],
@@ -661,26 +661,17 @@ impl Typer<'_> {
         let map: Vec<_> = symbolic.iter().map(|(at, given)| (*at, given)).collect();
         let project = |node: &SourceUse| {
             let ty = self.env.written_of(node.owner, node.used)?;
-            Some(strip_null_where_resolved(substitute_within(ty, &map)))
+            let ty = strip_null_where_resolved(substitute_within(ty, &map));
+            whole(&ty).then_some(ty)
         };
         negations.iter().any(|term| {
-            let relation = if term.predicate() == Some(Predicate::Not) {
-                let Some(inner) = term.operand(Operand::Sole) else {
-                    return false;
-                };
-                let inner = inner.condition_term();
-                if inner.predicate() != Some(Predicate::Equal) {
-                    return false;
-                }
-                inner
+            if term.predicate() == Some(Predicate::Not) {
+                term.operand(Operand::Sole).is_some_and(|inner| {
+                    identity::one_type(&inner.condition_term(), project) == Some(true)
+                })
             } else {
-                term.clone()
-            };
-            let Some((left, right)) = relation.predicate_pair() else {
-                return false;
-            };
-            matches!((project(&left), project(&right)), (Some(left), Some(right))
-                if whole(&left) && whole(&right) && same_type(&left, &right) == Some(true))
+                identity::one_type(term, project) == Some(false)
+            }
         })
     }
 

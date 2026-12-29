@@ -276,6 +276,9 @@ const fn optional_empty<P, T>(x: T) -> P? requires P == list<T> => []
 const fn narrowed<P, T, U>(x: tuple<T, i64>) -> P requires P == tuple<T, U> && U in {i64, str} && !(U == str) => x
 const fn mixed<P, T, U>(x: tuple<T, i64>) -> P requires P == tuple<T, U> && U in {i64, str} => x #! type/type.mismatch EXPR-5
 const fn impossible<P, T>(x: T) -> P requires P == T? && !(P == T?) => null #! type/type.mismatch TYPE-14
+const fn excluded_member<P, T>(x: T) -> P requires P == T? && !(P in {T?}) => null #! type/type.mismatch TYPE-14
+const fn excluded_among_members<P, T>(x: T) -> P requires P == T? && !(P in {str, T?}) => null #! type/type.mismatch TYPE-14
+const fn other_member<P, T, U>(x: T, y: U) -> P requires P == T? && !(P in {U?}) => null
 const fn reversed<P, T>(x: T) -> P requires P == T? && T? != P => x #! type/type.mismatch EXPR-5
 const fn unrelated<P, T, U>(x: T, y: U) -> P requires P == T? && !(U == T?) => null
 const fn member<P, T>(x: T) -> P requires P in {T?} => x
