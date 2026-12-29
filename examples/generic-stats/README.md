@@ -394,6 +394,22 @@ test batch_totals_accept_missing_readings {
 }
 ```
 
+`batch_kind` has a candidate for a list of two readings and one for a
+list of any fixed size. Both take a pair, and the call selects the one
+that writes the size ([GEN-5][generics], [GEN-12][generics]).
+
+```hgl
+impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
+impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
+```
+
+```hgl
+test a_pair_of_readings_has_its_own_candidate {
+    assert batch_kind([2.0, 5.0]) == "open and close"
+    assert batch_kind([1.0, 2.0, 6.0]) == "series"
+}
+```
+
 `changed_fields` is instantiated for `Money`, whose fields are compared
 in declaration order. Each audit row starts with the names of the
 changed fields. The pack `...Ts` supplies the types of the remaining
@@ -827,6 +843,7 @@ passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
 passed   executable  examples.generic_stats::audit_rows_are_published_for_each_change
 passed   executable  examples.generic_stats::movement_from_the_first_reading
 passed   executable  examples.generic_stats::amounts_carry_their_currency
+passed   executable  examples.generic_stats::a_pair_of_readings_has_its_own_candidate
 passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
 passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
@@ -841,7 +858,7 @@ passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 rejection cases: 1 passed, 0 failed
-executable cases: 23 passed, 0 failed, 0 not run
+executable cases: 24 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
