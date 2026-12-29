@@ -9,7 +9,8 @@
 //! * a `console` fence holds `$ hgl ARGS` lines, each followed by the
 //!   standard output it prints, after a `? N` line where its exit status
 //!   is N and not 0. It is run in a copy of the source directory
-//!   ([`run_commands`]);
+//!   ([`run_commands`]), and the place of each rejection case it lists is
+//!   compared with the source ([`shown_places`]);
 //! * an `hgl` fence is consecutive lines of one of the sources
 //!   ([`shown_code`]);
 //! * a fence marked `no-run` is shown only;
@@ -35,6 +36,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
 
+use hgl_driver::source::parse_program_as_written;
+use hgl_driver::tree::SourcePath;
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
@@ -467,6 +470,30 @@ pub fn shown_code(document: &Document) -> Vec<String> {
                     relative_name(&document.sources)
                 ),
             ));
+        }
+    }
+    problems
+}
+
+/// Item 1, places: each rejection case that a `console` fence lists as
+/// `FILE:LINE NAME` is one the runner finds in the document's sources.
+pub fn shown_places(document: &Document) -> Vec<String> {
+    let roots = [SourcePath::given(document.sources.clone())];
+    let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
+    let found =
+        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let mut problems = Vec::new();
+    for fence in document.checked_fences(Language::Console) {
+        for (offset, line) in fence.text.lines().enumerate() {
+            // A test's identity, `module.path::name`, has no space.
+            if let Some(case) = line.strip_prefix("passed   rejection   ")
+                && case.contains(' ')
+                // Paths compare by component, so a `./` makes no difference.
+                && !found.iter().any(|found| Path::new(found) == document.sources.join(case))
+            {
+                let problem = format!("`{case}` is no rejection case of the sources: {found:?}");
+                problems.push(document.at(fence.line + offset, problem));
+            }
         }
     }
     problems

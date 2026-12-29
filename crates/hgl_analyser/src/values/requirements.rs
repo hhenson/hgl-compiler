@@ -4160,6 +4160,17 @@ fn required(
 /// call gives it, a default included (GEN-6).
 pub(super) type CandidateOption = (String, Type, ConstantValue);
 
+/// GEN-15b, GEN-16f: inputs to a guard that may need another reading
+/// if its candidate ties after ranking.
+pub(super) struct GuardFacts {
+    /// GEN-18 answers from the static callbacks.
+    pub(super) laws: Vec<(crate::body::Site, Option<bool>)>,
+    /// GEN-7c parts supplied by the caller's requirements.
+    pub(super) stated: Vec<crate::body::Site>,
+    /// GEN-6 option values, including defaults.
+    pub(super) options: Vec<CandidateOption>,
+}
+
 type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
@@ -4836,6 +4847,29 @@ impl ConstraintKey<'_> {
     }
 }
 
+/// GEN-17: the innermost quantifier binding of an operand.
+fn constraint_key<'a, 'b>(
+    operand: &SourceUse,
+    keys: &'a [ConstraintKey<'b>],
+) -> Option<&'a ConstraintKey<'b>> {
+    let name = operand.bare_name()?;
+    keys.iter().rev().find(|key| key.name == name)
+}
+
+/// GEN-17: read a quantifier key, a generic value, or a written constant.
+fn constraint_constant(
+    operand: &SourceUse,
+    bound: Option<&ConstraintKey<'_>>,
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+) -> Option<ConstantValue> {
+    bound
+        .and_then(ConstraintKey::value)
+        .cloned()
+        .or_else(|| operand.bare_name().and_then(|name| (of.value_of)(name)))
+        .or_else(|| (scope?.constant)(operand, None))
+}
+
 type PackView<'a> = dyn Fn(&SourceUse, &SourceUse) -> Option<&'a hir::TypePackArgument> + 'a;
 type KeyedType<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<Type> + 'a;
 type KeyedCall<'a> = dyn Fn(&SourceUse, &[ConstraintKey<'_>]) -> Option<bool> + 'a;
@@ -5050,19 +5084,10 @@ fn holds_subtree(
                 return category_membership(left, Categories::written(right), of, scope, keys);
             }
             let key = |operand: &SourceUse| {
-                let name = option(operand)?;
-                keys.iter()
-                    .rev()
-                    .find(|key| key.name == name)
-                    .and_then(ConstraintKey::value)
+                constraint_key(operand, keys).and_then(ConstraintKey::value)
             };
-            // GEN-17: a name a quantifier binds, a value parameter, or the
-            // constant written, as a value of its own type.
             let constant = |operand: &SourceUse| {
-                key(operand)
-                    .cloned()
-                    .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
-                    .or_else(|| (scope?.constant)(operand, None))
+                constraint_constant(operand, constraint_key(operand, keys), of, scope)
             };
             if within
                 && let Some((view, pack)) = pack_view(right.clone())
@@ -5076,8 +5101,7 @@ fn holds_subtree(
                 let pack = (scope.pack)(&view, &pack)?;
                 // The general quantifier reader uses a representative key
                 // to compare forwarded pack members.
-                let bound =
-                    option(left).and_then(|name| keys.iter().rev().find(|key| key.name == name));
+                let bound = constraint_key(left, keys);
                 if bound.is_some_and(|key| !key.exact) {
                     return Some(pack.member(&left_key).is_some());
                 }
@@ -5370,26 +5394,33 @@ fn each_holds(
     if view.bare_name() == Some("arg_keys") {
         let at = Location::new(scope.file, bound.span);
         let exact = pack_keys::exact(pack);
-        if !exact
-            && let Some((operand, present)) = pack_keys::quantified_operand(node)
-            && let Some(value @ (ConstantValue::Int(_) | ConstantValue::Str(_))) = operand
-                .bare_name()
-                .and_then(|name| {
-                    keys.iter()
-                        .rev()
-                        .find(|key| key.name == name)
-                        .and_then(ConstraintKey::value)
-                        .cloned()
-                        .or_else(|| (of.value_of)(name))
-                })
-                .or_else(|| (scope.constant)(&operand, None))
-        {
-            let names = (scope.takes_names)(pack);
-            return pack_keys::has_key(pack, &value, names, scope.caller_pack)
-                .map(|has| has == present);
+        if let Some((operand, present)) = pack_keys::quantified_operand(node) {
+            let bound = constraint_key(&operand, keys);
+            // GEN-17: a representative key cannot witness membership.
+            if bound.is_some_and(|key| !key.exact) {
+                return None;
+            }
+            if !exact
+                && let Some(value @ (ConstantValue::Int(_) | ConstantValue::Str(_))) =
+                    constraint_constant(&operand, bound, of, Some(scope))
+            {
+                let names = (scope.takes_names)(pack);
+                return pack_keys::has_key(pack, &value, names, scope.caller_pack)
+                    .map(|has| has == present);
+            }
         }
         let mut nested = keys.to_vec();
         for (position, key) in pack.keys.iter().enumerate() {
+            // GEN-10a: a splice that admits no entries has no pass.
+            if !pack.keys_from_arguments
+                && let Some(source) = pack
+                    .types
+                    .get(position)
+                    .and_then(|ty| pack.element_source(ty).0)
+                && (scope.caller_pack)(source).is_empty()
+            {
+                continue;
+            }
             let value = match key {
                 hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
                 hir::PackKey::Position(position) => {

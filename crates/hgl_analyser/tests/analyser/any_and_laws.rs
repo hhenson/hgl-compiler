@@ -1986,12 +1986,29 @@ fn quantified_keys_of_a_forwarded_tuple_pack_use_its_admitted_lengths() {
         ),
         ("...Us{2}", "any k in arg_keys(Ts) { 1 == k }", ""),
         ("...Us{0}", "each k in arg_keys(Ts) { k != 0 }", ""),
+        ("...Us{0}", "each k in arg_keys(Ts) { !!(k != 0) }", ""),
+        (
+            "...Us",
+            "any k in arg_keys(Ts) { !!(k == 1) }",
+            "requires 1 in arg_keys(Us)",
+        ),
+        (
+            "...Us",
+            "each k in arg_keys(Ts) { k != 1 }",
+            "requires !any j in arg_keys(Us) { j == 1 }",
+        ),
+        (
+            "...Us",
+            "1 in arg_keys(Ts)",
+            "requires !!!(each j in arg_keys(Us) { j != 1 })",
+        ),
     ] {
         let accepted = check(&[("m.hgl", &source(pack, asked, stated))]);
         assert!(!accepted.rejected, "{asked}: {}", accepted.report);
     }
     for (pack, asked) in [
         ("...Us", "any k in arg_keys(Ts) { k == 0 }"),
+        ("...Us", "any k in arg_keys(Ts) { !!(k == 0) }"),
         ("...Us{0}", "any k in arg_keys(Ts) { k == 0 }"),
         ("...Us", "each k in arg_keys(Ts) { k != 1 }"),
     ] {
@@ -2003,6 +2020,31 @@ fn quantified_keys_of_a_forwarded_tuple_pack_use_its_admitted_lengths() {
             rejected.report
         );
     }
+}
+
+#[test]
+fn nested_key_quantifiers_cannot_use_a_forwarded_marker_as_a_witness() {
+    // GEN-7c, GEN-10a, GEN-17c: the outer key is symbolic until its pack
+    // supplies an entry. An empty outer pack has no passes at all.
+    let source = |outer: &str, us: &str, ws: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts, ...Vs>(a: tuple<...Ts>, b: tuple<...Vs>) -> i64\n\
+                 requires {outer} j in arg_keys(Vs) {{ any k in arg_keys(Ts) {{ k == j }} }} => 1\n\
+             const fn relay<{us}, {ws}>(a: tuple<...Us>, b: tuple<...Ws>) -> i64 => need(a, b)\n"
+        )
+    };
+    for (outer, us) in [("each", "...Us{2}"), ("any", "...Us{1}")] {
+        let rejected = check(&[("m.hgl", &source(outer, us, "...Ws"))]);
+        assert_eq!(
+            codes(&rejected),
+            ["constraint/requires.unmet"],
+            "{outer}: {}",
+            rejected.report
+        );
+    }
+    let accepted = check(&[("m.hgl", &source("each", "...Us{0}", "...Ws{0}"))]);
+    assert!(!accepted.rejected, "{}", accepted.report);
 }
 
 #[test]

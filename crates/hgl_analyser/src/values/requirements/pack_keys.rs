@@ -31,6 +31,13 @@ pub(super) struct StatedPack {
     keys: Vec<(PackKey, bool)>,
 }
 
+impl StatedPack {
+    /// GEN-10a: every admitted width is zero.
+    pub(super) fn is_empty(&self) -> bool {
+        self.most == Some(0)
+    }
+}
+
 /// The key that a constant is: a `str`, or an `i64` that is no less than 0
 /// (GEN-17a).
 fn pack_key(value: &ConstantValue) -> Option<PackKey> {
@@ -299,16 +306,16 @@ impl Typer<'_> {
             &|node| node.predicate() != Some(Predicate::And),
             &mut conjuncts,
         );
-        for node in &conjuncts {
-            if let Some(key) = self.quantified_key(node, pack) {
-                stated.keys.push(key);
-            } else if node.predicate() == Some(Predicate::Not) {
-                let absent = node.operand(Operand::Sole);
-                let key = absent.and_then(|node| self.stated_key(&node.condition_term(), pack));
-                stated.keys.extend(key.map(|key| (key, false)));
-            } else if let Some(key) = self.stated_key(node, pack) {
-                stated.keys.push((key, true));
-            }
+        for node in conjuncts {
+            let Some((node, negated)) = peel_negation(node) else {
+                continue;
+            };
+            let key = self
+                .quantified_key(&node, pack)
+                .or_else(|| self.stated_key(&node, pack).map(|key| (key, true)));
+            stated
+                .keys
+                .extend(key.map(|(key, present)| (key, present != negated)));
         }
         // Each key is an entry of its own. A position counts the entries
         // before it, those under names too where a function has them.
@@ -376,13 +383,8 @@ pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> 
     };
     let bound = node.quantifier_name()?;
     let name = bound.text.as_ref();
-    let body = node.iteration_body()?.condition_term();
-    let compared = if body.predicate() == Some(Predicate::Not) {
-        body.operand(Operand::Sole)?.condition_term()
-    } else {
-        body.clone()
-    };
-    let equal = present != (body.predicate() == Some(Predicate::Not));
+    let (compared, negated) = peel_negation(node.iteration_body()?)?;
+    let equal = present != negated;
     let predicate = if equal {
         Predicate::Equal
     } else {
@@ -405,4 +407,15 @@ pub(super) fn quantified_operand(node: &SourceUse) -> Option<(SourceUse, bool)> 
         return None;
     }
     Some((operand, present))
+}
+
+/// GEN-15: read through groups and count negations by their parity.
+fn peel_negation(node: SourceUse) -> Option<(SourceUse, bool)> {
+    let mut node = node.condition_term();
+    let mut negated = false;
+    while node.predicate() == Some(Predicate::Not) {
+        node = node.operand(Operand::Sole)?.condition_term();
+        negated = !negated;
+    }
+    Some((node, negated))
 }

@@ -864,6 +864,7 @@ fn a_place_of_a_state_or_of_out_is_assigned() {
         [
             "m.hgl:12:9 phase/out.lifecycle TIME-7",
             "m.hgl:18:9 name/binding.immutable EXPR-3",
+            "m.hgl:18:15 name/member.unknown EXPR-7",
             "m.hgl:19:19 injectable/capability.as_value TIME-8",
             "m.hgl:19:19 type/type.mismatch EXPR-5",
             "m.hgl:23:9 phase/out.lifecycle TIME-7",
