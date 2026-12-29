@@ -221,7 +221,9 @@ fn render_fragment(
                     let label = escaped(&name);
                     let anchors = destinations
                         .iter()
-                        .map(|href| format!("<a href=\"{}\"><code>{label}</code></a>", escaped(href)))
+                        .map(|href| {
+                            format!("<a href=\"{}\"><code>{label}</code></a>", escaped(href))
+                        })
                         .collect::<Vec<_>>();
                     Event::InlineHtml(anchors.join(", ").into())
                 }

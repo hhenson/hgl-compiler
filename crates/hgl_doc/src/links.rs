@@ -168,7 +168,12 @@ fn subject_locations<'a>(
         if declarations.is_empty() {
             return None;
         }
-        return Some(declarations.iter().map(|declaration| declaration.at).collect());
+        return Some(
+            declarations
+                .iter()
+                .map(|declaration| declaration.at)
+                .collect(),
+        );
     };
     // A field or member has a single owning declaration.
     let [declaration] = declarations.as_slice() else {
