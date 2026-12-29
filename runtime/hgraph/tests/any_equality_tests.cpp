@@ -628,9 +628,9 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
 
     // TYPE-6, TYPE-8: the member template reads the other operand's next.
     const MemberAncestor linked{IndirectChecked<MemberAncestor>{MemberAncestor{}}};
-    const any member = hglrt::recursive<MemberAncestor>{linked};
+    const auto member = any::box_nullable(hglrt::recursive<MemberAncestor>{linked});
     CHECK(member == any{member});
-    CHECK(member != any{hglrt::recursive<MemberAncestor>{MemberAncestor{}}});
+    CHECK(member != any::box_nullable(hglrt::recursive<MemberAncestor>{MemberAncestor{}}));
     CHECK(any{linked} == any{linked});
 
     // TYPE-8: a deleted declaration wins overload resolution but cannot be called.
