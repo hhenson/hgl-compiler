@@ -54,6 +54,8 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
+  body then takes as one ([GEN-3][generics], [GEN-7][generics]).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
@@ -365,6 +367,8 @@ test mean_of_fixed_size_lists {
     assert mean(trio) == 3.0
     let single: list<f64, 1> = [1.0]
     assert sample_width(single, trio) == 3 && sample_width(pair, single) == 2
+    let counts: list<i64, 2> = [4, 6]
+    assert bin_edges(trio, counts)[2] == 6.0
 }
 ```
 
@@ -376,6 +380,19 @@ readings. The sibling condition on `N` filters the sizes offered by
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1 => N
+```
+
+`bin_edges` takes the edges of some bins and the count in each bin. Its
+`requires` makes the first list one longer than the second, so the body
+can return a `list<f64, Edges>` as a `list<f64, Bins + 1>`
+([GEN-7][generics], [TYPE-10][types]). A call with any other sizes is
+rejected.
+
+```hgl
+/** The edges of the bins that readings are counted in: one more than there are counts. */
+const fn bin_edges<const Edges: i64, const Bins: i64>(
+    edges: list<f64, Edges>, counts: list<i64, Bins>
+) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
 ```
 
 `batch_total` sums the readings in order ([CTRL-12][control]). The
@@ -832,7 +849,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:285 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:287 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money

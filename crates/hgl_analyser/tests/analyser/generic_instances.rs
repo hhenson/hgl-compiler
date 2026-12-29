@@ -11,6 +11,7 @@ mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
+mod value_equalities;
 
 use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
@@ -5645,29 +5646,6 @@ fn settled_pack_preserves_a_value_inferred_from_a_struct() {
     let (_, _, arguments, _) = first_call(&instance);
     assert!(
         matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(2.5))),
-        "{arguments:?}"
-    );
-}
-
-/// GEN-3c.3, GEN-10b: a value equality connects two witnesses;
-/// only the last witness supplies the type of the empty list.
-#[test]
-fn settled_pack_reaches_a_place_through_a_value_equality() {
-    let checked = late(concat!(
-        "native const fn f<U, const N: i64, const M: i64, ...Ps>(tag: tuple<...Ps>, extra: list<U>) -> bool\n",
-        "    requires any T in types(Ps) { T == list<i64, N> } && M == N\n",
-        "        && any T in types(Ps) { T == tuple<list<i64, M>, U> }\n",
-        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
-        "    let chosen = if predicate(input) { 1 }\n",
-        "    return f((chosen, pair, (pair, true)), [])\n",
-        "}\n",
-        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let instance = instance_called_by(&checked, body(&checked, "run_it"));
-    let (_, _, arguments, _) = first_call(&instance);
-    assert!(
-        matches!(&arguments[0], Argument::Type(ty) if ty.to_string() == "bool"),
         "{arguments:?}"
     );
 }
