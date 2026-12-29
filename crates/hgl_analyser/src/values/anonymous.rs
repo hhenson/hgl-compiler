@@ -572,6 +572,36 @@ struct Around {
     stopping: bool,
 }
 
+/// ERR-14, FN-14, TIME-9: a checked read or a child operation needs the
+/// parent's endpoint. A plain whole read in a direct call has no checked
+/// wrapper, but taking its parent by value would read unused fields too.
+fn child_capture_root<'a>(
+    expression: &'a Expr,
+    first: LocalId,
+    out: Option<LocalId>,
+    checked_projection: &dyn Fn(&Expr) -> bool,
+) -> Option<&'a ExprKind> {
+    match &expression.kind {
+        ExprKind::ChildEndpoint { child, .. }
+        | ExprKind::ChildEndpointOf(child)
+        | ExprKind::CheckedChild { read: child, .. }
+        | ExprKind::CheckedWhole(child)
+        | ExprKind::CheckedWindow(child) => Some(&child.place_root().kind),
+        ExprKind::Field { .. } | ExprKind::Index { .. } => {
+            let root = expression.place_root();
+            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = root.kind
+                && local < first
+                && Some(local) != out
+                && checked_projection(expression)
+            {
+                return Some(&root.kind);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Put the anonymous function's inputs and captures first in its own
 /// local table. Every outer reference then has an explicit input.
 /// `packed_type` gives the endpoint's type of an entry of an enclosing pack
@@ -661,42 +691,17 @@ fn close(
                     }
                 }
             }
-            // ERR-14, FN-14: a plain whole read left in a direct call
-            // has no CheckedWhole or CheckedWindow wrapper. Capturing its
-            // parent as a value would read even the fields it never uses.
-            ExprKind::Field { .. } | ExprKind::Index { .. } if value => {
-                let root = expression.place_root();
-                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = root.kind
-                    && local < first
-                    && Some(local) != out
-                    && checked_projection(expression)
-                {
-                    endpoints.insert(local);
+            _ if value => match child_capture_root(expression, first, out, checked_projection) {
+                Some(ExprKind::Local(local) | ExprKind::Narrowed(local)) if *local < first => {
+                    endpoints.insert(*local);
                 }
-            }
-            // ERR-14: a child bound in the helper, or a read checked where
-            // it is made, of a child or of a whole value, needs the endpoint
-            // of the captured parent. An ordinary snapshot loses validity.
-            // So does an operation on a child (TIME-9).
-            ExprKind::ChildEndpoint { child, .. }
-            | ExprKind::ChildEndpointOf(child)
-            | ExprKind::CheckedChild { read: child, .. }
-            | ExprKind::CheckedWhole(child)
-            | ExprKind::CheckedWindow(child)
-                if value =>
-            {
-                match &child.place_root().kind {
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) if *local < first => {
-                        endpoints.insert(*local);
+                Some(ExprKind::PackEntry { pack, key }) => {
+                    if let Some(ty) = packed_type(*pack, key) {
+                        capture_entry(*pack, key, &Type::Endpoint(Box::new(ty)));
                     }
-                    ExprKind::PackEntry { pack, key } => {
-                        if let Some(ty) = packed_type(*pack, key) {
-                            capture_entry(*pack, key, &Type::Endpoint(Box::new(ty)));
-                        }
-                    }
-                    _ => {}
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
         let target = match &expression.kind {

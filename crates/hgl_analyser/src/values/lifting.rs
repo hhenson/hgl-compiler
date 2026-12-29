@@ -21,7 +21,7 @@ use crate::hir::{
     NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
     walk_statements_mut,
 };
-use crate::program::{DeclarationKind, LocalKind, Program, Role};
+use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use crate::{codes, error};
 
@@ -435,6 +435,27 @@ pub(super) fn assignment_category(
     )
 }
 
+/// SVC-3a, MESH-9: a configured function fixes its options at wiring time,
+/// including when only a generic instance reveals a connection (GEN-7).
+pub(super) fn reference_connection(name: &str, mesh: bool, word: &str, at: Location) -> Diagnostic {
+    error(
+        Category::Phase,
+        codes::CONNECTION_AS_CONSTANT,
+        at,
+        format!(
+            "the option `{word}` of `{name}` is fixed when the graph is built, and this \
+             is a connection"
+        ),
+        if mesh {
+            "MESH-9"
+        } else if word == INTERFACE_PATH {
+            "SVC-3"
+        } else {
+            "SVC-7"
+        },
+    )
+}
+
 /// FN-3: checks the const inputs of a call using its current graph categories.
 fn check_const_arguments(
     program: &Program,
@@ -456,12 +477,7 @@ fn check_const_arguments(
         let mesh = target.kind == DeclarationKind::Mesh;
         let mut check = |name: &str, option: &Expr| {
             if category(program, locals, option) == ValueCategory::Connection {
-                diagnostics.emit(super::services::reference_connection(
-                    &target.name,
-                    mesh,
-                    name,
-                    option.at,
-                ));
+                diagnostics.emit(reference_connection(&target.name, mesh, name, option.at));
             }
         };
         if let Some(timeout) = &options.timeout {
