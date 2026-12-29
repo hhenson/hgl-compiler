@@ -729,13 +729,13 @@ analyser: planned
 
 analyser: done
 
-- Rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, a native type, a date or clock type, a `bytes` (TYPE-24, #2824), or their `T?` or `result`, with `impl.member` (#1582, #1620). Tests: `operator_symbols`, `bytes_members`.
+- Rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, a native type, a date or clock type, a `bytes` (TYPE-24, #2824), or their `T?`, `result` or `atomic`, with `impl.member` (#1582, #1620, #3212). Tests: `operator_symbols`, `bytes_members`.
 
 ## GEN-38
 
 analyser: done
 
-- Rejects a `getitem_`, `setitem_` or `slice` candidate outside core declared for a list, a tuple, a `str`, a `bytes`, a window, or their `T?` or `result`, and a `getitem_` or `setitem_` one for a dictionary, which has no slice, with `impl.index` (#1610, #1620, #2935, #2936). Tests: `operator_symbols`, `element_reads`, `slices`.
+- Rejects a `getitem_`, `setitem_` or `slice` candidate outside core declared for a list, a tuple, a `str`, a `bytes`, a window, or their `T?`, `result` or `atomic`, and a `getitem_` or `setitem_` one for a dictionary, which has no slice, with `impl.index` (#1610, #1620, #2935, #2936, #3212). Tests: `operator_symbols`, `element_reads`, `slices`.
 
 ## GEN-39
 
