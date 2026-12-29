@@ -94,8 +94,8 @@ pub use hgl_program::{
     octets, selections,
 };
 use hgl_program::{
-    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, program,
-    program_tables, resolve, signals, test_candidates, type_facts, types, warning,
+    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
+    program, program_tables, resolve, signals, test_candidates, type_facts, types, warning,
 };
 
 #[cfg(test)]
@@ -108,6 +108,7 @@ mod constant;
 mod constant_terms;
 mod cycles;
 mod declared;
+pub mod denied;
 mod documentation;
 pub mod formatting;
 mod forms;

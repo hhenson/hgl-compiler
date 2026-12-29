@@ -19,7 +19,7 @@ use crate::values::requirements::each_member_sets;
 use crate::values::selection::Specific;
 use crate::values::written::OperandUses;
 use crate::values::{SourceUse, Written};
-use crate::{codes, warning};
+use crate::{codes, local_warning};
 use hgl_diagnostics::{Category, Diagnostic};
 
 /// Only the argument's result and its elements take the expected reading.
@@ -55,7 +55,7 @@ pub(super) fn may_compete(
             .iter()
             .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
         && (names_type(candidates, given, wanted, alternative)
-            // GEN-5g, condition 9: a fixed-size list another argument gives.
+            // GEN-5g, condition 1: a fixed-size list another argument gives.
             || given.iter().any(|arg| arg.ty().any_part(&sized, &|_| false))
             || candidates.iter().any(|&(module, declaration, _)| {
                 let candidate = &program.modules[module].declarations[declaration];
@@ -338,7 +338,7 @@ pub(super) fn compatible(
     compare(&required, &supplied) == Specific::Same
 }
 
-/// GEN-5g, condition 2: a list reading is preferred to a set or a
+/// GEN-5g before hgl_spec#699, condition 2: a list reading is preferred to a set or a
 /// dictionary at the same site. Opposing preferences at different sites
 /// give neither candidate precedence, and nothing orders a set and a
 /// dictionary (condition 7).
@@ -362,10 +362,10 @@ fn compare(left: &[Reading], right: &[Reading]) -> Specific {
     }
 }
 
-/// GEN-5g, condition 9: each literal that a type parameter alone types, and
+/// GEN-5g, condition 1: each literal that a type parameter alone types, and
 /// whether the candidate re-reads it as the fixed-size list another argument
 /// decided, and not as the list its entries make. A literal that the declared
-/// pattern types is neither (condition 10).
+/// pattern types is neither (condition 4).
 struct Reread {
     source: SourceUse,
     sized: bool,
@@ -404,7 +404,7 @@ fn rereads(
         .collect()
 }
 
-/// GEN-5g, condition 9: the list a literal's entries make is preferred to a
+/// GEN-5g, condition 2: the list a literal's entries make is preferred to a
 /// re-reading of it. Preferences that cross order neither.
 fn compare_rereads(left: &[Reread], right: &[Reread]) -> Specific {
     let (mut better, mut worse) = (false, false);
@@ -638,11 +638,6 @@ impl<'a> Typer<'a> {
             self.admit_reading(operator, group, given, wanted, options);
         if let [chosen] = selected.as_mut_slice()
             && !pending
-            && !crate::resolve::suppresses_warning(
-                // TYPE-18: the query's owner can be a test without a declaration.
-                self.env.tree().owner(self.env.read_root().owner),
-                codes::OPERATOR_SEQUENCE_READING,
-            )
         {
             let taken = readings(
                 self.env.program,
@@ -657,7 +652,7 @@ impl<'a> Typer<'a> {
         Some(((selected, pending), diagnostics))
     }
 
-    /// GEN-5g, condition 5: a warning at each literal `taken` reads as a
+    /// GEN-5g before hgl_spec#699, condition 5: a warning at each literal `taken` reads as a
     /// list for which another admitted combination, among `alternatives`,
     /// took a set or a dictionary, with a typed binding that selects it.
     fn reading_warnings(&self, taken: &[Reading], alternatives: &[Reading]) -> Vec<Diagnostic> {
@@ -680,9 +675,9 @@ impl<'a> Typer<'a> {
                 .map(Written::text)
                 .unwrap_or_default();
             let kinds: Vec<_> = others.iter().map(|other| other.named().0).collect();
-            let mut found = warning(
+            let mut found = local_warning(
                 Category::Operator,
-                codes::OPERATOR_SEQUENCE_READING,
+                codes::local::OPERATOR_SEQUENCE_READING,
                 reading.source.at(),
                 format!(
                     "this sequence is read as a list (`{}`) and a {} reading also fits",

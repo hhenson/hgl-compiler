@@ -30,7 +30,7 @@ hgraph: done
 
 analyser: partial
 
-- A dispatch is private unless exported and imports as a graph function (GEN-39a).
+- A dispatch or mesh is private unless exported and imports as a graph function (GEN-39a, MESH-1).
 - Functions, types, constants and operators are private unless exported. A candidate is reached through its operator (GEN-4). Private imports and import cycles reject.
 - A source import can use a private type reached through an exported signature without importing that type by name.
 - Left: carrying the reachable types and defining metadata in a compiled module interface (#132).
@@ -136,7 +136,7 @@ analyser: done
 
 analyser: done
 
-- An `impl fn` naming a dispatch binds no name of its own (GEN-4a).
+- An `impl fn` naming a dispatch or mesh binds no name of its own (GEN-4a).
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
 - A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).

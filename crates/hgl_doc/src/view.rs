@@ -7,7 +7,7 @@ mod signature;
 
 use std::collections::HashMap;
 
-use hgl_analyser::written::{WrittenSlice, WrittenView};
+use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
 use hgl_analyser::{Declaration, DeclarationKind, Module, ModuleFile, Program, Test, written};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
@@ -17,14 +17,28 @@ use crate::probe;
 pub(crate) use comment::{CommentDocumentation, Fence, Markdown};
 pub(crate) use signature::{SignaturePart, WrittenSignature};
 
-/// Whether a view builds the SDOC-4 signature with its reference sites.
-/// Only the HTML site renders a signature; the JSON model drops it.
+/// Whether a view builds the SDOC-4 signature with its reference sites,
+/// for which the analyser classifies the names of each header. Only the
+/// HTML site renders a signature; the JSON model drops it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Signatures {
     /// Leave each signature empty.
     Skip,
     /// Split each signature into text and reference sites.
     Project,
+}
+
+impl Signatures {
+    /// Reads the view of `record`, its names classified only for a signature.
+    fn view<R: WrittenUnclassified>(self, program: &Program, record: &R) -> R::View {
+        match self {
+            Signatures::Skip => record.written_unclassified(program),
+            Signatures::Project => {
+                probe::classified();
+                record.written(program)
+            }
+        }
+    }
 }
 
 /// The written parts of a declaration's analysed interface (SDOC-4).
@@ -97,8 +111,7 @@ pub(crate) fn declaration(
     declaration: &Declaration,
     signatures: Signatures,
 ) -> DeclarationDocumentation {
-    probe::classified();
-    let view = declaration.written(program);
+    let view = signatures.view(program, declaration);
     let slice = |span| {
         declaration
             .written_slice(program, span)
@@ -149,9 +162,8 @@ pub(crate) fn declaration(
 
 /// Gives an authored test's signature and comment (SDOC-4).
 pub(crate) fn test(program: &Program, test: &Test, signatures: Signatures) -> ItemDocumentation {
-    probe::classified();
     ItemDocumentation::read(
-        &test.written(program).item,
+        &signatures.view(program, test).item,
         |span| test.written_slice(program, span).expect("test span"),
         false,
         signatures,
@@ -170,7 +182,6 @@ pub(crate) fn module_file(
     program: &Program,
     part: &ModuleFile,
 ) -> (Location, Option<CommentDocumentation>) {
-    probe::classified();
     let view = part.written(program);
     (
         view.path,
@@ -187,7 +198,6 @@ pub(crate) fn error_codes(
         return HashMap::new();
     };
     let part = &module.files[first.file];
-    probe::classified();
     part.written(program)
         .error_codes
         .into_iter()

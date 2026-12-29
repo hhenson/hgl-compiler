@@ -210,6 +210,8 @@ pub enum KeyedMapInput {
 
 /// A checked keyed map form whose callback cannot be bound by this adapter.
 pub enum KeyedMapProblem {
+    /// MESH-1.5: each member asks the mesh named at this reference.
+    MeshAsk(Location),
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
     /// A dependent argument supplies the child with a static callable.
@@ -355,6 +357,13 @@ pub fn keyed_map_call<'e>(
     }
     let (signature, callback, target) =
         native_collection_callback(program, callee, arguments, "map")?;
+    // MESH-1.5: a mapped ask needs a mesh member. Keep its site
+    // before binding the hidden arguments of an ordinary child call.
+    if let Some((module, declaration)) = target.declaration()
+        && program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
+    {
+        return Some(Err(KeyedMapProblem::MeshAsk(callback.at)));
+    }
     let position = |name: &str| {
         signature
             .parameters

@@ -227,8 +227,52 @@ impl<'a> Writer<'a> {
         text
     }
 
+    /// MESH-1: report an ask at its own site even when the enclosing
+    /// selection, map or result type would otherwise be declined first.
+    fn mesh_ask(&self, step: &Step) -> Option<Location> {
+        let nested = |body: &[Statement]| {
+            body.iter()
+                .flat_map(|statement| &statement.steps)
+                .find_map(|step| self.mesh_ask(step))
+        };
+        match step {
+            Step::Wire(wire) => match &wire.what {
+                Wired::Call { call, .. } => {
+                    if let Some((module, declaration)) = call.callee.declaration()
+                        && self.lowered.program.modules[module].declarations[declaration].kind
+                            == DeclarationKind::Mesh
+                    {
+                        return Some(call.site);
+                    }
+                    nested(&call.graph.as_deref()?.as_ref().ok()?.graph.body)
+                }
+                Wired::Alias { of: Err(error), .. }
+                    if error.reason == &hgl_lower::reasons::MAP_MESH =>
+                {
+                    Some(error.at)
+                }
+                Wired::Capture { capture, .. } => nested(&capture.child.body),
+                _ => None,
+            },
+            Step::KeyedMap(map) => nested(&map.child.body),
+            Step::Reduction(fold) => nested(&fold.child.body),
+            Step::Selection(selection) => selection
+                .branches
+                .iter()
+                .find_map(|branch| nested(&branch.body.body)),
+            Step::Choice(choice) => choice.arms.iter().find_map(|arm| nested(&arm.body)),
+            Step::Block(block) => nested(&block.body),
+            Step::Each(each) => nested(&each.pass),
+            _ => None,
+        }
+    }
+
     /// One step of a statement at `at`.
     fn step(&mut self, step: &Step, at: Location, depth: usize, ends: bool) -> String {
+        if let Some(site) = self.mesh_ask(step) {
+            self.piece.reach.broken = Some(unsupported(site, "a mesh ask"));
+            return String::new();
+        }
         match step {
             Step::Wire(wire) => return self.wire(wire, depth, ends),
             Step::Each(each) => return self.each(each, depth, ends),

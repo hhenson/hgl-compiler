@@ -149,7 +149,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "endpoint.position"),
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
-    (Category::Type, "mesh.result"), // MESH-10, pending #3899
+    (Category::Type, "mesh.result"), // MESH-10
     (Category::Type, "key.form"),    // TYPE-25, pending #3884
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
@@ -306,7 +306,6 @@ pub const WARNING_CODES: &[&str] = &[
     "node.no_activation",
     // GEN-6: registered with the specification pin. Emission is tracked by #466.
     "operator.candidates_tie",
-    "operator.sequence_reading",
     "requires.excluded",
     "requires.incomplete",
     "requires.unused",

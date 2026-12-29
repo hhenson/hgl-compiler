@@ -1581,8 +1581,14 @@ impl<'a> Typer<'a> {
                                 .program
                                 .is_field_name_argument(node.owner, node.used)
                         });
+                    // GEN-8, GEN-17: the declaration reader keeps a pack
+                    // key as its name. Each pass gives its own constant.
+                    let loop_argument = field_argument
+                        || sources[position].is_some()
+                            && matches!(argument, Argument::Constant(constant)
+                                if self.names_pass_key(&constant.value));
                     if let Argument::Constant(constant) = argument
-                        && (field_argument
+                        && (loop_argument
                             || crate::constant::has_deferred_type_query(&constant.value))
                     {
                         let unknown = Argument::Type(Type::Unknown);
@@ -1600,7 +1606,7 @@ impl<'a> Typer<'a> {
                             }
                             _ => None,
                         };
-                        let place = if field_argument {
+                        let place = if loop_argument {
                             format!("`{}` of `{callee}`", generic.name)
                         } else {
                             format!("the generic parameter `{}`", generic.name)
@@ -1608,7 +1614,7 @@ impl<'a> Typer<'a> {
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
-                        let value = if field_argument
+                        let value = if loop_argument
                             || matches!(constant.value, ConstantValue::DeferredTypeQuery(query) if query == *at)
                         {
                             self.resolve_deferred_constant(
@@ -1674,6 +1680,24 @@ impl<'a> Typer<'a> {
             }
         }
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
+    /// read. What a `requires` binds is a parameter of the declaration, and
+    /// is no such key.
+    fn names_pass_key(&self, value: &ConstantValue) -> bool {
+        if self.flow.pack_passes().is_empty() {
+            return false;
+        }
+        let own = self.env.generic_locations();
+        let keys: Vec<Location> = self
+            .flow
+            .bound()
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| !own.contains(at))
+            .collect();
+        value.names_one_of(&keys)
     }
 
     /// An unwritten type pack takes each trace's type from its own
@@ -3718,7 +3742,7 @@ impl<'a> Typer<'a> {
         if kind != DeclarationKind::Operator && signature.generics.len() <= written {
             return false;
         }
-        if let Some(parameter) = super::fit::missing_callback_configuration(signature, None) {
+        if let Some(parameter) = super::fit::missing_reference_configuration(signature, &node) {
             self.callback_configuration(node.at(), parameter);
             return true;
         }

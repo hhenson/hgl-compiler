@@ -3582,6 +3582,7 @@ impl<'a> Resolver<'a> {
             matches!(
                 declaration.kind,
                 DeclarationKind::Function(_)
+                    | DeclarationKind::Mesh
                     | DeclarationKind::Dispatch
                     | DeclarationKind::NativeFunction(_)
                     | DeclarationKind::Operator

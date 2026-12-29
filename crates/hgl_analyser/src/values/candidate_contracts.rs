@@ -50,6 +50,10 @@ pub(crate) fn check_candidate_contracts(
             {
                 continue;
             }
+            // GEN-40: a mesh candidate does not implement an operator contract.
+            if declared.kind == DeclarationKind::Mesh {
+                continue;
+            }
             let dispatch = declared.kind == DeclarationKind::Dispatch;
             let parents = if dispatch {
                 match dispatch::candidate(program, candidate, signature, public) {

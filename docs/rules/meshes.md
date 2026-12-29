@@ -7,13 +7,15 @@ member ordering, handovers and circles (#3857). Generated meshes await #3905.
 
 ## MESH-1
 
-parser: planned
+parser: done
 
-- Contextual `mesh` declarations in a module or named test (#3899).
+- Contextual `mesh` declarations in a module or named test.
 
-analyser: planned
+analyser: partial
 
-- Check the key and result types, export and import the declaration, and read asks in composition (#3899).
+- Check the key and result types even in an unused declaration. Check generic keys again at instantiation (SVC-42).
+- Export and import a mesh, attach an `impl fn`, and check asks and function arguments in composition. FN-3 allows asks within the same mesh. Both targets decline asks at the call.
+- Candidate selection awaits GEN-40 (#3900).
 
 ## MESH-2
 
@@ -71,9 +73,10 @@ lowering: planned
 
 ## MESH-9
 
-analyser: planned
+analyser: partial
 
-- Resolve and share instances by generic arguments, options and path (#3899, #3901).
+- Check fixed configuration options and supply the implicit `path` on calls and function references. For a generic callback, check each option against its type after substitution. Declaring `path` rejects.
+- Instance sharing and inherited paths await #3901.
 
 hgl-rust: planned
 
@@ -83,4 +86,4 @@ hgl-rust: planned
 
 diagnostics: partial
 
-- The catalogues list `mesh.result`, `mesh.circle` and `mesh.no_ask`. ERR-16 reserves `mesh.circle`. Reporting awaits #3899, #3901 and #3905.
+- The catalogues list `mesh.result`, `mesh.circle` and `mesh.no_ask`. ERR-16 reserves `mesh.circle`. The analyser reports `mesh.result` at the result type. The warning and execution error await #3901 and #3905.
