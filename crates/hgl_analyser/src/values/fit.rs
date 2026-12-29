@@ -1571,6 +1571,49 @@ fn reads_delta(value: &Expr) -> bool {
     )
 }
 
+/// FN-17c, CTRL-10: a nullable place with an unknown payload supplies
+/// no evidence for T. TYPE-14: point to the literal when one is written.
+pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
+    /// A returning branch contributes no value. Stop at any other value.
+    fn only_null(value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
+        match &value.kind {
+            ExprKind::Literal(Value::Null) => {
+                at.get_or_insert(value.at);
+                true
+            }
+            ExprKind::Block { value, .. } => value
+                .as_deref()
+                .is_none_or(|tail| only_null(tail, implicit, at)),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                if !only_null(then, implicit, at) {
+                    return false;
+                }
+                if let Some(otherwise) = otherwise {
+                    return only_null(otherwise, implicit, at);
+                }
+                if implicit {
+                    at.get_or_insert(value.at);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    if not_null(Some(&value.ty)) != Some(&Type::Unknown) {
+        return None;
+    }
+    let mut at = None;
+    only_null(value, implicit, &mut at).then_some(at).flatten()
+}
+
+/// CTRL-10: in an explicit `return if ...`, a returning branch gives
+/// no value and the missing else gives null on the false path.
+pub(super) fn null_alone(value: &Expr) -> Option<Location> {
+    null_site(value, true)
+}
+
 /// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.
 pub(super) fn null_context(at: Location) -> Diagnostic {
     error(

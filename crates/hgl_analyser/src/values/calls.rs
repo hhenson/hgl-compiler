@@ -1380,6 +1380,15 @@ impl<'a> Typer<'a> {
             lifted: false,
         };
         self.finished_call(&mut kind, call.evaluating, read.read.checked);
+        // FN-17c, ERR-9: a rejected null-only callback leaves no payload
+        // for the caller to check. Avoid a second mismatch on the `_?`.
+        if matches!(&ty, Type::Nullable(inner) if **inner == Type::Unknown)
+            && self.results.diagnostics.as_slice()[read.reported..]
+                .iter()
+                .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
+        {
+            return (kind, Type::Unknown);
+        }
         // An already-rejected bare success supplies no result type for
         // the nullable place to check again (ERR-9).
         if judgement.reports_unresolved

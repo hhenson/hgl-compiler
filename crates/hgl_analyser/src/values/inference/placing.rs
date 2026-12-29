@@ -16,7 +16,7 @@ use crate::types::{
     Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Type,
 };
 use crate::values::dependent_packs::PackTypes;
-use crate::values::fit::{display_sized_type, placed, whole};
+use crate::values::fit::{display_sized_type, not_null, placed, whole};
 use crate::values::held::{publications, takes_ticks, trace_input_type};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
 use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
@@ -25,6 +25,25 @@ use crate::values::unification::{has_tuple_equation, tuple_pack_bindings};
 use crate::values::{SourceUse, Typer};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
+use std::collections::HashSet;
+
+/// FN-17c: distinguish a null result from a missing context inside
+/// another expression in the callback, such as a tuple entry.
+fn null_result(value: &Expr) -> Option<Location> {
+    let ExprKind::StaticCallable(callee) = &value.kind else {
+        return None;
+    };
+    let hir::Callee::Anonymous(function) = callee.as_ref() else {
+        return None;
+    };
+    let hir::Stmt::Return {
+        value: Some(value), ..
+    } = function.body.statements.last()?
+    else {
+        return None;
+    };
+    crate::values::fit::null_alone(value)
+}
 
 impl<'a> Typer<'a> {
     /// GEN-2b: settles the packs whose tuples leave part of them open, as
@@ -120,6 +139,7 @@ impl<'a> Typer<'a> {
             missing_pack_context: Vec::new(),
         };
         let mut kept = 0;
+        let mut missing_results = HashSet::new();
         for (position, assigned) in given.assigned.iter().enumerate() {
             let contextual = placed.contextual.len();
             let value = given.values[position].take();
@@ -129,7 +149,23 @@ impl<'a> Typer<'a> {
                     // readings to repeat. Keep a literal that reported a
                     // fault even when its place has since been resolved.
                     let read = (value, given.unfitted[position]);
-                    self.place_argument(&placing, (position, index), read, &mut placed)
+                    let reported = self.results.diagnostics.len();
+                    let argument =
+                        self.place_argument(&placing, (position, index), read, &mut placed);
+                    // FN-17c, ERR-9: two null-only callbacks that share
+                    // one unresolved result expose the same missing type.
+                    if let Type::Function(template) = places.patterns[index]
+                        && let Some(Type::Parameter { at, .. }) = not_null(template.result.as_ref())
+                        && placing.unfound.contains(at)
+                        && let [fault] = &self.results.diagnostics.as_slice()[reported..]
+                        && fault.code.as_str() == codes::NULL_CONTEXT
+                        && let Some(argument) = &argument
+                        && null_result(&argument.value) == Some(fault.primary)
+                        && !missing_results.insert(*at)
+                    {
+                        self.results.drop_diagnostics(reported);
+                    }
+                    argument
                 }
                 (None, Some(value)) => Some(hir::Argument {
                     parameter: None,
