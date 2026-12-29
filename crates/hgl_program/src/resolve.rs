@@ -2506,7 +2506,11 @@ impl<'a> Resolver<'a> {
     ) {
         let owner = self.store.owner(self.owner());
         let mut kind = LocalKind::Iteration;
-        if let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true) {
+        // GEN-14: a rejected list may still look like an ordinary call.
+        // Dispatch reports the limit without inspecting any arguments.
+        if !owner.limited_choices.contains(&domain.term)
+            && let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true)
+        {
             // UNIT-10, UNIT-2, GEN-17: only an absent name selects the
             // pack form. Publish that decision for the typing pass.
             let loop_key = self.term_key(term);
@@ -2559,12 +2563,10 @@ impl<'a> Resolver<'a> {
             ));
         }
         let mut kind = LocalKind::Iteration;
-        let arguments = if pack {
-            arg_keys_call(self.store.owner(self.owner()), domain, true)
-        } else {
-            None
-        };
-        if let Some((_, _, inputs)) = arguments {
+        let owner = self.store.owner(self.owner());
+        if owner.limited_choices.contains(&domain.term) {
+            self.walk(domain, Parent::Other, within);
+        } else if pack && let Some((_, _, inputs)) = arg_keys_call(owner, domain, true) {
             kind = LocalKind::PackIterationKey;
             self.pack_key_arguments(inputs, within);
         } else {
@@ -2639,12 +2641,15 @@ impl<'a> Resolver<'a> {
     fn each_constraint(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
         let mut kind = LocalKind::GenericParameter;
         // What is iterated is outside the scope of the name.
-        if arg_keys_call(self.store.owner(self.owner()), domain, false).is_some() {
-            kind = LocalKind::PackKey;
-        }
         self.walk(domain, Parent::QuantifierDomain, within);
-        self.field_view_form(domain);
-        self.pack_view_form(domain);
+        let owner = self.store.owner(self.owner());
+        if !owner.limited_choices.contains(&domain.term) {
+            if arg_keys_call(owner, domain, false).is_some() {
+                kind = LocalKind::PackKey;
+            }
+            self.field_view_form(domain);
+            self.pack_view_form(domain);
+        }
         self.frames.push(Frame::default());
         if let Some(binder) = binders.first()
             && let Some(name) = binder.name.as_ref()

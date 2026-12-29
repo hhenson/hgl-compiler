@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_parser::{Comparisons, Fork, HasSpan, SyntaxKind, SyntaxNode};
+use hgl_parser::{Comparisons, HasSpan, SyntaxKind, SyntaxNode};
 use hgl_source::Span;
 
 use super::{Lower, Origin, OriginId, TokenRole, TokenSite, form_of, tokens};
@@ -77,15 +77,14 @@ impl<'a> Angles<'a> {
     }
 
     fn add(&mut self, node: &SyntaxNode) {
-        if node.kind() == SyntaxKind::UndecidedConstructor
-            && !self.pending.contains(&node.span())
-            && let Some(fork) = self.trials.fork(node)
-        {
+        if node.kind() != SyntaxKind::UndecidedConstructor || self.pending.contains(&node.span()) {
+            return;
+        }
+        if let Some((entry, split)) = self.split(node) {
             self.active = true;
-            if let Some((entry, split)) = self.split(node, &fork) {
-                self.splits.insert(entry, split);
-                return;
-            }
+            self.splits.insert(entry, split);
+        } else if let Some(fork) = self.trials.fork(node) {
+            self.active = true;
             self.forks
                 .entry(fork.constructor)
                 .or_default()
@@ -93,94 +92,32 @@ impl<'a> Angles<'a> {
         }
     }
 
-    /// Split only when both readings keep the same enclosing form.
-    /// A group becoming a tuple needs both complete roots.
-    fn split(&mut self, run: &SyntaxNode, fork: &Fork) -> Option<(SyntaxNode, Split)> {
-        if fork.constructor.kind() != fork.comparison.kind()
-            || self.overlapping.contains(&run.span())
-        {
+    /// Ask for the local fragment first. Only a change of enclosing
+    /// form or an overlap needs the surrounding expression.
+    fn split(&mut self, run: &SyntaxNode) -> Option<(SyntaxNode, Split)> {
+        if self.overlapping.contains(&run.span()) {
             return None;
         }
-        let list = comma_list(&fork.constructor)?;
-        let entry = run
-            .ancestors()
-            .find(|node| node.parent().as_ref() == Some(&list))?;
-        // The parser splices at the same child index, including trivia.
-        let compared = comma_list(&fork.comparison)?;
-        let end = entry.span().end;
-        let entries: Vec<_> = compared
-            .children_with_tokens()
-            .skip(entry.index())
-            .filter_map(|element| element.into_node())
-            .take_while(|node| node.span().end <= end)
-            .collect();
-        // A second run reaching this list in either arm shares the
-        // entry. Keep both choices on the enclosing expression.
-        let other = [(&entry, &fork.constructor)]
-            .into_iter()
-            .chain(entries.iter().map(|entry| (entry, &fork.comparison)))
-            .find_map(|(entry, slot)| {
-                entry.descendants().find(|node| {
-                    node.kind() == SyntaxKind::UndecidedConstructor
-                        && node != run
-                        && opens_onto(node, entry)
-                        && self
-                            .trials
-                            .fork(node)
-                            .is_some_and(|other| other.constructor == *slot)
-                })
-            });
-        if let Some(other) = other {
-            self.overlapping.extend([run.span(), other.span()]);
-            return None;
+        let (entry, compared) = self.trials.entry_fork(run)?;
+        let entries: Vec<_> = compared.children().collect();
+        // A second run reaching the same entry in either arm shares
+        // its slot. A run inside another argument list does not.
+        for root in std::iter::once(&entry).chain(&entries) {
+            if let Some(other) = root.descendants().find(|node| {
+                node.kind() == SyntaxKind::UndecidedConstructor
+                    && node != run
+                    && self.trials.splitting_entry(node).as_ref() == Some(root)
+            }) {
+                self.overlapping.extend([run.span(), other.span()]);
+                return None;
+            }
         }
-        if entries.len() < 2 || entries.last()?.span().end != end {
+        if entries.len() < 2 {
             return None;
         }
         let run = run.clone();
         Some((entry, Split { run, entries }))
     }
-}
-
-fn comma_list(slot: &SyntaxNode) -> Option<SyntaxNode> {
-    match slot.kind() {
-        SyntaxKind::TupleExpr | SyntaxKind::SequenceExpr | SyntaxKind::SetExpr => {
-            Some(slot.clone())
-        }
-        _ => slot
-            .children()
-            .find(|child| child.kind() == SyntaxKind::ArgList),
-    }
-}
-
-/// Operators, suffixes and arrow bodies let a comma reach this list.
-/// A run inside a call's own arguments belongs to another list.
-fn opens_onto(run: &SyntaxNode, entry: &SyntaxNode) -> bool {
-    use SyntaxKind as K;
-    let mut slot = run.clone();
-    while slot != *entry {
-        let Some(parent) = slot.parent() else {
-            return false;
-        };
-        let open = match parent.kind() {
-            K::BinaryExpr
-            | K::IsExpr
-            | K::UnaryExpr
-            | K::ArrowBody
-            | K::FnExpr
-            | K::Arg
-            | K::PackSpreadArg => true,
-            K::CallExpr | K::IndexExpr | K::SliceExpr | K::MemberExpr => {
-                parent.first_child().as_ref() == Some(&slot)
-            }
-            _ => false,
-        };
-        if !open {
-            return false;
-        }
-        slot = parent;
-    }
-    true
 }
 
 impl Lower<'_> {
@@ -312,9 +249,7 @@ impl Lower<'_> {
         let scope = self.body.origin(self.origin(&list)).enclosing_scope;
         let mut order = self.alternate(entry, &entries, scope, shared);
         let compared = entries[0].parent().expect("an entry of a list");
-        let within = entry.span();
         order.separators = tokens(&compared)
-            .filter(|token| token.span().start >= within.start && token.span().end <= within.end)
             .map(|token| {
                 (
                     TokenRole::of(token.kind(), list.kind()),
@@ -485,5 +420,32 @@ impl Lower<'_> {
             }
         }
         order
+    }
+}
+
+/// GEN-14: count the actual Rowan siblings held by each pending split,
+/// before lowering discards scratch storage (#2198).
+#[test]
+fn independent_splits_keep_only_their_own_entries() {
+    use crate::body::test_inputs::parsed;
+
+    for count in [10, 200] {
+        let runs = vec!["a<b, c>(d)"; count].join(", ");
+        let text = format!("module m\nconst fn read() -> bool => f({runs})\n");
+        let mut sources = hgl_source::SourceMap::new();
+        let file = parsed(&mut sources, "entries.hgl", &text);
+        let nodes: Vec<_> = file.root.descendants().collect();
+        let angles = Angles::new(&nodes, &file.comparisons);
+        assert!(angles.forks.is_empty());
+        assert_eq!(angles.splits.len(), count);
+        for (entry, split) in angles.splits {
+            let list = split.entries[0].parent().unwrap();
+            assert_eq!(list.span(), entry.span());
+            assert_eq!(list.children().count(), 2);
+            assert_eq!(tokens(&list).count(), 1);
+            let root = list.parent().unwrap();
+            assert!(root.parent().is_none());
+            assert!(root.children().count() <= u32::BITS as usize + 1);
+        }
     }
 }

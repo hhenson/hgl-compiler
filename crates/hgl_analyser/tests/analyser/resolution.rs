@@ -2379,10 +2379,12 @@ fn angle_reading_checks_a_generic_call_inside_a_comparison() {
 /// change the outermost call, tuple or list.
 #[test]
 fn angle_reading_exposes_a_nested_comma() {
-    for (expr, result) in [
-        ("g(a<b<c,d>(e)>(f))", "bool"),
-        ("(a<b<c,d>(e)>(f))", "tuple<bool,bool>"),
-        ("[a<b<c,d>(e)>(f)]", "list<bool>"),
+    for (expr, result, count) in [
+        ("g(a<b<c,d>(e)>(f))", "bool", 2),
+        ("(a<b<c,d>(e)>(f))", "tuple<bool,bool>", 2),
+        ("[a<b<c,d>(e)>(f)]", "list<bool>", 2),
+        // Independent entries survive both enclosing replacements.
+        ("[a<b,c>(d), a<b<c,d>(e)>(f), a<b,c>(d)]", "list<bool>", 4),
     ] {
         let checked = module(&format!(
             "impl const fn gt_(l:bool,r:i64) -> bool => l\n\
@@ -2392,7 +2394,7 @@ fn angle_reading_exposes_a_nested_comma() {
         ));
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
         let decisions = &checked.program.module("m").unwrap().decisions;
-        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions.len(), count);
         assert!(decisions.iter().all(|d| d.constructor == Some(false)));
     }
 }
@@ -2742,6 +2744,28 @@ fn angle_reading_skips_hidden_guards() {
         assert_eq!(m.decisions[0].constructor, None);
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         assert_eq!(checked.findings[0].primary, "unknown");
+    }
+}
+
+/// GEN-14, GEN-17, FN-19: a limited application must reach dispatch
+/// before the loop inspects its arguments. Its body still resolves.
+#[test]
+fn angle_reading_limit_precedes_pack_domain_classification() {
+    let overlap = ["a<b,c>(d)"; 24].join(" + ");
+    let domain = format!("arg_keys(a<b,c>(d), [{overlap}])");
+    for body in [
+        format!("for k in {domain} {{ let x = missing(k) }}"),
+        format!("let xs = {{for k in {domain}: missing(k)}}"),
+    ] {
+        let source = format!("fn foo(a:i64,b:i64,c:i64,d:i64) {{ {body} }}\n");
+        let checked = module(&source);
+        assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "local:type/generic.choice_limit");
+        assert_eq!(checked.findings[1].code, "name/name.unknown");
+        assert_eq!(checked.findings[1].primary, "missing");
+        let m = checked.program.module("m").unwrap();
+        assert!(m.decisions.is_empty());
+        assert!(m.uses.iter().any(|u| u.name == "k"));
     }
 }
 

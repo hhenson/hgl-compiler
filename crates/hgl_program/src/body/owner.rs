@@ -198,7 +198,7 @@ impl ComparisonOrder {
         }
     }
 
-    pub(super) fn ids(&self) -> impl Iterator<Item = OriginId> + '_ {
+    pub(super) fn ids(&self) -> impl DoubleEndedIterator<Item = OriginId> + '_ {
         self.ranges
             .iter()
             .flat_map(|range| range.clone().map(OriginId))
