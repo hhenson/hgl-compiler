@@ -123,7 +123,9 @@ impl<'a> Typer<'a> {
     }
 
     /// [`Self::report_failed_constant`], where the constant may also be
-    /// computed by calls of value functions (UNIT-13).
+    /// computed by calls of value functions (UNIT-13). Where a part that it
+    /// evaluates names a generic value parameter, it is judged in each
+    /// instance too (GEN-7l).
     pub(super) fn report_failed_computation(
         &mut self,
         node: Written<'_>,
@@ -132,11 +134,16 @@ impl<'a> Typer<'a> {
         what: &str,
     ) {
         let expected = Some(expected).filter(|expected| whole(expected));
+        let mut waiting = Vec::new();
         let failed = self.value_scope(node, |used, scope| {
-            crate::constant::fails_in_part(used, expected, scope)
+            crate::constant::fails_in_part(used, expected, scope, &mut waiting)
         });
         if failed {
             self.results.diagnostics.emit(failed_constant(at, what));
+        } else {
+            waiting
+                .iter()
+                .any(|value| self.defer_value_check(value, node));
         }
     }
 

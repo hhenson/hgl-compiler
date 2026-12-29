@@ -27,6 +27,7 @@ use super::{
 use crate::body::terms::{Arm, Head, Input, Match, Passing, Policy, ReturnScope, Role};
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
+use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Role as FunctionRole};
 use crate::type_facts::{contains_query, symbolic};
 use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
@@ -40,6 +41,10 @@ const STEPS: usize = 4096;
 /// have together. The reader calls itself for what is nested, and the
 /// analyser's stack allows a tree of this depth beside the argument's own.
 const NODES: usize = 400;
+
+/// How many nodes a call counts for beside those of the function's body:
+/// one that is little more than a call of itself nests deeper than it reads.
+const CALL: usize = 10;
 
 /// How many values, and octets of text, reading names may copy in all. What
 /// waits for a generic value parameter is held as an expression, which each
@@ -178,22 +183,29 @@ pub(super) fn settled(read: Typed, ty: &Type, scope: &Scope) -> Option<ConstantV
 /// Whether evaluating `used`, given to a place of the type `expected`, fails
 /// whatever the names in it that a run gives come to (ERR-9). It looks into
 /// what a call or a constructor evaluates, `Settings(width: 4 // 0)`, though
-/// the whole is no value this reader holds.
-pub(crate) fn fails_in_part(used: (OwnerId, Use), expected: Option<&Type>, scope: &Scope) -> bool {
+/// the whole is no value this reader holds. What it evaluates that names a
+/// generic value parameter is added to `waiting`: an instance decides
+/// whether that fails (GEN-7l).
+pub(crate) fn fails_in_part(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> bool {
     let Ok(at) = super::at(scope.program, used) else {
         return false;
     };
     match computed(used, expected, scope) {
         Ok(read) if read.failed => return true,
-        Ok(read) if !matches!(read.value, ConstantValue::Unevaluated) => return false,
+        Ok(read) if !matches!(read.value, ConstantValue::Unevaluated) => {
+            if symbolic(&read.value) {
+                waiting.push(read.value);
+            }
+            return false;
+        }
         _ => {}
     }
     let at = parts::constructor(at.own());
-    let within = |(part, ty): (At, Option<Type>)| {
-        // One whose type is not known here is not judged: a literal's value
-        // follows from it (EXPR-5).
-        ty.is_some_and(|ty| fails_in_part((part.owner, part.used), Some(&ty), scope))
-    };
     if let Term::Select {
         subject: None,
         arms,
@@ -222,28 +234,43 @@ pub(crate) fn fails_in_part(used: (OwnerId, Use), expected: Option<&Type>, scope
                     else {
                         return false;
                     };
-                    return steps.is_empty() && fails_in_part((at.owner, *tail), expected, scope);
+                    return steps.is_empty()
+                        && fails_in_part((at.owner, *tail), expected, scope, waiting);
                 }
                 ConstantValue::Bool(false) => {}
-                _ => return false,
+                guard => {
+                    if symbolic(&guard) {
+                        waiting.push(guard);
+                    }
+                    return false;
+                }
             }
         }
         return false;
     }
-    if let Some(fields) = parts::constructed_fields(at, expected, scope) {
-        return fields.into_iter().any(within);
-    }
-    let Some((function, inputs)) = Function::called(at, scope) else {
-        return false;
-    };
-    let Ok(given) = function.given(inputs) else {
-        return false;
-    };
-    (function.body.declaration.parameters.iter().zip(given))
-        .filter_map(|(parameter, given)| {
-            Some((at.to(given?), function.type_of(parameter.annotation, scope)))
-        })
-        .any(within)
+    let inside = parts::constructed_fields(at, expected, scope)
+        .or_else(|| parts::elements(at, expected))
+        .or_else(|| given_to_a_call(at, scope));
+    // One whose type is not known here is not judged: a literal's value
+    // follows from it (EXPR-5).
+    inside.into_iter().flatten().any(|(part, ty)| {
+        ty.is_some_and(|ty| fails_in_part((part.owner, part.used), Some(&ty), scope, waiting))
+    })
+}
+
+/// What the call `at` of a function that is followed gives its parameters,
+/// each with the parameter's type.
+fn given_to_a_call<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<Vec<(At<'s>, Option<Type>)>> {
+    let (function, inputs) = Function::called(at, scope)?;
+    let given = function.given(inputs).ok()?;
+    let parameters = function.body.declaration.parameters.iter();
+    Some(
+        (parameters.zip(given))
+            .filter_map(|(parameter, given)| {
+                Some((at.to(given?), function.type_of(parameter.annotation, scope)))
+            })
+            .collect(),
+    )
 }
 
 /// Whether `test` holds of a name written in the expression `at`.
@@ -277,10 +304,158 @@ fn failure(expected: Option<&Type>) -> Typed {
 enum End {
     /// With a `return`, and the value it gives.
     Return(Typed),
-    /// After the last, with the value of the region where it has one.
-    Tail(Option<Typed>),
+    /// After the last, with the value of the region.
+    Tail(Typed),
+    /// After the last of a region with no value. It holds `true`, as an
+    /// expression that fails where what was evaluated does ([`owing`]).
+    Done(ConstantValue),
     /// With an evaluation that fails.
     Fails,
+}
+
+/// Whether evaluating `value`, which waits for a generic value parameter, may
+/// fail. To compare what cannot fail cannot either.
+fn may_fail(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Binary(operator, left, right) => {
+            !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
+        }
+        ConstantValue::Unary(UnaryOperator::Not, of) | ConstantValue::Field(of, _) => may_fail(of),
+        ConstantValue::Unary(..)
+        | ConstantValue::Entry(..)
+        | ConstantValue::Constructed { .. }
+        | ConstantValue::Octets { .. }
+        | ConstantValue::RangeLength(..) => symbolic(value),
+        ConstantValue::Choice(parts) => parts.iter().any(may_fail),
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(may_fail),
+        _ => false,
+    }
+}
+
+/// Whether `operator` compares or connects, and gives a `bool`.
+fn gives_a_bool(operator: BinaryOperator) -> bool {
+    use BinaryOperator as Op;
+    matches!(
+        operator,
+        Op::Equal
+            | Op::NotEqual
+            | Op::Less
+            | Op::LessEqual
+            | Op::Greater
+            | Op::GreaterEqual
+            | Op::And
+            | Op::Or
+    )
+}
+
+/// Whether evaluating `value` always evaluates `part`: what an `&&`, an `||`
+/// or a choice may skip does not count (EXPR-6, CTRL-10).
+fn evaluates(value: &ConstantValue, part: &ConstantValue) -> bool {
+    if value.same(part) == Some(true) {
+        return true;
+    }
+    match value {
+        ConstantValue::Unary(_, of)
+        | ConstantValue::Field(of, _)
+        | ConstantValue::Octets { read: of, .. }
+        | ConstantValue::Constructed { from: of, .. } => evaluates(of, part),
+        ConstantValue::Binary(BinaryOperator::And | BinaryOperator::Or, left, _) => {
+            evaluates(left, part)
+        }
+        ConstantValue::Binary(_, left, right)
+        | ConstantValue::Entry(left, right)
+        | ConstantValue::RangeLength(left, right) => {
+            evaluates(left, part) || evaluates(right, part)
+        }
+        ConstantValue::Choice(parts) => {
+            let [guard, then, otherwise] = &**parts;
+            evaluates(guard, part) || evaluates(then, part) && evaluates(otherwise, part)
+        }
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+            values.iter().any(|value| evaluates(value, part))
+        }
+        _ => false,
+    }
+}
+
+/// `value`, which is given after `owed` was evaluated. EXPR-2 evaluates each
+/// argument and a `let` its initializer, read or not, so where an instance
+/// makes `owed` fail this fails too (ERR-9, GEN-7l). A choice says so whose
+/// guard evaluates `owed` and whose two values are both `value`.
+fn owing(
+    owed: &ConstantValue,
+    value: ConstantValue,
+    scope: &Scope,
+) -> Result<ConstantValue, Fault> {
+    if let ConstantValue::List(values) | ConstantValue::Tuple(values) = owed {
+        return values
+            .iter()
+            .try_fold(value, |value, owed| owing(owed, value, scope));
+    }
+    if !may_fail(owed) || matches!(value, ConstantValue::Unevaluated) || evaluates(&value, owed) {
+        return Ok(value);
+    }
+    copies(&value, scope)?;
+    copies(owed, scope)?;
+    let guard = match owed {
+        ConstantValue::Binary(operator, ..) if gives_a_bool(*operator) => owed.clone(),
+        _ => {
+            copies(owed, scope)?;
+            let owed = Box::new(owed.clone());
+            ConstantValue::Binary(BinaryOperator::Equal, owed.clone(), owed)
+        }
+    };
+    Ok(ConstantValue::Choice(Box::new([
+        guard,
+        value.clone(),
+        value,
+    ])))
+}
+
+/// `end`, which is come to after `owed` was evaluated ([`owing`]). The types
+/// are those of the region's own value and of what the function gives.
+fn after(
+    owed: &ConstantValue,
+    end: End,
+    (expected, result): (Option<&Type>, Option<&Type>),
+    scope: &Scope,
+) -> Result<End, Fault> {
+    let held = |read: Typed, ty: Option<&Type>| {
+        if read.failed || !may_fail(owed) {
+            return Ok(read);
+        }
+        let read = fitted(read, ty, scope)?;
+        Ok(Typed::of(owing(owed, read.value, scope)?, read.ty))
+    };
+    Ok(match end {
+        End::Return(read) => End::Return(held(read, result)?),
+        End::Tail(read) => End::Tail(held(read, expected)?),
+        End::Done(value) => End::Done(owing(owed, value, scope)?),
+        End::Fails => End::Fails,
+    })
+}
+
+/// What fails where it is evaluated, as an entry of an empty list does, and
+/// only there (`parts::read_out`).
+fn failing() -> ConstantValue {
+    ConstantValue::Entry(
+        Box::new(ConstantValue::List(Vec::new())),
+        Box::new(ConstantValue::Int(0)),
+    )
+}
+
+/// What a statement that ends so owes, its own value dropped: `true`, or an
+/// expression that fails where the statement does ([`End::Done`]).
+fn dropped(end: End, scope: &Scope) -> Result<ConstantValue, Fault> {
+    match end {
+        End::Done(owed) => Ok(owed),
+        End::Tail(read) if read.failed => Ok(failing()),
+        End::Tail(read) if !matches!(read.value, ConstantValue::Unevaluated) => {
+            owing(&read.value, ConstantValue::Bool(true), scope)
+        }
+        End::Fails => Ok(failing()),
+        End::Tail(_) | End::Return(_) => Err(Fault::NotConstant),
+    }
 }
 
 /// The value function a call names, where it is one that is followed.
@@ -409,10 +584,14 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
                 }
                 locals.push((declared, ty, constant(read.value)));
             }
-            None => {
-                let default = default_of(body, parameter).ok_or(Fault::NotConstant)?;
-                left_out.push((declared, ty, default));
-            }
+            None => match default_of(body, parameter) {
+                Some(default) => left_out.push((declared, ty, default)),
+                // UNIT-8: a nullable parameter that is left out is null.
+                None if matches!(ty, Type::Nullable(_)) => {
+                    locals.push((declared, ty, constant(ConstantValue::Null)));
+                }
+                None => return Err(Fault::NotConstant),
+            },
         }
     }
 
@@ -423,7 +602,8 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .map(|(_, _, default)| default.at)
         .chain([root.used.at])
         .map(|written| body.origin(written).written_node_count as usize)
-        .sum();
+        .sum::<usize>()
+        + CALL;
     let outer = calls.nodes.get();
     Calls::spend(&calls.nodes, nodes, NODES)?;
     let read = evaluated(root, function.file, (locals, left_out), &result, scope);
@@ -476,9 +656,16 @@ fn evaluated(
         arguments: &arguments,
         ..inside
     };
-    match region(root, Some(result), Some(result), &scope)? {
-        End::Return(read) | End::Tail(Some(read)) => fitted(read, Some(result), &scope),
-        End::Tail(None) => Err(Fault::NotConstant),
+    let types = (Some(result), Some(result));
+    let mut end = region(root, types.0, types.1, &scope)?;
+    for (_, argument) in &arguments {
+        if let Argument::Constant(given) = argument {
+            end = after(&given.value, end, types, &scope)?;
+        }
+    }
+    match end {
+        End::Return(read) | End::Tail(read) => fitted(read, Some(result), &scope),
+        End::Done(_) => Err(Fault::NotConstant),
         End::Fails => Ok(failure(Some(result))),
     }
 }
@@ -499,25 +686,90 @@ fn defaulted(at: At, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
 }
 
 /// What an `if` read for its value, whose `arms` are at `at`, comes to where
-/// `scope` follows calls: the one its guards select (CTRL-10).
+/// `scope` follows calls: the one its guards select. CTRL-10: each of the
+/// others is a value of `expected`, the type of its place, too.
 pub(super) fn conditional(
     at: At,
     arms: &[Arm],
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    if scope.constants.followed.is_none() {
+    let Some(calls) = &scope.constants.followed else {
+        return Err(Fault::NotConstant);
+    };
+    let mut taken = Vec::new();
+    let end = decided(at, arms, (expected, None), scope, &mut |arm| {
+        let body = arm.ok_or(Fault::NotConstant)?;
+        taken.push(body);
+        let end = region(at.to(body), expected, None, scope)?;
+        if let End::Tail(read) = &end {
+            admitted(read, expected, scope)?;
+        }
+        Ok(end)
+    })?;
+    // The body of a function that is followed is checked where it is
+    // declared. To follow what it does not evaluate may have no end.
+    if calls.nodes.get() == 0 {
+        for arm in arms.iter().filter(|arm| !taken.contains(&arm.body)) {
+            let used = (calls.steps.get(), calls.copied.get());
+            let read = not_taken(at, arm, expected, scope);
+            calls.steps.set(used.0);
+            calls.copied.set(used.1);
+            read?;
+        }
+    }
+    match end {
+        End::Tail(read) => Ok(read),
+        End::Fails => Ok(failure(expected)),
+        End::Done(_) | End::Return(_) => Err(Fault::NotConstant),
+    }
+}
+
+/// Holds an `arm` that is not evaluated to its place's type, `expected`, and
+/// its guard to `bool`. What this reader does not follow says nothing.
+fn not_taken(at: At, arm: &Arm, expected: Option<&Type>, scope: &Scope) -> Result<(), Fault> {
+    if let Match::Boolean(guard) = &arm.test {
+        let boolean = Type::Scalar(Scalar::Bool);
+        match value(at.to(*guard), Some(&boolean), scope) {
+            // The fault would tell of the value's place, and not the guard's.
+            Ok(read) => admitted(&read, Some(&boolean), scope).map_err(unfit)?,
+            Err(Fault::Mismatch(_)) => return Err(Fault::NotConstant),
+            Err(_) => {}
+        }
+    }
+    // The arms of an `else if` are held to the place one by one.
+    let mut inner = at.to(arm.body).own();
+    if let Term::Region {
+        steps,
+        tail: Some(tail),
+    } = inner.term()
+        && steps.is_empty()
+    {
+        inner = at.to(tail_expression(at, *tail)).own();
+    }
+    if let Term::Select {
+        subject: None,
+        arms,
+    } = inner.term()
+    {
+        return arms
+            .iter()
+            .try_for_each(|arm| not_taken(inner, arm, expected, scope));
+    }
+    match region(at.to(arm.body), expected, None, scope) {
+        Ok(End::Tail(read)) => admitted(&read, expected, scope),
+        Err(fault @ (Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => Err(fault),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `read` is a value of `expected`, or the fault that it is none.
+fn admitted(read: &Typed, expected: Option<&Type>, scope: &Scope) -> Result<(), Fault> {
+    if read.invalid_operands {
         return Err(Fault::NotConstant);
     }
-    let end = decided(at, arms, (expected, None), scope, &mut |arm| match arm {
-        Some(body) => region(at.to(body), expected, None, scope),
-        None => Err(Fault::NotConstant),
-    })?;
-    match end {
-        End::Tail(Some(read)) => Ok(read),
-        End::Fails => Ok(failure(expected)),
-        End::Tail(None) | End::Return(_) => Err(Fault::NotConstant),
-    }
+    copies(&read.value, scope)?;
+    fit(read.clone(), expected, scope.program).map(|_| ())
 }
 
 /// Follows an `if` whose `arms` are at `at`: `follow` is given the arm its
@@ -569,8 +821,8 @@ fn joined(
     (expected, result): (Option<&Type>, Option<&Type>),
     scope: &Scope,
 ) -> Result<End, Fault> {
-    let returned = expected.is_some() && result.is_some()
-        || !matches!(ends, (End::Tail(_), _) | (_, End::Tail(_)));
+    let falls = |end: &End| matches!(end, End::Tail(_) | End::Done(_));
+    let returned = expected.is_some() && result.is_some() || !falls(&ends.0) && !falls(&ends.1);
     if matches!(ends, (End::Fails, End::Fails)) {
         // The guard may fail too, and nothing else it says is read.
         return Ok(End::Fails);
@@ -579,13 +831,19 @@ fn joined(
         return Err(Fault::NotConstant);
     }
     if expected.is_none() && result.is_some() && !returned {
-        // A statement's own value is dropped.
-        return Ok(End::Tail(None));
+        // A statement's own value is dropped, and what it evaluates is not.
+        let (then, otherwise) = (dropped(ends.0, scope)?, dropped(ends.1, scope)?);
+        let nothing = |owed: &ConstantValue| matches!(owed, ConstantValue::Bool(true));
+        return Ok(End::Done(if nothing(&then) && nothing(&otherwise) {
+            owing(&guard, then, scope)?
+        } else {
+            ConstantValue::Choice(Box::new([guard, then, otherwise]))
+        }));
     }
     let ty = if returned { result } else { expected };
     let read = |end: End| match end {
-        End::Return(read) | End::Tail(Some(read)) => fitted(read, ty, scope).map(Some),
-        End::Tail(None) => Err(Fault::NotConstant),
+        End::Return(read) | End::Tail(read) => fitted(read, ty, scope).map(Some),
+        End::Done(_) => Err(Fault::NotConstant),
         End::Fails => Ok(None),
     };
     let (then, otherwise) = (read(ends.0)?, read(ends.1)?);
@@ -602,19 +860,14 @@ fn joined(
             ConstantValue::Unevaluated => Err(Fault::NotConstant),
             value => copies(&value, scope).map(|()| value),
         },
-        // What fails where it is evaluated, as an entry of an empty list
-        // does, and only there (`parts::read_out`).
-        _ => Ok(ConstantValue::Entry(
-            Box::new(ConstantValue::List(Vec::new())),
-            Box::new(ConstantValue::Int(0)),
-        )),
+        _ => Ok(failing()),
     };
     let choice = ConstantValue::Choice(Box::new([guard, kept(then)?, kept(otherwise)?]));
     let read = Typed::of(choice, Some(ty));
     Ok(if returned {
         End::Return(read)
     } else {
-        End::Tail(Some(read))
+        End::Tail(read)
     })
 }
 
@@ -669,6 +922,7 @@ fn statements(
                 }
                 let declared = Location::new(scope.file, name.span);
                 let ty = read.ty;
+                let owed = read.value.clone();
                 let local = constant(read.value);
                 let mut arguments = scope.arguments.to_vec();
                 arguments.push((declared, &local));
@@ -684,7 +938,8 @@ fn statements(
                     arguments: &arguments,
                     ..*scope
                 };
-                return statements(at, rest, tail, (expected, result), &inner);
+                let end = statements(at, rest, tail, (expected, result), &inner)?;
+                return after(&owed, end, (expected, result), scope);
             }
             Term::Leave { .. } => return last(step, None, result, scope),
             Term::Select {
@@ -692,29 +947,33 @@ fn statements(
                 arms,
             } => {
                 return decided(step, arms, (expected, result), scope, &mut |arm| {
+                    let mut owed = ConstantValue::Bool(true);
                     if let Some(body) = arm {
                         match region(at.to(body), None, result, scope)? {
-                            End::Tail(_) => {}
+                            End::Tail(read) if read.failed => return Ok(End::Fails),
+                            end @ (End::Tail(_) | End::Done(_)) => owed = dropped(end, scope)?,
                             end => return Ok(end),
                         }
                     }
-                    statements(at, rest, tail, (expected, result), scope)
+                    let end = statements(at, rest, tail, (expected, result), scope)?;
+                    after(&owed, end, (expected, result), scope)
                 });
             }
             _ => return Err(Fault::NotConstant),
         }
     }
     match tail {
-        // A block's last expression is written as a statement: read the
-        // expression itself.
-        Some(tail) => {
-            let expression = Use {
-                at: at.body.term_site(tail.term),
-                ..tail
-            };
-            last(at.to(expression), expected, result, scope)
-        }
-        None => Ok(End::Tail(None)),
+        Some(tail) => last(at.to(tail_expression(at, tail)), expected, result, scope),
+        None => Ok(End::Done(ConstantValue::Bool(true))),
+    }
+}
+
+/// The expression of the `tail` of a region at `at`: a block's last one is
+/// written as a statement.
+fn tail_expression(at: At, tail: Use) -> Use {
+    Use {
+        at: at.body.term_site(tail.term),
+        ..tail
     }
 }
 
@@ -738,10 +997,10 @@ fn last(
         } if result.is_some() => {
             decided(at, arms, (expected, result), scope, &mut |arm| match arm {
                 Some(body) => region(at.to(body), expected, result, scope),
-                None => Ok(End::Tail(None)),
+                None => Ok(End::Done(ConstantValue::Bool(true))),
             })
         }
-        _ => Ok(End::Tail(Some(value(at, expected, scope)?))),
+        _ => Ok(End::Tail(value(at, expected, scope)?)),
     }
 }
 

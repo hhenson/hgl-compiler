@@ -780,6 +780,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // TYPE-14: a value of a `T?` other than `null` is a T, and is read
     // as one: `[1]` where a `list<f64>?` is expected is a list of
     // `f64`. `null` is held to the whole type by `fit`.
+    let place = expected;
     let expected = expected.map(non_null);
     let at = at.own();
     // A child the parser found missing has been reported there.
@@ -792,7 +793,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     } = at.term()
     {
         return match boolean_conditional(at, arms, scope) {
-            Err(Fault::NotConstant) => computed::conditional(at, arms, expected, scope),
+            Err(Fault::NotConstant) => computed::conditional(at, arms, place, scope),
             read => read,
         };
     }

@@ -1171,6 +1171,171 @@ fn a_const_argument_is_judged_in_its_parts() {
     );
 }
 
+/// FN-1, GEN-7l, ERR-9: what a constructor, a collection or a call given to a
+/// `const` parameter evaluates is judged in each instance where it names a
+/// generic value parameter, though the whole is no value that is worked out
+/// (#1915).
+#[test]
+fn a_part_of_a_const_argument_waits_for_its_instance() {
+    let shared = format!(
+        "{COMPUTED}const fn first(const cs: list<Settings>) -> i64 => cs[0].width\n\
+         const fn field<const M: i64>() -> i64 => depth_of(Settings(width: 4 // M))\n\
+         const fn entry<const M: i64>() -> i64 => first([Settings(width: over(M))])\n\
+         const fn guard<const M: i64>() -> i64 => \
+         depth_of(if 4 // M > 0 {{ Settings(width: 1) }} else {{ Settings(width: 2) }})\n\
+         const fn taken<const M: i64>() -> i64 => \
+         depth_of(if M > 0 {{ Settings(width: 1) }} else {{ Settings(width: 4 // M) }})\n"
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => field<2>() + entry<2>() + guard<2>() + taken<2>()\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => field<0>()\n\
+             const fn b() -> i64 => entry<0>()\n\
+             const fn c() -> i64 => guard<0>()\n\
+             const fn d() -> i64 => taken<0>()\n\
+             const fn e() -> i64 => first([Settings(width: 4 // 0)])\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+        ]
+    );
+}
+
+/// GEN-2, FN-1, ERR-9: a field whose type names a generic parameter of its
+/// struct has the type the constructor or its place gives that, and what
+/// fails there is reported (#1915).
+#[test]
+fn a_field_of_a_generic_struct_is_judged_with_its_type() {
+    let shared = format!(
+        "{COMPUTED}struct Held<T> {{ value: T }}\n\
+         struct Many<T> {{ values: list<T> }}\n\
+         const fn take(const b: Held<i64>) -> i64 => b.value\n\
+         const fn row(const r: Many<i64>) -> i64 => r.values[0]\n\
+         const fn any_of<T>(const v: T) -> i64 => 1\n"
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take(Held<i64>(value: 4 // 2)) + take(Held(value: 1))\n\
+             const fn b() -> i64 => row(Many<i64>(values: [4 // 2])) + any_of(Held<i64>(value: 1))\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => take(Held<i64>(value: 4 // 0))\n\
+             const fn b() -> i64 => take(Held(value: 4 // 0))\n\
+             const fn c() -> i64 => take({{value: 4 // 0}})\n\
+             const fn d() -> i64 => row(Many<i64>(values: [4 // 0]))\n\
+             const fn e() -> i64 => any_of(Held<i64>(value: 4 // 0))\n"
+        )),
+        [
+            "41 type/constant.failure",
+            "42 type/constant.failure",
+            "43 type/constant.failure",
+            "44 type/constant.failure",
+            "45 type/constant.failure",
+        ]
+    );
+}
+
+/// EXPR-2, GEN-7l, ERR-9: an argument and a `let`'s initializer are evaluated
+/// whether or not their value is read, so an instance in which one fails is
+/// rejected (#2414).
+#[test]
+fn what_is_evaluated_and_not_read_still_fails() {
+    let shared = format!(
+        "{COMPUTED}const fn ignore(x: i64) -> i64 => 1\n\
+         const fn unread(x: i64) -> i64 {{\n    let unused = 4 // x\n    return 1\n}}\n\
+         const fn inside(x: i64) -> i64 {{\n    if x < 5 {{\n        let unused = 4 // x\n    }}\n    \
+         return 1\n}}\n\
+         const fn asked(x: i64) -> i64 {{\n    if 4 // x > 0 {{ }}\n    return 1\n}}\n\
+         const fn argument<const N: i64>() -> i64 => sized<f64, ignore(4 // N)>(1.0)\n\
+         const fn initial<const N: i64>() -> i64 => sized<f64, unread(N)>(1.0)\n\
+         const fn nested<const N: i64>() -> i64 => sized<f64, inside(N)>(1.0)\n\
+         const fn guarded<const N: i64>() -> i64 => sized<f64, asked(N)>(1.0)\n"
+    );
+    // The cases start on line 55.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<2>() + initial<2>() + nested<9>() + guarded<2>()\n\
+             const fn b() -> list<f64, 1> => wide<f64, ignore(4 // 2)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => argument<0>()\n\
+             const fn b() -> i64 => initial<0>()\n\
+             const fn c() -> i64 => nested<0>()\n\
+             const fn d() -> i64 => guarded<0>()\n\
+             const fn e() -> i64 => sized<f64, inside(0)>(1.0)\n"
+        )),
+        [
+            "55 type/constant.failure",
+            "56 type/constant.failure",
+            "57 type/constant.failure",
+            "58 type/constant.failure",
+            "59 type/constant.failure",
+        ]
+    );
+}
+
+/// CTRL-10, EXPR-5: each value of an `if` given to a generic value parameter
+/// is a value of the parameter's type, evaluated or not. One that would fail,
+/// or call without end, is not evaluated (#2414).
+#[test]
+fn each_value_of_an_if_has_the_type_of_its_place() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn onward(x: i64) -> i64 => 1 + (if x == 0 {{ 0 }} else {{ onward(x - 1) }})\n\
+             const fn a() -> i64 => sized<f64, (if true {{ 4 }} else {{ 4 // 0 }})>(1.0)\n\
+             const fn b() -> i64 => sized<f64, (if true {{ 4 }} else {{ down(100000) }})>(1.0)\n\
+             const fn c() -> i64 => sized<f64, onward(2)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> i64 => sized<f64, (if true {{ 4 }} else {{ \"bad\" }})>(1.0)\n\
+             const fn b() -> i64 => sized<f64, (if false {{ null }} else {{ 4 }})>(1.0)\n\
+             const fn c() -> i64 => sized<f64, (if true {{ 4 }} else if 1 {{ 5 }} else {{ 6 }})>(1.0)\n\
+             const fn d<const N: i64>() -> i64 => \
+             sized<f64, (if N > 0 {{ 4 }} else {{ \"bad\" }})>(1.0)\n"
+        )),
+        [
+            "36 type/type.mismatch",
+            "37 type/type.mismatch",
+            "38 type/generic.argument_constant",
+            "39 type/type.mismatch",
+        ]
+    );
+}
+
+/// UNIT-8, TYPE-14: a nullable parameter that a call leaves out is null
+/// (#2414).
+#[test]
+fn a_nullable_parameter_left_out_is_null() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn count(x: i64?) -> i64 => 4\n\
+             const fn told(x: i64?) -> i64 => if x == null {{ 3 }} else {{ 5 }}\n\
+             const fn a() -> list<f64, 4> => wide<f64, count()>(1.0)\n\
+             const fn b() -> list<f64, 3> => wide<f64, told()>(1.0)\n\
+             const fn c() -> list<f64, 5> => wide<f64, told(1)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+}
+
 /// GEN-3, GEN-7, TYPE-7: two generic value parameters of one enum that the
 /// `requires` equates are one member, so a type of the one is a type of the
 /// other in the body, as with `i64` (#2514). Without it they are two.

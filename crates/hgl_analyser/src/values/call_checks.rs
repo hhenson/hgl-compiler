@@ -856,13 +856,6 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let expected = substitute_within(&parameter.ty, &map);
-            let known = Some(&expected).filter(|expected| whole(expected));
-            if self
-                .computed_value(source, known)
-                .is_ok_and(|read| self.defer_value_check(&read.value, source))
-            {
-                continue;
-            }
             let what = format!("what the `const` parameter `{}` is given", parameter.name);
             self.report_failed_computation(source, &expected, argument.value.at, &what);
         }
@@ -921,33 +914,24 @@ impl<'a> Typer<'a> {
     /// of, or of an entry at a constant index of, a named fixed value or such
     /// a read. What is written in place is no base of one, `[1][0]`.
     fn is_constant_read(&self, value: &Expr) -> bool {
-        match &value.kind {
-            ExprKind::Constant { .. } | ExprKind::GenericValue { .. } => true,
-            ExprKind::Field { base, .. } => {
-                let payload = match &base.ty {
-                    Type::Atomic(payload) => &**payload,
-                    other => other,
-                };
-                // A native type's property is the runtime's to give (NATIVE-6).
-                let native = matches!(
-                    payload,
+        let admitted = Projection {
+            // A native type's property is the runtime's to give (NATIVE-6).
+            field: &|of| {
+                !matches!(
+                    of,
                     Type::Named {
                         kind: NamedKind::Native,
                         ..
                     }
-                );
-                !native && self.is_constant_read(base)
-            }
-            ExprKind::Index { base, index } => {
-                self.is_constant_read(base) && self.is_constant_expression(index)
-            }
-            ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => {
-                self.is_constant_read(result)
-            }
-            ExprKind::NullRead { value, .. } => self.is_constant_read(value),
-            ExprKind::Unread => self.names_what_is_fixed(value.at),
-            _ => self.is_fixed_name(value, &[]),
-        }
+                )
+            },
+            index: &|index| self.is_constant_expression(index),
+            name: &|base| match base.kind {
+                ExprKind::Unread => self.names_what_is_fixed(base.at),
+                _ => self.is_fixed_name(base, &[]),
+            },
+        };
+        admitted.admits(value)
     }
 
     /// Whether the expression written at `at` reads parts of a name, and each
@@ -1147,33 +1131,55 @@ pub(crate) fn fixed_expression(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bo
     }
 }
 
-/// FN-1 restricts the base of a projection to a named fixed value or an
-/// admitted read. An index is itself a constant expression.
+/// A read of what is fixed that is written with literals, names and symbols.
 fn fixed_read(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bool) -> bool {
-    match &value.kind {
-        ExprKind::Constant { .. } | ExprKind::GenericValue { .. } => true,
-        ExprKind::Field { base, .. } => {
-            let payload = match &base.ty {
-                Type::Atomic(payload) => &**payload,
-                other => other,
-            };
-            // Native properties also use Field in HIR (NATIVE-6). That of
-            // a `bytes` is the language's own (TYPE-24).
+    let admitted = Projection {
+        // Native properties also use Field in HIR (NATIVE-6). That of
+        // a `bytes` is the language's own (TYPE-24).
+        field: &|of| {
             matches!(
-                payload,
+                of,
                 Type::Named {
                     kind: NamedKind::Struct,
                     ..
                 } | Type::Scalar(Scalar::Bytes)
-            ) && fixed_read(base, fixed_binding)
+            )
+        },
+        index: &|index| fixed_expression(index, fixed_binding),
+        name: fixed_binding,
+    };
+    admitted.admits(value)
+}
+
+/// FN-1 restricts the base of a projection to a named fixed value or an
+/// admitted read. An index is itself a constant expression.
+struct Projection<'a> {
+    /// Whether a field or a property of a value of this type is admitted.
+    field: &'a dyn Fn(&Type) -> bool,
+    /// Whether this is a constant index.
+    index: &'a dyn Fn(&Expr) -> bool,
+    /// Whether this names what is fixed.
+    name: &'a dyn Fn(&Expr) -> bool,
+}
+
+impl Projection<'_> {
+    /// Whether `value` is a name that is fixed, or an admitted read of one.
+    fn admits(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Constant { .. } | ExprKind::GenericValue { .. } => true,
+            ExprKind::Field { base, .. } => {
+                let payload = match &base.ty {
+                    Type::Atomic(payload) => &**payload,
+                    other => other,
+                };
+                (self.field)(payload) && self.admits(base)
+            }
+            ExprKind::Index { base, index } => self.admits(base) && (self.index)(index),
+            ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => {
+                self.admits(result)
+            }
+            ExprKind::NullRead { value, .. } => self.admits(value),
+            _ => (self.name)(value),
         }
-        ExprKind::Index { base, index } => {
-            fixed_read(base, fixed_binding) && fixed_expression(index, fixed_binding)
-        }
-        ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => {
-            fixed_read(result, fixed_binding)
-        }
-        ExprKind::NullRead { value, .. } => fixed_read(value, fixed_binding),
-        _ => fixed_binding(value),
     }
 }

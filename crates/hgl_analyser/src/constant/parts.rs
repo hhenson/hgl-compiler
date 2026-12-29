@@ -34,7 +34,9 @@ use super::{
     At, ConstantValue, Constants, DeclarationKind, Fault, Scope, Typed, bound, fit, fits,
     module_constant, name, names_constant_of, operand, value, written_inputs, written_type,
 };
-use crate::body::terms::{Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Role};
+use crate::body::terms::{
+    Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+};
 use crate::body::walk::{self, own};
 use crate::body::{Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
@@ -43,8 +45,9 @@ use crate::constant_terms::{
 use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
+use crate::substitution::substitute_within;
 use crate::type_facts::symbolic;
-use crate::types::{Argument, Constant, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, Detail, NamedKind, Scalar, Type};
 
 /// How deep one part's reading may lead to another's through the
 /// defaults of structs. The parts a constant's own expression reads are
@@ -91,6 +94,14 @@ struct Supplied<'b> {
 }
 
 impl<'b> Supplied<'b> {
+    /// What the parameter is given: a type or a value, where it is known.
+    fn argument(&self, scope: &Scope<'b>) -> Option<Argument> {
+        match self.annotation {
+            Some(_) => Some(self.constant(scope)?.1.clone()),
+            None => place_type(&self.source, scope).map(Argument::Type),
+        }
+    }
+
     /// The value given to a generic value parameter, of the type it is
     /// declared with (GEN-8).
     fn constant(&self, scope: &Scope<'b>) -> Option<&(Type, Argument)> {
@@ -1093,17 +1104,33 @@ fn keyed_fields<'s>(at: At<'s>) -> Option<Vec<(&'s str, Use)>> {
         .then(|| written_inputs(at).into_iter().filter_map(fields).collect())
 }
 
+/// What is written inside a value, with the type of its place where that is
+/// known here.
+type Inside<'s> = Vec<(At<'s>, Option<Type>)>;
+
 /// Each field the constructor `at` of a struct writes, with the type it is
 /// declared with where that is known here: `{width: 3}` constructs what
-/// `expected`, the type of its place, is. `None` where `at` constructs none.
+/// `expected`, the type of its place, is. A generic parameter of the struct
+/// is what that type gives it, or what the constructor writes for it (GEN-2).
+/// `None` where `at` constructs none.
 pub(super) fn constructed_fields<'s>(
     at: At<'s>,
     expected: Option<&Type>,
     scope: &Scope<'s>,
-) -> Option<Vec<(At<'s>, Option<Type>)>> {
+) -> Option<Inside<'s>> {
     let program = scope.program;
     let Term::Apply { head, inputs } = at.term() else {
         return None;
+    };
+    let place = match expected {
+        Some(Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        }) => Some(((*module, *declaration), arguments)),
+        _ => None,
     };
     let (of, written): (_, Vec<(&str, Use)>) = match head {
         Head::Callable(callee) => {
@@ -1116,21 +1143,27 @@ pub(super) fn constructed_fields<'s>(
         }
         _ => {
             let entries = keyed_fields(at)?;
-            let Some(Type::Named {
-                module,
-                declaration,
-                kind: NamedKind::Struct,
-                ..
-            }) = expected
-            else {
-                return None;
-            };
-            ((*module, *declaration), entries)
+            (place?.0, entries)
         }
     };
+    let given = place.filter(|(named, _)| *named == of);
+    let constructor = Place::new(at, scope.file);
+    let supplied = constructor.supplied(of, program);
     let declared = |name: &str| {
-        let written = field_annotation(of, Rc::default(), name, program)?;
-        place_type(&written, scope).filter(|ty| !names_parameter(ty))
+        let ty = match given {
+            Some((_, arguments)) => member_type(program, of, arguments, name)?,
+            None => {
+                let written = field_annotation(of, supplied.clone(), name, program)?;
+                let ty = place_type(&written, scope)?;
+                let own: Vec<(Location, Argument)> = supplied
+                    .iter()
+                    .filter_map(|one| Some((one.at, one.argument(scope)?)))
+                    .collect();
+                let own: Vec<_> = own.iter().map(|(at, given)| (*at, given)).collect();
+                substitute_within(&ty, &own)
+            }
+        };
+        Some(substitute_within(&ty, scope.arguments)).filter(|ty| !names_parameter(ty))
     };
     Some(
         written
@@ -1138,6 +1171,64 @@ pub(super) fn constructed_fields<'s>(
             .map(|(name, used)| (at.to(used), declared(name)))
             .collect(),
     )
+}
+
+/// The type of the field `name` of the struct `of`, a parent's among them,
+/// applied to `arguments`.
+fn member_type(
+    program: &Program,
+    of: (usize, usize),
+    arguments: &[Argument],
+    name: &str,
+) -> Option<Type> {
+    let Detail::Struct(read) = &program.modules[of.0].details[of.1] else {
+        return None;
+    };
+    let member = read.members.iter().find(|member| member.name == name)?;
+    let given: Vec<_> = (read.generics.iter().map(|generic| generic.at))
+        .zip(arguments)
+        .collect();
+    (read.generics.len() == arguments.len()).then(|| substitute_within(&member.ty, &given))
+}
+
+/// Each element, key and value the collection or the tuple written at `at`
+/// holds, whose place has the type `expected`. `None` for anything else.
+pub(super) fn elements<'s>(at: At<'s>, expected: Option<&Type>) -> Option<Inside<'s>> {
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Aggregate(_)),
+        inputs,
+    } = at.term()
+    else {
+        return None;
+    };
+    let mut expected = expected?;
+    while let Type::Nullable(inner) = expected {
+        expected = inner;
+    }
+    let written = (inputs.iter())
+        .filter(|input| input.role == Role::Positional)
+        .map(|input| at.to(input.value));
+    match expected {
+        Type::List { element, .. } | Type::Set(element) => Some(
+            written
+                .map(|used| (used, Some((**element).clone())))
+                .collect(),
+        ),
+        Type::Tuple(types) => Some(written.zip(types.iter().cloned().map(Some)).collect()),
+        Type::Dict { key, value, .. } => Some(
+            written
+                .flat_map(|entry| {
+                    [(Operand::Key, key), (Operand::Value, value)]
+                        .into_iter()
+                        .filter_map(move |(part, ty)| {
+                            let used = operand(entry, part)?.value;
+                            Some((entry.to(used), Some((**ty).clone())))
+                        })
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
 }
 
 /// What the constructor `at` gives the field `name`: its argument, or the
