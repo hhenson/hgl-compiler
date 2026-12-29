@@ -680,8 +680,11 @@ impl Typer<'_> {
                                 Read::Yes
                             };
                             let mut bound = given.clone();
-                            bound
-                                .extend(leaf.bindings.iter().map(|(at, argument)| (*at, argument)));
+                            bound.extend(
+                                leaf.quantifier_arguments
+                                    .iter()
+                                    .map(|(at, argument)| (*at, argument)),
+                            );
                             let values = self.read_by_value(&leaf.node, &bound);
                             read.extend(values.into_iter().map(|(at, read)| (at, read.min(most))));
                         }

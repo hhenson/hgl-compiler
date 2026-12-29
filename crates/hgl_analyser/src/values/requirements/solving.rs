@@ -118,13 +118,13 @@ pub(in crate::values) struct PredicateReads {
 pub(in crate::values) struct PredicateRead {
     pub(in crate::values) node: SourceUse,
     pub(in crate::values) conditional: bool,
-    pub(in crate::values) bindings: Vec<(Location, Argument)>,
+    pub(in crate::values) quantifier_arguments: Vec<(Location, Argument)>,
 }
 
 impl PredicateReads {
     /// GEN-17: a representative key cannot decide a value expression.
     pub(super) fn record(&self, node: &SourceUse, keys: &[ConstraintKey<'_>]) {
-        let bindings = keys
+        let quantifier_arguments = keys
             .iter()
             .filter(|key| key.exact)
             .map(|key| (key.at, key.argument.clone()))
@@ -132,7 +132,7 @@ impl PredicateReads {
         self.leaves.borrow_mut().push(PredicateRead {
             node: node.clone(),
             conditional: self.conditional.get(),
-            bindings,
+            quantifier_arguments,
         });
     }
 }
