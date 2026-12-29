@@ -981,6 +981,141 @@ const fn through_parameter(schemas: const fn(i64) -> i64) -> i64 => schemas(2)
     );
 }
 
+/// GEN-19, GEN-19b, GEN-20, EXPR-7: memberless values reject invalid
+/// reads and writes. A program candidate gives the dot its result type.
+#[test]
+fn memberless_values_use_member_candidates() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+const fn number(n: i64) -> i64 => n.foo #! name/member.unknown EXPR-7
+const fn text(s: str) -> i64 => s.foo #! name/member.unknown EXPR-7
+const fn anything(a: any) -> i64 => a.foo #! name/member.unknown EXPR-7
+const fn pair(t: tuple<i64, str>) -> i64 => t.foo #! name/member.unknown EXPR-7
+const fn list_read(xs: list<i64>) -> i64 => xs.length #! name/member.unknown EXPR-7
+const fn set_read(xs: set<i64>) -> i64 => xs.foo #! name/member.unknown EXPR-7
+const fn dict_read(xs: dict<str, i64>) -> i64 => xs.foo #! name/member.unknown EXPR-7
+const fn named(xs: list<i64>) -> i64 => getattr_(name: "length", value: xs) #! name/member.unknown EXPR-7
+const fn runtime(xs: list<i64>, name: str) -> i64 => getattr_(xs, name) #! operator/operator.no_candidate GEN-5
+const fn enum_read(side: Side) -> bool => side.buy #! operator/operator.no_candidate GEN-19
+fn atomic_read(xs: atomic<list<i64>>) -> i64 => xs.foo #! name/member.unknown EXPR-7
+const fn bump(var v: i64) { v += 1 }
+const fn writes(input: i64) -> i64 {
+    var n = input
+    n.foo = 1 #! name/member.unknown EXPR-7
+    n.foo += 1 #! name/member.unknown EXPR-7
+    n.foo.bar = 1 #! name/member.unknown EXPR-7
+    bump(n.foo) #! name/member.unknown EXPR-7
+    return n
+}
+"#,
+    )]);
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+enum Side { buy, sell }
+impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy
+impl const fn getattr_(value: i64, const name: str) -> str => name
+const fn bought(side: Side) -> bool => side.buy
+const fn typed(n: i64) -> str => n.foo + getattr_(n, "bar")
+const fn writes(input: i64) -> i64 {
+    var n = input
+    n.foo = "x" #! name/member.unknown EXPR-7
+    return n
+}
+"#,
+    )]);
+}
+
+/// GEN-19 condition 6, TYPE-2: these names belong to date and clock
+/// types and must not receive the memberless-type diagnostic.
+#[test]
+fn date_and_clock_properties_are_not_memberless() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn date_year(d: date) -> i64 => d.year
+const fn time_hour(t: time) -> i64 => t.hour
+const fn zoned_minute(t: zoned_time) -> i64 => t.minute
+const fn civil_month(d: civil_datetime) -> i64 => d.month
+const fn utc_second(d: datetime) -> i64 => d.second
+const fn zoned_day(d: zoned_datetime) -> i64 => d.day
+"#,
+    )]);
+}
+
+/// GEN-19, GEN-7: reject a member after its base settles in the graph.
+#[test]
+fn memberless_base_settles_in_a_graph_instance() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn read<T>(const input: T) -> i64 {
+    let held = if predicate(input) { 5 }
+    let selected = held.foo
+    return 1
+}
+fn instance() -> i64 => read(1) #! name/member.unknown EXPR-7
+"#,
+    )]);
+}
+
+/// GEN-20e, GEN-7: a deferred getter needs a setter even when the
+/// assignment reaches through a read-only string position.
+#[test]
+fn deferred_member_assignment_checks_for_a_setter_through_a_string_index() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn getattr_(value: i64, const name: str) -> str => name
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn assign_inside<T>(const input: T) -> i64 {
+    var held = if predicate(input) { 5 }
+    held.foo[0] = "x"
+    return 1
+}
+fn instance() -> i64 => assign_inside(1) #! name/member.unknown EXPR-7
+"#,
+    )]);
+}
+
+/// GEN-5, GEN-7, GEN-20e: a deferred read keeps its output request,
+/// while a plain assignment asks for a setter without selecting a getter.
+#[test]
+fn member_overloads_respect_the_read_or_write_place() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn getattr_(value: i64, const name: str) -> i64 => value
+impl const fn getattr_(value: i64, const name: str) -> str => name
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+fn read<T>(const input: T) -> str {
+    let held = if predicate(input) { 5 }
+    return held.foo
+}
+fn read_call<T>(const input: T) -> str {
+    let held = if predicate(input) { 5 }
+    return getattr_(held, "foo")
+}
+fn instance() -> str => read(1)
+fn call_instance() -> str => read_call(1)
+const fn assign_member(input: i64) -> i64 {
+    var n = input
+    n.foo = "x" #! name/member.unknown EXPR-7
+    return n
+}
+"#,
+    )]);
+}
+
 /// GEN-19b/e, GEN-5f: a result owns value and error. Other names follow
 /// the success type, including a constrained parameter, or use candidates.
 #[test]
@@ -992,7 +1127,7 @@ struct Quote { bid: f64 }
 const fn maybe<S>(p: S?) -> f64 requires S in struct => getattr_(p, "bid")
 fn whole<S>(p: atomic<S>) -> f64 requires S in struct => getattr_(p, "bid")
 const fn listed<S>(p: S?) -> f64 requires S in {Quote} => getattr_(p, "bid")
-const fn missing(r: result<i64, error>) -> result<i64, error> => ok(getattr_(r, "foo")) #! operator/operator.no_candidate GEN-5
+const fn missing(r: result<i64, error>) -> result<i64, error> => ok(getattr_(r, "foo")) #! name/member.unknown EXPR-7
 const fn generic<S>(r: result<S, error>) -> result<i64, error> => ok(getattr_(r, "foo")) #! operator/operator.no_candidate GEN-5
 "#,
     )]);
@@ -1002,6 +1137,7 @@ const fn generic<S>(r: result<S, error>) -> result<i64, error> => ok(getattr_(r,
 enum Side { buy, sell }
 impl const fn getattr_<C>(value: C, const name: str) -> i64 => 100
 const fn buy(r: result<Side, error>) -> i64 => getattr_(r, "buy")
+const fn buy_dot(r: result<Side, error>) -> i64 => r.buy
 struct Quote { bid: i64 }
 const fn open<S>(r: result<S, error>) -> result<i64, error> => ok(getattr_(r, "mid"))
 const fn missing(r: result<Quote, error>) -> result<i64, error> => open(r) #! name/member.unknown EXPR-7

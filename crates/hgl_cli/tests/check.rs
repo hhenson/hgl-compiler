@@ -1031,8 +1031,12 @@ export const fn paint() -> i64 => shade([.red])",
         ),
     ] {
         write(&root, "lib.hgl", &format!("module lib\n{library}\n"));
+        // ERR-10: dropping the callback result can already warn in an
+        // ordinary check. Listing open calls must preserve diagnostics.
+        let ordinary = hgl(&["check", &argument(&root)]);
+        assert_eq!(ordinary.status.code(), Some(0), "{operator}");
         let output = hgl(&["check", "--open-calls", &argument(&root)]);
-        assert_eq!(text(&output.stderr), "", "{operator}");
+        assert_eq!(text(&output.stderr), text(&ordinary.stderr), "{operator}");
         assert_eq!(output.status.code(), Some(1), "{operator}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let calls = report["calls"].as_array().unwrap();
