@@ -5,6 +5,7 @@
 
 #include <array>
 #include <expected>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -140,6 +141,23 @@ struct InnerBaseField {
 
 template <>
 struct Inner<char> : InnerBaseField {};
+
+template <>
+struct Inner<signed char> final {
+    int id{};
+    hglrt::recursive<Outer<signed char>> back;
+};
+
+using FinalPeer = Inner<signed char>;
+using FinalPair = std::pair<int, hglrt::recursive<Outer<signed char>>>;
+
+[[maybe_unused]] bool operator==(const FinalPair& a, const FinalPeer& b) { return a.first == b.id; }
+[[maybe_unused]] bool operator==(const FinalPeer& a, const FinalPair& b) { return a.id == b.first; }
+
+using ListPeer = Inner<wchar_t>;
+
+[[maybe_unused]] bool operator==(std::initializer_list<ListPeer>, const ListPeer&) { return false; }
+[[maybe_unused]] bool operator==(const ListPeer&, std::initializer_list<ListPeer>) { return false; }
 
 template <>
 struct Inner<unsigned short> {
@@ -515,6 +533,11 @@ struct hglrt::fields<Inner<short>> {
 };
 
 template <>
+struct hglrt::fields<FinalPeer> {
+    static constexpr auto members = std::tuple{&FinalPeer::id, &FinalPeer::back};
+};
+
+template <>
 struct hglrt::fields<Inner<unsigned short>> {
     using Peer = Inner<unsigned short>;
     static constexpr auto members = std::tuple{&Peer::id, &Peer::back};
@@ -864,6 +887,10 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // TYPE-8: neither an id nor a pair of all fields can compare two peers.
     check_missing_equality(Outer<short>{Inner<short>{}});
     check_missing_equality(Outer<unsigned short>{Inner<unsigned short>{}});
+    // TYPE-6, TYPE-8: the braced operand can match a pair for a final peer
+    // or an initializer list for a non-final peer. Neither compares peers.
+    check_missing_equality(Outer<signed char>{FinalPeer{}});
+    check_missing_equality(Outer<wchar_t>{ListPeer{}});
     check_missing_equality(Outer<str>{Inner<str>{}});
     // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.
     // Entering through the peer must not select the member first.

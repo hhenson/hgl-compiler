@@ -451,14 +451,46 @@ consteval bool check_arguments() {
 template <class T>
 struct aggregate_operand : T {};
 
+// Braces can also match an unrelated list or a class constructed from
+// the fields. Recheck an ambiguous result without braces. For a derived
+// operand the fallback binds the right side exactly and loses on the
+// left. The real operator needs a derived-to-base conversion on the right.
+template <class T>
+fallback operator==(marker, const aggregate_operand<T>&);
+
+// A final aggregate cannot supply a derived operand. Give conversions to
+// the existing value and to marker equal rank. Neither requires building
+// a new aggregate or instantiating any default field initializers.
+template <class T>
+struct final_operand {
+    const T& value;
+    operator const T&() const { return value; }
+
+    friend fallback operator==(const T&, marker) { return {}; }
+};
+
 template <class T>
 consteval bool check_free() {
     if constexpr (std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T>) {
-        return check_arguments<T, aggregate_operand<T>>();
+        if constexpr (check_arguments<T, aggregate_operand<T>>()) {
+            return true;
+        } else {
+            return requires(const T& lhs, const aggregate_operand<T>& rhs) {
+                { operator==(lhs, rhs) } -> std::same_as<fallback>;
+            };
+        }
     } else if constexpr (std::is_aggregate_v<T>) {
         // Supply every reflected field, including inherited ones.
         return []<class Owner, class... Fields>(const std::tuple<Fields Owner::*...>&) {
-            return check_arguments<T, Fields...>();
+            if constexpr (check_arguments<T, Fields...>()) {
+                return true;
+            } else if constexpr (sizeof...(Fields) > 1) {
+                return requires(const T& lhs, const final_operand<T>& rhs) {
+                    { operator==(lhs, rhs) } -> std::same_as<fallback>;
+                };
+            } else {
+                return false;
+            }
         }(fields<T>::members);
     } else {
         // Non-aggregates need no constructor accepting their fields.
