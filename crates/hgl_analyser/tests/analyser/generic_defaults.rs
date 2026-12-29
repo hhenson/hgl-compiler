@@ -518,6 +518,11 @@ fn skipped_comparisons_use_the_omitting_calls_types() {
             "{}",
             checked.report
         );
+        assert!(
+            !checked.report.contains("generic.argument_constant"),
+            "{}",
+            checked.report
+        );
     }
     let checked = module(concat!(
         "const fn n<T, const x: T, const on: bool = true || 1 == x>() -> bool => on\n",

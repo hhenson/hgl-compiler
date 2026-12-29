@@ -1081,17 +1081,30 @@ impl<'a> Typer<'a> {
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
-                                self.results.diagnostics.emit(error(
-                                    Category::Type,
-                                    codes::GENERIC_ARGUMENT_CONSTANT,
+                                // EXPR-6: a skipped operand can lack a constant
+                                // value and still have a known type. Report an
+                                // invalid operator before the fallback GEN-8 error.
+                                let before = self.results.diagnostics.len();
+                                self.check_default_operators(
                                     at,
-                                    format!(
-                                        "this leaves `{}` to its default, `{}`, which gives no \
-                                         compile-time constant for this call",
-                                        generic.name, constant.text
-                                    ),
-                                    "GEN-8",
-                                ));
+                                    declaration,
+                                    generics,
+                                    &[index],
+                                    found,
+                                );
+                                if self.results.diagnostics.len() == before {
+                                    self.results.diagnostics.emit(error(
+                                        Category::Type,
+                                        codes::GENERIC_ARGUMENT_CONSTANT,
+                                        at,
+                                        format!(
+                                            "this leaves `{}` to its default, `{}`, which gives no \
+                                             compile-time constant for this call",
+                                            generic.name, constant.text
+                                        ),
+                                        "GEN-8",
+                                    ));
+                                }
                                 constant.value = ConstantValue::Unknown;
                             }
                             found[index] = Some(Argument::Constant(constant));
