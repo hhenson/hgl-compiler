@@ -738,7 +738,11 @@ pub(crate) fn fit(
             let value = refitted(read.parts, Keyed::Member, element, program)?;
             Typed::of(value, Some(expected.clone()))
         }
-        (ConstantValue::Set(values, _), Type::Set(element)) if values.is_empty() => {
+        // `{,}` says no type of its members; an empty constant has its own.
+        (ConstantValue::Set(values, _), Type::Set(element))
+            if values.is_empty()
+                && !matches!(&read.ty, Some(Type::Set(own)) if **own != Type::Unknown) =>
+        {
             let value = Keyed::Member.collection(Vec::new(), Vec::new(), Some(element));
             Typed::of(value, Some(expected.clone()))
         }
@@ -2457,7 +2461,10 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                     return Ok(side);
                 };
                 let failed = side.failed;
-                let value = fit(side, Some(expected), scope.program)?;
+                let mut value = fit(side, Some(expected), scope.program)?;
+                if holds_brackets(&value, expected) {
+                    value = ConstantValue::Unevaluated;
+                }
                 Ok(Typed {
                     failed,
                     ..Typed::of(value, Some(expected.clone()))
@@ -2518,6 +2525,23 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
         failed,
         ..Typed::of(value, Some(ty))
     })
+}
+
+/// True where `value`, read for a place of type `of`, holds brackets for a
+/// dictionary as they read ([`Open::Brackets`]). They are no dictionary, so
+/// braces that hold them are not worked out (#4064).
+fn holds_brackets(value: &ConstantValue, of: &Type) -> bool {
+    match (value, of) {
+        (_, Type::Nullable(inner)) => holds_brackets(value, inner),
+        (ConstantValue::List(_), Type::Dict { .. }) => true,
+        (ConstantValue::List(values), Type::List { element, .. }) => {
+            values.iter().any(|value| holds_brackets(value, element))
+        }
+        (ConstantValue::Tuple(values), Type::Tuple(elements)) => {
+            (values.iter().zip(elements)).any(|(value, element)| holds_brackets(value, element))
+        }
+        _ => false,
+    }
 }
 
 /// The key and the value of a dictionary's entry, as the tuple a
@@ -4082,15 +4106,13 @@ pub(crate) fn repeated_when_given(
         return Some(repeated);
     }
     let placed = |part: &ConstantValue| parts::read_out(&part.substituted(given), known.0, known.1);
-    let placed: Vec<ConstantValue> = parts.iter().map(placed).collect();
-    let (one, other) = kind.repeated(&placed)?;
-    let (one, other) = (*places.get(one)?, *places.get(other)?);
-    // The parts stand in one order however they are written.
-    let places = if one.span.start <= other.span.start {
-        (one, other)
-    } else {
-        (other, one)
-    };
+    // The parts stand in one order however they are written: the first that
+    // repeats another is told in the order of the source.
+    let mut placed: Vec<_> = places.iter().zip(parts.iter().map(placed)).collect();
+    placed.sort_by_key(|(place, _)| place.span.start);
+    let (places, placed): (Vec<Location>, Vec<ConstantValue>) = placed.into_iter().unzip();
+    let (first, again) = kind.repeated(&placed)?;
+    let places = (*places.get(first)?, *places.get(again)?);
     Some(Repeated { kind, places })
 }
 

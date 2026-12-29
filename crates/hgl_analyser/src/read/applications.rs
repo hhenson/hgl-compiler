@@ -27,6 +27,7 @@ fn arguments(count: u64) -> String {
 
 /// The parameters that written arguments are given to, and how the
 /// arguments divide among them (GEN-10).
+#[derive(Clone)]
 struct Slots {
     /// The name and kind of each.
     parameters: Vec<(String, Kind)>,
@@ -44,6 +45,23 @@ struct Slots {
 /// A written argument: its own kind, unknown where nothing tells it, the
 /// pack it spreads, and how many arguments it stands for.
 type Written = (Kind, Option<Location>, Beside);
+
+/// GEN-10d, GEN-14: an application whose arguments are judged together
+/// ([`Reader::judge_list`]). Where one names a parameter of the declaration
+/// whose kind settles only once the whole signature is read (GEN-13), the
+/// application is judged again then ([`Reader::judge_open_lists`]).
+pub(super) struct OpenList {
+    /// The parameters of the struct applied.
+    given: Slots,
+    /// The struct, and its name.
+    target: Option<Id>,
+    target_name: String,
+    /// The arguments, and the parameter that each one with no kind yet names.
+    listed: Vec<Written>,
+    plain: Vec<(usize, Location)>,
+    /// The first expansion whose length is a range.
+    argument: Use,
+}
 
 /// A written argument before it is read.
 struct Entry {
@@ -593,7 +611,7 @@ impl Reader<'_> {
                         }
                         // Past the limit neither check has an answer.
                         if tries.past() {
-                            self.length_limit(name, declaration);
+                            self.length_limit(self.at(name.span), declaration);
                         }
                         arguments
                     }
@@ -878,12 +896,12 @@ impl Reader<'_> {
     /// Reports an application whose arguments the compiler stopped trying
     /// to fit to the parameters. It is a limit of this compiler, and says
     /// nothing of whether they fit (GEN-10).
-    fn length_limit(&mut self, name: &TokenSite, declaration: &Declaration) {
+    fn length_limit(&mut self, at: Location, declaration: &Declaration) {
         self.diagnostics.emit(
             local_error(
                 Category::Type,
                 codes::local::LENGTH_LIMIT,
-                self.at(name.span),
+                at,
                 format!(
                     "the compiler stopped before it could tell whether these arguments fit \
                      `{}`: the type packs among them have too many possible lengths",
@@ -1123,6 +1141,8 @@ impl Reader<'_> {
         } = &parameters;
         let reported = self.diagnostics.len();
         let mut written: Vec<Written> = Vec::new();
+        // The arguments that name a parameter whose kind is not settled.
+        let mut plain: Vec<(usize, Location)> = Vec::new();
         // The first expansion whose length is a range.
         let mut ranged = None;
         let mut arguments = Vec::new();
@@ -1438,8 +1458,17 @@ impl Reader<'_> {
                     Kind::Type
                 }
                 Some(Argument::Type(Type::Named { .. })) => Kind::Type,
+                // GEN-14: so is a parameter that is settled as one.
+                Some(Argument::Type(ty)) if self.is_type_parameter(ty) => Kind::Type,
                 _ => Kind::Unknown,
             };
+            if own_kind == Kind::Unknown
+                && self.in_signature
+                && let Some(Argument::Type(Type::Parameter { at, .. })) =
+                    arguments.get(argument_index)
+            {
+                plain.push((written.len(), *at));
+            }
             written.push((own_kind, source, (at_least, at_most)));
             if at_most != Some(at_least) {
                 ranged.get_or_insert(argument);
@@ -1472,20 +1501,76 @@ impl Reader<'_> {
         if given.after > 0
             && self.diagnostics.len() == reported
             && let Some(argument) = ranged
-            && given.placed(&written, false, tries) == Ok(true)
-            && given.placed(&written, true, tries) == Ok(false)
         {
-            let message = format!(
-                "no number of types that `{}` may hold gives each parameter of `{target_name}` \
-                 an argument of its kind",
-                self.text(argument)
-            );
-            self.argument_kind(argument, Some(message));
+            let open = OpenList {
+                given: given.clone(),
+                target,
+                target_name: target_name.clone(),
+                listed: written,
+                plain,
+                argument,
+            };
+            self.judge_list(open, tries);
         }
         // GEN-8, GEN-13: resolve deferred dependent value arguments once
         // every parameter in the same `<...>` list has been read.
         self.evaluate_deferred(deferred, places, held.as_ref(), &mut bound, &mut arguments);
         arguments
+    }
+
+    /// Reports an application for which no length of its packs gives each
+    /// parameter of `target` an argument of its kind, at the expansion
+    /// `argument` (GEN-10d, GEN-14).
+    fn no_length_fits(&mut self, argument: Use, target: &str) {
+        let message = format!(
+            "no number of types that `{}` may hold gives each parameter of `{target}` \
+             an argument of its kind",
+            self.text(argument)
+        );
+        self.argument_kind(argument, Some(message));
+    }
+
+    /// Reports an application that fits by the number of its arguments and,
+    /// by their kinds, for no length of its packs. One that fits so far is
+    /// kept where the kind of an argument is still to settle.
+    fn judge_list(&mut self, open: OpenList, tries: &mut Tries) {
+        if open.given.placed(&open.listed, false, tries) != Ok(true) {
+            return;
+        }
+        match open.given.placed(&open.listed, true, tries) {
+            Ok(false) => self.no_length_fits(open.argument, &open.target_name),
+            Ok(true)
+                if !open.plain.is_empty()
+                    && (self.open_lists.iter()).all(|other| other.argument != open.argument) =>
+            {
+                self.open_lists.push(open);
+            }
+            _ => {}
+        }
+    }
+
+    /// GEN-13, GEN-14: judges the applications of the signature that named a
+    /// parameter before its kind was settled.
+    pub(super) fn judge_open_lists(&mut self) {
+        for open in std::mem::take(&mut self.open_lists) {
+            let mut listed = open.listed;
+            for (at, declared) in open.plain {
+                if let Some(generic) = self.generics.iter().find(|generic| generic.at == declared) {
+                    listed[at].0 = Kind::of(&generic.kind);
+                }
+            }
+            match open.given.placed(&listed, true, &mut Tries::default()) {
+                Ok(true) => {}
+                Ok(false) => self.no_length_fits(open.argument, &open.target_name),
+                Err(Undecided) => {
+                    if let Some((module, declaration)) = open.target {
+                        let at = self.location(open.argument);
+                        let declared = &self.program.modules[module].declarations[declaration];
+                        self.length_limit(at, declared);
+                    }
+                }
+            }
+        }
     }
 
     /// Evaluates the value arguments that waited for other arguments of the
