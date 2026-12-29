@@ -637,9 +637,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Hand-wired selections follow integer keys through loss and recovery.
+- Hand-wired selections follow keys of any type through loss and recovery.
   A node can read a missing child as an invalid input (#3860).
-- Other key types in references and generated selection remain open.
+- Generated selection remains open.
 
 ## IDX-7
 
@@ -1054,8 +1054,8 @@ hgraph: partial
 hgl-rust: partial
 
 - An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
-- Hand-wired references name an entry of a dictionary with `i64` keys by its table, slot and generation. A saved position expires when a list shrinks past it. See `graph::refs`, `graph::selections` and `table::endpoint`.
-- Left: references to entries by keys of another type (#3724), and generated code.
+- Hand-wired references name an entry of a dictionary by its table, slot and generation, whatever type its keys have (#3724). A saved position expires when a list shrinks past it. See `graph::refs`, `graph::keys`, `graph::selections` and `table::endpoint`.
+- Left: generated code.
 
 ## END-11
 
