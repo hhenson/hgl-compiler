@@ -258,7 +258,8 @@ fn resized(step: i64) -> list<i64> {
         invalidate(out)
         if step != 4 { out = delta<list<i64>>(size_modified: 2) }
         if step == 2 { out = delta<list<i64>>(size_modified: -1) }
-        if step == 3 { out = delta<list<i64>>(size_modified: -2) }
+        # TIME-7: use a runtime count to exercise the runtime rejection.
+        if step == 3 { out = delta<list<i64>>(size_modified: 1 - step) }
         out = delta<list<i64>>()
     }
 }

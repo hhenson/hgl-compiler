@@ -39,6 +39,10 @@
 //! leaves them out has an instance for each set of arguments in use,
 //! which lowering says as the search goes ([`monomorphise_with`]).
 //!
+//! A call of a dispatch asks for each implementation that it can choose, in
+//! every program that calls it, and for the default block only where it is
+//! one of them (GEN-39c.7, GEN-39e).
+//!
 //! It ends: an instance is made once for its key; no more instances of
 //! one declaration are made from one call than [`crate::INSTANCES`]; and
 //! the target's limits ([`CallableLimits`]) bound the size, depth and
@@ -834,11 +838,14 @@ impl Monomorphised {
         found
     }
 
-    /// The instance of a call, or for an ask of a mesh those of the
-    /// implementations that a program chooses from for these arguments
-    /// (GEN-40): its block and its candidates, each for the arguments in use.
-    /// An ask that no application or test reaches has no table to choose from,
-    /// and asks for the block.
+    /// The instance of a call, or those of the implementations that a program
+    /// chooses from, each for the arguments in use.
+    ///
+    /// For a call of a dispatch they are those that it can choose. The default
+    /// block is one only where some struct can take it there (GEN-39c.7,
+    /// GEN-39e.7). For an ask of a mesh they are its block and its candidates
+    /// (GEN-40). An ask that no application or test reaches has no table to
+    /// choose from, and asks for the block.
     fn call_requests(
         &self,
         program: &Program,
@@ -846,6 +853,15 @@ impl Monomorphised {
         arguments: &[Argument],
         at: Location,
     ) -> Vec<Asked> {
+        if crate::dispatch_selector(program, callee, arguments).is_some() {
+            let choices = crate::dispatch_choices(program, callee, arguments);
+            let arms = choices.iter().flat_map(|choice| &choice.arms);
+            return arms
+                .filter_map(|arm| {
+                    self.call_request(program, &arm.callee, &arm.arguments(arguments), at)
+                })
+                .collect();
+        }
         let mesh = callee.declaration().is_some_and(|(module, declaration)| {
             program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
         });
@@ -858,7 +874,7 @@ impl Monomorphised {
             let request = self.call_request(program, callee, arguments, at);
             return request.into_iter().collect();
         }
-        let calls = tables.iter().flat_map(|(_, calls)| calls);
+        let calls = tables.iter().flat_map(|(_, calls)| calls).flatten();
         calls
             .filter_map(|(callee, arguments)| self.call_request(program, callee, arguments, at))
             .collect()
@@ -1011,7 +1027,10 @@ impl Monomorphised {
         callee: &Callee,
         arguments: &[Argument],
     ) -> Vec<Chosen> {
-        let body = |(callee, arguments): &(Callee, Vec<Argument>)| {
+        let body = |call: &Option<(Callee, Vec<Argument>)>| {
+            let Some((callee, arguments)) = call else {
+                return ChosenBody::Unreached;
+            };
             if !self.instanced_call(program, callee) {
                 return ChosenBody::Declared;
             }
@@ -1091,6 +1110,9 @@ pub enum ChosenBody {
     Instance(usize),
     /// By an instance that the pass did not make ([`Missing`]).
     Unmade,
+    /// Not for this call: the struct that its argument is known to be never
+    /// takes the implementation (GEN-39e.7).
+    Unreached,
 }
 
 /// Why the pass made no instance for a call that asks for one.

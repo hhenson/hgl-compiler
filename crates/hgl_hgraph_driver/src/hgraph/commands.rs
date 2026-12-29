@@ -411,21 +411,22 @@ impl<'a> BuildRequest<'a> {
             hgl_hgraph::RETURNING_PASSES,
             &mut unwritten,
         );
-        let mut output = if let Some(path) = application {
-            hgl_hgraph::transpile_entries(
-                &lowered,
-                &position,
-                kept,
-                hgl_hgraph::Entries::Application(path),
-                &mut unwritten,
-            )
-        } else if !self.tests {
-            hgl_hgraph::transpile_production(&lowered, &position, self.debug, kept, &mut unwritten)
-        } else if self.debug {
-            hgl_hgraph::transpile_for_debugger(&lowered, &position, kept, &mut unwritten)
+        let entries = if let Some(path) = application {
+            hgl_hgraph::Entries::Application(path)
+        } else if self.tests {
+            hgl_hgraph::Entries::All
         } else {
-            hgl_hgraph::transpile_with_positions(&lowered, &position, kept, &mut unwritten)
+            hgl_hgraph::Entries::Production
         };
+        let mut output = hgl_hgraph::transpile_project(
+            &lowered,
+            &position,
+            kept,
+            entries,
+            self.debug,
+            &|at| super::library_source(trees, at),
+            &mut unwritten,
+        );
         if self.debug {
             output
                 .files
