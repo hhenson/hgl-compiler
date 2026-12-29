@@ -5178,7 +5178,9 @@ fn holds_subtree(
                     typed_alike(&written(other)?, &ty, of)
                 })
             };
-            if let Some(held) = scope.and_then(|scope| identity::one_type(node, scope, keys)) {
+            if let Some(held) = scope.and_then(|scope| {
+                identity::one_type(node, |operand| (scope.symbolic)(operand, keys))
+            }) {
                 return Some(held);
             }
             // GEN-3e: a struct, or one that inherits from it. A type of the

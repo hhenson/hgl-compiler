@@ -619,6 +619,48 @@ pub(in crate::values) struct FiniteDomains {
 }
 
 impl FiniteDomains {
+    /// GEN-7d.1, GEN-10h.1: keep exact type relationships for parameters
+    /// and selected fields even when there are no finite choices to enumerate.
+    pub(super) fn symbolic_types(&self, slots: &[(Location, &str)]) -> Vec<(Location, Argument)> {
+        let mut representatives = vec![None; self.groups.len()];
+        let mut shapes = vec![None; slots.len()];
+        for (slot, &(at, _)) in slots.iter().enumerate() {
+            if let Some(group) = self.group(&FiniteSlot::Parameter(at)) {
+                let first = *representatives[group].get_or_insert(slot);
+                let (representative, name) = slots[first];
+                if at != representative {
+                    shapes[slot] = Some(Argument::Type(Type::Parameter {
+                        name: name.to_owned(),
+                        at: representative,
+                    }));
+                }
+            }
+        }
+        for (at, alternatives) in &self.dependent {
+            let [TypeAlternative::Written(ty, _)] = alternatives.as_slice() else {
+                continue;
+            };
+            let Some(slot) = slots.iter().position(|(location, _)| location == at) else {
+                continue;
+            };
+            let slot = self
+                .group(&FiniteSlot::Parameter(*at))
+                .and_then(|group| representatives[group])
+                .unwrap_or(slot);
+            shapes[slot].get_or_insert_with(|| Argument::Type(ty.clone()));
+        }
+        let locations: Vec<_> = slots.iter().map(|&(at, _)| at).collect();
+        super::equated::resolve_nested_shapes(&locations, &mut shapes);
+        locations
+            .into_iter()
+            .zip(shapes)
+            .filter_map(|(at, shape)| match shape {
+                Some(Argument::Type(ty)) if whole(&ty) => Some((at, Argument::Type(ty))),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn group(&self, slot: &FiniteSlot) -> Option<usize> {
         self.groups
             .iter()

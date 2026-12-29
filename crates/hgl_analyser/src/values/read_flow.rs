@@ -115,6 +115,8 @@ pub(super) struct Flow {
     /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
+    /// Exact type relationships used in declaration-time conversions (GEN-7d).
+    conversion_types: Rc<[(Location, Argument)]>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
@@ -183,6 +185,7 @@ pub(super) struct LoopMark {
     ranges: usize,
     fields: usize,
     stated_trials: Rc<[Vec<Trial>]>,
+    conversion_types: Rc<[(Location, Argument)]>,
     nothing_left: bool,
 }
 
@@ -348,6 +351,14 @@ impl Flow {
             );
         }
         all
+    }
+
+    /// Symbolic types for conversion checking, unless the bounds rule out every trial.
+    pub(super) fn conversion_types(&self) -> &[(Location, Argument)] {
+        if self.nothing_left {
+            return &[];
+        }
+        &self.conversion_types
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
@@ -696,6 +707,11 @@ impl Flow {
         self.stated_trials = stated.unwrap_or_default().into();
     }
 
+    /// Sets the exact relationships used to check conversions (GEN-7d).
+    pub(super) fn state_conversion_types(&mut self, types: Vec<(Location, Argument)>) {
+        self.conversion_types = types.into();
+    }
+
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
     /// (FN-19, CTRL-16). Gives what [`Flow::leave_pack_pass`] takes.
     pub(super) fn enter_pack_pass(
@@ -732,8 +748,9 @@ impl Flow {
         LoopMark {
             ranges: self.unrolled_range_bindings.len(),
             fields: self.fields.len(),
-            // Share the outer conversion trials until a field loop replaces them.
+            // Share the outer conversion bounds until a field loop replaces them.
             stated_trials: Rc::clone(&self.stated_trials),
+            conversion_types: Rc::clone(&self.conversion_types),
             nothing_left: self.nothing_left,
         }
     }
@@ -760,6 +777,7 @@ impl Flow {
         self.unrolled_range_bindings.truncate(outer.ranges);
         self.fields.truncate(outer.fields);
         self.stated_trials = outer.stated_trials;
+        self.conversion_types = outer.conversion_types;
         self.nothing_left = outer.nothing_left;
     }
 }
