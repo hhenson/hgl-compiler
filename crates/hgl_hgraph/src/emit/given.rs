@@ -62,14 +62,25 @@ impl Emitter<'_> {
     }
 
     /// The view of `value`, a name in [`Scope::shown`] or a child of one. `None`
-    /// for a part of an ordinary value that a child holds, `shape.name[0]`.
+    /// for a part of an ordinary value that a child holds, `shape.name[0]` or
+    /// `event.at.hour`.
     pub(super) fn shown_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
         if let Some(local) = value.local_read() {
             return scope.shown.contains(&local).then(|| scope.local(local));
         }
         let lib = runtime::NAMESPACE;
         match &value.kind {
-            ExprKind::Field { base, member } => {
+            // A property of a scalar (TYPE-2, TYPE-24) or of a native type
+            // (NATIVE-6) is no child: it is read of the value its base holds.
+            ExprKind::Field { base, member }
+                if matches!(
+                    base.ty,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) =>
+            {
                 let view = self.shown_view(scope, base)?;
                 Some(format!("::{lib}::child<{member}>({view})"))
             }

@@ -329,7 +329,7 @@ fn language_members(ty: &Type) -> bool {
             kind: NamedKind::Struct | NamedKind::Native,
             ..
         } => true,
-        Type::Scalar(scalar) => super::places::scalar_has_members(*scalar),
+        Type::Scalar(scalar) => !scalar.properties().is_empty(),
         _ => false,
     }
 }

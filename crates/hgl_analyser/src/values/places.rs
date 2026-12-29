@@ -88,8 +88,11 @@ impl Typer<'_> {
                             kind: NamedKind::Native,
                             ..
                         } => return Some((format!("`{}`, a native type", base.ty), "NATIVE-6")),
-                        Type::Scalar(Scalar::Bytes) => {
-                            return Some(("a `bytes`".to_string(), "TYPE-24"));
+                        // GEN-20b: a date or clock property (TYPE-2), and
+                        // `is_contiguous` (TYPE-24).
+                        Type::Scalar(scalar) if !scalar.properties().is_empty() => {
+                            let what = format!("a `{}`", scalar.as_str());
+                            return Some((what, scalar.properties()[0].rule()));
                         }
                         Type::Delta(_) => {
                             return Some((format!("`{}`, a delta", base.ty), "TYPE-16"));
@@ -189,20 +192,6 @@ pub(super) fn owner_shape(ty: &Type) -> &Type {
     }
 }
 
-/// GEN-19 condition 6: bytes and the TYPE-2 date and clock types own their members.
-pub(super) fn scalar_has_members(scalar: Scalar) -> bool {
-    matches!(
-        scalar,
-        Scalar::Bytes
-            | Scalar::Date
-            | Scalar::Time
-            | Scalar::ZonedTime
-            | Scalar::CivilDatetime
-            | Scalar::Datetime
-            | Scalar::ZonedDatetime
-    )
-}
-
 /// GEN-19 and GEN-20: a missing member of a language type uses EXPR-7.
 /// A memberless enum value uses the candidate diagnostic.
 pub(super) fn missing_member(ty: &Type, name: &str, at: Location) -> Option<Diagnostic> {
@@ -218,7 +207,7 @@ pub(super) fn missing_member(ty: &Type, name: &str, at: Location) -> Option<Diag
             format!("no candidate takes member `{name}` of `{ty}`"),
             "GEN-19",
         ),
-        Type::Scalar(scalar) if !scalar_has_members(*scalar) => language_missing(ty, name, at),
+        Type::Scalar(scalar) if scalar.properties().is_empty() => language_missing(ty, name, at),
         Type::Tuple(_)
         | Type::List { .. }
         | Type::Dict { .. }

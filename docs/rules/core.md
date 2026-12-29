@@ -583,7 +583,7 @@ hgraph: unscheduled
 analyser: partial
 
 - Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
-- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+- Excluding every language property from candidate selection through wrappers still needs coverage (#2157). Nullable date properties have it (`date_parts`, #2499).
 
 hgraph: partial
 
@@ -658,13 +658,13 @@ hgraph: unscheduled
 
 ## IDX-8
 
-analyser: planned
+analyser: done
 
-- The date and clock properties, each an `i64` (#2499).
+- The date and clock properties, each an `i64`, by `getattr_` too; the read of a connection lifts. None is assigned (#2499). Tests: `date_parts`.
 
-hgraph: planned
+hgraph: done
 
-- Reads each property in UTC, in the value's zone or as written (#2499).
+- Reads each property in UTC, in the value's zone or as written, and ticks with the input (#2499). Tests: `date_parts`, `demo.date_parts`.
 
 ## IDX-9
 

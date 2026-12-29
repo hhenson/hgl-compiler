@@ -11,6 +11,7 @@ mod constant_identity;
 mod constant_parts;
 mod constant_values;
 mod constants;
+mod date_parts;
 mod element_reads;
 mod empty_tuples;
 mod field_pack_guards;

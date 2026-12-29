@@ -1224,6 +1224,18 @@ impl Program {
             }
             ConstantValue::Field(of, name) => {
                 let base = self.declared_constant(of, at)?;
+                // TYPE-2: a property of a date that a call computes.
+                if let Type::Scalar(scalar) = base.ty {
+                    let (member, property) = scalar.property(name)?;
+                    let base = Box::new(base);
+                    return Some(Expr {
+                        kind: ExprKind::Field { base, member },
+                        ty: property.ty(),
+                        at,
+                        category: ValueCategory::Unsettled,
+                        widened: false,
+                    });
+                }
                 let Type::Named {
                     module,
                     declaration,
