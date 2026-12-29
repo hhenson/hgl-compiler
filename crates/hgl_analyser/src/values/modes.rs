@@ -61,6 +61,8 @@ pub(super) struct Modes {
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
     designating: Option<Location>,
+    /// The outer projection of a plain assignment (GEN-20e).
+    writing_member: Option<Location>,
     /// The call read for a parameter of a value function in composition: what
     /// it gives is passed as lifting passes it (FN-12, GEN-5c condition 6).
     lifted_call: Option<Location>,
@@ -103,6 +105,28 @@ pub(super) struct Modes {
     /// The parameter locations with finite choices while reading a deferred
     /// arm for D2–D4. An empty list still enables admission (GEN-7b to GEN-7d).
     branch_memberships: Option<Rc<[Location]>>,
+    /// Those locations in an arm of a pack guard of which only a loop over the
+    /// fields of a generic struct is read for D2–D4 (GEN-7j).
+    field_loops: Option<Rc<[Location]>>,
+}
+
+/// What of a deferred arm is read for its declaration admission (GEN-7j).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArmAdmission {
+    /// Nothing.
+    Nothing,
+    /// The body of each loop over the fields of a generic struct, which the
+    /// declaration checks for every layout (CTRL-12).
+    FieldLoops,
+    /// The whole arm.
+    Whole,
+}
+
+impl ArmAdmission {
+    /// The whole arm where `admit`.
+    pub(super) fn when(admit: bool) -> Self {
+        if admit { Self::Whole } else { Self::Nothing }
+    }
 }
 
 /// One temporary position of [`Modes`], for [`Typer::with_position`]. Only
@@ -131,6 +155,9 @@ impl Modes {
     /// A value given to a `ref` result (FN-16).
     pub(super) const DESIGNATING: Position<Option<Location>> =
         Position(|modes| &mut modes.designating);
+    /// The outer projection of a plain assignment (GEN-20e).
+    pub(super) const WRITING_MEMBER: Position<Option<Location>> =
+        Position(|modes| &mut modes.writing_member);
     /// A call that a lifted value function takes (GEN-5c condition 6).
     pub(super) const LIFTED_CALL: Position<Option<Location>> =
         Position(|modes| &mut modes.lifted_call);
@@ -158,6 +185,9 @@ impl Modes {
     /// Declaration admission in a deferred arm (GEN-7j).
     pub(super) const BRANCH_MEMBERSHIPS: Position<Option<Rc<[Location]>>> =
         Position(|modes| &mut modes.branch_memberships);
+    /// Declaration admission in the generic field loops of an arm (GEN-7j).
+    pub(super) const FIELD_LOOPS: Position<Option<Rc<[Location]>>> =
+        Position(|modes| &mut modes.field_loops);
 }
 
 /// What a reader asks of its modes.
@@ -210,6 +240,11 @@ impl Modes {
     /// The place given to a `ref` result (FN-16).
     pub(super) fn designating(&self) -> Option<Location> {
         self.designating
+    }
+
+    /// The outer projection of a plain assignment (GEN-20e).
+    pub(super) fn writing_member(&self) -> Option<Location> {
+        self.writing_member
     }
 
     /// Whether the call at `at`, its list or the token of its symbol, is read
@@ -297,6 +332,11 @@ impl Modes {
     /// Locations whose finite choices can affect fitting in this admission read.
     pub(super) fn branch_memberships(&self) -> Option<&Rc<[Location]>> {
         self.branch_memberships.as_ref()
+    }
+
+    /// The same where only the arm's generic field loops are admitted.
+    pub(super) fn field_loops(&self) -> Option<&Rc<[Location]>> {
+        self.field_loops.as_ref()
     }
 }
 

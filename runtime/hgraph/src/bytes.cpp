@@ -188,8 +188,9 @@ bytes::bytes(const bytes& other) {
     }
     // Were the short end shared, the next `+=` could not write on in it, and would begin a block for a few octets.
     const std::size_t whole = from.size() - other.open_;
-    new (held_) absl::Cord(from.Subcord(0, whole));
-    append_block(access::cord(*this), from.Subcord(whole, other.open_));
+    absl::Cord copied = from.Subcord(0, whole);
+    append_block(copied, from.Subcord(whole, other.open_));
+    new (held_) absl::Cord(std::move(copied));
 }
 bytes::bytes(bytes&& other) noexcept {
     new (held_) absl::Cord(std::move(access::cord(other)));
@@ -244,7 +245,8 @@ void bytes::append(const bytes& more) {
     absl::Cord& value = access::cord(*this);
     if (this == &more || more.size() > short_part) {
         // As a copy is given on, so that a short end of `more` stays its own.
-        value.Append(std::move(access::cord(bytes{more})));
+        bytes copied{more};
+        value.Append(std::move(access::cord(copied)));
         open_ = 0;
         return;
     }
@@ -255,6 +257,8 @@ void bytes::append(const bytes& more) {
     // The last block with what it holds, where it is this value's alone and has the room, and else a new one. Each new
     // one has twice the size of the last, up to that of a full block. Of a size between, Abseil would take the half.
     const std::size_t wanted = 2 * std::max(open_, octets.size());
+    // Taking the buffer can remove the last block before Append restores it.
+    open_ = 0;
     absl::CordBuffer block = value.GetCustomAppendBuffer(
         full_block, wanted > absl::CordBuffer::kDefaultLimit ? full_block : wanted, octets.size());
     if (block.length() == 0 && !value.empty() && value.size() <= short_part) {
@@ -264,8 +268,9 @@ void bytes::append(const bytes& more) {
         value.Clear();
     }
     put(block, octets);
-    open_ = block.length();
+    const std::size_t length = block.length();
     value.Append(std::move(block));
+    open_ = length;
 }
 
 /// Moves the last block, which has no room for the short `more`, into a buffer of the run's own pool, with as much of
@@ -287,9 +292,11 @@ bool bytes::fill_buffer(const bytes& more) {
     absl::CordBuffer block = absl::CordBuffer::CreateWithCustomLimit(full_block, full_block);
     put(block, octets.Subcord(taken, octets.size() - taken));
     value.RemoveSuffix(open_);
+    open_ = 0;
     value.Append(std::move(access::cord(full)));
-    open_ = block.length();
+    const std::size_t length = block.length();
     value.Append(std::move(block));
+    open_ = length;
     return true;
 }
 
@@ -310,7 +317,8 @@ bytes bytes::joined(const bytes& more) const {
         // Abseil would leave room after it for a tenth of the value.
         append_block(value, second);
     } else {
-        value.Append(std::move(access::cord(bytes{more})));
+        bytes copied{more};
+        value.Append(std::move(access::cord(copied)));
     }
     return sum;
 }

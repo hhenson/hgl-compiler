@@ -30,12 +30,13 @@ use crate::{codes, error};
 use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
-use super::fit::{placed, whole};
+use super::fit::{known_same, placed, whole};
 use super::inference::{
     defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
 };
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
+use super::requirement_solver::Testing;
 use super::unification::infer;
 use super::{Typer, tables};
 
@@ -120,6 +121,20 @@ fn materialize_module(
                         .iter()
                         .any(|report| report.severity == Severity::Error)
                     {
+                        return Vec::new();
+                    }
+                    // GEN-8, TYPE-3: check inheritance and applied structs
+                    // inside this role's trial, before materialization.
+                    let given = signature.written_generics().into_iter().zip(&arguments);
+                    if typer.misforwarded(
+                        &callee_decl.name,
+                        &signature.generics,
+                        given.enumerate().map(|(index, (slot, argument))| {
+                            (slot, argument, move || {
+                                crate::read::generic_location(body, check.request, index, check.at)
+                            })
+                        }),
+                    ) {
                         return Vec::new();
                     }
                     match callee_decl.kind {
@@ -580,7 +595,8 @@ fn materialize_operator(
             {
                 continue;
             }
-            let requirements = typer.answers(cand_module_index, cand_decl_index, &cand_generics);
+            let test = candidate_test(operator, public, &bound.public, at, candidate_target);
+            let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
                 target: candidate_target,
@@ -595,6 +611,40 @@ fn materialize_operator(
         report_no_candidate(typer, at, operator_declaration, complete);
     }
     requests
+}
+
+/// GEN-16d: materializing a candidate needs the same evidence
+/// as calling it with the public types completed by that candidate.
+/// GEN-8: the original request may still have open slots.
+fn candidate_test(
+    operator: OperatorRef,
+    public: &Signature,
+    arguments: &[Argument],
+    at: Location,
+    candidate_target: (usize, usize),
+) -> Testing {
+    let map: Vec<_> = public
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
+    Testing {
+        operator,
+        operands: public
+            .parameters
+            .iter()
+            .filter(|parameter| !parameter.configuration)
+            .map(|parameter| substitute_within(&parameter.ty, &map))
+            .collect(),
+        result: public.result.as_ref().map(|ty| substitute_within(ty, &map)),
+        asking: Default::default(),
+        site: at,
+        through_fields: false,
+        negated: false,
+        candidate: Some(candidate_target),
+        held: None,
+    }
 }
 
 /// GEN-8: reject a fully written operator request with no admissible candidate.
@@ -901,15 +951,15 @@ fn infer_requested(
 }
 
 /// GEN-39c.1: match the fully supplied public signature with one
-/// application of the selector's struct. The ordinary GEN-6 binder also
+/// application of the selector's struct, or with the key as it is declared
+/// where its type chooses nothing (GEN-40). The ordinary GEN-6 binder also
 /// checks result-only arguments and options shared by name.
 pub(super) fn dispatch_arguments(
     typer: &mut Typer<'_>,
     implementation: Implementation<'_>,
     target: (usize, usize),
     call: &crate::DispatchTarget,
-    selector: usize,
-    applied: &Type,
+    selector: Option<(usize, &Type)>,
 ) -> Option<crate::DispatchTarget> {
     let ((candidate, signature), (dispatch, public)) = implementation;
     let arguments = public
@@ -923,13 +973,18 @@ pub(super) fn dispatch_arguments(
     {
         return None;
     }
-    request.parameters[selector] = Type::Atomic(Box::new(applied.clone()));
+    if let Some((slot, applied)) = selector {
+        request.parameters[slot] = Type::Atomic(Box::new(applied.clone()));
+    }
     let CandidateBinding::Concrete(bound) =
         bind_candidate_generics(typer, implementation, &request, &call.type_packs)?
     else {
         return None;
     };
     if bound.failed.is_some() {
+        return None;
+    }
+    if selector.is_none() && !takes_key(public, signature, &request, &bound) {
         return None;
     }
     // GEN-39b.7: each law the candidate asks for is already guaranteed
@@ -950,6 +1005,7 @@ pub(super) fn dispatch_arguments(
                 (&laws, &[]),
                 &[],
                 None,
+                None,
             ),
             Some((_, Some(true), _))
         ) {
@@ -962,6 +1018,31 @@ pub(super) fn dispatch_arguments(
         type_packs: bound.type_packs,
         requirements: Vec::new(),
     })
+}
+
+/// GEN-40: whether the candidate's key is the very type that the mesh has
+/// for it here. A parent of its struct is another key, which GEN-6 admits.
+fn takes_key(
+    public: &Signature,
+    candidate: &Signature,
+    request: &Requested<'_>,
+    bound: &Bound,
+) -> bool {
+    let own = || {
+        let (slot, _) = public.positional_parameters().next()?;
+        let given = public.candidate_parameters(candidate).nth(slot)??;
+        let map: Vec<_> = candidate
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(&bound.generics)
+            .collect();
+        let key = PackTypes::new(&candidate.generics, &bound.type_packs)
+            .project(&candidate.parameters[given].ty, &map)
+            .ok()?;
+        Some(known_same(&key, &request.parameters[slot]) != Some(false))
+    };
+    own().unwrap_or(false)
 }
 
 /// Apply the public pack bindings before comparing candidate signatures.
@@ -1060,7 +1141,7 @@ fn candidate_pairs<'a>(
     let mut dispatch_slots = public.candidate_parameters(candidate);
     for (index, parameter) in public.parameters.iter().enumerate() {
         let requested = &request.parameters[index];
-        let slot = if kind == DeclarationKind::Dispatch {
+        let slot = if kind.chooses_per_program() {
             dispatch_slots.next()??
         } else {
             candidate
@@ -1072,7 +1153,7 @@ fn candidate_pairs<'a>(
         let given = &candidate.parameters[slot];
         // GEN-8b: named pack entries come from operands, so a request
         // cannot compare their types before the keys are known.
-        if kind != DeclarationKind::Dispatch
+        if !kind.chooses_per_program()
             && parameter.pack == Some(crate::types::Pack::Named)
             && given.pack == parameter.pack
             && parameter
@@ -1086,13 +1167,13 @@ fn candidate_pairs<'a>(
             && given.type_pack(&candidate.generics).is_none()
         {
             let Type::Tuple(entries) = requested else {
-                if kind == DeclarationKind::Dispatch {
+                if kind.chooses_per_program() {
                     return None;
                 }
                 pairs.push((requested, slot));
                 continue;
             };
-            if kind == DeclarationKind::Dispatch {
+            if kind.chooses_per_program() {
                 let repeated = super::candidates::homogeneous_candidate_pack(
                     public, candidate, parameter, given,
                 )?;
@@ -1178,7 +1259,7 @@ fn bind_candidate_generics(
             slot.take_if(|argument| mentions_any(argument, open));
         }
     }
-    let type_packs = if operator.kind == DeclarationKind::Dispatch || !supplied.is_empty() {
+    let type_packs = if operator.kind.chooses_per_program() || !supplied.is_empty() {
         candidate_packs(typer.env.program, public, cand_sig, supplied, &mut found)?
     } else {
         Vec::new()

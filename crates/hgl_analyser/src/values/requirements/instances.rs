@@ -3,6 +3,7 @@
 //! the calls that make it (GEN-3, GEN-7, GEN-16). Part of [`super`].
 
 use crate::const_inputs::ConstInputReads;
+use crate::declared::{WEIGHT, argument_weight};
 use crate::obligations::ObligationReads;
 use crate::substitution::Specialization;
 use crate::values::inference::ContextualPacks;
@@ -102,7 +103,7 @@ use crate::INSTANCES;
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
     for body in module.statement_bodies() {
-        made_in(program, None, body, given);
+        made_in(program, module, None, body, given);
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -333,7 +334,7 @@ pub(in crate::values) fn instances_hold(
                 } else {
                     body
                 };
-                made_in(program, Some((index, position)), roots, &mut made);
+                made_in(program, module, Some(position), roots, &mut made);
                 forwarding = values::has_forwarded_calls(body);
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
@@ -342,7 +343,7 @@ pub(in crate::values) fn instances_hold(
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
-                made_in(program, Some((index, position)), body, &mut calls);
+                made_in(program, module, Some(position), body, &mut calls);
                 calls
                     .iter()
                     .map(|call| source_call_key(program, call))
@@ -552,6 +553,7 @@ pub(in crate::values) fn instances_hold(
         }
         reaching.extend(more);
     }
+    let judging = judging_structs(program, &passed);
     let test_body = |(module, declaration): (usize, usize), test_candidates: Option<_>| {
         test_candidates.is_some()
             && program.modules[module]
@@ -637,10 +639,12 @@ pub(in crate::values) fn instances_hold(
             std::collections::HashSet::from([root_key]);
         let mut waiting = std::collections::VecDeque::from([(root, None, root_untold)]);
         let mut parents = Vec::new();
+        // The pack shape of each of `parents` (GEN-13).
+        let mut shapes = Vec::new();
         // How many instances of each declaration this one has made.
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
-        while let Some((made, parent, making)) = waiting.pop_front() {
+        'instances: while let Some((made, parent, making)) = waiting.pop_front() {
             // TIME-12: source locations shared by other instances do not erase
             // the fixed store inputs of this making call. The guard restores
             // the outer context on every exit from this iteration.
@@ -871,7 +875,7 @@ pub(in crate::values) fn instances_hold(
             if (recheck_told || recheck_resultless) && !recheck_graph && !recheck_endpoints {
                 let paths = chain.paths(program, &root_calls);
                 for report in body_reports.as_slice() {
-                    if recheck_told && diagnostics.as_slice().contains(report) {
+                    if recheck_told && body_already_reported(diagnostics, report) {
                         continue;
                     }
                     emit_instance_report(report.clone(), &paths, diagnostics);
@@ -965,18 +969,25 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
-                        let generics: Vec<Argument> = call
-                            .generics
-                            .iter()
-                            .map(|argument| {
-                                if let Argument::Type(ty) = argument
-                                    && let Some(ty) = project_members(ty, &map, &enclosing_packs)
-                                {
-                                    return Argument::Type(placed(ty, &declared));
-                                }
-                                given_in(program, argument, &map, &declared)
-                            })
-                            .collect();
+                        let failures = crate::declared::size_failures();
+                        let place = |argument: &Argument| {
+                            if let Argument::Type(ty) = argument
+                                && let Some(ty) = project_members(ty, &map, &enclosing_packs)
+                            {
+                                return Argument::Type(placed(ty, &declared));
+                            }
+                            given_in(program, argument, &map, &declared)
+                        };
+                        let judged = judging.contains(&call.callee);
+                        let packs = (&map[..], &enclosing_packs);
+                        let Some(generics) = spread_arguments(&call.generics, judged, packs, place)
+                        else {
+                            exhausted = true;
+                            break;
+                        };
+                        if substitution_exceeded(program, call, failures, &from, diagnostics) {
+                            break 'instances;
+                        }
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
                         // One fault is reported once where an instance
@@ -1123,8 +1134,8 @@ pub(in crate::values) fn instances_hold(
                     }
                     match typer.select_at_instance(call, instance, &enclosing_packs, None) {
                         AtInstance::Selected(chosen, given, _) => {
-                            let (module, declaration, generics) =
-                                (chosen.module, chosen.declaration, chosen.generics.clone());
+                            let callee = (chosen.module, chosen.declaration);
+                            let (generics, test) = (chosen.generics.clone(), chosen.test.clone());
                             let type_packs = chosen.type_packs.clone();
                             // What the call is held to once its candidate
                             // is selected (`Typer::called`): a `var`
@@ -1155,10 +1166,10 @@ pub(in crate::values) fn instances_hold(
                             if fails {
                                 continue;
                             }
-                            let answers = typer.answers(module, declaration, &generics);
+                            let answers = typer.answers_for(test.as_deref(), callee, &generics);
                             calls.push(Resolved {
                                 rejected: false,
-                                callee: (module, declaration),
+                                callee,
                                 generics,
                                 type_packs,
                                 constants,
@@ -1178,6 +1189,7 @@ pub(in crate::values) fn instances_hold(
                 }
             }
             let mut link = None;
+            let shape = PackShape::of_struct(program, made.callee, &made.generics);
             for Resolved {
                 rejected,
                 callee,
@@ -1196,6 +1208,11 @@ pub(in crate::values) fn instances_hold(
                 // deep it grows makes no instance.
                 if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
                     exhausted = true;
+                    break;
+                }
+                let next = PackShape::of_struct(program, callee, &generics);
+                let path = (parent, &parents[..], &shapes[..]);
+                if stops_pack_growth(program, (next, shape), path, &from, diagnostics) {
                     break;
                 }
                 // Traversal budgets leave an input unread. A concrete text
@@ -1276,6 +1293,7 @@ pub(in crate::values) fn instances_hold(
                             caller = index;
                         }
                     }
+                    shapes.resize(parents.len(), shape);
                     waiting.push_back((
                         Made {
                             rejected,
@@ -1431,7 +1449,7 @@ struct InstanceChain<'a> {
     made: &'a Made,
     from: &'a [InstanceRoot],
     parent: Option<usize>,
-    parents: &'a [(MakingCall, Option<usize>)],
+    parents: &'a [Parent],
 }
 
 impl InstanceChain<'_> {
@@ -1586,6 +1604,19 @@ impl InstanceChain<'_> {
             })
             .collect()
     }
+}
+
+/// GEN-7 D1: rereading a rejected list literal can put the concrete
+/// count in the message. Match that TYPE-10 mismatch by its location.
+fn body_already_reported(diagnostics: &Diagnostics, report: &Diagnostic) -> bool {
+    if report.rule != Some("TYPE-10") || report.code != Code::Catalogued(codes::TYPE_MISMATCH) {
+        return diagnostics.as_slice().contains(report);
+    }
+    diagnostics.as_slice().iter().any(|existing| {
+        existing.rule == report.rule
+            && existing.code == report.code
+            && existing.primary == report.primary
+    })
 }
 
 /// What is wrong with the types the body writes in the instance `made`:
@@ -2426,6 +2457,15 @@ pub(super) fn plain_forwarding(
             let Some((_, actual)) = value_types.iter().find(|(index, _)| *index == slot) else {
                 return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
             };
+            // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
+            // forwarded list's declared type, with no conversion.
+            if *mark == Type::Unknown
+                && constants::known_list(actual)
+                && forwarded_parameter(argument).is_some()
+                && program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct
+            {
+                return true;
+            }
             plain_value_type(actual)
                 && (*mark == Type::Unknown
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
@@ -2488,6 +2528,34 @@ pub(super) fn packs_pass_on(packs: &[hir::TypePackArgument], declared: &[Locatio
         .any(|ty| mentions(ty, declared))
 }
 
+/// GEN-13d: a substitution past the type-size bound yields Unknown.
+/// It cannot serve as a stable instance key for a growing argument.
+fn substitution_exceeded(
+    program: &Program,
+    call: &Made,
+    failures: u64,
+    from: &[Location],
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    // Struct expansion has its own bounds and diagnostics for recursive
+    // fields and inherited types (TYPE-4, TYPE-6). A truncated type there
+    // does not establish an unbounded chain of function instances.
+    if crate::declared::size_failures() != failures
+        && matches!(
+            &program.modules[call.callee.0].details[call.callee.1],
+            Detail::Callable(_)
+        )
+    {
+        instance_limit(
+            from,
+            "the generic arguments this call makes exceed the type-size bound".to_string(),
+            diagnostics,
+        );
+        return true;
+    }
+    false
+}
+
 /// GEN-17b: resolve `Ps[key]` anywhere in an argument type before
 /// `placed` treats a remaining reference to the caller's pack as unknown.
 /// Keep ordinary substitution for types without members and failed lookups.
@@ -2520,6 +2588,172 @@ fn place_packs(
     }
 }
 
+/// An instance that a walk has followed, with the place among the walk's own
+/// of the one that makes it. `None` for the root.
+type Parent = (MakingCall, Option<usize>);
+
+/// GEN-13: limit growth along one path without limiting a single pack's
+/// width, independent calls, or recursion over an unchanged pack shape.
+pub(in crate::values) const PACK_GROWTH: usize = 64;
+
+/// How many entries the packs of one instance of a declaration have.
+#[derive(Clone, Copy)]
+pub(in crate::values) struct PackShape {
+    pub(in crate::values) declaration: (usize, usize),
+    pub(in crate::values) entries: usize,
+}
+
+impl PackShape {
+    /// The shape of an application of a struct with `arguments`, which hold
+    /// its pack's types beside one for each other parameter (GEN-10c). The
+    /// packs of a function are followed apart from these.
+    pub(in crate::values) fn of_struct(
+        program: &Program,
+        (module, declaration): (usize, usize),
+        arguments: &[Argument],
+    ) -> Self {
+        let entries = match program.modules[module].details.get(declaration) {
+            Some(Detail::Struct(read)) => (arguments.len() + 1).saturating_sub(read.generics.len()),
+            _ => 0,
+        };
+        Self {
+            declaration: (module, declaration),
+            entries,
+        }
+    }
+
+    /// Whether the pack has grown more than [`PACK_GROWTH`] times among the
+    /// instances of its declaration in `ancestors`, nearest first (GEN-13).
+    pub(in crate::values) fn exceeds_growth(self, ancestors: impl Iterator<Item = Self>) -> bool {
+        if self.entries <= PACK_GROWTH {
+            return false;
+        }
+        let mut width = self.entries;
+        ancestors
+            .filter(|ancestor| {
+                if ancestor.declaration == self.declaration && ancestor.entries < width {
+                    width = ancestor.entries;
+                    true
+                } else {
+                    false
+                }
+            })
+            .nth(PACK_GROWTH)
+            .is_some()
+    }
+}
+
+/// GEN-13: whether the walk stops at an instance of the shape `next`, whose
+/// pack has grown too often along the path to it: `Grow<...Ts, i64>` in a
+/// field of `Grow<...Ts>`. Each adds to the length of all after it, so the
+/// walk ends long before [`INSTANCES`]. `made` is the shape of the instance
+/// that makes it, and `parent` that one's place among `parents`, whose
+/// shapes are `shapes`. Reported at each call in `from`.
+fn stops_pack_growth(
+    program: &Program,
+    (next, made): (PackShape, PackShape),
+    (parent, parents, shapes): (Option<usize>, &[Parent], &[PackShape]),
+    from: &[Location],
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    let earlier = std::iter::successors(parent, |&index| parents[index].1);
+    let ancestors = std::iter::once(made).chain(earlier.map(|index| shapes[index]));
+    let grows = next.exceeds_growth(ancestors);
+    if grows {
+        for &at in from {
+            past_pack_growth_limit(at, next.declaration, program, PACK_GROWTH, diagnostics);
+        }
+    }
+    grows
+}
+
+/// The structs with a `requires`, and those whose fields apply one at any
+/// depth. `passed` has what each declaration makes with its own parameters.
+fn judging_structs(
+    program: &Program,
+    passed: &HashMap<(usize, usize), Vec<Made>>,
+) -> HashSet<(usize, usize)> {
+    // A required operation has no declaration until its candidate is known.
+    let is_struct = |(module, declaration): (usize, usize)| {
+        let unit = program.modules.get(module);
+        let detail = unit.and_then(|unit| unit.details.get(declaration));
+        matches!(detail, Some(Detail::Struct(_)))
+    };
+    let applied = || passed.values().flatten().map(|call| call.callee);
+    let mut judging: HashSet<_> = applied()
+        .filter(|&callee| is_struct(callee) && required(program, callee).is_some())
+        .collect();
+    loop {
+        let more: Vec<_> = passed
+            .iter()
+            .filter(|(declared, _)| is_struct(**declared) && !judging.contains(*declared))
+            .filter(|(_, calls)| calls.iter().any(|call| judging.contains(&call.callee)))
+            .map(|(declared, _)| *declared)
+            .collect();
+        if more.is_empty() {
+            return judging;
+        }
+        judging.extend(more);
+    }
+}
+
+/// The `generics` that a call gives in an instance's body, each as `place`
+/// puts it there. GEN-10d: a struct's hold every type of a pack that is spread
+/// among them. Only one of [`judging_structs`], which `judged` says it is, has
+/// a condition to read them, so another keeps the pack folded: its types may
+/// name ever more of it (GEN-13). `None` where the arguments together weigh
+/// more than [`WEIGHT`], told before the rest are made: a field may spread the
+/// pack many times, and each of its types may be large.
+fn spread_arguments(
+    generics: &[Argument],
+    judged: bool,
+    (map, enclosing): (&[(Location, &Argument)], &PackTypes<'_>),
+    place: impl Fn(&Argument) -> Argument,
+) -> Option<Vec<Argument>> {
+    if !judged {
+        return Some(generics.iter().map(place).collect());
+    }
+    let mut arguments = Vec::new();
+    let mut total = 0usize;
+    for argument in generics {
+        let given: Vec<Argument> = match spread_types(argument, map, enclosing) {
+            Some(types) => types.into_iter().map(Argument::Type).collect(),
+            None => vec![argument.clone()],
+        };
+        for argument in &given {
+            let argument = place(argument);
+            total = total.saturating_add(argument_weight(&argument));
+            if total > WEIGHT {
+                return None;
+            }
+            arguments.push(argument);
+        }
+    }
+    Some(arguments)
+}
+
+/// GEN-10d, GEN-30: the types that `argument`, one of a struct's arguments
+/// in a generic body, spreads with the packs of an instance, `enclosing`, in
+/// place. `None` where it spreads none that the instance settles.
+fn spread_types(
+    argument: &Argument,
+    map: &[(Location, &Argument)],
+    enclosing: &PackTypes<'_>,
+) -> Option<Vec<Type>> {
+    let Argument::Type(ty) = argument else {
+        return None;
+    };
+    let list = Type::Tuple(vec![ty.clone()]);
+    let mut packs = enclosing.bindings().iter();
+    if !packs.any(|(at, _)| crate::declared::spreads(&list, *at)) {
+        return None;
+    }
+    match enclosing.project(&list, map) {
+        Ok(Type::Tuple(types)) => Some(types),
+        _ => None,
+    }
+}
+
 /// `argument`, a generic argument a call in a generic body gives, with
 /// what a call of that body gives its parameters, `map`, in place.
 pub(super) fn given_in(
@@ -2541,22 +2775,22 @@ pub(super) fn given_in(
 /// The calls a body makes at any depth, with its lexical callback laws.
 fn made_in(
     program: &Program,
-    caller: Option<(usize, usize)>,
+    module: &crate::Module,
+    caller: Option<usize>,
     body: &hir::Body,
     made: &mut Vec<Made>,
 ) {
-    let caller = caller.and_then(|(module, declaration)| {
-        let unit = &program.modules[module];
-        let Detail::Callable(signature) = &unit.details[declaration] else {
+    let caller = caller.and_then(|position| {
+        let Detail::Callable(signature) = &module.details[position] else {
             return None;
         };
         Some(LexicalLaws {
-            module: unit,
-            declaration: &unit.declarations[declaration],
+            module,
+            declaration: &module.declarations[position],
             signature,
         })
     });
-    crate::instance_set::walk_body_calls(body, &mut |expression| {
+    let mut visit = |expression: &Expr| {
         let first = made.len();
         made_at(program, expression, made);
         let ExprKind::Call { arguments, .. } = &expression.kind else {
@@ -2573,7 +2807,32 @@ fn made_in(
                 });
             }
         }
-    });
+    };
+    // FN-7, GEN-13d: a let-bound anonymous function has a checked
+    // body but no callee in the HIR. Follow those bodies too, including
+    // nested bindings, once per initializer in this enclosing body.
+    // Tests have no lexical caller, but keep initializers in their module.
+    if module.direct_anonymous.is_empty() {
+        crate::instance_set::walk_body_calls(body, &mut visit);
+        return;
+    };
+    let mut pending = vec![body.statements.as_slice()];
+    let mut seen = HashSet::new();
+    while let Some(statements) = pending.pop() {
+        crate::instance_set::walk_nested_calls(statements, &mut |expression| {
+            if matches!(expression.kind, ExprKind::Unread) && seen.insert(expression.at) {
+                for kept in &module.direct_anonymous {
+                    if kept.at == expression.at {
+                        pending.push(kept.statements.as_slice());
+                    }
+                }
+            } else if called_or_referenced(expression).is_some()
+                || matches!(expression.kind, ExprKind::Construct { .. })
+            {
+                visit(expression);
+            }
+        });
+    }
 }
 
 /// True where a generic graph deferred a tail `switch` return-coverage
@@ -3043,12 +3302,16 @@ fn answered_in(
             declaration,
             generics,
             type_packs,
+            defaulted,
+            operator_defaulted,
             requirements,
         } => {
             let mut type_packs = type_packs.clone();
             place_packs(&mut type_packs, map, declared, enclosing_packs);
             hir::Answer::Candidate {
                 operator: *operator,
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
                 module: *module,
                 declaration: *declaration,
                 generics: generics
@@ -3080,4 +3343,56 @@ fn unselected_types(
 ) -> impl Iterator<Item = (Location, &Type)> {
     let branches = values::tables::unjudged_branches(program, owner);
     program.owner_types(owner, branches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spread_arguments;
+    use crate::hir::TypePackArgument;
+    use crate::types::{Argument, GenericKind, GenericParameter, Scalar, Type};
+    use crate::values::dependent_packs::PackTypes;
+    use hgl_diagnostics::Location;
+    use hgl_source::{SourceMap, Span};
+    use std::cell::Cell;
+
+    /// GEN-13: a spread stops by what its types weigh, and before the rest of
+    /// them are made. A tuple of 200 types weighs 201, so the bound of 10,000
+    /// takes 49 of them.
+    #[test]
+    fn a_spread_of_large_types_stops_at_the_bound() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "Ts").unwrap();
+        let at = Location::new(file, Span::new(0, 2));
+        let generics = [GenericParameter {
+            name: "Ts".to_string(),
+            at,
+            kind: GenericKind::Pack {
+                minimum: 0,
+                maximum: None,
+            },
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        }];
+        let large = Type::Tuple(vec![Type::Scalar(Scalar::I64); 200]);
+        let packs = [TypePackArgument::positional(0, vec![large])];
+        let enclosing = PackTypes::new(&generics, &packs);
+        let spread = Argument::Type(Type::Parameter {
+            name: "Ts".to_string(),
+            at,
+        });
+        let made = Cell::new(0);
+        let spread_times = |times: usize| {
+            made.set(0);
+            let given = vec![spread.clone(); times];
+            spread_arguments(&given, true, (&[], &enclosing), |argument| {
+                made.set(made.get() + 1);
+                argument.clone()
+            })
+        };
+        assert_eq!(spread_times(49).map(|given| given.len()), Some(49));
+        assert_eq!(spread_times(300), None);
+        assert_eq!(made.get(), 50);
+    }
 }

@@ -4,7 +4,7 @@
 use super::*;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
-use crate::values::candidates::GivenOperands;
+use crate::values::candidates::{Chosen, GivenOperands};
 use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::operands::DeclarationOperands;
@@ -91,6 +91,8 @@ pub(super) struct MemberReads<'a> {
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
+    /// GEN-15b: leave a direct repeat untold when checking if a guard needs it.
+    pub(super) without: Option<&'a Testing>,
     /// GEN-18 answers supplied by the call's static function arguments.
     pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
     /// GEN-6 options supplied by the call, including defaults.
@@ -126,17 +128,65 @@ impl<'a> Typer<'a> {
         at: Location,
         read: impl FnOnce(&mut Self, Option<AdmissionFrame>) -> T,
     ) -> (T, Option<Unjudged>) {
-        self.with_requirement_root(at, |typer| {
-            let step = typer.call_step(operator, given, wanted, at);
-            let frame = step.map(|step| typer.solver.push_test(step));
-            let earlier = typer.solver.replace_unjudged(None);
-            let result = read(typer, frame);
-            let unjudged = typer.solver.replace_unjudged(earlier);
-            if frame.is_some() {
-                typer.solver.pop_test();
-            }
-            (result, unjudged)
+        self.independent_selection(|typer| {
+            typer.with_requirement_root(at, |typer| {
+                let step = typer.call_step(operator, given, wanted, at);
+                let frame = step.map(|step| typer.solver.push_test(step));
+                let earlier = typer.solver.replace_unjudged(None);
+                let result = read(typer, frame);
+                let unjudged = typer.solver.replace_unjudged(earlier);
+                if frame.is_some() {
+                    typer.solver.pop_test();
+                }
+                (result, unjudged)
+            })
         })
+    }
+
+    /// GEN-16d: calls inside arguments and OPS-2 part lookups do not
+    /// test the enclosing candidate's guard.
+    pub(in crate::values) fn independent_selection<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        if self.solver.no_active_tests() {
+            return read(self);
+        }
+        let mut outer = Default::default();
+        self.solver.swap_tests(&mut outer);
+        let result = read(self);
+        self.solver.swap_tests(&mut outer);
+        result
+    }
+
+    /// GEN-7e, GEN-16d: reproduce the selected candidate's exclusions
+    /// when recording its evidence for a call or instantiation.
+    pub(in crate::values) fn answers_under<T>(
+        &mut self,
+        test: Option<&Testing>,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.independent_selection(|typer| {
+            let Some(test) = test else {
+                return read(typer);
+            };
+            let outer = typer.solver.enter_root(test.site);
+            typer.solver.push_test(test.clone());
+            let answers = read(typer);
+            typer.solver.pop_test();
+            typer.solver.leave_root(outer);
+            answers
+        })
+    }
+
+    /// GEN-7e: record the selected implementation's requirements.
+    pub(in crate::values) fn answers_for(
+        &mut self,
+        test: Option<&Testing>,
+        (module, declaration): (usize, usize),
+        generics: &[Argument],
+    ) -> Vec<hir::Answer> {
+        self.answers_under(test, |typer| typer.answers(module, declaration, generics))
     }
 
     /// A call owns its diagnostic site. The outermost call also owns
@@ -252,6 +302,8 @@ impl<'a> Typer<'a> {
 
     /// The same requirement at a call of a candidate, with the values
     /// the call gives its options, a default included (GEN-6).
+    /// A tied finalist is checked again with only its repeat withheld
+    /// (GEN-15b, GEN-16f).
     pub(in crate::values) fn requires_told_with_options(
         &mut self,
         (module, declaration): (usize, usize),
@@ -259,6 +311,7 @@ impl<'a> Typer<'a> {
         (laws, stated): (&[(crate::body::Site, Option<bool>)], &[crate::body::Site]),
         options: &[CandidateOption],
         member_fault: Option<&RefCell<Option<crate::values::dependent_packs::MemberFault>>>,
+        without: Option<&Testing>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         // GEN-3d, TYPE-9: an argument is read as the types written in the
         // condition are, so that a relation compares its two sides alike:
@@ -269,6 +322,7 @@ impl<'a> Typer<'a> {
             (&generics, type_packs),
             member_fault,
             TrialFacts {
+                without,
                 laws,
                 options,
                 stated,
@@ -285,6 +339,7 @@ impl<'a> Typer<'a> {
         (operator, operands, result, asking): Read,
         node: &SourceUse,
         (unvalued, nested_member): (&Cell<Option<Unvalued>>, &Cell<Option<Unjudged>>),
+        without: Option<&Testing>,
     ) -> Option<bool> {
         let earlier = self.solver.replace_unjudged(None);
         let held = self.callable(
@@ -292,6 +347,7 @@ impl<'a> Typer<'a> {
             (node.at().file, operands),
             result.as_ref(),
             node,
+            without,
         );
         if let Some(why) = self.solver.replace_unjudged(earlier) {
             if why.unvalued == Some(Unvalued::FailedOption) {
@@ -316,19 +372,18 @@ impl<'a> Typer<'a> {
         trial: TrialFacts<'_>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
+        let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
+        let supplied_packs = trial.supplied_packs || matches!(applied, Cow::Owned(_));
+        let (generics, type_packs) = (&*generics, &*applied);
         let (parameters, condition) = required(program, owner)?;
         let condition = trial.part.cloned().unwrap_or(condition);
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
         // As `admits_call` supplies them, for a condition that does not
         // come through it whole.
-        let packs = (trial.supplied_packs && !type_packs.is_empty())
+        let packs = (supplied_packs && !type_packs.is_empty())
             .then(|| PackTypes::new(parameters, type_packs));
-        // What a constant the condition compares with comes to, read
-        // where the declaration is written (`crate::constant`). The
-        // values the call gives are `generics`, each read as a value of
-        // its parameter's type where the call writes it or leaves it to
-        // its default.
+        // Constants use the declaration's scope and the call's arguments.
         let before = self.before_condition();
         // Each projection reads constants and then tests the resulting
         // types with the same typer. Those borrows do not overlap.
@@ -340,6 +395,12 @@ impl<'a> Typer<'a> {
         // condition first, tests nothing (GEN-15, GEN-6).
         let unvalued = Cell::new(None);
         let nested_member = Cell::new(None);
+        let faults = (&unvalued, &nested_member);
+        let without = trial.without;
+        #[cfg(test)]
+        if without.is_some() {
+            tests::GUARD_PROBES.set(tests::GUARD_PROBES.get() + 1);
+        }
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = trial.laws.iter().find(|(site, _)| *site == node.site()) {
                 return *answer;
@@ -353,22 +414,24 @@ impl<'a> Typer<'a> {
             {
                 return None;
             }
-            let read = {
-                let typer = typer.borrow();
-                let written = |operand: &SourceUse| -> Option<Type> {
-                    let read = program.written_of(operand.owner, operand.used)?;
-                    let ty = match &packs {
-                        Some(packs) => packs.project(&read.ty, &map).ok()?,
-                        None => substitute_within(&read.ty, &map),
-                    };
-                    let ty = placed(ty, &own);
-                    whole(&ty).then_some(ty)
+            let failures = crate::declared::size_failures();
+            let written = |operand: &SourceUse| -> Option<Type> {
+                let read = program.written_of(operand.owner, operand.used)?;
+                let ty = match &packs {
+                    Some(packs) => packs.project(&read.ty, &map).ok()?,
+                    None => substitute_within(&read.ty, &map),
                 };
-                read_requirement(&typer, owner, node, &written, (parameters, &map))
-            }?;
+                let ty = placed(ty, &own);
+                whole(&ty).then_some(ty)
+            };
+            let read = read_requirement(&typer.borrow(), owner, node, &written, (parameters, &map));
+            if crate::declared::size_failures() != failures {
+                typer.borrow_mut().solver.note_requirement_limit();
+                return None;
+            }
             typer
                 .borrow_mut()
-                .test_required_call(read, node, (&unvalued, &nested_member))
+                .test_required_call(read?, node, faults, without)
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
@@ -388,10 +451,7 @@ impl<'a> Typer<'a> {
                           written: &RequirementType<'_>,
                           entries: &[PackEntry]|
          -> Option<bool> {
-            let read = {
-                let typer = typer.borrow();
-                read_requirement(&typer, owner, call, written, (parameters, &map))
-            }?;
+            let read = read_requirement(&typer.borrow(), owner, call, written, (parameters, &map))?;
             let (_, operands, result, _) = &read;
             // GEN-10: a read at a site required of every member is kept,
             // once however often the condition's reading comes to it.
@@ -414,7 +474,7 @@ impl<'a> Typer<'a> {
             let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
-            let held = typer.test_required_call(read, call, (&unvalued, &nested_member));
+            let held = typer.test_required_call(read, call, faults, without);
             typer.nullable_ties.ask_on_passes(&[]);
             if let (Some(true), Some(member), Some(read)) = (held, kept, retained) {
                 member.reads.borrow_mut().push((call.clone(), read));
@@ -461,8 +521,8 @@ impl<'a> Typer<'a> {
         (self.solver.cycle_mark(), self.results.diagnostics.len())
     }
 
-    /// GEN-15, GEN-16e: a requirement whose test comes back to itself
-    /// under a `!` is not told, and the `requires` that names it is read
+    /// GEN-15b, GEN-16e–f: a negated repeat or a direct repeat that
+    /// ties is untold, and the `requires` that names it is read
     /// on. One that `held` tells holds or does not hold whatever that
     /// requirement gives, in whichever order its terms are written:
     /// nothing turns on the repeat, and its `requires.cycle`, found since
@@ -768,29 +828,24 @@ impl<'a> Typer<'a> {
         let rooted = self
             .solver
             .root_if_idle(Location::new(file, predicate.span()));
-        // GEN-10: answered with the steps it was tested with. One
-        // that holds by coming back through `field_types`, or
-        // does not hold where the candidate is left out (GEN-16),
-        // has no answer of its own to give.
+        // GEN-10g, GEN-16e: a field repeat or a negated cycle has no
+        // candidate evidence of its own to record.
         let (testing, step) = self.requirement_step(
             (operator, &asking),
             &operands,
             result.as_ref(),
             predicate,
             file,
+            None,
         );
         let at = self.solver.root();
-        match step {
-            Step::Hold | Step::Fail => {
-                let chain = self.solver.replay_chain(&testing);
-                self.solver
-                    .record_verdict(chain, Some(matches!(step, Step::Hold)));
-                if rooted {
-                    self.solver.leave_root(None);
-                }
-                return hir::Answer::Unread;
+        if let Step::Done(verdict) = step {
+            let chain = self.solver.replay_chain(&testing);
+            self.solver.record_verdict(chain, verdict);
+            if rooted {
+                self.solver.leave_root(None);
             }
-            Step::Test => {}
+            return hir::Answer::Unread;
         }
         let negated = testing.negated;
         self.solver.push_test(testing);
@@ -841,6 +896,8 @@ impl<'a> Typer<'a> {
                 declaration,
                 generics,
                 type_packs,
+                defaulted,
+                operator_defaulted,
                 tested,
                 comparison,
             }) => {
@@ -860,9 +917,11 @@ impl<'a> Typer<'a> {
                 }
                 // The candidate's own requirements are answered
                 // with this one under test, as they were tested
-                // when it was selected: one that comes back to it,
-                // or goes past [`REQUIRING`], is not answered.
-                let pushed = tested.map(|tested| self.solver.push_key(*tested)).is_some();
+                // when it was selected (GEN-7e, GEN-16d).
+                let pushed = tested.is_some();
+                if let Some(key) = tested {
+                    self.solver.push_selected(*key, (module, declaration));
+                }
                 let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
                     self.answers_at(module, declaration, &generics, &[], site)
                 });
@@ -875,6 +934,8 @@ impl<'a> Typer<'a> {
                     declaration,
                     generics,
                     type_packs,
+                    defaulted,
+                    operator_defaulted,
                     requirements,
                 }
             }
@@ -925,6 +986,7 @@ impl<'a> Typer<'a> {
         mut supplied: (FileId, Vec<(SourceUse, Type)>),
         result: Option<&Type>,
         site: &SourceUse,
+        without: Option<&Testing>,
     ) -> Option<bool> {
         // GEN-3, GEN-7, GEN-16: the types supplied and the arrow are
         // asked resolved, so `strip_null(C)` of a `bool` is that `bool`,
@@ -947,8 +1009,14 @@ impl<'a> Typer<'a> {
             .solver
             .root_if_idle(Location::new(supplied.0, site.span()));
         let cycles_before = self.solver.cycles();
-        let (testing, step) =
-            self.requirement_step((operator, asking), &supplied.1, result, site, supplied.0);
+        let (testing, step) = self.requirement_step(
+            (operator, asking),
+            &supplied.1,
+            result,
+            site,
+            supplied.0,
+            without,
+        );
         // Where a repeat flips a requirement, the whole test reports
         // here (GEN-10, GEN-16).
         let at = self
@@ -956,22 +1024,12 @@ impl<'a> Typer<'a> {
             .root()
             .unwrap_or(Location::new(supplied.0, site.span()));
         let chain = self.solver.replay_chain(&testing);
-        match step {
-            Step::Hold => {
-                self.solver.record_verdict(chain, Some(true));
-                if rooted {
-                    self.solver.leave_root(None);
-                }
-                return Some(true);
+        if let Step::Done(verdict) = step {
+            self.solver.record_verdict(chain, verdict);
+            if rooted {
+                self.solver.leave_root(None);
             }
-            Step::Fail => {
-                self.solver.record_verdict(chain, Some(false));
-                if rooted {
-                    self.solver.leave_root(None);
-                }
-                return Some(false);
-            }
-            Step::Test => {}
+            return verdict;
         }
         let negated = testing.negated;
         let ties =
@@ -979,6 +1037,11 @@ impl<'a> Typer<'a> {
                 .begin_requirement(self.env.program, site, &supplied.1, result);
         self.solver.push_test(testing);
         let answered = self.answered((operator, asking), supplied, result, true, negated);
+        if matches!(answered, Some(Answered::Selected { .. }))
+            && self.solver.cycles() == cycles_before
+        {
+            self.solver.note_held_repeat();
+        }
         self.solver.pop_test();
         let outcome = self.nullable_ties.end_requirement(ties);
         if rooted {
@@ -1024,24 +1087,80 @@ impl<'a> Typer<'a> {
             if !record.flips(&left_out, &counted) {
                 continue;
             }
-            self.solver.count_cycle();
-            if !cycle_reported(self.results.diagnostics, at) {
-                let rule = if record.through_fields {
-                    "GEN-10"
-                } else {
-                    "GEN-16"
-                };
-                self.results.diagnostics.emit(cycle_flip(
-                    self.env.program,
-                    record.key.0,
-                    at,
-                    Some(record.site),
-                    rule,
-                ));
-            }
+            let rule = if record.through_fields {
+                "GEN-10"
+            } else {
+                "GEN-16"
+            };
+            self.report_flip(record.key.0, at, record.site, rule, true);
             // One repeat flipped is the rejection; the others' checks
             // report nothing more.
             break;
+        }
+    }
+
+    /// GEN-16f: counting an admitted candidate turns its successful
+    /// direct repeat into a tie. Report at the start of the whole test.
+    pub(in crate::values) fn tied_repeat(
+        &mut self,
+        operator: OperatorRef,
+        frame: Option<AdmissionFrame>,
+        selected: &[Chosen<'_>],
+    ) {
+        let Some(at) = self.solver.root() else {
+            return;
+        };
+        // GEN-15b: the enclosing condition may still settle independently.
+        // Recording evidence revisits even the arms it did not need.
+        if !self.solver.answering()
+            && let Some(site) = selected.iter().find_map(|c| self.needed_repeat(frame, c))
+        {
+            self.report_flip(operator, at, site, "GEN-16", false);
+        }
+    }
+
+    /// GEN-15b: only a tied finalist needs this probe. Withholding the
+    /// repeat can reach alternatives that ordinary admission never reads.
+    fn needed_repeat(
+        &mut self,
+        frame: Option<AdmissionFrame>,
+        chosen: &Chosen<'_>,
+    ) -> Option<Location> {
+        let test = chosen.test.as_deref()?;
+        let site = test.held?;
+        let owner = (chosen.module, chosen.declaration);
+        let (_, condition) = required(self.env.program, owner)?;
+        if condition.condition_term().predicate() == Some(Predicate::Call) {
+            return Some(site);
+        }
+        let guard = chosen.guard.as_ref()?;
+        let mark = self.mark();
+        // Ranking may have tested another candidate last.
+        self.solver.testing_candidate(frame, owner);
+        let probe = self.requires_told_with_options(
+            owner,
+            (&chosen.generics, &chosen.type_packs),
+            (&guard.laws, &guard.stated),
+            &guard.options,
+            None,
+            Some(test),
+        );
+        self.take_back(mark, false);
+        (!matches!(probe, Some((_, Some(true), _)))).then_some(site)
+    }
+
+    fn report_flip(
+        &mut self,
+        operator: OperatorRef,
+        at: Location,
+        site: Location,
+        rule: &'static str,
+        replayed: bool,
+    ) {
+        self.solver.count_cycle(replayed);
+        if !cycle_reported(self.results.diagnostics, at) {
+            let report = cycle_flip(self.env.program, operator, at, Some(site), rule);
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -1065,6 +1184,7 @@ impl<'a> Typer<'a> {
             through_fields: false,
             negated: false,
             candidate: None,
+            held: None,
         };
         // The run begins where the test began; the repeat under check
         // comes back to this first test or to one below it, and is
@@ -1080,7 +1200,7 @@ impl<'a> Typer<'a> {
         );
         self.solver.pop_test();
         self.solver.record_verdict(
-            Some(vec![root_key]),
+            Some((0, vec![(root_key, None)])),
             answered
                 .as_ref()
                 .map(|answered| !matches!(answered, Answered::Unmet)),
@@ -1097,9 +1217,9 @@ impl<'a> Typer<'a> {
     /// The step a requirement at `site` adds to those being tested, and
     /// whether it holds there without a test: GEN-10, one that comes back
     /// to a requirement still being tested through `field_types`, with
-    /// no `!` on the way, holds there; GEN-16, any other repeat with no
-    /// `!` on the way does not hold there, the candidate left out, which
-    /// [`Typer::answered`] tells. Answering a call's requirements takes
+    /// no `!` on the way, holds there. For other positive repeats,
+    /// [`Typer::answered`] tests the remaining candidates (GEN-16d).
+    /// Answering a call's requirements takes
     /// the same steps as testing them did, so a candidate tested to hold
     /// is the one answered (#1073).
     ///
@@ -1121,6 +1241,7 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         site: &SourceUse,
         file: FileId,
+        without: Option<&Testing>,
     ) -> (Testing, Step) {
         let requested = self.requested_result((operator, asking), operands, result);
         let testing = Testing {
@@ -1138,7 +1259,13 @@ impl<'a> Typer<'a> {
                 .enclosing_conditions()
                 .any(|node| node.predicate() == Some(Predicate::Not)),
             candidate: None,
+            held: None,
         };
+        // GEN-16f: withhold exactly the repeat that admission saw, after
+        // resolving the operands, arrow and result defaults in both reads.
+        if requested.is_some() && without.is_some_and(|test| test.same_requirement(&testing)) {
+            return (testing, Step::Done(None));
+        }
         // A mismatched arrow cannot hold through a cycle (GEN-16).
         if requested.is_some()
             && let Some((step, report_at)) = self.solver.repeat(&testing)
@@ -1274,6 +1401,7 @@ impl<'a> Typer<'a> {
             through_fields: false,
             negated: false,
             candidate: None,
+            held: None,
         })
     }
 
@@ -1338,8 +1466,8 @@ impl<'a> Typer<'a> {
                 at,
                 format!(
                     "which candidate this call takes is not told: a candidate's `requires` \
-                     names a call whose candidate requires another in turn, one operator's \
-                     more than {REQUIRING} times over, which this compiler does not follow"
+                     exceeds the type-size bound or requires one operator more than \
+                     {REQUIRING} times over"
                 ),
                 "GEN-13",
             )
@@ -1409,6 +1537,8 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
+            defaulted,
+            operator_defaulted,
             ..
         } = self
             .answered(
@@ -1458,7 +1588,8 @@ impl<'a> Typer<'a> {
             declaration,
             generics,
             type_packs,
-            defaulted: Vec::new(),
+            defaulted,
+            operator_defaulted,
             requirements,
             test_candidates: self.env.test_candidates,
         })
@@ -1606,10 +1737,8 @@ impl<'a> Typer<'a> {
         }
         // GEN-16 and GEN-3: the requirement holds where a candidate takes
         // the types, and a candidate takes them where its own `requires`
-        // holds. A test that comes back to a requirement still being
-        // tested, `text(T?)` requiring `text(T)` with `bytes` for `T`
-        // (#1073), finds no candidate there that is shown to take them:
-        // that way does not hold. FMT-5's conversion is a call, as a named
+        // holds. GEN-16d leaves out each candidate already being
+        // tested for this requirement. FMT-5's conversion is a call, as a named
         // one is, and not a requirement under test: the requirements of
         // its candidates are (`testing_requirement`).
         let key = testing_requirement.then(|| {
@@ -1627,12 +1756,19 @@ impl<'a> Typer<'a> {
         // itself for outer reads it was not tested with (#1886, #1902).
         if let Some(answer) = key.as_ref().and_then(|key| {
             let reread = negated || !self.nullable_ties.replays(key);
+            if !reread
+                && self
+                    .solver
+                    .reuse_cycle(|at| cycle_reported(self.results.diagnostics, at))
+            {
+                return Some(None);
+            }
             self.solver.known_answer(key, reread)
         }) {
             self.nullable_ties.kept(key.as_ref());
             return answer;
         }
-        let cycles_before = self.solver.cycles();
+        let before = self.solver.footprint();
         let ties_before = self.nullable_ties.count();
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
         // GEN-7, GEN-16: the types to judge a "no" by, where one names a
@@ -1724,6 +1860,10 @@ impl<'a> Typer<'a> {
         // GEN-3: a requirement not told for a condition this compiler cannot
         // judge leaves the condition that names it so.
         let unjudged = self.solver.replace_unjudged(earlier);
+        if testing_requirement && !generic {
+            let why = unjudged.as_ref().filter(|_| untold).cloned();
+            self.solver.cache_cycle(before, why);
+        }
         if untold && let Some(unjudged) = unjudged {
             self.solver.note_unjudged(unjudged);
         }
@@ -1774,6 +1914,8 @@ impl<'a> Typer<'a> {
                 Answered::Selected {
                     module: chosen.module,
                     declaration: chosen.declaration,
+                    defaulted: chosen.defaulted().to_vec(),
+                    operator_defaulted: chosen.operator_defaulted(),
                     generics: chosen.generics,
                     type_packs: chosen.type_packs,
                     tested: key.clone().map(Box::new),
@@ -1782,11 +1924,9 @@ impl<'a> Typer<'a> {
             }
             _ => Answered::Unmet,
         };
-        // The answer stands for this call's other candidates that ask
-        // the same requirement; it is not read elsewhere. One that met a
-        // cycle is told for none of them (GEN-16e). A provisional one is
-        // noted by each test that rests on it.
-        if self.solver.cycles() == cycles_before && !provisional {
+        // A cache hit cannot reproduce a new cycle, replay record or
+        // bound charge. Each test also notes its own provisional answers.
+        if self.solver.footprint() == before && !provisional {
             self.solver.cache_answer(key, &answered);
         }
         Some(answered)
@@ -1920,5 +2060,32 @@ fn member_calls(node: &SourceUse, in_pack: bool, sites: &mut Vec<crate::body::Si
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    thread_local! {
+        /// Guard readings with a successful repeat withheld.
+        pub(super) static GUARD_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    // GEN-15b, GEN-16f: the fallback settles the first arm. Probing the
+    // unique winner would branch into two larger requirements at every level.
+    #[test]
+    fn a_unique_winner_needs_no_guard_probe() {
+        let source = concat!(
+            "operator p<A, B>(a: A, b: B) -> i64\n",
+            "impl const fn p<A, B>(a: A, b: B) -> i64 => 1\n",
+            "impl const fn p<B>(a: i64, b: B) -> i64\n",
+            "    requires (p(i64, B) -> i64) || ((p(i64, list<B>) -> i64) && ",
+            "(p(i64, tuple<B, i64>) -> i64)) => 2\n",
+            "const fn probe() -> i64 => p(1, \"x\")\n",
+        );
+        let reset = || GUARD_PROBES.set(0);
+        let measure = || GUARD_PROBES.get();
+        let (diagnostics, work) = crate::tests::analyse_with_core(source, reset, measure);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        assert_eq!(work, 0, "{diagnostics:?}");
     }
 }

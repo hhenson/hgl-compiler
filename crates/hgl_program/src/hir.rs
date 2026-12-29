@@ -1300,6 +1300,10 @@ pub enum ExprKind {
         name: String,
         /// GEN-8c: the field name awaits generic fitting.
         instance_name: Option<crate::types::Constant>,
+        /// GEN-5: the output requested of a program candidate.
+        expected: Option<Box<Type>>,
+        /// GEN-20e: the outer projection of a plain assignment.
+        writing: bool,
         /// Where the member name is written.
         at: Location,
         /// Whether the matching ERR-3 guard holds here if the base
@@ -1758,6 +1762,8 @@ pub enum Callee {
         /// `Program::modules`, and its position in that module's
         /// `declarations`.
         operator: (usize, usize),
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// The operator's own generic arguments, used to read inherited
         /// configuration defaults in its defining scope (GEN-6, UNIT-7).
         operator_generics: Vec<GenericArgument>,
@@ -1996,6 +2002,17 @@ impl Callee {
         }
     }
 
+    /// What answers each requirement of the function or the candidate
+    /// selected (GEN-16). Empty for a callee that is neither.
+    pub fn requirements(&self) -> &[Answer] {
+        match self {
+            Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+                requirements
+            }
+            _ => &[],
+        }
+    }
+
     /// The concrete type sequences this call binds to generic packs (GEN-10).
     pub fn type_packs(&self) -> &[TypePackArgument] {
         match self {
@@ -2183,6 +2200,17 @@ impl TypePackArgument {
         }
     }
 
+    /// Records each enclosing pack that stands among `types`, once and in
+    /// their order. `source` gives the pack a type is a marker of (GEN-10).
+    pub fn mark_sources(&mut self, source: impl Fn(&Type) -> Option<Location>) {
+        for at in self.types.iter().filter_map(source) {
+            if !self.tuple_sources.contains(&at) {
+                self.tuple_sources.push(at);
+            }
+        }
+        self.forwarded_from = self.tuple_sources.first().copied();
+    }
+
     /// A forwarded pack whose source pack still stands among `types`, as
     /// its marker `Us` or a pattern written for it, `...list<Us>` (GEN-10,
     /// GEN-30). Such a capture is completed from the source's own types.
@@ -2333,6 +2361,10 @@ pub enum Answer {
         generics: Vec<GenericArgument>,
         /// The types of its generic packs in binding order (GEN-10).
         type_packs: Vec<TypePackArgument>,
+        /// GEN-2d: omitted generic arguments by candidate slot.
+        defaulted: Vec<usize>,
+        /// GEN-6g: inherited and public-only generic defaults by operator slot.
+        operator_defaulted: Box<[usize]>,
         /// What answers each requirement the candidate states itself.
         requirements: Vec<Answer>,
     },
@@ -3116,6 +3148,27 @@ pub enum Node<'a> {
     Statement(&'a Stmt),
     /// An expression.
     Expression(&'a Expr),
+}
+
+/// Gives `found` the place of the struct construction `expr` is, and of
+/// each in the body of an anonymous function it calls or passes on. A
+/// keyed literal read as a struct is one, and one read as a dictionary
+/// is none (EXPR-9, TYPE-5).
+///
+/// FN-14, FN-17: the expression walk visits a call or static callback
+/// but leaves its anonymous body's statements to the callee.
+pub fn constructions_at(expr: &Expr, found: &mut dyn FnMut(Location)) {
+    let callee = match &expr.kind {
+        ExprKind::Construct { .. } => return found(expr.at),
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        ExprKind::Call { callee, .. } => callee,
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        walk_statements(&function.body.statements, &mut |inner| {
+            constructions_at(inner, found);
+        });
+    }
 }
 
 /// Calls `visit` with every expression of `statements`, as
