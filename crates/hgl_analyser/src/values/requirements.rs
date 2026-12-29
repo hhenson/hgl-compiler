@@ -1275,6 +1275,7 @@ impl<'a> Typer<'a> {
             self.conjuncts_of_field_names(callee, (generics, type_packs))
                 .iter()
                 .chain(&conjuncts_of_spreads(program, callee, generics))
+                .chain(&self.conjuncts_of_selected_types(callee, (generics, type_packs)))
                 .map(SourceUse::site),
         );
         if !memberships.is_empty() && combinations.is_empty() {
@@ -1501,6 +1502,7 @@ impl<'a> Typer<'a> {
             .iter()
             .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
             .chain(&conjuncts_of_spreads(program, callee, generics))
+            .chain(&self.conjuncts_of_selected_types(callee, (generics, packs)))
             .map(SourceUse::site)
             .collect();
         trials.iter().all(|types| {
@@ -2067,12 +2069,15 @@ impl<'a> Typer<'a> {
     /// Reports a `requires` that does not hold, or is not told for a
     /// constant this compiler does not work out, for an instance a call
     /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`instances_hold`]).
+    /// body of what `at` calls ([`instances_hold`]). `path` gives the calls
+    /// from that body's instance out to `at`, which the report names from
+    /// the outside in (GEN-7p).
     fn instance_met(
         &mut self,
         (at, made): (Location, Location),
         callee: (usize, usize),
         generics: &[Argument],
+        path: &dyn Fn() -> Vec<MakingCall>,
     ) {
         let past_requiring = self.solver.past_requiring();
         let misdeclared = self.solver.misdeclared();
@@ -2108,6 +2113,9 @@ impl<'a> Typer<'a> {
             Some(true) => return,
         };
         let name = &program.modules[callee.0].declarations[callee.1].name;
+        let mut path = path();
+        path.reverse();
+        let report = line_reports::with_making_calls(report, &[path]);
         self.results.diagnostics.emit(report.with_related(
             made,
             format!(

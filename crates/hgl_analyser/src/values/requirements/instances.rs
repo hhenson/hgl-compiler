@@ -1251,7 +1251,19 @@ pub(in crate::values) fn instances_hold(
                                 &laws,
                             );
                         } else {
-                            typer.instance_met((call.outermost(), at), callee, &generics);
+                            // GEN-7p: this call's own path to the instance
+                            // whose body or field applies the struct.
+                            let path = || {
+                                let chain = InstanceChain {
+                                    made: &made,
+                                    from: &root_calls,
+                                    parent,
+                                    parents: &parents,
+                                };
+                                chain.paths(program, [call]).pop().unwrap_or_default()
+                            };
+                            let places = (call.outermost(), at);
+                            typer.instance_met(places, callee, &generics, &path);
                         }
                     }
                     if forwarded && typer.results.diagnostics.len() != before {
@@ -1840,11 +1852,13 @@ impl InstanceCallRejections {
             }
             // GEN-7i: a bound that settles in a graph names the same
             // instances as a bound checked by rereading a value body.
-            // So does what a body does with a `signal` (GEN-7m, GEN-7o).
+            // So does what a body does with a `signal` (GEN-7m, GEN-7o), and
+            // a `requires` that does not hold in the instance (GEN-7g).
             if [
                 codes::LIST_INDEX,
                 codes::SIGNAL_POSITION,
                 codes::DELTA_UNSUPPORTED_SHAPE,
+                codes::REQUIRES_UNMET,
             ]
             .map(Code::Catalogued)
             .contains(&report.code)

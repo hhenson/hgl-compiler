@@ -1242,6 +1242,18 @@ impl Program {
         ))
     }
 
+    /// Whether the query at `at` is written in the body, or an `expect`
+    /// line, of the declaration `owner`: what an instance reads again
+    /// (GEN-7g, FN-20). A header or a default is no body (GEN-7).
+    pub(crate) fn queries_in_body(&self, owner: crate::body::OwnerId, at: Location) -> bool {
+        use crate::body::Slot;
+        self.declared_query(at).is_some_and(|(_, _, query)| {
+            let root = |term| self.body_tree.owner(owner).parents.root(term);
+            query.owner == owner
+                && matches!(root(query.used.term), Some(Slot::Body | Slot::Expect(_)))
+        })
+    }
+
     pub(crate) fn instance_query_type(
         &self,
         at: Location,

@@ -4,6 +4,9 @@
 use crate::common;
 
 use common::as_annotated;
+use hgl_analyser::analyse;
+use hgl_diagnostics::{Diagnostics, Location};
+use hgl_source::SourceMap;
 
 /// EXPR-34, conditions 1, 3 and 4: a test of a value, the struct that it
 /// proves on each path, and where the paths meet.
@@ -98,6 +101,87 @@ fn the_types_of_a_branch_are_judged_however_the_instance_is_reached() {
     as_annotated(
         "is_tests.reached.hgl",
         include_str!("fixtures/is_tests.reached.hgl"),
+    );
+}
+
+/// GEN-7p, UNIT-8: a `requires` that fails behind a default argument is told
+/// at the call that omits it, and names each instance from there in. Two calls
+/// that reach one instance each have their own path to it.
+#[test]
+fn a_requires_behind_a_default_names_the_calls_that_led_to_it() {
+    let program = |given: &str| {
+        format!(
+            r#"module m
+abstract struct Shape {{ name: str }}
+struct Round : Shape {{ radius: f64 }}
+struct Square : Shape {{ side: f64 }}
+struct Held<V> requires V is Round {{ v: V }}
+struct Outer<U> {{ inner: Held<U>? }}
+const ROUND: Round = Round(name: "r", radius: 1.0)
+const SQUARE: Square = Square(name: "s", side: 1.0)
+const fn held<T>() -> i64 {{
+    if T is Shape {{ let w: Outer<T>? = null }}
+    return 0
+}}
+const fn default_held<T>(x: T, n: i64 = held<T>()) -> i64 => n
+const fn other_held<T>(x: T, n: i64 = held<T>()) -> i64 => n
+const FIRST: i64 = default_held({given})
+const SECOND: i64 = other_held({given})
+"#
+        )
+    };
+    let analysed = |text: &str| {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut files = common::with_core(&mut sources, text, &mut diagnostics);
+        for file in &mut files[1..] {
+            file.compiler_supplied = true;
+        }
+        analyse(&files, &mut diagnostics);
+        diagnostics
+    };
+    let accepted = analysed(&program("ROUND"));
+    assert!(accepted.is_empty(), "{accepted:?}");
+
+    let text = program("SQUARE");
+    let rejected = analysed(&text);
+    let written = |at: Location| &text[at.span.start as usize..at.span.end as usize];
+    let mut calls = Vec::new();
+    for report in rejected.as_slice() {
+        assert_eq!(report.code.as_str(), "requires.unmet", "{rejected:?}");
+        let told = |message: &str| {
+            let mut related = report.related.iter();
+            related.any(|label| label.message.starts_with(message))
+        };
+        assert!(told("the condition that does not hold"), "{rejected:?}");
+        assert!(told("`Held` is called here"), "{rejected:?}");
+        let instances: Vec<_> = report
+            .related
+            .iter()
+            .filter_map(|label| {
+                let made = label
+                    .message
+                    .strip_prefix("this call makes the instance ")?;
+                Some((written(label.location), made))
+            })
+            .take(2)
+            .collect();
+        calls.push((written(report.primary), instances));
+    }
+    calls.sort();
+    let inner = ("held<T>()", "`held<Square>`");
+    assert_eq!(
+        calls,
+        ["default_held", "other_held"].map(|name| {
+            let outer = text.find(&format!("{name}(SQUARE)")).unwrap();
+            let outer = &text[outer..outer + name.len() + "(SQUARE)".len()];
+            let made = match name {
+                "default_held" => "`default_held<Square>`",
+                _ => "`other_held<Square>`",
+            };
+            (outer, vec![(outer, made), inner])
+        }),
+        "{rejected:?}"
     );
 }
 

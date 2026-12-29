@@ -2346,6 +2346,7 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
                         .report
                         .contains("this call makes the instance `place<3>`")
                 );
+                assert_eq!(checked.findings[0].primary, "place<3>(Tag<3>(n: 9))");
             }
         }
     }
@@ -2367,6 +2368,73 @@ const fn place<const N: i64>(arg: Tag<N>) -> i64 {
         assert_eq!(checked.findings.len(), 1, "{}", checked.report);
         assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
     }
+}
+
+/// GEN-7g, GEN-7c, GEN-7p: only what a `requires` asks of the selected
+/// type waits for the instance. The body still proves the rest where it is
+/// declared, and the report names each call that led to the instance.
+#[test]
+fn a_selected_type_leaves_only_its_own_condition_to_the_instance() {
+    let program = |stated: &str, rest: &str| {
+        format!(
+            r#"module m
+struct Tag<const N: i64> {{ n: i64 }}
+operator read<A, R>(value: A) -> R
+impl const fn read<A>(value: A) -> i64 => 1
+impl const fn read(value: Tag<7>) -> bool => true
+const REQUIRED: Type = type(true)
+struct Both<const K: Type, T> requires K == REQUIRED && T in {{i64, f64}} {{ n: T? }}
+const fn place<const N: i64, U>(arg: Tag<N>, u: U) -> i64{stated} {{
+    let checked = Both<type(read(arg)), U>()
+    return 1
+}}
+const fn relay<const N: i64>(arg: Tag<N>) -> i64 => place(arg, 2)
+{rest}
+"#
+        )
+    };
+    let stated = " requires U in {i64, f64}";
+    for call in ["", "test fits { assert relay(Tag<7>(n: 9)) == 1 }"] {
+        let checked = check(&[("m.hgl", &program(stated, call))]);
+        assert!(checked.judged().is_empty(), "{}", checked.report);
+    }
+    let failing = "test fails { assert relay(Tag<3>(n: 9)) == 1 }";
+    let checked = check(&[("m.hgl", &program(stated, failing))]);
+    let found: Vec<_> = checked.judging().collect();
+    assert_eq!(found.len(), 1, "{}", checked.report);
+    assert_eq!(found[0].code, "constraint/requires.unmet");
+    assert_eq!(found[0].primary, "relay(Tag<3>(n: 9))");
+    for instance in ["relay<3>", "place<3, i64>"] {
+        let made = format!("this call makes the instance `{instance}`");
+        assert!(checked.report.contains(&made), "{}", checked.report);
+    }
+    // Nothing states what `U` is, whatever the instance selects.
+    let checked = check(&[("m.hgl", &program("", ""))]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:9:"),
+        "{}",
+        checked.report
+    );
+
+    let checked = check(&[(
+        "price.hgl",
+        r#"module price_control
+struct Price<T> requires T in {i64, f64} { value: T }
+const fn make<U>(u: U) -> i64 {
+    let p = Price<U>(value: u)
+    return 1
+}
+"#,
+    )]);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked.findings[0].at.starts_with("price.hgl:4:"),
+        "{}",
+        checked.report
+    );
 }
 
 /// TYPE-18 and UNIT-13: `type(L.items)` is the declared type of `items`, so a
