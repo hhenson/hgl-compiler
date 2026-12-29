@@ -3030,3 +3030,69 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
     }
     assert_eq!(ninja.calls(), 1);
 }
+
+/// #4228: exercise the real compiler, its dependency files and Ninja in
+/// separate workspaces for a small module and a larger multipart program.
+#[test]
+#[ignore = "needs the packed SDK gate"]
+fn packed_objects_match_uncached_builds() {
+    if std::env::var_os("HGL_PACKED_CXX").is_none() {
+        return;
+    }
+    let root = scratch("packed-objects");
+    write(&root, "small/calc.hgl", CALC);
+    for index in 0..12 {
+        write(
+            &root,
+            &format!("large/p{index}.hgl"),
+            &format!(
+                "module desk part p{index}\n\
+                 const fn total{index}(a: i64, b: i64) -> i64 => a + b\n\
+                 test sums{index} {{ assert total{index}(2, 3) == 5 }}\n"
+            ),
+        );
+    }
+    for (name, minimum) in [("small", 2), ("large", 12)] {
+        let store = tempfile::tempdir().unwrap();
+        let build = |label: &str, enabled: bool| {
+            let workspace = root.join(format!("{name}-{label}"));
+            let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+            command
+                .arg("build")
+                .arg(root.join(name))
+                .arg("--tests")
+                .arg("--out")
+                .arg(&workspace);
+            if enabled {
+                command.env("HGL_PACKED_OBJECTS", store.path());
+            } else {
+                command.env_remove("HGL_PACKED_CXX");
+            }
+            success(command.output().unwrap());
+            let mut objects = std::collections::BTreeMap::new();
+            for entry in WalkDir::new(workspace.join("obj")) {
+                let path = entry.unwrap().into_path();
+                if path.extension().is_some_and(|ext| ext == "o") {
+                    objects.insert(
+                        path.strip_prefix(&workspace).unwrap().to_owned(),
+                        fs::read(path).unwrap(),
+                    );
+                }
+            }
+            assert!(objects.len() >= minimum);
+            objects
+        };
+        let plain = build("plain", false);
+        let cold = build("cold", true);
+        let entries = || {
+            fs::read_dir(store.path())
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().path().is_dir())
+                .count()
+        };
+        assert_eq!(entries(), plain.len());
+        let warm = build("warm", true);
+        assert_eq!(entries(), plain.len());
+        assert!(plain == cold && plain == warm, "different {name} objects");
+    }
+}

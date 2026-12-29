@@ -1121,14 +1121,21 @@ fn ninja_file(
         "ldflags = {}\n\n",
         escaped(&description.link.join(" "))
     ));
+    // Keep the run directory out of persistent manifests. Only generated
+    // units use the packed gate's launcher, never providers, PCHs or links.
+    let launcher = if std::env::var_os("HGL_PACKED_CXX").is_some() {
+        r#""$$HGL_PACKED_CXX" packed-compile -- "#
+    } else {
+        ""
+    };
     text.push_str(&format!(
-        "rule unit\n  command = $cxx $cflags{include} -MD -MF $out.d -c $in -o $out\n  \
+        "rule unit\n  command = {launcher}$cxx $cflags{include} -MD -MF $out.d -c $in -o $out\n  \
          depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n"
     ));
-    text.push_str(
+    text.push_str(&format!(
         "# An entry unit, which includes the test host's light header alone, or\n\
          # an application's host's, and is compiled with no precompiled header.\n\
-         rule entry\n  command = $cxx $cflags -MD -MF $out.d -c $in -o $out\n  \
+         rule entry\n  command = {launcher}$cxx $cflags -MD -MF $out.d -c $in -o $out\n  \
          depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
          # A provider of the program's native functions, which its author wrote, and\n\
          # the unit that names what its header declares. The header is read first, so\n\
@@ -1137,7 +1144,7 @@ fn ninja_file(
          rule provider\n  command = $cxx $cflags -fno-lto $native -MD -MF $out.d -c $in -o $out\n  \
          depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
          rule link\n  command = $cxx -o $out $in $ldflags\n  description = link $out\n\n",
-    );
+    ));
     if let Some(path) = core_pch {
         // Clang chains the runtime PCH. GCC accepts one PCH per unit,
         // so its wrapper reads the runtime through mod-core.h instead.

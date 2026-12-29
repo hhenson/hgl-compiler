@@ -120,6 +120,7 @@ pub(super) fn report(
     mut out: impl Write,
 ) -> io::Result<()> {
     let mut totals = Totals::default();
+    let mut hits = 0usize;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let records = match fs::read_to_string(entry.path()) {
@@ -130,7 +131,9 @@ pub(super) fn report(
             }
         };
         for line in records.lines() {
-            if let Some(warning) = line.strip_prefix("warning\t") {
+            if line == "hit" {
+                hits += 1;
+            } else if let Some(warning) = line.strip_prefix("warning\t") {
                 writeln!(out, "SDK timing: {warning}")?;
             } else if let Some((kind, begin, end)) = record(line) {
                 totals.add(kind, begin, end);
@@ -142,6 +145,14 @@ pub(super) fn report(
                 )?;
             }
         }
+    }
+    // Ninja records an edge for a restored object too. Keep its time in
+    // the table, and report the actual compile count separately.
+    let units = totals.counts[2];
+    if let Some(compiled) = units.checked_sub(hits) {
+        writeln!(out, "SDK units compiled: {compiled}, restored: {hits}")?;
+    } else {
+        writeln!(out, "SDK timing: incomplete unit counts")?;
     }
     let wall = totals.wall(start, elapsed.as_millis());
     writeln!(

@@ -16,6 +16,17 @@ fn script(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+fn packed_tool() -> std::path::PathBuf {
+    // A relocated pack has its own build tool above the test programs.
+    let exe = std::env::current_exe().unwrap();
+    let packed = exe.parent().unwrap().join("../hgl_build_tool");
+    if packed.is_file() {
+        packed
+    } else {
+        env!("CARGO_BIN_EXE_hgl_build_tool").into()
+    }
+}
+
 fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
     let debug = root.join("target/debug");
     fs::create_dir_all(&debug).unwrap();
@@ -24,15 +35,7 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str) -> Child {
     script(&debug.join("hgl_build_tool"), core);
     script(&debug.join("hgl"), hgl);
 
-    // A relocated pack has its own build tool above the test programs.
-    let exe = std::env::current_exe().unwrap();
-    let packed = exe.parent().unwrap().join("../hgl_build_tool");
-    let tool = if packed.is_file() {
-        packed
-    } else {
-        env!("CARGO_BIN_EXE_hgl_build_tool").into()
-    };
-    Command::new(tool)
+    Command::new(packed_tool())
         .current_dir(root)
         .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
         .env_remove("HGL_AI_RETRY_PROGRAMS")
@@ -65,7 +68,7 @@ fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
            test "$2" = 4
            docs_work=$(cat "$FIXTURE/docs-work")
            test ! -d "$docs_work"
-           printf "warning\tworkspace/.ninja_log: missing\nunit\t0\t20\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
+           printf "warning\tworkspace/.ninja_log: missing\nunit\t0\t20\nhit\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
            echo "$TMPDIR" > "$FIXTURE/core-work""#,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
@@ -88,6 +91,7 @@ fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
         .find(|line| line.starts_with("Generated unit"))
         .unwrap();
     assert_eq!(unit.split_whitespace().nth(2), Some("1"));
+    assert!(log.contains("SDK units compiled: 0, restored: 1"));
     assert!(log.contains("Step total"));
 }
 
@@ -150,4 +154,78 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     assert!(log.contains("stale Core gap"), "{log}");
     assert!(log.contains("executable m::example"), "{log}");
     assert!(log.contains("broken example"), "{log}");
+}
+
+#[test]
+fn concurrent_programs_share_only_matching_generated_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("objects");
+    fs::create_dir(&store).unwrap();
+    let compiler = root.path().join("compiler");
+    let trace = root.path().join("trace");
+    script(
+        &compiler,
+        r#"
+        echo compile >> "$TRACE"
+        sleep 0.1
+        cp modules/type-row.h unit.o
+        echo 'unit.o: modules/mod-demo.cpp modules/mod-demo.h modules/type-row.h' > unit.d
+    "#,
+    );
+    let start = |program: &str, header: &str, pch: &str| {
+        let work = root.path().join(program);
+        let modules = work.join("modules");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("mod-demo.cpp"), "#include \"mod-demo.h\"\n").unwrap();
+        fs::write(modules.join("mod-demo.h"), "#include \"type-row.h\"\n").unwrap();
+        fs::write(modules.join("type-row.h"), header).unwrap();
+        fs::write(work.join("base.h"), "").unwrap();
+        fs::write(work.join("base.h.gch"), pch).unwrap();
+        Command::new(packed_tool())
+            .current_dir(work)
+            .env("TRACE", &trace)
+            .env("HGL_PACKED_OBJECTS", &store)
+            .env_remove("HGL_PACKED_SDK_TIMING")
+            .env_remove("HGL_CPP_FLAGS")
+            .args(["packed-compile", "--"])
+            .arg(&compiler)
+            .args([
+                "-include",
+                "base.h",
+                "-MD",
+                "-MF",
+                "unit.d",
+                "-c",
+                "modules/mod-demo.cpp",
+                "-o",
+                "unit.o",
+            ])
+            .spawn()
+            .unwrap()
+    };
+    let mut first = start("first", "int x;", "one");
+    let mut second = start("renamed", "int x;", "one");
+    assert!(first.wait().unwrap().success());
+    assert!(second.wait().unwrap().success());
+    let calls = || fs::read_to_string(&trace).unwrap().lines().count();
+    assert_eq!(calls(), 1);
+    for file in ["unit.o", "unit.d"] {
+        assert_eq!(
+            fs::read(root.path().join("first").join(file)).unwrap(),
+            fs::read(root.path().join("renamed").join(file)).unwrap()
+        );
+    }
+    assert!(start("changed", "long x;", "one").wait().unwrap().success());
+    assert_eq!(calls(), 2);
+    assert_eq!(
+        fs::read(root.path().join("changed/unit.o")).unwrap(),
+        b"long x;"
+    );
+    assert!(
+        start("other-pch", "long x;", "two")
+            .wait()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(calls(), 3);
 }
