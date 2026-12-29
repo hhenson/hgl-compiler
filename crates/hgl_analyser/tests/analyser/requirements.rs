@@ -1082,6 +1082,40 @@ fn reflected_contradictions_follow_the_pack_and_resolved_key() {
     assert_eq!(key_as_value.summary(), NONE, "{}", key_as_value.report);
 }
 
+/// GEN-7c, GEN-10, GEN-17: each side of a disjunction can bound the
+/// same pack, including through a type parameter fixed on that side (#1698).
+#[test]
+fn disjunctions_bound_every_member_of_the_same_pack() {
+    let left = "(U in {i64} && each k in arg_keys(Ps) { Ps[k] in {U} })";
+    let right = "each other in arg_keys(Ps) { Ps[other] == i64 }";
+    for (condition, admitted) in [
+        (format!("{left} || {right}"), true),
+        (format!("{right} || {left}"), true),
+        (
+            format!("{left} || each k in arg_keys(Ps) {{ Ps[k] == str }}"),
+            false,
+        ),
+        (format!("{left} || U == i64"), false),
+    ] {
+        let checked = module(&format!(
+            "const fn need<T>(x: T) -> T requires T == i64 => x\n\
+             const fn relay<U, const key: str, ...Ps>(f: const fn(...{{Ps}}) -> i64, u: U, x: Ps[key]) -> Ps[key]\n\
+                 requires {condition} => need<Ps[key]>(x)\n"
+        ));
+        let codes: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|found| found.code.as_str())
+            .collect();
+        let expected: &[_] = if admitted {
+            &[]
+        } else {
+            &["constraint/requires.unmet"]
+        };
+        assert_eq!(codes, expected, "{condition}: {}", checked.report);
+    }
+}
+
 /// GEN-3, GEN-7 and GEN-10: positive constraints on the same reflected key
 /// admit their intersection in any conjunction order, for both generic calls
 /// and operators, while retaining rejections when a failing type remains or

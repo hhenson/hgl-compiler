@@ -1643,14 +1643,29 @@ impl<'a> Typer<'a> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
+        self.pack_members_in(&condition)
+    }
+
+    /// GEN-7c: gather bounds that hold throughout a condition.
+    fn pack_members_in(&self, condition: &SourceUse) -> Vec<StatedPackMember> {
         let mut terms = Vec::new();
         conjoined_terms(
-            &condition,
-            &|kind| kind.relation() || kind.quantifier() == Some(CollectionMode::All),
+            condition,
+            &|kind| {
+                kind.relation()
+                    || kind.quantifier() == Some(CollectionMode::All)
+                    || kind.predicate() == Some(Predicate::Or)
+            },
             &mut terms,
         );
         let mut members = Vec::new();
         for term in terms {
+            if term.predicate() == Some(Predicate::Or) {
+                if let Some((left, right)) = term.predicate_pair() {
+                    members.extend(self.either_pack_members(&left, &right));
+                }
+                continue;
+            }
             if term.relation() {
                 members.extend(self.stated_member_bound(&term));
                 continue;
@@ -1707,6 +1722,84 @@ impl<'a> Typer<'a> {
             }
         }
         members
+    }
+
+    /// GEN-3, GEN-7c, GEN-10: if both alternatives bound every member
+    /// of the same pack, each member must come from the union.
+    fn either_pack_members(&self, left: &SourceUse, right: &SourceUse) -> Vec<StatedPackMember> {
+        let left = self.closed_pack_bounds(left);
+        let right = self.closed_pack_bounds(right);
+        left.into_iter()
+            .filter_map(|(pack, key, mut types)| {
+                let (_, _, other) = right.iter().find(|(at, _, _)| *at == pack)?;
+                for ty in other {
+                    if !types.iter().any(|known| same_type(known, ty) == Some(true)) {
+                        types.push(ty.clone());
+                    }
+                }
+                Some(StatedPackMember {
+                    pack,
+                    key: StatedPackKey::Every(key),
+                    types: StatedMemberTypes::Alternatives(types),
+                })
+            })
+            .collect()
+    }
+
+    /// Resolve branch-local singleton bounds before joining the alternatives.
+    /// Closed types can be compared even when the quantified keys have
+    /// different binding sites.
+    fn closed_pack_bounds(&self, condition: &SourceUse) -> Vec<(Location, Location, Vec<Type>)> {
+        let own = self.env.generic_locations();
+        let mut relations = Vec::new();
+        conjoined_relations(condition, &mut relations);
+        let bindings: Vec<_> = relations
+            .iter()
+            .filter(|relation| {
+                matches!(
+                    relation.predicate(),
+                    Some(Predicate::Equal | Predicate::Membership)
+                )
+            })
+            .filter_map(|relation| {
+                let (at, choices) = self.stated_membership(relation, &own, false)?;
+                match choices.as_slice() {
+                    [Argument::Type(ty)] if type_tests::closed(ty) => {
+                        Some((at, Argument::Type(ty.clone())))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        let given: Vec<_> = bindings.iter().map(|(at, ty)| (*at, ty)).collect();
+        let mut bounds: Vec<(Location, Location, Vec<Type>)> = Vec::new();
+        for member in self.pack_members_in(condition) {
+            let StatedPackKey::Every(key) = member.key else {
+                continue;
+            };
+            let types: Vec<_> = member
+                .types
+                .values()
+                .iter()
+                .map(|ty| substitute_within(ty, &given))
+                .collect();
+            if !types
+                .iter()
+                .all(|ty| type_tests::closed(ty) && !self.names_a_pack(ty))
+            {
+                continue;
+            }
+            if let Some((_, _, known)) = bounds.iter_mut().find(|(pack, _, _)| *pack == member.pack {
+                known.retain(|ty| {
+                    types
+                        .iter()
+                        .any(|other| same_type(ty, other) != Some(false))
+                });
+            } else {
+                bounds.push((member.pack, key, types));
+            }
+        }
+        bounds
     }
 
     /// The member and type bound stated in one GEN-3 relation.

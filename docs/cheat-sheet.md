@@ -21,7 +21,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |
 | `reduce{associative: true}(plus, items)` | Any grouping; `commutative: true` any order, for a set or dictionary. Of a `list<T, 0>`, the start value where given, else no value | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map] |
-| `reduce(digits, items, 0)` | In order, from a start value | | [RED-5][map] |
+| `reduce(digits, items, 0)`, `reduce(add_, items)` in `added<N>` | Reduce in order from a start value. A generic fixed-size list with `requires N != 0` can supply its first value as the start for `add_` | | [RED-5][map], [GEN-7c][gen] |
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance; `!=` too | `0.0`: exact | [NUM-4][num] |
@@ -380,6 +380,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
 | `tuple_keys((10,), 20)` | An unnamed entry to a named pack whose types come from a tuple has a positional key | `*args` | [GEN-17a][gen], [GEN-32][gen] |
 | `requires "a" in arg_keys(Us)`, `read_named_pack(rest, ...named)` | Forward a whole named pack and its keys to a function whose requirement uses them | `requires=` | [GEN-17a][gen], [GEN-17c][gen] |
+| `increment_entry` with two `each` alternatives | A generic body can pass a reflected member to an integer-only function when both alternatives restrict every member to `i64` | none | [GEN-7c][gen], [GEN-10][gen], [GEN-17][gen] |
 | `requires any p in arg_keys(Ts) { n == p } && n != 0` | The first key must also pass the sibling test. `first_data_key("header", 7, 8)` skips 0 and returns 1 | `requires=` | [GEN-3c][gen], [GEN-10b][gen] |
 | `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack gives `combined` to `regrouped`, whose required law is checked at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |

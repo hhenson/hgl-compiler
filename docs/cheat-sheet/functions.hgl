@@ -90,6 +90,16 @@ test forwarding_keys {
     assert forward_named((10,), a: 20) == 1
 }
 
+# GEN-7c, GEN-10, GEN-17: both branches guarantee an integer at every key.
+const fn increment<T>(value: T) -> i64 requires T == i64 => value + 1
+
+const fn increment_entry<U, const key: str, ...Ps>(
+    f: const fn(...{Ps}) -> i64, example: U, value: Ps[key]
+) -> i64
+    requires (U in {i64} && each k in arg_keys(Ps) { Ps[k] in {U} })
+        || each k in arg_keys(Ps) { Ps[k] == i64 }
+    => increment<Ps[key]>(value)
+
 # GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
 const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
     requires 0 in arg_keys(Ts) => true

@@ -181,6 +181,15 @@ test mean_of_fixed_size_lists {
     assert bin_edges(trio, counts)[2] == 6.0
 }
 
+/** Sum a nonempty batch of fill quantities. */
+fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
+    requires N != 0 => reduce(add_, fills)
+
+# GEN-7c: the nonempty size requirement admits the reduction without a seed.
+test totals_of_nonempty_batches {
+    assert eval fill_total(fills: [[2, 3, 4]]) == [9]
+}
+
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
