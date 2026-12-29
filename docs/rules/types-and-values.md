@@ -483,7 +483,7 @@ analyser: partial
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
 - An omission-optional window parameter or field selects the list candidate
   of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
-- A call written in a maximum or a minimum is `rolling_window.size_kind` at that size, as one in a list's size is `list.size` (UNIT-13)
+- A call written in a maximum or a minimum is `rolling_window.size_kind` at that size, as one in a list's size is `list.size` (UNIT-13). The other size is still held to its own bounds
 - Left: A size that names a constant whose value a call gives stays unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
 lowering: partial

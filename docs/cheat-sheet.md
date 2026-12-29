@@ -375,6 +375,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
 | `requires posts == gaps + 1`, `list<i64, gaps + 1>`, `posts_for(widths)` | One size computed from another. In the body a `list<i64, posts>` is a `list<i64, gaps + 1>`. A call that gives only `gaps` binds `posts`; it does not work `gaps` out from `posts` | none | [GEN-3c][gen], [GEN-7][gen] |
+| `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind`. Running a size that such a constant gives is **not yet** supported ([#240][i240]) | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `instantiate same<i64>`, `instantiate same<_>` | The concrete instance is made without a call. `_` keeps its slot open. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
@@ -475,6 +476,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [c718]: https://github.com/hhenson/hgl_core/issues/718
 [c744]: https://github.com/hhenson/hgl_core/issues/744
 [c745]: https://github.com/hhenson/hgl_core/issues/745
+[i240]: https://github.com/hhenson/hgl-compiler/issues/240
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1042]: https://github.com/hhenson/hgl-compiler/issues/1042

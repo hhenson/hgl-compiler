@@ -45,11 +45,12 @@ fn expect(text: &str, findings: &[&str]) {
     assert_eq!(found(&checked), findings, "{text}\n{}", checked.report);
 }
 
-/// Whether the list's size on `line` of `text`, a module's declarations
-/// after `module m`, is rejected. A function body tried in a case may have
-/// findings of its own, as for what it writes to a `var` (CTRL-14).
-fn rejects_size(text: &str, line: usize) -> bool {
-    found(&module(text)).contains(&format!("{line} list.size"))
+/// [`expect`] of `text`, whose list has its size on `line`: `body`, what the
+/// function that gives the size is rejected for, and then that size.
+fn expect_size_rejected(text: &str, body: &[&str], line: usize) {
+    let size = format!("{line} list.size");
+    let findings: Vec<&str> = body.iter().copied().chain([size.as_str()]).collect();
+    expect(text, &findings);
 }
 
 /// The declarations the cases below share: line 2 to line 15.
@@ -1025,25 +1026,28 @@ fn a_configured_link_in_an_immediate_call_reads_every_argument() {
              return live\n}}\n"
         )
     };
-    for body in [
-        "if false &&{flip: true} input { return 3 }\nreturn 4",
-        "if true ||{flip: false} input { return 3 }\nreturn 4",
-        "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
-        "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
-    ] {
-        assert!(
-            rejects_size(&inline(body), 5 + body.lines().count()),
-            "{body}"
-        );
+    // CTRL-14: `n` holds an ordinary value, so the write of `live` rejects.
+    let write: &[&str] = &["6 binding.category"];
+    let cases: [(&str, &[&str]); 4] = [
+        ("if false &&{flip: true} input { return 3 }\nreturn 4", &[]),
+        ("if true ||{flip: false} input { return 3 }\nreturn 4", &[]),
+        (
+            "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
+            write,
+        ),
+        (
+            "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
+            write,
+        ),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 5 + body.lines().count());
     }
     for body in [
         "if false && input { return 3 }\nreturn 4",
         "if true || input { return 3 }\nreturn 4",
     ] {
-        assert!(
-            !rejects_size(&inline(body), 5 + body.lines().count()),
-            "{body}"
-        );
+        expect(&inline(body), &[]);
     }
 }
 
@@ -1084,18 +1088,22 @@ fn a_local_list_size_checks_the_reached_return_of_an_immediate_call() {
              return input\n}}\n"
         )
     };
-    for body in [
-        "switch input { case 0: return 3\ndefault: return 4 }",
-        "if input > 0 { return 3 }\nreturn 4",
-        "while input > 0 { return 3 }\nreturn 4",
-        "switch fixed { case 0: return 3\ndefault: return input }",
-        "for i in 0..<input { return 3 }\nreturn 4",
-        "for i in input..<4 { return 3 }\nreturn 4",
-    ] {
-        assert!(
-            rejects_size(&inline(body), 3 + body.lines().count()),
-            "{body}"
-        );
+    // CTRL-15, EXPR-16: a loop's condition and a range's bounds are no
+    // connection.
+    let bound: &[&str] = &["3 connection.as_constant"];
+    let cases: [(&str, &[&str]); 6] = [
+        ("switch input { case 0: return 3\ndefault: return 4 }", &[]),
+        ("if input > 0 { return 3 }\nreturn 4", &[]),
+        ("while input > 0 { return 3 }\nreturn 4", bound),
+        (
+            "switch fixed { case 0: return 3\ndefault: return input }",
+            &[],
+        ),
+        ("for i in 0..<input { return 3 }\nreturn 4", bound),
+        ("for i in input..<4 { return 3 }\nreturn 4", bound),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 3 + body.lines().count());
     }
     for body in [
         "switch fixed { case 0: return 3\ndefault: return 4 }",
@@ -1108,10 +1116,7 @@ fn a_local_list_size_checks_the_reached_return_of_an_immediate_call() {
         "for i in 0..<fixed { return 3 }\nreturn 4",
         "for i in 0..<k { return 3 }\nreturn input",
     ] {
-        assert!(
-            !rejects_size(&inline(body), 3 + body.lines().count()),
-            "{body}"
-        );
+        expect(&inline(body), &[]);
     }
     expect(
         concat!(
@@ -1499,29 +1504,46 @@ fn a_local_list_size_checks_reached_writes_to_the_returned_binding() {
              return input\n}}\n"
         )
     };
-    for body in [
-        "n = input + 2\nreturn n",
-        "if input > 0 { n = 4 }\nreturn n",
-        "switch input { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-        "while input > n { n += 1 }\nreturn n",
-        "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = input\ni += 1 }\nreturn n",
-    ] {
-        assert!(
-            rejects_size(&inline(body), 4 + body.lines().count()),
-            "{body}"
-        );
+    // CTRL-14: `n` and `m` hold ordinary values, so a connection assigned to
+    // one rejects, and so does a value assigned in a branch that a
+    // connection selects. CTRL-15: a loop's condition is no connection.
+    let cases: [(&str, &[&str]); 5] = [
+        ("n = input + 2\nreturn n", &["4 binding.category"]),
+        ("if input > 0 { n = 4 }\nreturn n", &["4 binding.category"]),
+        (
+            "switch input { case 0: n = 4\ndefault: n = 5 }\nreturn n",
+            &["4 binding.category", "5 binding.category"],
+        ),
+        (
+            "while input > n { n += 1 }\nreturn n",
+            &["4 connection.as_constant"],
+        ),
+        (
+            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = input\ni += 1 }\nreturn n",
+            &["7 binding.category"],
+        ),
+    ];
+    for (body, findings) in cases {
+        expect_size_rejected(&inline(body), findings, 4 + body.lines().count());
     }
-    for body in [
-        "n = fixed + 2\nreturn n",
-        "n = input\nreturn 3",
-        "switch fixed { case 0: n = 4\ndefault: n = 5 }\nreturn n",
-        "while false { n = input }\nreturn n",
-        "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = fixed\ni += 1 }\nreturn n",
-    ] {
-        assert!(
-            !rejects_size(&inline(body), 4 + body.lines().count()),
-            "{body}"
-        );
+    let cases: [(&str, &[&str]); 5] = [
+        ("n = fixed + 2\nreturn n", &[]),
+        ("n = input\nreturn 3", &["4 binding.category"]),
+        (
+            "switch fixed { case 0: n = 4\ndefault: n = 5 }\nreturn n",
+            &[],
+        ),
+        (
+            "while false { n = input }\nreturn n",
+            &["4 binding.category"],
+        ),
+        (
+            "var m = 3\nvar i = 0\nwhile i < 2 { n = m\nm = fixed\ni += 1 }\nreturn n",
+            &[],
+        ),
+    ];
+    for (body, findings) in cases {
+        expect(&inline(body), findings);
     }
 }
 

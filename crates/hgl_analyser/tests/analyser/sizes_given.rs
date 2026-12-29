@@ -792,6 +792,9 @@ fn a_call_written_in_a_size_is_rejected_at_the_size() {
         "fn lasting(x: rolling_window<i64, wait_for()>) {}\n",
         "fn least(x: rolling_window<i64, 4, double(1)>) {}\n",
         "fn both(x: rolling_window<i64, double(2), double(1)>) {}\n",
+        // TYPE-11: the size beside the call is still held to its bounds.
+        "fn none_least(x: rolling_window<i64, double(2), 0>) {}\n",
+        "fn none_most(x: rolling_window<i64, 0, double(1)>) {}\n",
         "const fn sized<const N: i64>() -> i64 {\n",
         "    let x: list<i64, double(N)>? = null\n",
         "    return 1\n}\n",
@@ -815,8 +818,12 @@ fn a_call_written_in_a_size_is_rejected_at_the_size() {
             "m.hgl:27:36 type/rolling_window.size_kind TYPE-11",
             "m.hgl:28:32 type/rolling_window.size_kind TYPE-11",
             "m.hgl:28:43 type/rolling_window.size_kind TYPE-11",
-            "m.hgl:30:22 type/list.size TYPE-10",
-            "m.hgl:34:22 name/name.unknown UNIT-10",
+            "m.hgl:29:38 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:29:49 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:30:37 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:30:40 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:32:22 type/list.size TYPE-10",
+            "m.hgl:36:22 name/name.unknown UNIT-10",
         ],
         "{}",
         checked.report
@@ -824,19 +831,21 @@ fn a_call_written_in_a_size_is_rejected_at_the_size() {
 }
 
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
-/// operator on constants is, and a `type(e)` in a size calls nothing.
+/// operator on constants and an entry of one are, and the `type(e)` that
+/// says which entry calls nothing.
 #[test]
 fn a_size_names_a_constant_that_a_call_gives() {
     let checked = module(concat!(
         "const fn double(x: i64) -> i64 => x * 2\n",
         "const D: i64 = double(2)\n",
         "const W: i64 = 2\n",
+        "const WIDTHS: dict<Type, i64> = {type(0): 2, type(\"a\"): 3}\n",
         "const fn named() -> i64 {\n",
         "    var held: list<i64, D> = [1, 2, 3, 4]\n",
         "    return held[3]\n}\n",
         "fn sums(x: list<i64, 2 + 2>, y: list<i64, W + 2>, z: rolling_window<i64, D>) {}\n",
         "fn queried(x: i64) -> i64 {\n",
-        "    var held: list<i64, if type(double(2)) == type(0) { 2 } else { 1 }>\n",
+        "    var held: list<i64, WIDTHS[type(double(2))]>\n",
         "    return x\n}\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);

@@ -573,25 +573,22 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
 /// what a call gives. TYPE-18: `type(e)` does not evaluate `e`, so a call
 /// inside one gives the size nothing.
 pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
-    let mut seen = HashSet::new();
-    let mut pending = vec![size];
-    while let Some(used) = pending.pop() {
-        if !seen.insert(used.term) {
-            continue;
-        }
-        match body.term(used.term) {
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } => return true,
-            Term::Apply {
-                head: Head::Primitive(Primitive::TypeQuery),
-                ..
-            } => {}
-            term => pending.extend(term.uses()),
-        }
+    let queries = |form: WrittenForm| form == WrittenForm::TypeOf;
+    // The walk goes into its root whatever its form.
+    if queries(body.origin(body.term_site(size.term)).form) {
+        return false;
     }
-    false
+    walk::reached_short_of(body, [size], queries)
+        .iter()
+        .any(|part| {
+            matches!(
+                body.term(part.term),
+                Term::Apply {
+                    head: Head::Callable(_),
+                    ..
+                }
+            )
+        })
 }
 
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.

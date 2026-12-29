@@ -1050,8 +1050,9 @@ impl Reader<'_> {
     }
 
     /// The kind of one size of a window; `None`, with a report, when it
-    /// is neither a tick count nor a duration, has a call written in it
-    /// (UNIT-13), or its evaluation fails.
+    /// is neither a tick count nor a duration, or its evaluation fails.
+    /// One with a call written in it (UNIT-13) is reported too, and its
+    /// kind is unknown: the other size is still held to its own bounds.
     fn size_kind(&mut self, node: Use, read: &Result<Typed, Fault>) -> Option<SizeKind> {
         if self.size_calls(node, read) {
             self.report_size_call(
@@ -1061,7 +1062,7 @@ impl Reader<'_> {
                  call in it",
                 "TYPE-11",
             );
-            return None;
+            return Some(SizeKind::Unknown);
         }
         let Ok(read) = read else {
             return Some(SizeKind::Unknown);
