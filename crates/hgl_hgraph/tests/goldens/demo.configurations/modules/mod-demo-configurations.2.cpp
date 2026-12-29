@@ -106,8 +106,15 @@ struct impl_
 {
     static constexpr auto name = "demo.configurations::scale_list_weight";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::In<"of", ::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void start([[maybe_unused]] ::hgraph::In<"hgl.designation.input.1", ::hgraph::REF<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_1_)
     {
+        ::hglrt::fn_activate(input_observer_1_);
+    }
+
+    static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::In<"of", ::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.1", ::hgraph::REF<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_1_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.1", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_1_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    {
+        [[maybe_unused]] const bool input_held_1_ = ((input_count_1_.valid() ? static_cast<::hgraph::Int>(input_count_1_.value()) : ::hgraph::Int{0}) - (input_observer_1_.modified() ? 1 : 0)) > 0;
+        if ((input_observer_1_.modified()) && !((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)) || (::hglrt::fn_is_active(of_hgl) && ::hglrt::fn_modified(of_hgl, input_observer_1_, input_held_1_)))) return;
         // when, line 279 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current()))) && ::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current()))))
         {
@@ -131,7 +138,7 @@ namespace w_
 // scale_list_weight(x: f64, of: list<Scale, 2>) -> i64 (node), module demo.configurations, line 278
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_list_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_list_weight_hgl::impl_>(wiring_, x_hgl, of_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_list_weight_hgl::impl_>(wiring_, x_hgl, of_hgl, of_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>::wire(wiring_, of_hgl));
 }
 }  // namespace w_
 

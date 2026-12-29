@@ -217,8 +217,9 @@ fn entry(entries: list<i64, 3>) -> i64 => entries[-1]
             "entry([for i in 0..<3: if i == 2 { n } else { one() }])",
             reached,
         ),
-        // A list of no fixed size is one connection.
-        ("[n, one()][1]", reached),
+        // EXPR-9: the connected literal itself has two fixed positions.
+        ("[n, one()][0]", reached),
+        ("[n, one()][1]", "ticks = "),
     ] {
         followed(&a(ticks), &["quotes = ", expected]);
     }
