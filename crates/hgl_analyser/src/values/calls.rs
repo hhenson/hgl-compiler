@@ -1543,36 +1543,20 @@ impl<'a> Typer<'a> {
                         || placed.any_part(&|part| matches!(part, Type::Signal), &|_| false)
                 })
             };
-            let nested_unfit = |position: &Type, omissible: bool| {
-                let root = position;
-                position.any_part(
-                    &|part| match part {
-                        Type::Function(function) if function.value => function.types().any(unfit),
-                        Type::Atomic(payload) | Type::Set(payload) => unfit(payload),
-                        Type::RollingWindow { value, .. } => unfit(value),
-                        Type::Result { value, error } => unfit(value) || unfit(error),
-                        Type::Dict { key, .. } => unfit(key),
-                        Type::Nullable(payload) if !omissible || !std::ptr::eq(root, part) => {
-                            unfit(payload)
-                        }
-                        _ => false,
-                    },
-                    &|_| false,
-                )
-            };
             let rejected = if value {
                 inputs().chain(&signature.result).any(unfit)
             } else {
                 signature.parameters.iter().any(|parameter| {
                     parameter.constant && unfit(&parameter.ty)
-                        || nested_unfit(
+                        || nested_ordinary_position_rejects(
                             &parameter.ty,
                             !parameter.constant && parameter.pack.is_none(),
+                            &unfit,
                         )
                 }) || signature
                     .result
                     .iter()
-                    .any(|result| nested_unfit(result, false))
+                    .any(|result| nested_ordinary_position_rejects(result, false, &unfit))
             };
             if !rejected {
                 // GEN-1a, FN-16: the mark applies to the whole resolved
@@ -4289,6 +4273,29 @@ impl<'a> Typer<'a> {
         };
         (kind, ty)
     }
+}
+
+/// GEN-1a: test the parts of a temporal signature type that require an
+/// ordinary value type. A nullable temporal input can mark omission.
+fn nested_ordinary_position_rejects(
+    position: &Type,
+    omissible: bool,
+    unfit: &impl Fn(&Type) -> bool,
+) -> bool {
+    position.any_part(
+        &|part| match part {
+            Type::Function(function) if function.value => function.types().any(unfit),
+            Type::Atomic(payload) | Type::Set(payload) => unfit(payload),
+            Type::RollingWindow { value, .. } => unfit(value),
+            Type::Result { value, error } => unfit(value) || unfit(error),
+            Type::Dict { key, .. } => unfit(key),
+            Type::Nullable(payload) if !omissible || !std::ptr::eq(position, part) => {
+                unfit(payload)
+            }
+            _ => false,
+        },
+        &|_| false,
+    )
 }
 
 /// The value a function call gives the parameter `parameter` of its callee.
