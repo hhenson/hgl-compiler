@@ -241,7 +241,10 @@ impl Search<'_> {
             Callee::Parameter { .. } => {}
             // A value function composes nothing.
             Callee::DeferredValue => {}
-            Callee::DeferredPackCall | Callee::UnreadWithConnection | Callee::Unread => {
+            Callee::DeferredPackCall
+            | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
+            | Callee::Unread => {
                 self.unread();
             }
         }

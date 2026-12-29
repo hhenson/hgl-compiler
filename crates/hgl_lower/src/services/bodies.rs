@@ -876,13 +876,21 @@ impl<'a, 't> Walk<'a, 't> {
                 self.counted(|walk| walk.expression(entry));
                 false
             }
-            ExprKind::Capture { call: inner, .. } => {
+            ExprKind::Capture {
+                call: inner,
+                restart,
+                ..
+            } => {
                 let ExprKind::Call {
                     callee, arguments, ..
                 } = &inner.kind
                 else {
                     return true;
                 };
+                // ERR-8: restart belongs to the enclosing graph.
+                if let Some(option) = restart {
+                    self.expression(option);
+                }
                 // The arguments are the graph's around it, and the call
                 // is the boundary's (ERR-7).
                 self.arguments(arguments);
