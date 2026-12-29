@@ -3,8 +3,10 @@
 //!
 //! These tests verify the exact C++ symbols emitted for all nine candidates,
 //! lifted `len`/`has`, and `remove` on a `var` local and a node `state`.
+//! Core's `join`, an HGL candidate over a list or a pack, is here too
+//! (`OPS-11`), with the configuration it takes (`FN-18`).
 
-use crate::module as written;
+use crate::{emit_with, in_order, module as written};
 
 /// `snippet` appears in `unit` exactly `times` times.
 #[track_caller]
@@ -132,5 +134,82 @@ fn drop_seen(key: str) -> i64 {
         &unit,
         "::hglrt::remove_dict_K__V__K<::hgraph::Str, ::hgraph::Int>(held_hgl, ",
         1,
+    );
+}
+
+/// OPS-11, FN-8, FN-18: `join` visits its list, or its pack's entries in
+/// argument order, and puts the separator before each piece but the first.
+/// The separator is the first argument, one space where it is left out.
+#[test]
+fn join_visits_its_pieces_in_order() {
+    let source = r#"module m
+const fn listed(parts: list<str>) -> str => join{separator: "/"}(parts)
+const fn packed(a: str, b: str, c: str) -> str => join{separator: "/"}(a, b, c)
+const fn spaced(a: str, b: str, c: str) -> str => join(a, b, c)
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let text = |path: &str| {
+        let mut files = emitted.output.files.iter();
+        let file = files.find(|file| file.path == path);
+        &file.unwrap_or_else(|| panic!("{path} is written")).text
+    };
+    let unit = text("modules/mod-m.cpp");
+    has(unit, "(::hgraph::Str{\"/\"}, parts_hgl)", 1);
+    has(unit, "(::hgraph::Str{\"/\"}, a_hgl, b_hgl, c_hgl)", 1);
+    has(unit, "(::hgraph::Str{\" \"}, a_hgl, b_hgl, c_hgl)", 1);
+
+    let core = text("modules/mod-core.cpp");
+    // The whole of what follows the two empty texts: the list itself is
+    // visited, or the pack's entries in the order given, and all three steps
+    // are inside the loop.
+    let visits = |pieces: &str| {
+        format!(
+            "    for (const ::hgraph::Str& piece_hgl : {pieces})
+    {{
+        text_hgl.append(prefix_hgl);
+        text_hgl.append(piece_hgl);
+        prefix_hgl = separator_hgl;
+    }}
+    return text_hgl;
+}}
+"
+        )
+    };
+    let empty = "prefix_hgl = ::hgraph::Str{\"\"};\n";
+    let list = "::hglrt::list<::hgraph::Str>";
+    has(core, &format!("{empty}{}", visits("pack_1_0_hgl")), 1);
+    let entries = format!(
+        "    const {list} items_00_ = {list}{{pack_1_0_hgl, pack_1_1_hgl, pack_1_2_hgl}};\n"
+    );
+    has(core, &format!("{empty}{entries}{}", visits("items_00_")), 1);
+}
+
+/// FN-18, UNIT-8: a value function and a node take the parameters of their
+/// braces first, as declared. A call gives each its own, and a default to one
+/// left out, whatever the order written.
+#[test]
+fn configuration_stands_in_its_parameters_slots() {
+    let unit = written(
+        "module m
+const fn adjusted{offset: i64 = 2, base: i64}(value: i64) -> i64 => value + base + offset
+const fn defaulted(x: i64) -> i64 => adjusted{base: 3}(x)
+const fn swapped(x: i64) -> i64 => adjusted{base: 3, offset: 4}(x)
+fn shifted{offset: i64, const width: i64 = 10}(value: i64) -> i64 {
+    when valid(value) && valid(offset) { return value + offset * width }
+}
+",
+    );
+    has(&unit, "::adjusted_hgl(2, 3, x_hgl)", 1);
+    has(&unit, "::adjusted_hgl(4, 3, x_hgl)", 1);
+    let (_, node) = unit.split_once("// shifted{").expect("the node `shifted`");
+    let (_, node) = node.split_once("static void eval(").unwrap();
+    in_order(
+        node,
+        &[
+            "::hgraph::In<\"offset\", ",
+            "::hgraph::Scalar<\"width\", ::hgraph::Int> ",
+            "::hgraph::In<\"value\", ",
+        ],
     );
 }
