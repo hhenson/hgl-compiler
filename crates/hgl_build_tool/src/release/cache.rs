@@ -42,12 +42,35 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         // The audit's path walk, which `hgl prepare` shares.
         "crates/resolve_path.rs",
     ];
-    let environment = ["CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS"];
+    // Flags and launchers can read arbitrary files, including forced
+    // includes and response files. A key for their spelling is insufficient.
+    for variable in [
+        "CFLAGS",
+        "CXXFLAGS",
+        "LDFLAGS",
+        "CPPFLAGS",
+        "CPATH",
+        "C_INCLUDE_PATH",
+        "CPLUS_INCLUDE_PATH",
+        "CMAKE_C_COMPILER_LAUNCHER",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+        "CMAKE_TOOLCHAIN_FILE",
+    ] {
+        if env::var_os(variable).is_some_and(|value| !value.is_empty()) {
+            return Err(format!("cannot fingerprint native inputs with {variable} set").into());
+        }
+    }
+    let environment = ["CC", "CXX"];
     let platform: &[&str] = match target {
         Target::Macos => &["DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"],
         Target::Linux => &[],
     };
     let mut inputs = BTreeMap::from([("target".to_string(), target.triple().to_string())]);
+    #[cfg(unix)]
+    inputs.insert(
+        "umask".into(),
+        crate::text(Command::new("/bin/sh").arg("-c").arg("umask"))?,
+    );
     for &key in environment.iter().chain(platform) {
         inputs.insert(key.to_string(), env::var(key).unwrap_or_default());
     }
@@ -85,12 +108,6 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
             }
         }
     }
-    if let Some(file) = env::var_os("CMAKE_TOOLCHAIN_FILE").filter(|file| !file.is_empty()) {
-        inputs.insert(
-            "CMAKE_TOOLCHAIN_FILE".into(),
-            toolchain_key(Path::new(&file))?,
-        );
-    }
     // hgraph already has HGRAPH_SOURCE_TREE. The other staged sources
     // are checked only by version, which can outlive a notice or header.
     for library in super::NATIVE_LIBRARIES.into_iter().chain(["date"]) {
@@ -114,27 +131,6 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         }
     }
     Ok(sha256(serde_json::to_vec(&inputs)?))
-}
-
-// A toolchain can refer to its own directory. Keep both the name and the
-// contents, including edits made without moving the file (#3411).
-fn toolchain_key(path: &Path) -> Result<String> {
-    // CMake resolves relative names in each dependency's build or source
-    // directory. Reading a namesake in the compiler checkout would be wrong.
-    if !path.is_absolute() {
-        return Err("native-key requires an absolute CMAKE_TOOLCHAIN_FILE".into());
-    }
-    let bytes = fs::read(path).map_err(|error| {
-        format!(
-            "cannot read CMAKE_TOOLCHAIN_FILE {}: {error}",
-            path.display()
-        )
-    })?;
-    Ok(format!(
-        "{}:{}",
-        sha256(path.as_os_str().as_encoded_bytes()),
-        sha256(bytes)
-    ))
 }
 
 // Hash the copy that packaging builds, including the modes inherited by
@@ -321,22 +317,6 @@ fn set_times(path: &Path, metadata: &fs::Metadata, link: bool) -> io::Result<()>
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn toolchain_key_tracks_the_file_and_its_release_flags() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let file = root.path().join("toolchain.cmake");
-        assert!(toolchain_key(&file).is_err());
-        assert!(toolchain_key(Path::new("toolchain.cmake")).is_err());
-        fs::write(&file, "set(CMAKE_CXX_FLAGS_RELEASE -O0 CACHE STRING \"\")")?;
-        let unoptimized = toolchain_key(&file)?;
-        let other = root.path().join("other.cmake");
-        fs::copy(&file, &other)?;
-        assert_ne!(unoptimized, toolchain_key(&other)?);
-        fs::write(&file, "set(CMAKE_CXX_FLAGS_RELEASE -O2 CACHE STRING \"\")")?;
-        assert_ne!(unoptimized, toolchain_key(&file)?);
-        Ok(())
-    }
 
     // Same staged path and FMT_VERSION, different notice (#3414). Restore
     // both sets of notices from the cache selected after the edit.

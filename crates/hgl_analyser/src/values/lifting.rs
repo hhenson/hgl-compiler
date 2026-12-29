@@ -549,7 +549,9 @@ pub(super) fn report_instance_checks(
     message: &str,
 ) {
     for report in reports.as_slice() {
-        if diagnostics.as_slice().contains(report) {
+        if diagnostics.as_slice().contains(report)
+            || crate::key_types::call_key_already_reported(report, diagnostics)
+        {
             continue;
         }
         for &root in from {
@@ -1017,10 +1019,13 @@ pub(super) fn record_with(
                 {
                     if let ExprKind::DeferredEnumFrom(value) = kind
                         && let Some(typer) = typer.as_deref_mut()
-                        && let Some(constructor) = typer.settle_enum_from(ty, value)
                     {
-                        *kind = constructor;
-                        settling = true;
+                        let constructor = typer
+                            .with_graph_locals(locals, |typer| typer.settle_enum_from(ty, value));
+                        if let Some(constructor) = constructor {
+                            *kind = constructor;
+                            settling = true;
+                        }
                     }
                     return;
                 }
@@ -1706,7 +1711,8 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
 
 /// A function given as an argument contributes runtime parameters only for
 /// what it carries: the captures of an anonymous function (FN-14), and the
-/// `timeout` a service is given with (SVC-3a item 3). Reserve their slots
+/// options a service or mesh is given with (SVC-3a item 3, MESH-9, FN-17).
+/// Reserve their slots
 /// in declaration order and pass their values alongside the static argument
 /// in source order, so that each is evaluated once, where the function is
 /// given.
@@ -1773,7 +1779,7 @@ fn carried(locals: &[Local], argument: &crate::hir::Argument) -> Option<Vec<Expr
         );
     }
     let options = callee.service_options()?;
-    Some(options.timeout.iter().cloned().collect())
+    Some(options.captured_values().cloned().collect())
 }
 
 /// Where the form a place in a graph's body takes of `value` is made

@@ -1,0 +1,43 @@
+module given.instances
+
+# CTRL-16, GEN-7j: what the branch that an instance selects reads of its struct.
+# `is_tests.types` has the selection itself, and `is_values.proved` the proofs.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+const fn size_of<T>(x: T) -> f64 {
+    if T is Round { return x.radius }
+    if T is Square { return x.side }
+    return 0.0
+}
+
+const fn either<T>(x: T) -> str {
+    if T is Round || T is Square { return x.name } else { return "none" }
+}
+
+operator weight<T>(value: T) -> f64
+
+impl const fn weight(value: Round) -> f64 => value.radius
+
+const fn weighed<T>(x: T) -> f64 {
+    if T is Shape { return weight(x) }
+    return 0.0
+}
+
+test instances {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", side: 3.0)
+    let shape: Shape = round
+    assert [size_of(round), size_of(square), size_of(shape), size_of(7)] == [2.0, 3.0, 0.0, 0.0]
+    assert [either(round), either(shape), either(7)] == ["round", "none", "none"]
+    assert [weighed(round), weighed(7)] == [2.0, 0.0]
+}
+
+test rejected {
+    # expect-error(operator, "operator.no_candidate")
+    assert weighed(Square(name: "square", side: 3.0)) == 0.0
+}

@@ -644,21 +644,27 @@ fn field_values_of_two_loops_are_judged_together() {
 #[test]
 fn a_field_equal_to_a_parameter_converts_with_that_parameter() {
     for (names, field) in [("name", "getattr_(row, name)"), ("name, value", "value")] {
-        for (bound, accepted) in [
-            ("T == U", true),
-            ("U == T", true),
-            ("T in {i64, str}", false),
+        for (bound, target, accepted) in [
+            ("T == U", "U", true),
+            ("U == T", "U", true),
+            ("T in {i64, str}", "U", false),
+            // GEN-7d.1: the field depends on U but has a distinct type.
+            ("T == list<U>", "list<U>", true),
+            ("list<U> == T", "list<U>", true),
+            ("T in {list<U>}", "list<U>", true),
+            ("T in {list<i64>, list<str>}", "list<U>", false),
+            ("T == list<U>", "U", false),
         ] {
             let reports = module(&format!(
                 "const fn outer<S, U>(row: S, other: U)
     requires U in {{i64, str}} && each T in field_types(S) {{ {bound} }}
 {{
-    for {names} in row {{ let x: U = {field} }}
+    for {names} in row {{ let x: {target} = {field} }}
 }}
 "
             ))
             .summary();
-            let case = format!("{names}, {bound}: {reports:?}");
+            let case = format!("{names}, {bound}, {target}: {reports:?}");
             assert_eq!(reports.len(), usize::from(!accepted), "{case}");
             assert!(accepted || reports[0].contains("type.mismatch"), "{case}");
         }

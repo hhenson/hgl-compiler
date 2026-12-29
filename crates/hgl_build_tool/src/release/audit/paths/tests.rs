@@ -180,3 +180,68 @@ fn a_forbidden_path_in_legacy_gnu_compressed_debug_is_detected() -> Result<()> {
     assert!(error.contains("build path in library.so:"), "{error}");
     Ok(())
 }
+
+#[test]
+fn installed_metadata_checks_include_flags_and_each_path_list_member() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let bundle = scratch.path().canonicalize()?;
+    let config = bundle.join("hgraphConfig.cmake");
+    for value in [
+        "-I/opt/vendor/include",
+        "/usr/lib/hgraph:/opt/vendor/lib",
+        "/opt/vendor/lib:/usr/lib/hgraph",
+    ] {
+        fs::write(&config, format!("set(X \"{value}\")\n"))?;
+        let error = verify_paths(&bundle, &[], None).unwrap_err().to_string();
+        assert!(
+            error.contains("external path in hgraphConfig.cmake"),
+            "{error}"
+        );
+    }
+    fs::write(config, "set(X \"/usr/lib/hgraph:/usr/include/hgraph\")\n")?;
+    verify_paths(&bundle, &[], None)
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_links_stay_within_the_archive_and_keep_their_metadata_type() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().canonicalize()?;
+    let bundle = parent.join("bundle");
+    fs::create_dir(&bundle)?;
+    let config = bundle.join("hgraphConfig.cmake");
+    let data = bundle.join("config.data");
+    let external = "set(X \"/opt/vendor/sdk\")\n";
+    fs::write(&config, external)?;
+    assert!(verify_paths(&bundle, &[], None).is_err());
+    fs::rename(&config, &data)?;
+    symlink("config.data", &config)?;
+    let error = verify_paths(&bundle, &[], None).unwrap_err().to_string();
+    assert!(
+        error.contains("external path in hgraphConfig.cmake"),
+        "{error}"
+    );
+    fs::write(data, "set(X \"${CMAKE_CURRENT_LIST_DIR}/sdk\")\n")?;
+
+    fs::create_dir(parent.join("debug"))?;
+    let link = bundle.join("include");
+    fs::create_dir(bundle.join("headers"))?;
+    symlink("../debug/../bundle/headers", &link)?;
+    assert!(link.is_dir());
+    let error = verify_paths(&bundle, &[], None).unwrap_err().to_string();
+    assert!(error.contains("link escapes the bundle"), "{error}");
+    let fresh = parent.join("fresh");
+    fs::create_dir(&fresh)?;
+    let moved = fresh.join("bundle");
+    fs::rename(&bundle, &moved)?;
+    assert!(!moved.join("include").exists());
+    fs::rename(&moved, &bundle)?;
+    fs::remove_file(&link)?;
+    symlink("headers", &link)?;
+    verify_paths(&bundle, &[], None)?;
+    fs::rename(&bundle, &moved)?;
+    assert!(moved.join("include").is_dir());
+    verify_paths(&moved, &[], None)
+}

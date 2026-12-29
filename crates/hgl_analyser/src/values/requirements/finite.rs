@@ -595,6 +595,15 @@ impl TypeAlternative {
     }
 }
 
+/// GEN-3b: the subject and all parameters its alternatives depend on.
+fn membership_parameters(
+    subject: Location,
+    alternatives: &[TypeAlternative],
+) -> impl Iterator<Item = Location> + '_ {
+    let named = alternatives.iter().flat_map(TypeAlternative::parameters);
+    std::iter::once(subject).chain(named.copied())
+}
+
 /// `ty` with what `given` binds in place, read as a call of the declaration
 /// reads it (GEN-3).
 fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
@@ -813,13 +822,18 @@ impl FiniteDomains {
     }
 
     /// GEN-10h, GEN-7d: a selected field has no generic read in the
-    /// declaration. Its equality class still shares a single trial choice.
-    pub(super) fn link_equal_parameters(&self, links: &mut super::equated::ParameterLinks) {
+    /// declaration. Keep it in the same trial as the types that constrain it.
+    pub(super) fn link_trial_parameters(&self, links: &mut super::equated::ParameterLinks) {
         for domain in &self.groups {
             links.connect(domain.slots.iter().filter_map(|slot| match slot {
                 FiniteSlot::Parameter(at) => Some(*at),
                 FiniteSlot::Member(..) => None,
             }));
+        }
+        // GEN-7d.1: `T == list<U>` relates the choices of T and U
+        // without putting the two types in the same equality class.
+        for (subject, alternatives) in &self.dependent {
+            links.connect(membership_parameters(*subject, alternatives));
         }
     }
 
@@ -1001,8 +1015,7 @@ impl FiniteDomains {
         loop {
             let before = hidden.len();
             for (subject, alternatives) in &self.dependent {
-                let named = alternatives.iter().flat_map(TypeAlternative::parameters);
-                let parameters = std::iter::once(*subject).chain(named.copied());
+                let parameters = membership_parameters(*subject, alternatives);
                 let finite_group = |at| {
                     let index = self.group(&FiniteSlot::Parameter(at))?;
                     let choices = self.groups[index].choices.as_deref()?;

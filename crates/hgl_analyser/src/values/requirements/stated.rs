@@ -700,7 +700,7 @@ impl Typer<'_> {
         }
         let generics = &self.env.signature.generics;
         let mut links = self.parameter_links(&condition, generics);
-        domains.link_equal_parameters(&mut links);
+        domains.link_trial_parameters(&mut links);
         let mut memberships = domains.memberships();
         let mut groups = Vec::new();
         let mut too_many = false;
