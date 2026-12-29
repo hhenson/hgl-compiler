@@ -311,7 +311,7 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
-        for (struct_, arguments) in &found {
+        for (position, (struct_, arguments)) in found.iter().enumerate() {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -319,7 +319,14 @@ impl<'a> Typer<'a> {
                 }
                 Argument::NoResult => false,
             });
-            self.struct_forwards_fit(at, *struct_, arguments);
+            // Two identical applications in one annotation have distinct
+            // written entries. Count earlier occurrences only on failure.
+            self.struct_forwards_fit(at, *struct_, arguments, || {
+                found[..position]
+                    .iter()
+                    .filter(|prior| **prior == found[position])
+                    .count()
+            });
             if !deferred && required(self.env.program, *struct_).is_some() {
                 self.requires_met(at, *struct_, arguments);
             }
@@ -1516,7 +1523,7 @@ impl<'a> Typer<'a> {
         }) && used_value_type.get()
     }
 
-    /// GEN-7c: read direct written plain type bounds on forwarded values. They
+    /// GEN-7c: read direct type bounds on forwarded values. They
     /// stay independent of the ordinary type and reflected member trials.
     fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
         let own = self.env.generic_locations();
@@ -1547,9 +1554,9 @@ impl<'a> Typer<'a> {
         if forwarded.is_empty() {
             return (!computed.is_empty()).then_some(vec![computed]);
         }
-        // GEN-7c item 2: a plain scalar or enum type declared on a
-        // forwarded value parameter supplies its own single-type domain
-        // when the caller's `requires` states no bound for it.
+        // GEN-7c item 2: a declared type can supply a single-type domain.
+        // A concrete list is evidence only for a directly forwarded
+        // value in an unmarked struct slot (see plain_forwarding).
         let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
         for (_, at) in &forwarded {
             if bounds.iter().any(|(source, _)| source == at) {
@@ -1566,7 +1573,7 @@ impl<'a> Typer<'a> {
             };
             let types = match &parameter.stated_types {
                 Some(types) if *mark == Type::Unknown => types.clone(),
-                _ if !plain_value_type(mark) => return None,
+                _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
                 Some(types) => types
                     .iter()
                     .filter(|ty| same_type(ty, mark) == Some(true))
@@ -4220,6 +4227,17 @@ fn required(
 /// An option of a candidate, by its name, with its type and the value a
 /// call gives it, a default included (GEN-6).
 pub(super) type CandidateOption = (String, Type, ConstantValue);
+
+/// GEN-15b, GEN-16f: inputs to a guard that may need another reading
+/// if its candidate ties after ranking.
+pub(super) struct GuardFacts {
+    /// GEN-18 answers from the static callbacks.
+    pub(super) laws: Vec<(crate::body::Site, Option<bool>)>,
+    /// GEN-7c parts supplied by the caller's requirements.
+    pub(super) stated: Vec<crate::body::Site>,
+    /// GEN-6 option values, including defaults.
+    pub(super) options: Vec<CandidateOption>,
+}
 
 type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
