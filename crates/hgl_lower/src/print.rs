@@ -1001,7 +1001,11 @@ impl<'a> Printer<'a> {
     fn reduction(&self, out: &mut String, indent: usize, reduction: &Reduction) {
         let mut line = Line::default();
         let list = self.parent(&mut line, &reduction.list);
-        let seed = self.parent(&mut line, &reduction.seed);
+        let seed = reduction
+            .seed
+            .as_ref()
+            .map(|seed| self.parent(&mut line, seed))
+            .unwrap_or_else(|| "absent".to_owned());
         let captures: Vec<_> = reduction
             .captures
             .iter()

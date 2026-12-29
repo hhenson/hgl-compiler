@@ -1620,6 +1620,8 @@ hgraph: partial
 - A fixed-size map composes a child for each position at build time. A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
 - A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
+- A reference split loses validity when its source is invalid and has no
+  keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
 
@@ -1702,7 +1704,7 @@ hgraph: planned
 
 hgraph: partial
 
-- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Growing-list tree, set and dictionary reduction await #370.
+- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Exact-member growing-list trees, set and dictionary reduction await #370.
 
 hgl-rust: partial
 
@@ -1717,7 +1719,7 @@ hgraph: partial
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
 - The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
-- Native tree reductions and nullable combiners over nonnullable members of growing lists and keyed collections remain pending (#370). A lifted value candidate reads a growing list whole while the temporal candidate is pending (#3672).
+- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole. Partly valid composite members need a nullable representation that retains their parts (#1605, #2587).
 
 hgl-rust: partial
 
@@ -1730,7 +1732,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2); the tree of a function that takes `V?` still rejects it. Native grouping awaits #370.
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2). The tree of a function that takes `V?` still rejects it.
+- The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
 
 hgl-rust: partial
 
@@ -1758,7 +1761,7 @@ hgl-rust: partial
 
 lowering: done
 
-- Turns a growing-list ordered fold's callback into a child graph that combines the accumulator and each valid member (`hgl_lower::wire::mapping`).
+- Turns a growing-list ordered fold's callback into a child graph. It records whether the member parameter takes gaps as null (`hgl_lower::wire::mapping`).
 
 hgraph: done
 
@@ -1782,7 +1785,8 @@ hgl-rust: partial
 
 hgraph: partial
 
-- The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity. Native implementations await #370.
+- The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity.
+- The native nullable growing-list tree for hgl_core#871 uses a non-null identity only when the list is empty. A gap counts as a position, including after the list switches sources (TIME-10). Other native trees await #370.
 
 hgl-rust: partial
 
@@ -1803,9 +1807,10 @@ hgl-rust: partial
 
 ## RED-8
 
-hgraph: planned
+hgraph: partial
 
-- `reduce` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+- A null identity in the native nullable growing-list tree counts as omitted. An empty list then has no valid result, including when a live identity changes to null (#3672).
+- `reduce` in value code runs as Core HGL. Target tests for the remaining value cases are pending (#2513).
 - The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
 
 ## RED-9
@@ -1904,6 +1909,7 @@ analyser: partial
 - Core declares a native value candidate for `convert<str>(Type)`.
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
+- The implicit conversion tests value candidates in every formatting context. When a rejected conversion has a recorded repeat with a known candidate, the diagnostic names the candidate left out and the requirement chain, including when the module pattern is checked late (GEN-16).
 - Core HGL candidates admit growing/fixed list, set, dictionary and tuple text, and list, set, dictionary and tuple delta text, when each written member has its FMT-5 text. A member without an infallible text conversion rejects at the call, including inside a nested tuple. Formatting and named requirements retain a selected tuple conversion's type pack.
 - The formatter rechecks a selected unsized list converter using the ordinary fixed-list argument fit (TYPE-10), including for a fixed list nested in another list or held in a nullable.
 - A nullable field checks the text conversion of its payload type. The target writes that text when present and `null` when absent.

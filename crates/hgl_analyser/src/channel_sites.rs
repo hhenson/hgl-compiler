@@ -16,7 +16,7 @@
 
 use crate::values::CaseLabels;
 use easy_ext::ext;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -81,6 +81,7 @@ fn count_body(
         declared,
         locals: &body.locals,
         known_locals: Vec::new(),
+        reported: BTreeSet::new(),
         diagnostics,
     };
     count.block(&body.statements, None, &mut Sites::new());
@@ -96,6 +97,9 @@ struct Count<'a> {
     /// Ordinary `let` values computed from this body's typed statements.
     /// The constant reader shares these values through `Rc`.
     known_locals: Vec<(LocalId, Rc<Expr>)>,
+    /// The channels reported in the innermost loop body being counted, or
+    /// else in the adaptor's.
+    reported: BTreeSet<Id>,
     diagnostics: &'a mut Diagnostics,
 }
 
@@ -351,14 +355,17 @@ impl Count<'_> {
         let Some(passes) = passes(sequence).filter(|passes| *passes > 0) else {
             return;
         };
-        // ERR-9: a body that calls one twice says so once.
-        let reported = self.diagnostics.len();
+        // ERR-9: a body that calls one twice says so once. What it says of
+        // one channel says nothing of another.
+        let around = std::mem::take(&mut self.reported);
         let body = self.apart(statements, tail);
-        let reported = self.diagnostics.len() != reported;
+        let within = std::mem::replace(&mut self.reported, around);
+        self.reported.extend(&within);
         for (channel, at) in body {
-            if passes > 1 && !reported && !sites.contains_key(&channel) {
+            if passes > 1 && !within.contains(&channel) && !sites.contains_key(&channel) {
                 let name = self.name(channel);
                 self.report(
+                    channel,
                     at,
                     None,
                     format!(
@@ -396,7 +403,7 @@ impl Count<'_> {
             "`{}` calls the channel `{name}` at a second place, and calls it at one",
             self.adaptor
         );
-        self.report(at, Some(first), message);
+        self.report(channel, at, Some(first), message);
     }
 
     fn name(&self, (module, declaration): Id) -> String {
@@ -405,7 +412,8 @@ impl Count<'_> {
             .clone()
     }
 
-    fn report(&mut self, at: Location, first: Option<Location>, message: String) {
+    fn report(&mut self, channel: Id, at: Location, first: Option<Location>, message: String) {
+        self.reported.insert(channel);
         let report = local_error(
             Category::Type,
             codes::local::CHANNEL_CALL,

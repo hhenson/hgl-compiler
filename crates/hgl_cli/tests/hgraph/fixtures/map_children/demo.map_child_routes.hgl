@@ -72,6 +72,8 @@ fn inner_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(nested(d)["a"])
 
 fn inner_wakes(d: dict<str, dict<i64, i64>>) -> i64 => wakes(nested(d)["a"])
 
+fn second_row_value(d: dict<str, dict<i64, i64>>) -> i64 => nested(d)["b"][2]
+
 test nested_start {
     assert eval outer_keys(d: [{"a": {1: 0, 2: 7}, "b": {1: 0}}]) == [{"a", "b"}]
     assert eval inner_keys(d: [{"a": {1: 0, 2: 7}, "b": {1: 0}}]) == [{1, 2}]
@@ -116,6 +118,21 @@ test nested_empty_to_silent {
         delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
         delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 5})}),
     ]) == [{"a",}, _, _]
+}
+
+# MAP-10, SET-1: after a value-only update, a row can go silent and then
+# change keys without publishing while another row still has a value.
+test nested_value_update_then_silent_row {
+    assert eval second_row_value(d: [
+        {"a": {2: 7}, "b": {2: 8}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 9})}),
+    ]) == [8, 9]
+    assert eval inner_keys(d: [
+        {"a": {2: 7}, "b": {2: 8}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 9})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {2,}, updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+    ]) == [{2,}, _, delta<set<i64>>(added: {1,}, removed: {2,}), {1, 3}]
 }
 
 fn arrival(w: rolling_window<i64, 3>) -> i64? {
@@ -391,13 +408,23 @@ test never_after_silent {
     assert eval alone(first: [true, false, true], a: [{1: 0, 2: 0}, _, delta<dict<i64, i64>>(removed: {1,})]) == [{1, 2}, delta<set<i64>>(removed: {1, 2}), {2,}]
 }
 
-# Both branches map, and an outer map reads the one selected.
+fn above(x: i64, const floor: i64) -> i64 {
+    when { if x > floor { return x } }
+}
+
+# Both branches map, and an outer map reads the one selected. The branch that
+# reads the store is wired before the run, as the other is (FN-3).
 fn maybe(first: bool, a: dict<i64, i64>) -> i64 {
-    let held = if first { map(later, a) } else { map(later, a) }
+    inject global_state
+    put(global_state, "floor", 2)
+    let held = if first {
+        let floor: i64 = get(global_state, "floor")
+        map(fn(x: i64) => above(x, floor), a)
+    } else { map(later, a) }
     return map(echo, held)[1]
 }
 
 test maybe_first {
-    assert eval maybe(first: [true, _, false, _], a: [{1: 0}, delta<dict<i64, i64>>(updated: {1: 4})]) == [_, 4, 4]
+    assert eval maybe(first: [true, _, false, _], a: [{1: 1}, delta<dict<i64, i64>>(updated: {1: 4})]) == [_, 4, 4]
 }
-# eval-run: compiler, 34 tests: Hgraph key and value clocks of a map result copied through nested maps, switch branches, split adapters and references #2043
+# eval-run: compiler, 35 tests: Hgraph key and value clocks of a map result copied through nested maps, switch branches, split adapters and references #2043
