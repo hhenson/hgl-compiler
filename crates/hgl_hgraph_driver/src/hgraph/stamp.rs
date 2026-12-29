@@ -347,7 +347,10 @@ impl Artifact {
     }
 }
 
-fn read_regular<T>(path: &Path, read: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<Option<T>> {
+fn read_regular<T>(
+    path: &Path,
+    read: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<Option<T>> {
     let result = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => read(path).map(Some),
         Ok(_) => return Ok(None),
@@ -381,7 +384,9 @@ fn runnable(_: &Path, _: &str) -> bool {
 
 impl Stamp {
     fn read(workspace: &Workspace, name: &str) -> Option<Self> {
-        Self::read_checked(&workspace.directory, name).ok().flatten()
+        Self::read_checked(&workspace.directory, name)
+            .ok()
+            .flatten()
     }
 
     fn read_checked(directory: &Path, name: &str) -> io::Result<Option<Self>> {
@@ -533,7 +538,8 @@ impl Stamp {
             .into_iter()
             .flat_map(|previous| &previous.artifacts)
             .filter(|artifact| {
-                !new.contains(artifact.path.as_str()) && artifact.matches_build(&workspace.directory)
+                !new.contains(artifact.path.as_str())
+                    && artifact.matches_build(&workspace.directory)
             })
             .cloned()
             .collect();
@@ -763,7 +769,10 @@ pub(super) fn key(
 
 /// The source name written into the generated debug line mappings.
 pub(super) fn debug_source_path(name: &str) -> String {
-    if hgl_analyser::CORE_FILES.iter().any(|(file, _)| *file == name) {
+    if hgl_analyser::CORE_FILES
+        .iter()
+        .any(|(file, _)| *file == name)
+    {
         return name.to_string();
     }
     std::path::absolute(name).map_or_else(|_| name.to_string(), |path| path.display().to_string())

@@ -1588,7 +1588,10 @@ mod tests {
                 false,
             )
             .unwrap_err();
-        assert!(error.contains("build.ninja could not be written"), "{error}");
+        assert!(
+            error.contains("build.ninja could not be written"),
+            "{error}"
+        );
         assert!(!root.join(".hgl-built.json").exists());
         fs::remove_file(root.join(obstruction)).unwrap();
         fs::remove_dir(workspace.manifest()).unwrap();

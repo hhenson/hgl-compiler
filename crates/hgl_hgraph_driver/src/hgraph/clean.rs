@@ -350,11 +350,7 @@ mod tests {
     }
 
     fn write_manifest(root: &Path) {
-        fs::write(
-            root.join(MANIFEST),
-            format!("{}\n", MANIFEST_HEADERS[0]),
-        )
-        .unwrap();
+        fs::write(root.join(MANIFEST), format!("{}\n", MANIFEST_HEADERS[0])).unwrap();
     }
 
     fn write_generated_cpp(root: &Path, relative: &str) {

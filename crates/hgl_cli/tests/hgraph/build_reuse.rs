@@ -1652,7 +1652,9 @@ exec "$HGL_TEST_REAL_CXX" "$@"
             "--format",
             "json",
         ]);
-        command.env("CXX", &compiler).env("HGL_TEST_REAL_CXX", &real);
+        command
+            .env("CXX", &compiler)
+            .env("HGL_TEST_REAL_CXX", &real);
         command
     };
     success(build().output().unwrap());
@@ -1730,11 +1732,17 @@ fn debug_paths_follow_the_invoking_directory() {
         let module =
             fs::read_to_string(ninja.workspace.join("modules/mod-demo-stamped.cpp")).unwrap();
         assert!(
-            module.lines().any(|line| line.trim_start().starts_with("#line ")
-                && line.ends_with(&mapped)),
+            module
+                .lines()
+                .any(|line| line.trim_start().starts_with("#line ") && line.ends_with(&mapped)),
             "{mapped}"
         );
-        assert!(ninja.workspace.join("debug-sources/core.hgl.source").is_file());
+        assert!(
+            ninja
+                .workspace
+                .join("debug-sources/core.hgl.source")
+                .is_file()
+        );
     }
 }
 
@@ -1771,7 +1779,10 @@ fn clean_owns_outputs_linked_before_ninja_fails() {
             .unwrap(),
     );
     assert!(!executable.exists());
-    assert_eq!(fs::read_to_string(object).unwrap(), "edited after the failure");
+    assert_eq!(
+        fs::read_to_string(object).unwrap(),
+        "edited after the failure"
+    );
 }
 
 /// #3790, TST-1, TST-13 to TST-15. Growing the registration of one

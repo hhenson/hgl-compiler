@@ -203,8 +203,8 @@ impl BuildSession {
         interrupt: &Interrupt,
     ) -> Result<Self, String> {
         let workspace = workspace.protect(paths)?;
-        let previous = PreviousBuild::read_checked(&workspace.directory)
-            .map_err(|error| error.to_string())?;
+        let previous =
+            PreviousBuild::read_checked(&workspace.directory).map_err(|error| error.to_string())?;
         let previous = if clean {
             clean::workspace(&workspace, previous.as_ref())?;
             None
