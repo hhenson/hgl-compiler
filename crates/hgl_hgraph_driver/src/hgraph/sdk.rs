@@ -25,7 +25,9 @@
 //! It is made once, under a lock, by CMake:
 //!
 //! 1. the runtime library's project (`runtime/hgraph`, carried by `hgl`)
-//!    is configured, built and installed, as `libhglrt`;
+//!    is configured, built and installed, as `libhglrt`, or the copy
+//!    that another run left is taken, where `HGL_NATIVE_LIBRARIES` names
+//!    a directory of them ([`library`]);
 //! 2. a small project of this driver's own, a program that links the
 //!    runtime library, is configured, and CMake's file API describes how
 //!    CMake would compile and link it: the flags, defines and include
@@ -51,6 +53,7 @@ use super::build::{
 use super::providers::sdk_headers;
 use super::stamp::file_digest;
 
+mod library;
 mod package;
 #[path = "../../../hgl_build_tool/src/sdk_stamp.rs"]
 mod sdk_stamp;
@@ -741,8 +744,28 @@ impl Toolchain {
         })?;
         // A provider's include path can reach this cache before it is ready.
         mark_toolchain(&directory)?;
-        let runtime = self.build_runtime(&cmake, &directory, jobs, &held, interrupt)?;
+        let kept = library::Kept::of(self);
+        let installed = directory.join("runtime");
+        let runtime = if kept.as_ref().is_some_and(|kept| kept.take(&installed)) {
+            self.check_runtime_sdk()?;
+            installed
+        } else {
+            let movable = kept.is_some();
+            let built = self.build_runtime(&cmake, &directory, jobs, movable, &held, interrupt)?;
+            // An input that changed meanwhile would leave the library under
+            // the key of another, for every run to take.
+            if let Some(kept) = &kept
+                && library::Kept::of(self).as_ref() == Some(kept)
+                && let Err(reason) = kept.keep(&built)
+            {
+                eprintln!("hgl: the runtime library is not kept for other runs: {reason}");
+            }
+            built
+        };
         let mut description = self.describe(&cmake, &directory, &runtime, &held, interrupt)?;
+        if kept.is_some() {
+            library::add_run_paths(&mut description.link, &description.libraries);
+        }
         description.header = self.precompile(&directory, &description, &held, interrupt)?;
         description.save(&described)?;
         Ok(description)
@@ -797,12 +820,14 @@ impl Toolchain {
 
     /// Writes out the runtime library's sources under `directory`, and
     /// configures, builds and installs them; gives the prefix it is
-    /// installed under.
+    /// installed under. A `movable` library names no directory of the SDK
+    /// or of its dependencies ([`library`]).
     fn build_runtime(
         &self,
         cmake: &Path,
         directory: &Path,
         jobs: Option<&str>,
+        movable: bool,
         held: &fs::File,
         interrupt: &Interrupt,
     ) -> Result<PathBuf, String> {
@@ -854,7 +879,8 @@ impl Toolchain {
             // The library is installed in `lib` on every system, where the
             // description's program finds it.
             .arg("-DCMAKE_INSTALL_LIBDIR=lib")
-            .arg("-DBUILD_TESTING=OFF");
+            .arg("-DBUILD_TESTING=OFF")
+            .args(movable.then_some("-DCMAKE_SKIP_INSTALL_RPATH=ON"));
         run(
             "the runtime library's configuration",
             &mut configure,
@@ -2774,6 +2800,147 @@ mod tests {
         *header = &edited;
         let changed = tool.key_with_runtime(root, &files).unwrap();
         assert!(tool.prepared(root, &changed).is_none());
+    }
+
+    /// Lays out in `root` a toolchain with a file of each kind that the
+    /// runtime library is built from.
+    fn library_inputs(root: &Path) -> Toolchain {
+        let libexec = root.join("libexec");
+        lay_out(&libexec, HGRAPH_TAG);
+        let mut tool = toolchain(&libexec, Build::Optimised, false);
+        tool.compiler = root.join("bin/g++");
+        for path in LIBRARY_INPUTS {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "first").unwrap();
+        }
+        tool
+    }
+
+    /// A file of the compiler, of the SDK and of its dependencies.
+    const LIBRARY_INPUTS: [&str; 7] = [
+        "bin/g++",
+        "libexec/hgraph-sdk/include/hgraph/version.h",
+        "libexec/hgraph-sdk/lib/libhgraph_runtime.so",
+        "libexec/hgraph-sdk/lib/cmake/hgraph/hgraphConfig.cmake",
+        "libexec/hgraph-deps/include/fmt/format.h",
+        "libexec/hgraph-deps/lib/libfmt.so.12",
+        "libexec/hgraph-deps/lib/cmake/fmt/fmt-config.cmake",
+    ];
+
+    /// #4136: a run with the same inputs in another directory finds the
+    /// library that this one kept, and a changed input never does.
+    #[test]
+    fn a_kept_library_is_keyed_by_contents_and_by_no_path() {
+        use super::library::key;
+
+        let files = hgl_hgraph::runtime::FILES;
+        let [here, there] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let tool = library_inputs(here.path());
+        let original = key(&tool, files).unwrap();
+        assert_eq!(original, key(&library_inputs(there.path()), files).unwrap());
+
+        for path in LIBRARY_INPUTS {
+            let path = here.path().join(path);
+            fs::write(&path, "second").unwrap();
+            assert_ne!(original, key(&tool, files).unwrap(), "{}", path.display());
+            fs::write(&path, "first").unwrap();
+            assert_eq!(original, key(&tool, files).unwrap());
+        }
+        // The same bytes under another name are another header.
+        let header = here.path().join(LIBRARY_INPUTS[1]);
+        fs::rename(&header, header.with_file_name("other.h")).unwrap();
+        assert_ne!(original, key(&tool, files).unwrap());
+        fs::rename(header.with_file_name("other.h"), &header).unwrap();
+        // The library does not link the prefix's other packages.
+        fs::write(tool.hgraph.deps.join("lib/libother.so"), "").unwrap();
+        assert_eq!(original, key(&tool, files).unwrap());
+
+        let changes: [fn(&mut Toolchain); 5] = [
+            |tool| tool.flags.push("-fsanitize=address".to_string()),
+            |tool| tool.debug = true,
+            |tool| tool.hgraph.build = Build::Debug,
+            |tool| tool.version = "15.3.0".to_string(),
+            |tool| tool.banner = Some("gcc version 15.2.0 (Test build)".to_string()),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let mut changed = tool.clone();
+            change(&mut changed);
+            assert_ne!(original, key(&changed, files).unwrap(), "change {index}");
+        }
+
+        for (name, same) in [
+            ("include/hglrt/hglrt.h", false),
+            ("src/scalar.cpp", false),
+            ("CMakeLists.txt", false),
+            ("tests/main.cpp", true),
+        ] {
+            let mut files = files.to_vec();
+            let (_, bytes) = files.iter_mut().find(|(path, _)| *path == name).unwrap();
+            let mut edited = bytes.to_vec();
+            edited[0] ^= 1;
+            *bytes = &edited;
+            assert_eq!(original == key(&tool, &files).unwrap(), same, "{name}");
+        }
+
+        fs::remove_file(&tool.compiler).unwrap();
+        assert!(key(&tool, files).is_err());
+    }
+
+    /// #4136: a copy is taken whole or not at all, and a damaged one is
+    /// kept anew.
+    #[test]
+    fn a_kept_library_is_taken_only_as_it_was_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let built = root.path().join("built");
+        for (path, text) in [
+            ("lib/libhglrt.so", "library"),
+            ("include/hglrt.h", "header"),
+        ] {
+            let path = built.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let store = root.path().join("store");
+        let kept = super::library::Kept::at(&store, "key");
+        let taken = root.path().join("cache/runtime");
+        assert!(!kept.take(&taken));
+
+        kept.keep(&built).unwrap();
+        fs::create_dir_all(&taken).unwrap();
+        fs::write(taken.join("stale"), "").unwrap();
+        assert!(kept.take(&taken));
+        assert!(!taken.join("stale").exists());
+        let library = "lib/libhglrt.so";
+        assert_eq!(fs::read_to_string(taken.join(library)).unwrap(), "library");
+        assert!(!super::library::Kept::at(&store, "other").take(&taken));
+
+        let damaged = store.join("key/runtime").join(library);
+        fs::write(&damaged, "lib").unwrap();
+        assert!(!kept.take(&taken));
+        kept.keep(&built).unwrap();
+        assert!(kept.take(&taken));
+        // Another run with the same new key was first.
+        kept.keep(&built).unwrap();
+        assert!(kept.take(&taken));
+        let names: Vec<_> = fs::read_dir(&store)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["key"]);
+    }
+
+    #[test]
+    fn a_program_gets_each_run_path_that_a_kept_library_lacks_once() {
+        let mut link = vec![
+            "-Wl,-rpath,/sdk/lib:/sdk/library".to_string(),
+            "/deps/lib/libfmt.so".to_string(),
+        ];
+        let directories = ["/sdk/lib", "/deps/lib", "/sdk"].map(String::from);
+        for _ in 0..2 {
+            super::library::add_run_paths(&mut link, &directories);
+            assert_eq!(link[2..], ["-Wl,-rpath,/deps/lib", "-Wl,-rpath,/sdk"]);
+        }
     }
 
     #[test]
