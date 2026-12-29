@@ -1,0 +1,20 @@
+module is_values.functions
+
+# EXPR-34 in a function that a branch binds, which the hgraph target does not write.
+
+abstract struct Shape { name: str }
+
+struct Round : Shape { radius: f64 }
+
+const fn proved_in_function<T>(x: T, shape: Shape) -> f64 {
+    if T is Round {
+        let f = fn(a: Shape) -> f64 => if a is Round { a.radius } else { 0.0 }
+        return f(shape) + x.radius
+    }
+    return 0.0
+}
+
+test functions {
+    let round = Round(name: "round", radius: 2.0)
+    assert proved_in_function(round, round) == 4.0
+}

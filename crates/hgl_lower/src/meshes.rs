@@ -188,7 +188,7 @@ fn body_of(target: &DispatchTarget, body: ChosenBody) -> Option<BodyId> {
     match body {
         ChosenBody::Declared => Some(BodyId::Declared(target.declaration)),
         ChosenBody::Instance(position) => Some(BodyId::Instance(position)),
-        ChosenBody::Unmade => None,
+        ChosenBody::Unmade | ChosenBody::Unreached => None,
     }
 }
 
@@ -406,7 +406,7 @@ impl Laying<'_> {
                 }
             }
             let calls = sites.calls.iter().map(|call| call.body);
-            let mut bodies: Vec<BodyId> = calls.filter(|&body| !self.of_mesh(body)).collect();
+            let mut bodies: Vec<BodyId> = calls.filter(|&body| !self.of_choice(body)).collect();
             for chosen in &sites.dispatched {
                 let Some(chosen) = in_view(self.program, self.view, chosen) else {
                     asked.unknown = true;
@@ -414,6 +414,9 @@ impl Laying<'_> {
                 };
                 let table = &self.program.dispatch_tables[chosen.table];
                 for (target, &body) in table.implementations().into_iter().zip(&chosen.bodies) {
+                    if body == ChosenBody::Unreached {
+                        continue;
+                    }
                     match body_of(target, body) {
                         Some(body) => bodies.push(body),
                         None => asked.unknown = true,
@@ -431,13 +434,15 @@ impl Laying<'_> {
         asked
     }
 
-    /// True for the default block of a mesh, which an ask does not compose.
-    fn of_mesh(&self, body: BodyId) -> bool {
+    /// True for the default block of a mesh, which an ask does not compose, or of
+    /// a dispatch, whose call composes what [`Sites::dispatched`] says.
+    fn of_choice(&self, body: BodyId) -> bool {
         let (module, declaration) = match body {
             BodyId::Declared(id) => id,
             BodyId::Instance(position) => self.made.instances()[position].key.declaration,
         };
-        self.program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
+        let unit = &self.program.modules[module];
+        unit.declarations[declaration].kind.chooses_per_program()
     }
 
     /// The number of the mesh that an ask with `chosen` is of in this program,

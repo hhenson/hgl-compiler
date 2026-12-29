@@ -768,12 +768,31 @@ impl<'a> Typer<'a> {
         {
             let own: Vec<Location> = declared_signature.generics.iter().map(|g| g.at).collect();
             let callee_name = &program.modules[module].declarations[declaration].name;
-            if let ExprKind::Call { callee, .. } = kind {
+            if let ExprKind::Call {
+                callee,
+                arguments,
+                form,
+                ..
+            } = kind
+            {
+                // ERR-9, GEN-7: graph replay checks the literal after
+                // selection. A named call's key report covers its written
+                // arguments, as a function call's does.
+                let mut at = at;
+                if self.modes.graph() && *form == Form::Named {
+                    for argument in arguments {
+                        let input = argument.value.at;
+                        if input.file == at.file && at.span.start <= input.span.start {
+                            at.span.end = at.span.end.max(input.span.end);
+                        }
+                    }
+                }
                 crate::key_types::call_keys(
                     program,
                     (at, callee_name),
                     declared_signature,
                     (&own, callee.generics(), callee.type_packs()),
+                    arguments,
                     self.results.diagnostics,
                 );
             }

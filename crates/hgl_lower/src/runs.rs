@@ -945,6 +945,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             matches!(
                 program.modules[module].declarations[declaration].kind,
                 DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Dispatch
                     | DeclarationKind::Interface(_)
                     | DeclarationKind::Mesh
             )
