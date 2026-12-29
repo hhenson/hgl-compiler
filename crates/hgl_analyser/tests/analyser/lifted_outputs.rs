@@ -90,6 +90,37 @@ fn a_value_function_takes_the_value_of_an_operators_connection() {
     }
 }
 
+/// GEN-5c and GEN-19b: both spellings ask for the value a window
+/// passes to a lifted parameter, including when the receiver settles later.
+#[test]
+fn a_lifted_parameter_takes_the_value_of_a_member_connection() {
+    let declarations = r#"
+enum Side { buy, sell }
+impl fn getattr_(value: Side, const name: str) -> rolling_window<f64, 3> { when {} }
+impl fn getattr_(value: i64, const name: str) -> rolling_window<f64, 3> { when {} }
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+"#;
+    for caller in [
+        "fn direct(side: Side) -> f64 => total(side.prices)",
+        "fn direct(side: Side) -> f64 => total(getattr_(side, \"prices\"))",
+        "fn deferred<T>(const input: T) -> f64 {
+    let receiver = if predicate(input) { 5 }
+    return total(receiver.prices)
+}
+fn instance() -> f64 => deferred(1)",
+        "fn deferred<T>(const input: T) -> f64 {
+    let receiver = if predicate(input) { 5 }
+    return total(getattr_(receiver, \"prices\"))
+}
+fn instance() -> f64 => deferred(1)",
+    ] {
+        let checked = module(&format!("{declarations}{caller}"));
+        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+    }
+}
+
 /// GEN-5c, condition 6: "A type parameter that the place binds ... is the
 /// type so bound, and a candidate that gives an `atomic` or a window for it
 /// does not meet the request." Nor does a place that lifting does not serve

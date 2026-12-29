@@ -1104,6 +1104,7 @@ pub(super) fn record_with(
                         variant_proven,
                         instance_name: None,
                         expected,
+                        lifted_call,
                         writing,
                     } = &value.kind
                         && let Some(typer) = typer.as_deref_mut()
@@ -1115,6 +1116,7 @@ pub(super) fn record_with(
                                 *at,
                                 *variant_proven,
                                 (expected.as_deref(), *writing),
+                                *lifted_call,
                             )
                         });
                         if let Some((kind, ty)) = member {
