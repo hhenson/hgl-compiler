@@ -189,6 +189,7 @@ fn the_runtime_librarys_build_is_given_the_number_of_jobs() {
         .hgl(&["build", &traced.sources, "-j", "3"])
         .env(VARIABLE, "5")
         .env("HGL_NATIVE_CACHE", traced.path("native-cache"))
+        .env_remove("HGL_NATIVE_LIBRARIES")
         .output()
         .unwrap();
     let calls = traced.calls();

@@ -79,6 +79,9 @@ mod instance_obligations;
 #[cfg(unix)]
 #[path = "hgraph/jobs.rs"]
 mod jobs;
+#[cfg(unix)]
+#[path = "hgraph/kept_library.rs"]
+mod kept_library;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
 #[path = "hgraph/list_indices.rs"]
