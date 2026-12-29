@@ -156,7 +156,6 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # Run Core (including unsupported_cases.toml) and Linux doc examples
 # alongside the plain SDK harness with separate working directories, one
 # hgl and one locked cache. The key includes the runtime sources (#3791).
-# A tester can supply HGL_NATIVE_LIBRARIES to reuse libraries across packs (#4136).
 # Gate uses gate.txt. Nightly and release run all cases, also sanitized.
 # At one job the step is serial, so its time covers the old SDK (90m),
 # Core (60m) and, on Linux, documentation (60m) allowances together.
