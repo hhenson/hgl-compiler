@@ -86,6 +86,10 @@ lowering: done
 hgraph: partial
 
 - A native type of a module is its provider's own C++ type, whose author defines its equality, hash, text and properties. It is a payload and a key where an enum is one.
+- If a hand-written reflected C++ type belongs to a recursive cycle and you
+  box it into `any`, use a defaulted `operator==` or one whose `noexcept`
+  does not depend on another type in the cycle. Otherwise the C++ compiler
+  can reject the boxing expression (TYPE-6, TYPE-8, #2349).
 - A struct holds one, or its nullable, wherever it holds a `str` (TYPE-9). A set or a dictionary field of such a struct has it as no key yet.
 - Left: one that crosses a native adaptor's channel.
 

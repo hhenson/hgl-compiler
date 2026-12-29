@@ -272,9 +272,6 @@ hgraph: partial
   key with `key.unstable` (TYPE-1). Missing equality or hash capabilities
   inside `any` (checked recursively across container and struct parts) fail
   only when the operation is requested instead of failing to compile.
-  In a recursive struct cycle, boxing checks reflected fields for missing
-  equality even when the peer is absent from the wrapper's type arguments
-  (TYPE-6, #2349).
   Equality of sets, dictionaries and their deltas requires hashable keys.
 - Boxed struct text checks the values it renders across recursive fields
   (TYPE-3, TYPE-6). A generic argument used only in the name needs its

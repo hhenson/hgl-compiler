@@ -27,7 +27,6 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
-#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -404,11 +403,7 @@ constexpr std::span<const trait_node* const> trait_children() {
 // instantiate a dependent exception specification.
 struct eq_operator_tag {};
 
-// Each pass includes the earlier ones. Check direct candidates first,
-// then known list or pair competitors, then other ambiguous field lists.
-enum class peer_pass { none, direct, competing, all };
-
-template <class Owner, peer_pass Pass>
+template <class Owner>
 struct eq_dependency_tag {};
 
 template <class From, class To>
@@ -416,123 +411,6 @@ inline constexpr bool equality_reaches = trait_reach<true>(
     &trait_node_holder<eq_tag, From>::value,
     [](const trait_node& node) { return node.id == trait_type_id<To>(); });
 
-// TYPE-6, TYPE-8: keep the fallback overloads local to the probes.
-namespace equality_lookup {
-struct fallback {};
-
-// Either operand of a free comparison can be taken by value. The fallback
-// prefers the braced argument and the real operator prefers the const
-// lvalue over conversion to marker. Neither wins, leaving noexcept alone.
-// Try both orientations so a temporary-only overload cannot hide a
-// missing comparison. Function syntax excludes reversed candidates.
-struct marker {
-    template <class T>
-    marker(const T&) {}
-};
-
-template <class Field>
-fallback operator==(std::initializer_list<Field>, marker);
-template <class Field>
-fallback operator==(marker, std::initializer_list<Field>);
-
-// Heterogeneous fields cannot deduce a single list element type.
-fallback operator==(std::initializer_list<marker>, marker);
-fallback operator==(marker, std::initializer_list<marker>);
-
-template <class T, class... Args>
-consteval bool check_arguments() {
-    return requires(const T& value, const Args&... args) {
-        { operator==({args...}, value) } -> std::same_as<fallback>;
-    } || requires(const T& value, const Args&... args) {
-        { operator==(value, {args...}) } -> std::same_as<fallback>;
-    };
-}
-
-// TYPE-6: a single derived element can copy the whole base without
-// using field defaults. For user types only derive from non-final
-// aggregates, which cannot have a final virtual destructor.
-template <class T>
-struct aggregate_operand : T {};
-
-template <class T, class Owner, class... Fields>
-consteval bool check_fields(const std::tuple<Fields Owner::*...>&) {
-    return check_arguments<T, Fields...>();
-}
-
-template <class T>
-concept can_derive = std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T>;
-
-template <class T>
-consteval bool check_free() {
-    if constexpr (can_derive<T>) {
-        return check_arguments<T, aggregate_operand<T>>();
-    } else if constexpr (std::is_aggregate_v<T>) {
-        return check_fields<T>(fields<T>::members);
-    } else {
-        // Non-aggregates need no constructor accepting their fields.
-        return check_arguments<T, std::reference_wrapper<const T>>();
-    }
-}
-
-// A nested braced element keeps initializer_list<U> from deducing U
-// from the probe. Give the fallback its element type through ADL since
-// the ordinary list fallback cannot deduce it either.
-template <class Pair>
-struct pair_operand : Pair {
-    friend fallback operator==(std::initializer_list<pair_operand>, marker) { return {}; }
-    friend fallback operator==(marker, std::initializer_list<pair_operand>) { return {}; }
-};
-
-// A known competing conversion affects only the order of checks. A
-// comparison with a pair or list can coexist with same-type equality,
-// so its own direct dependencies must still be checked first.
-template <class T, class Owner, class... Fields>
-consteval bool competing_fields(const std::tuple<Fields Owner::*...>&) {
-    if constexpr (sizeof...(Fields) == 2) {
-        using element = pair_operand<std::pair<Fields...>>;
-        return !requires(const T& value, const element& arg) {
-            { operator==({{arg}}, value) } -> std::same_as<fallback>;
-        } && !requires(const T& value, const element& arg) {
-            { operator==(value, {{arg}}) } -> std::same_as<fallback>;
-        };
-    }
-    return false;
-}
-
-// Return the dependencies to check before forming T's comparison.
-// Returning all leaves T to its own node in the operator walk.
-template <class T>
-consteval peer_pass free_pass() {
-    if constexpr (can_derive<T>) {
-        // Two elements still match a list but cannot copy one T.
-        using element = aggregate_operand<T>;
-        if constexpr (!check_arguments<T, element, element>()) {
-            return peer_pass::direct;
-        }
-    } else if constexpr (std::is_final_v<T> && std::is_aggregate_v<T> &&
-                         std::tuple_size_v<decltype(fields<T>::members)> > 1) {
-        // Other records can also accept all the fields. Resolve known
-        // competitors before trying this otherwise ambiguous comparison.
-        return competing_fields<T>(fields<T>::members) ? peer_pass::direct : peer_pass::competing;
-    }
-    return peer_pass::all;
-}
-
-// This binds the left operand more closely than a const comparison,
-// but adds volatile on the right. A normal const comparison ties it.
-// A mutable-only overload can win, so any successful lookup still needs
-// a separate check with two const operands after checking dependencies.
-template <class T>
-    requires (!std::is_const_v<T>)
-fallback operator==(T&, const volatile std::type_identity_t<T>&);
-
-template <class T>
-concept needs_check = requires { fields<T>::members; } && check_free<T>() &&
-    requires(T& lhs, const T& rhs) { lhs == rhs; };
-} // namespace equality_lookup
-
-// A deleted operator also makes the probe ambiguous. Keep the ordering
-// from a specialization to its stored arguments for that case.
 template <class Owner, class T>
 struct equality_argument : std::false_type {};
 
@@ -553,13 +431,9 @@ template <template <class, auto...> class F, class Arg, auto... Values, class T>
 struct equality_argument<F<Arg, Values...>, T>
     : std::bool_constant<std::same_as<typename equality_payload<Arg>::type, T>> {};
 
-// When lookup succeeds, confirm equality with two const operands after
-// checking the peer's own stored arguments and outgoing edges.
-// An ambiguous peer must first check its own direct dependencies. Each
-// peer step reduces the pass so a cycle cannot request itself again.
-template <class T, peer_pass Pass>
+template <class T>
 consteval bool equality_operator_ready() {
-    using dependencies = eq_dependency_tag<T, Pass>;
+    using dependencies = eq_dependency_tag<T>;
     if constexpr (trait_reach<false>(&trait_node_holder<dependencies, T>::value)) {
         return std::equality_comparable<T>;
     } else {
@@ -567,31 +441,21 @@ consteval bool equality_operator_ready() {
     }
 }
 
-template <class Owner, peer_pass Pass, class T>
-struct trait_node_holder<eq_dependency_tag<Owner, Pass>, T> {
+template <class Owner, class T>
+struct trait_node_holder<eq_dependency_tag<Owner>, T> {
     static constexpr bool in_cycle = equality_reaches<T, Owner>;
     static constexpr bool ready = [] {
         if constexpr (!in_cycle) {
             return trait_base<eq_operator_tag, T>::value;
         } else if constexpr (equality_argument<Owner, T>::value) {
-            return equality_operator_ready<T, Pass>();
-        } else if constexpr (Pass != peer_pass::none && !std::same_as<Owner, T> &&
-                             requires { fields<T>::members; }) {
-            if constexpr (equality_lookup::needs_check<T>) {
-                return equality_operator_ready<T, peer_pass::none>();
-            } else if constexpr (Pass > peer_pass::direct && !equality_lookup::check_free<T>()) {
-                constexpr auto next = equality_lookup::free_pass<T>();
-                if constexpr (next < Pass) {
-                    return equality_operator_ready<T, next>();
-                }
-            }
+            return equality_operator_ready<T>();
         }
         return true;
     }();
 
     static constexpr std::span<const trait_node* const> children() {
         if constexpr (in_cycle) {
-            return trait_children<eq_dependency_tag<Owner, Pass>, T>();
+            return trait_children<eq_dependency_tag<Owner>, T>();
         } else {
             return {};
         }
@@ -602,7 +466,7 @@ struct trait_node_holder<eq_dependency_tag<Owner, Pass>, T> {
 
 template <class T>
 struct trait_base<eq_operator_tag, T>
-    : std::bool_constant<equality_operator_ready<T, peer_pass::all>()> {};
+    : std::bool_constant<equality_operator_ready<T>()> {};
 
 /// TYPE-1, TYPE-8: skip the operator walk entirely if any reachable leaf
 /// lacks equality or any stored key lacks a hash.
