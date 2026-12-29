@@ -4054,8 +4054,8 @@ impl<'a> Typer<'a> {
         let mut defaulted = Vec::new();
         let mut widths = given_widths;
         let (arguments, arguments_of_type) = match given {
-            Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
-            None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
+            Some(given) => (self.bind_fields(name, list, &slots), given),
+            None if !inferring => (self.bind_fields(name, list, &slots), Vec::new()),
             // GEN-2: "infers them from constructor fields".
             None => {
                 let places = Places {
@@ -4272,6 +4272,20 @@ impl<'a> Typer<'a> {
             ordinary_place(self.env.program, &ty).into_owned()
         };
         (kind, ty)
+    }
+
+    /// TYPE-5, ERR-9: the fields of a construction whose field types are all
+    /// known. A graph instance does not judge one again that is reported here.
+    fn bind_fields(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        slots: &[Slot],
+    ) -> Vec<hir::Argument> {
+        let from = self.results.diagnostics.len();
+        let mut fields = self.bind(name, list, slots, Takes::Fields);
+        self.set_reported_aside(from, &mut fields, &mut Vec::new());
+        fields
     }
 }
 

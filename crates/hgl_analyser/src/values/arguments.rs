@@ -182,8 +182,8 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if structure.generics.iter().any(is_pack)))
     }
 
-    /// ERR-9: a field of a pack still to settle that one of the reports since
-    /// `from` is about is not judged again by the graph instance.
+    /// ERR-9: a field that one of the reports since `from` is about is not
+    /// judged again by the graph instance.
     pub(super) fn set_reported_aside(
         &self,
         from: usize,

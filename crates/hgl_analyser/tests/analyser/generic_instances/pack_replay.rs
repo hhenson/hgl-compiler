@@ -2603,13 +2603,11 @@ fn a_late_construction_keeps_its_inferred_split() {
         check_both_codes(declaration, &[("1", &used, codes)]);
     }
     // GEN-2b: a construction that takes its type from its place takes the split.
-    // A wrong width is told in the body and in its instance (#4336).
+    // A wrong width is told once, in the body (ERR-9).
     let same = format!("{apart}\nconst fn same<T>(a: T, b: T) -> bool => true");
     for (right, codes) in [("(chosen, 2)", &[][..]), ("(chosen,)", &[MISMATCH])] {
         let call = format!("same(S(left: (1,), right: (1, 2)), S(left: (1,), right: {right}))");
-        let mut found = both_codes(&same, "1", &call);
-        found[1].dedup();
-        assert_eq!(found, [codes, codes], "{call}");
+        check_both_codes(&same, &[("1", &call, codes)]);
     }
 }
 
@@ -2724,9 +2722,7 @@ fn written_types_of_two_packs_hold_a_late_field() {
         ),
     ] {
         let call = format!("{{ let s = {construction}\n true }}");
-        let mut found = both_codes(declaration, "1", &call);
-        // A wrong width is told in the body and in its instance (#4336).
-        found[1].dedup();
+        let found = both_codes(declaration, "1", &call);
         if found != [codes, codes] {
             wrong.push(format!("{construction}: {found:?}"));
         }
@@ -2743,4 +2739,36 @@ fn written_types_of_two_packs_hold_a_late_field() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ERR-9, TYPE-5: the generic body tells a field that no instance can make
+/// right, and the instance does not tell it again (#4336). A field beside it
+/// that only the instance can judge is still told there.
+#[test]
+fn a_field_the_body_rejects_is_told_once() {
+    let pack = "struct P<...As> { left: tuple<...As> }";
+    let beside = "struct P<T, ...As> { one: T\n left: tuple<...As> }";
+    let plain = "struct P { left: tuple<i64> }";
+    let nullable = "struct P<T> { left: tuple<T>? }";
+    for (declaration, construction, codes) in [
+        (pack, "P<i64>(left: (chosen, 1))", &[MISMATCH][..]),
+        (pack, "P<i64, str>(left: (chosen, 1))", &[MISMATCH]),
+        (pack, "P<i64, i64>(left: (chosen, 1))", &[]),
+        (plain, "P(left: (chosen, 1))", &[MISMATCH]),
+        (plain, "P(left: (chosen,))", &[]),
+        (nullable, "P<i64>(left: (chosen, 1))", &[MISMATCH]),
+        (
+            beside,
+            "P<i64, i64>(one: chosen, left: (chosen, 1))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "P<str, i64>(one: chosen, left: (chosen, 1))",
+            &[MISMATCH, MISMATCH],
+        ),
+    ] {
+        let used = format!("{{ let s = {construction}\n true }}");
+        check_both_codes(declaration, &[("1", &used, codes)]);
+    }
 }
