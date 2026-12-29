@@ -526,3 +526,14 @@ test numbers_as_bytes {
     assert convert<i64>{order: .little, invalid: .fail}(data) == 513
     assert contiguous(data + data).is_contiguous
 }
+
+# TYPE-8, CTRL-10, ERR-12
+const fn chosen_tag(chosen: bool, value: any) -> any {
+    let tag: any = if chosen { value }
+    return tag
+}
+
+test reading_an_optional_tag {
+    assert chosen_tag(true, 3) == 3
+    assert raises("value.null") { chosen_tag(false, 3) }
+}

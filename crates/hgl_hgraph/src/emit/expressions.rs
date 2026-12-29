@@ -156,6 +156,11 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
+            K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => format!(
+                "::{}::any::box_nullable({})",
+                runtime::NAMESPACE,
+                self.code_value(scope, of)
+            ),
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
                 self.code_value(scope, of)
@@ -935,16 +940,14 @@ impl Emitter<'_> {
         ))
     }
 
-    /// Checks `any` / `any?` conversions that `hgl_analyser` currently
-    /// leaves open (`TYPE-8` analyser is planned) before emitting C++:
-    /// refuses `null` or `T?` into unqualified `any` (`TYPE-14`) and refuses
-    /// unboxing `any` into a narrower type. Returns `false` after reporting.
+    /// Guard against ill-typed input when emission continues after an
+    /// analyser error (TYPE-8, TYPE-14).
     pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
         self.check_any_type(expected, &value.ty, null_only(value), value.at)
     }
 
-    /// Type-level check shared by [`Self::check_any_conversion`] and struct
-    /// field defaults (`TYPE-8`, `TYPE-14`).
+    /// A box has no implicit conversion to a concrete type (EXPR-5).
+    /// The analyser records reads and whole nullable boxes explicitly.
     pub(super) fn check_any_type(
         &mut self,
         expected: &Type,
@@ -952,82 +955,21 @@ impl Emitter<'_> {
         is_null: bool,
         at: Location,
     ) -> bool {
-        let is_any = |ty: &Type| *ty == Type::Scalar(Scalar::Any);
-        let is_opt_any =
-            |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any));
-        let is_delta_any =
-            |ty: &Type| matches!(ty, Type::Delta(inner) if is_any(inner) || is_opt_any(inner));
-        let is_delta_opt_any = |ty: &Type| matches!(ty, Type::Delta(inner) if is_opt_any(inner));
-        let is_opt_delta_opt_any =
-            |ty: &Type| matches!(ty, Type::Nullable(inner) if is_delta_opt_any(inner));
-        if is_any(expected) {
-            if is_null {
-                self.refuse(
-                    at,
-                    reasons::with(&reasons::ANY_CONVERSION, &[&"null", expected]),
-                );
-                return false;
-            }
-            if matches!(value_ty, Type::Nullable(_)) {
-                self.refuse(
-                    at,
-                    reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
-                );
-                return false;
-            }
-        }
-        // TYPE-14: a recursive nullable is represented by `hglrt::recursive<T>`,
-        // which `hglrt::any` excludes from its converting constructor.
-        if is_opt_any(expected)
-            && let Type::Nullable(inner) = value_ty
-            && super::composites::indirect_payload(self.program, inner)
-        {
-            self.refuse(
-                at,
-                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
-            );
-            return false;
-        }
-        // TYPE-16g.3: `delta<any>` is `any`, so `any` converts to `delta<any?>`
-        // (and `delta<any>` and `delta<any?>?`) without unboxing. An implicit
-        // non-`any` value cannot chain through `any` into C++'s
-        // `nullable_delta<any, any>` (or `optional<nullable_delta<any, any>>`).
-        if is_delta_opt_any(expected)
-            && *value_ty != *expected
-            && *value_ty != Type::Unknown
-            && !is_any(value_ty)
+        let any = Type::Scalar(Scalar::Any);
+        let nullable_any = |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == any);
+        let delta = |ty: &Type| matches!(ty, Type::Delta(inner) if nullable_any(inner));
+        let boxed = |ty: &Type| *ty == any || delta(ty);
+        let optional = matches!(expected, Type::Nullable(inner) if boxed(inner));
+        if boxed(expected) && (is_null || matches!(value_ty, Type::Nullable(_)))
+            || (*value_ty == any || nullable_any(value_ty))
+                && *expected != Type::Unknown
+                && !boxed(expected)
+                && !optional
         {
             let shown: &dyn std::fmt::Display = if is_null { &"null" } else { value_ty };
             self.refuse(
                 at,
                 reasons::with(&reasons::ANY_CONVERSION, &[shown, expected]),
-            );
-            return false;
-        }
-        if let Type::Nullable(inner) = expected
-            && is_delta_opt_any(inner)
-            && !is_null
-            && *value_ty != *expected
-            && *value_ty != **inner
-            && *value_ty != Type::Unknown
-            && !is_any(value_ty)
-        {
-            self.refuse(
-                at,
-                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
-            );
-            return false;
-        }
-        if (is_any(value_ty) || is_opt_any(value_ty))
-            && *expected != Type::Unknown
-            && !is_any(expected)
-            && !is_opt_any(expected)
-            && !is_delta_any(expected)
-            && !is_opt_delta_opt_any(expected)
-        {
-            self.refuse(
-                at,
-                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
             );
             return false;
         }

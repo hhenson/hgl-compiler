@@ -302,6 +302,8 @@ analyser: done
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
 - Two `any` arms give `any`. An omitted or null arm makes it `any?` (TYPE-8, TYPE-14).
+  A place expecting `any` reads the result with an omitted arm (ERR-12)
+  and rejects a branch written as `null`.
 - A float arm supplies the type of integer literal tails in nested blocks and
   else-if chains, including when the float arm is nullable. An omitted inner
   arm keeps its null path (EXPR-5, TYPE-14).

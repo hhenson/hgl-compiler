@@ -400,7 +400,11 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(&BOOL, &value.ty) {
             return self.take(value, taken);
         }
-        if !open(&value.ty) && value.ty != BOOL {
+        // FN-20 supplies its own diagnostic for a boxed condition.
+        if value.ty != Type::Unknown
+            && value.ty != BOOL
+            && !(self.modes.expecting() && value.ty == Type::Scalar(Scalar::Any))
+        {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -798,7 +802,8 @@ impl<'a> Typer<'a> {
             }
         }
 
-        let fixed_place = told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
+        let fixed_place = any && value_use.is_used()
+            || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -807,6 +812,20 @@ impl<'a> Typer<'a> {
             (Outcome::Returns, Some(outcome)) | (outcome, Some(Outcome::Returns)) => outcome,
             (Outcome::Value(_), Some(Outcome::Value(_))) => {
                 let ty = match (expected, &mut other) {
+                    // CTRL-10, TYPE-8: an any place supplies no literal
+                    // context but each selected arm still has to fit it.
+                    (Some(expected), Some(other)) if any && value_use.is_used() => {
+                        for arm in [&mut then, other] {
+                            if matches!(arm.value.ty, Type::Nullable(_)) {
+                                arm.value = self.fit_input(
+                                    arm.value.clone(),
+                                    expected,
+                                    "the conditional's result",
+                                );
+                            }
+                        }
+                        expected.clone()
+                    }
                     (Some(expected), _) if fixed_place => expected.clone(),
                     // CTRL-10 gives the one type to "an `if` whose value
                     // is used". One whose value is dropped has branches

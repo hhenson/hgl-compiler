@@ -254,8 +254,8 @@ impl Typer<'_> {
 
     /// FN-20: "The condition is a `bool` expression". A condition of
     /// `any` is a boxed value of no known type, not a `bool` (TYPE-8),
-    /// which [`Typer::condition`] leaves to a later pass; here there is
-    /// none, so it rejects. A type not known has been reported.
+    /// which [`Typer::condition`] leaves to this check for the FN-20
+    /// diagnostic. A type not known has been reported.
     fn boolean_condition(&mut self, condition: &Expr) {
         if condition.ty != Type::Scalar(Scalar::Any) {
             return;
