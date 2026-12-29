@@ -189,7 +189,7 @@ impl Extent {
         }
     }
 
-    /// An unknown removal can clear any child that may hold a value.
+    /// A removal with an unknown index may clear any child that may hold a value.
     pub(super) fn may_remove_any(&mut self) {
         let candidates: Vec<_> = self.parts.keys().copied().collect();
         for at in candidates {
