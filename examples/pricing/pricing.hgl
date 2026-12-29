@@ -54,9 +54,10 @@ export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
     }
 }
 
-/** A replayed session: a bid each second, an ask every two, a fixed skew. */
-export fn session(const bids: list<f64>, const asks: list<f64>, const skew_bps: f64 = 0.0) -> f64 {
-    return fair(ticks(bids), ticks(asks, every: 2s), skew_bps)
+/** A replayed session priced by `price`: a bid each second, an ask every two, a fixed skew. */
+export fn session(price: fn(f64, f64, f64) -> f64, const bids: list<f64>, const asks: list<f64>,
+                  const skew_bps: f64 = 0.0) -> f64 {
+    return price(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 
 /** Checks a quote's midpoint against `expected_mid`. */

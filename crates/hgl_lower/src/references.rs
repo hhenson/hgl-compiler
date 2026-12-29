@@ -2553,10 +2553,17 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::EnumMember { .. }
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
-            ExprKind::Receive {
-                max_burst, call, ..
+            ExprKind::Capture {
+                restart: option,
+                call,
+                ..
+            }
+            | ExprKind::Receive {
+                max_burst: option,
+                call,
+                ..
             } => {
-                for value in max_burst.iter().chain(std::iter::once(call)) {
+                for value in option.iter().chain(std::iter::once(call)) {
                     self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
                 }
             }
@@ -2603,7 +2610,6 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::NullRead { value: inner, .. }
             | ExprKind::ProvedStruct(inner)
             | ExprKind::PresentChild(inner)
-            | ExprKind::Capture { call: inner, .. }
             | ExprKind::Captured { capture: inner, .. }
             | ExprKind::ChildEndpoint { child: inner, .. }
             | ExprKind::ChildEndpointOf(inner)

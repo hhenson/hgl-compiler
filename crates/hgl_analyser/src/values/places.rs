@@ -99,9 +99,7 @@ impl Typer<'_> {
                     at = base;
                 }
                 // GEN-20g: an implicit result read is as read-only as .value.
-                ExprKind::Raised { .. } | ExprKind::OrNull { .. }
-                    if !std::ptr::eq(at, place) =>
-                {
+                ExprKind::Raised { .. } | ExprKind::OrNull { .. } if !std::ptr::eq(at, place) => {
                     return Some(("a `result`".to_string(), "GEN-20g"));
                 }
                 ExprKind::NullRead { .. }
