@@ -8,7 +8,7 @@ use crate::values::operands::SourceOperands;
 
 /// GEN-10: the body of a quantifier with its name bound to `ty`, which
 /// is `entry` of a type pack where the quantifier visits one.
-fn type_pass(
+pub(super) fn type_pass(
     body: &SourceUse,
     of: &Condition,
     scope: &PackScope<'_>,
