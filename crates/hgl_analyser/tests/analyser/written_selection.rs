@@ -258,13 +258,32 @@ const fn number(q: bool, v: f64?) -> i64 => held<f64?>(if q { v } else { 7 })
 const fn items(q: bool, v: list<f64>?) -> i64 => lists<list<f64>?>(if q { v } else { [7] })
 const fn reversed(q: bool, v: list<f64>?) -> i64 =>
     lists<list<f64>?>({ if q { [7] } else { v } })
-const fn repeated(q: bool, v: f64?) -> i64 => pair<f64?>(if q { v } else { 7 }, [1.0])",
+const fn repeated(q: bool, xs: list<f64>, v: f64?) -> i64 =>
+    pair<f64?>(if q { v } else { 7 }, xs)
+const fn literal(q: bool, v: f64?) -> i64 => pair<f64?>(if q { v } else { 7 }, [1.0])",
     );
-    for name in ["number", "items", "reversed", "repeated"] {
-        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+    // GEN-5k, EXPR-9: [1.0] can take list<f64?>, so the whole reading wins.
+    // An existing list<f64> fixes U to f64 and requires a read (TYPE-10).
+    for (name, inferred, read) in [
+        ("number", "f64", true),
+        ("items", "list<f64>", true),
+        ("reversed", "list<f64>", true),
+        ("repeated", "f64", true),
+        ("literal", "f64?", false),
+    ] {
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &returned(&checked, name).kind
+        else {
             panic!("expected a call in {name}");
         };
-        assert!(matches!(arguments[0].value.kind, ExprKind::NullRead { .. }));
+        assert_eq!(callee.generics()[0].to_string(), inferred, "{name}");
+        assert_eq!(arguments[0].value.ty.to_string(), inferred, "{name}");
+        assert_eq!(
+            matches!(arguments[0].value.kind, ExprKind::NullRead { .. }),
+            read,
+            "{name}"
+        );
     }
 }
 
