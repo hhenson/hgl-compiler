@@ -622,7 +622,7 @@ fn a_written_generic_keeps_an_error_in_a_contextual_inner_call() {
         "operator take_value<T>(x: T) -> T
 impl const fn take_value<T>(x: T) -> T => x
 const fn keep_input<T>(x: T) -> T => x
-const fn rejected(n: i64) -> f64 => take_value<f64>({ keep_input(n) })",
+const fn rejected(n: i64) -> tuple<f64, bool> => take_value<tuple<f64, bool>>((keep_input(n), true))",
     );
     let [finding] = checked.findings.as_slice() else {
         panic!("{}", checked.report);
