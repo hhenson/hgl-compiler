@@ -44,7 +44,8 @@ fn native_build_ignores_inherited_header_search_paths() {
     let output = hgl_in(
         &["test", &source, "--target", "hgraph"],
         &[("CPATH", &shadow), ("HGL_NATIVE_CACHE", &cache)],
-        &[],
+        // The library itself is made here, and not taken ready-made.
+        &["HGL_NATIVE_LIBRARIES"],
     );
     let stdout = text(&output.stdout);
     assert_eq!(
@@ -101,6 +102,11 @@ if [ "$1" = -C ] && [ "$3" != -t ] && {
         while [ ! -f "$HGL_TEST_BUILD_TERM.release" ]; do sleep 0.02; done
     fi
     if [ -n "$HGL_TEST_BUILD_DELAY" ]; then sleep "$HGL_TEST_BUILD_DELAY"; fi
+    if [ -n "$HGL_TEST_BUILD_FAIL_AFTER_LINK" ]; then
+        "$HGL_TEST_REAL_NINJA" "$@" || exit "$?"
+        printf '%s\n' 'The test stopped Ninja after linking.' >&2
+        exit 1
+    fi
 fi
 exec "$HGL_TEST_REAL_NINJA" "$@"
 "#
@@ -1096,6 +1102,7 @@ exec "$HGL_TEST_REAL_CXX" "$@"
             .env("HGL_TEST_CXX_TRACE", &trace)
             .env("HGL_TEST_REAL_CXX", &real)
             .env("HGL_NATIVE_CACHE", &cache)
+            .env_remove("HGL_NATIVE_LIBRARIES")
             .output()
             .unwrap();
         serde_json::from_str(&success(output)).unwrap()
@@ -1140,6 +1147,8 @@ exec "$HGL_TEST_REAL_CXX" "$@"
     // The file restored on the hit is the only workspace file newly written.
     assert_eq!(native_times(&ninja.workspace), artifacts);
 
+    let manifest = ninja.workspace.join("build.ninja");
+    let prior_manifest = fs::read(&manifest).unwrap();
     let mut reader = File::open(&path).unwrap();
     write(
         &root,
@@ -1153,6 +1162,17 @@ exec "$HGL_TEST_REAL_CXX" "$@"
     let mut snapshot = String::new();
     reader.read_to_string(&mut snapshot).unwrap();
     assert_eq!(snapshot, original);
+
+    fs::write(&manifest, prior_manifest).unwrap();
+    assert_eq!(build(&["--compile-commands"])["reused"], false);
+    assert_eq!(ninja_database(&ninja, &path), changed);
+
+    let generated = ninja.workspace.join("modules/mod-demo-stamped.cpp");
+    fs::remove_file(&generated).unwrap();
+    assert_eq!(build(&["--compile-commands"])["reused"], false);
+    assert!(generated.is_file());
+    assert_eq!(ninja_database(&ninja, &path), changed);
+    assert_eq!(build(&["--compile-commands"])["reused"], true);
 
     let output = ninja
         .hgl(&[
@@ -1307,6 +1327,42 @@ fn core_pch_follows_generic_instances() {
     assert_eq!(run(), cold - 1, "a transitive type header changed");
     assert_ne!(fs::read(types).unwrap(), old_types);
     assert_eq!(fs::read(core).unwrap(), declarations);
+
+    let export = || -> Value {
+        let output = ninja
+            .hgl(&[
+                "build",
+                "--out",
+                &argument(&ninja.workspace),
+                "--tests",
+                "--compile-commands",
+                "--format",
+                "json",
+            ])
+            .current_dir(&project)
+            .env("HGL_NO_PCH", "false")
+            .output()
+            .unwrap();
+        serde_json::from_str(&success(output)).unwrap()
+    };
+    export();
+    let database = ninja.workspace.join("compile_commands.json");
+    let commands = ninja_database(&ninja, &database);
+    assert!(commands.contains("-include modules/mod-core.pch.h"));
+    assert_eq!(export()["reused"], true);
+
+    let wrapper = ninja.workspace.join("modules/mod-core.pch.h");
+    let original = fs::read(&wrapper).unwrap();
+    fs::remove_file(&wrapper).unwrap();
+    assert_eq!(export()["reused"], false);
+    assert_eq!(fs::read(&wrapper).unwrap(), original);
+    assert_eq!(ninja_database(&ninja, &database), commands);
+
+    fs::write(&wrapper, "// edited wrapper\n").unwrap();
+    assert_eq!(export()["reused"], false);
+    assert_eq!(fs::read(wrapper).unwrap(), original);
+    assert_eq!(ninja_database(&ninja, &database), commands);
+    assert_eq!(export()["reused"], true);
 }
 
 fn success(output: Output) -> String {
@@ -1588,7 +1644,193 @@ fn run_and_test_repair_rewritten_workspace_artifacts() {
         }
         assert!(invoke().contains(expected));
         assert_eq!(ninja.calls(), 4);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o655)).unwrap();
+        // A privileged test runner can execute with only the group or other bit.
+        if Command::new("/bin/test")
+            .arg("-x")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+        {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        reject();
+        assert!(invoke().contains(expected));
+        assert_ne!(fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0);
+        assert_eq!(ninja.calls(), 5);
+        assert!(invoke().contains(expected));
+        assert_eq!(ninja.calls(), 5);
     }
+}
+
+/// A compiler probe interrupted under the workspace lock withdraws reuse.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn interrupted_compiler_probe_preserves_digests_and_withdraws_reuse() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("interrupted-compiler-probe");
+    write(&root, "src/stamped.hgl", SOURCE);
+    let app = write(&root, "src/app.hgl", APP);
+    let ninja = NinjaTrace::new(&root);
+    let compiler = root.join("bin/compiler");
+    let probe = root.join("probe");
+    publish_executable(
+        &compiler,
+        &br#"#!/bin/sh
+if [ "$1" = -dM ] && [ "$2" = -E ] && [ -n "$HGL_TEST_PROBE" ]; then
+    touch "$HGL_TEST_PROBE"
+    while [ ! -f "$HGL_TEST_PROBE.release" ]; do sleep 0.02; done
+    sleep 0.2
+fi
+exec "$HGL_TEST_REAL_CXX" "$@"
+"#[..],
+        fs::Permissions::from_mode(0o755),
+    );
+    let real = real_cxx();
+    let build = || {
+        let mut command = ninja.hgl(&[
+            "build",
+            &argument(&root.join("src")),
+            "--out",
+            &argument(&ninja.workspace),
+            "--format",
+            "json",
+        ]);
+        command
+            .env("CXX", &compiler)
+            .env("HGL_TEST_REAL_CXX", &real);
+        command
+    };
+    success(build().output().unwrap());
+    let active = ninja.workspace.join(".hgl-built.json");
+    let previous = ninja.workspace.join(".hgl-previous-build.json");
+    let prior: Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
+    fs::write(&app, APP.replace("51", "52")).unwrap();
+
+    let building = build()
+        .env("HGL_TEST_PROBE", &probe)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = wait_until(|| probe.is_file());
+    let signalled = started
+        && Command::new("kill")
+            .args(["-INT", &building.id().to_string()])
+            .status()
+            .unwrap()
+            .success();
+    fs::write(probe.with_extension("release"), "").unwrap();
+    let interrupted = building.wait_with_output().unwrap();
+    assert!(signalled);
+    assert_eq!(interrupted.status.code(), Some(2));
+    assert!(text(&interrupted.stderr).contains("build was interrupted"));
+    assert!(!active.exists());
+    let saved: Value = serde_json::from_slice(&fs::read(previous).unwrap()).unwrap();
+    assert_eq!(prior["artifacts"], saved["artifacts"]);
+    assert_eq!(ninja.calls(), 1);
+
+    fs::write(app, APP).unwrap();
+    let recovered: Value = serde_json::from_str(&success(build().output().unwrap())).unwrap();
+    assert_eq!(recovered["reused"], false);
+    assert_eq!(ninja.calls(), 2);
+    let warm: Value = serde_json::from_str(&success(build().output().unwrap())).unwrap();
+    assert_eq!(warm["reused"], true);
+    assert_eq!(ninja.calls(), 2);
+}
+
+/// Debug mappings and the reuse key follow the absolute spelling of a source path.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn debug_paths_follow_the_invoking_directory() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("debug-relative-source");
+    let ninja = NinjaTrace::new(&root);
+    let relative = r#"<src "A">/stepping.hgl"#;
+    for dir in ["one", "two"] {
+        write(&root.join(dir), relative, SOURCE);
+    }
+    for (dir, reused, calls) in [("one", false, 1), ("two", false, 2), ("two", true, 2)] {
+        let cwd = root.join(dir);
+        let output = ninja
+            .hgl(&[
+                "build",
+                relative,
+                "--out",
+                &argument(&ninja.workspace),
+                "--debug",
+                "--tests",
+                "--format",
+                "json",
+            ])
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_str(&success(output)).unwrap();
+        assert_eq!(value["reused"], reused);
+        assert_eq!(ninja.calls(), calls);
+        let absolute = fs::canonicalize(&cwd).unwrap().join(relative);
+        let mapped = serde_json::to_string(&argument(&absolute)).unwrap();
+        let module =
+            fs::read_to_string(ninja.workspace.join("modules/mod-demo-stamped.cpp")).unwrap();
+        assert!(
+            module
+                .lines()
+                .any(|line| line.trim_start().starts_with("#line ") && line.ends_with(&mapped)),
+            "{mapped}"
+        );
+        assert!(
+            ninja
+                .workspace
+                .join("debug-sources/core.hgl.source")
+                .is_file()
+        );
+    }
+}
+
+/// A failed Ninja invocation can still leave an executable and its objects.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn clean_owns_outputs_linked_before_ninja_fails() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("clean-after-link-failure");
+    let source = write(&root, "stamped.hgl", SOURCE);
+    let ninja = NinjaTrace::new(&root);
+    let workspace = argument(&ninja.workspace);
+    let failed = ninja
+        .hgl(&["build", &source, "--out", &workspace, "--tests"])
+        .env("HGL_TEST_BUILD_FAIL_AFTER_LINK", "1")
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(2));
+    assert!(text(&failed.stderr).contains("The test stopped Ninja after linking."));
+    assert!(!ninja.workspace.join(".hgl-built.json").exists());
+    let executable = ninja.workspace.join(format!(
+        "bin/test-demo-stamped{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let object = ninja.workspace.join("obj/tests/test-demo-stamped.o");
+    assert!(executable.is_file());
+    fs::write(&object, "edited after the failure").unwrap();
+    success(
+        ninja
+            .hgl(&["build", &source, "--out", &workspace, "--clean"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!executable.exists());
+    assert_eq!(
+        fs::read_to_string(object).unwrap(),
+        "edited after the failure"
+    );
 }
 
 /// #3790, TST-1, TST-13 to TST-15. Growing the registration of one
@@ -1781,7 +2023,7 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
         concat!(
             "module selected.second\n",
             "# expect-error(type, \"type.mismatch\")\n",
-            "const fn outside_mismatch() -> i64 => 1\n",
+            "const fn outside_mismatch() -> i64 => true\n",
             "test failing_unit { assert false }\n",
             "integration_test integration_second { assert true }\n",
             "integration_test rejected_integration {\n",
@@ -1820,7 +2062,7 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     );
     assert!(!written.contains("integration_first"), "{written}");
     assert!(!written.contains("failing_unit"), "{written}");
-    assert!(!written.contains("outside_mismatch"), "{written}");
+    assert!(written.contains("const fn outside_mismatch\n"), "{written}");
     assert!(
         written.contains("passed   rejection   selected.second::rejected_integration\n"),
         "{written}"
@@ -1837,6 +2079,7 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
         "{written}"
     );
     assert!(!written.contains("failing_unit"), "{written}");
+    assert!(written.contains("const fn outside_mismatch\n"), "{written}");
     assert_eq!(ninja.calls(), 1);
 }
 
