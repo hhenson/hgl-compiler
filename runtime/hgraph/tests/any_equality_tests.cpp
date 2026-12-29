@@ -923,9 +923,13 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     static_assert(!std::is_aggregate_v<NonAggregate>);
     check_missing_equality(ByValueInner<std::array<i64, 1>>{});
     check_missing_equality(NonAggregate{});
+    // TYPE-6, TYPE-8: defer a by-value right operand until its peer
+    // has been checked, even when the wrapper has a single field.
+    using RightWrapper = ByValueOuter<std::optional<i64>>;
     using RightPeer = ByValueInner<std::optional<i64>>;
+    static_assert(!hglrt::detail::equality_lookup::check_free<RightWrapper>());
     check_missing_equality(RightPeer{});
-    check_missing_equality(ByValueOuter<std::optional<i64>>{RightPeer{}});
+    check_missing_equality(RightWrapper{RightPeer{}});
     using DeducedPeer = ByValueInner<std::tuple<i64>>;
     check_missing_equality(DeducedPeer{});
     check_missing_equality(ByValueOuter<std::tuple<i64>>{DeducedPeer{}});
@@ -945,6 +949,7 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // TYPE-6, TYPE-8: the braced operand can match a pair for a final peer
     // or an initializer list for a non-final peer. Neither compares peers.
     check_missing_equality(Outer<signed char>{FinalPeer{}});
+    static_assert(hglrt::detail::equality_lookup::check_free<ListPeer>());
     check_missing_equality(Outer<wchar_t>{ListPeer{}});
     check_missing_equality(Outer<str>{Inner<str>{}});
     // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.

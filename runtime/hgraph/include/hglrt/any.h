@@ -463,27 +463,35 @@ template <class T>
 concept needs_check = requires(const T& lhs, T& rhs) { operator==(lhs, rhs); };
 } // namespace free_lookup
 
-template <class T>
-concept check_derived = std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T> &&
-    check_arguments<T, aggregate_operand<T>>();
+template <class T, class Owner, class... Fields>
+consteval bool check_fields(const std::tuple<Fields Owner::*...>&) {
+    if constexpr (check_arguments<T, Fields...>()) {
+        return true;
+    } else if constexpr (std::is_final_v<T> && sizeof...(Fields) > 1) {
+        return free_lookup::needs_check<T>;
+    } else {
+        return false;
+    }
+}
 
 template <class T>
 consteval bool check_free() {
-    if constexpr (check_derived<T>) {
-        return true;
+    if constexpr (std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T>) {
+        using element = aggregate_operand<T>;
+        if constexpr (check_arguments<T, element>()) {
+            return true;
+        } else if constexpr (check_arguments<T, element, element>()) {
+            // Two elements still match initializer_list<T>, but cannot
+            // copy a single T. If the ambiguity disappears, defer the
+            // comparison without trying to rebuild T from its fields.
+            return false;
+        } else {
+            // Both orientations also accept lists. Exclude list-only
+            // comparisons without exposing element to template deduction.
+            return check_fields<T>(fields<T>::members);
+        }
     } else if constexpr (std::is_aggregate_v<T>) {
-        // A braced derived element also matches initializer_list<T>.
-        // Supply all fields to exclude that conversion. Keep synthetic
-        // arguments inside braces so they cannot become deduced types.
-        return []<class Owner, class... Fields>(const std::tuple<Fields Owner::*...>&) {
-            if constexpr (check_arguments<T, Fields...>()) {
-                return true;
-            } else if constexpr (std::is_final_v<T> && sizeof...(Fields) > 1) {
-                return free_lookup::needs_check<T>;
-            } else {
-                return false;
-            }
-        }(fields<T>::members);
+        return check_fields<T>(fields<T>::members);
     } else {
         // Non-aggregates need no constructor accepting their fields.
         return check_arguments<T, std::reference_wrapper<const T>>();
