@@ -30,10 +30,12 @@ use crate::{
     statement::{self, Evaluate, Statement},
     wire::{self, Builder, KeyedMap, Operand, Reduction, Temp, Wire, readers::Collector},
 };
-use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt};
+use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
+
+use crate::wired_calls::acts;
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
@@ -258,13 +260,24 @@ pub struct Selection {
     pub captures: Rc<Captures>,
     /// Connections the selection gives the enclosing graph.
     pub gives: Vec<Output>,
-    /// Set where several branches reach the statements after the selection,
-    /// each with a copy of them: what those copies are marked with
-    /// ([`Block::shared`](crate::choice::Block::shared)). Wiring evaluates
-    /// each statement once (FN-3, CTRL-5).
-    pub shared: Option<Location>,
+    /// Set where a target has to see that wiring evaluates each statement of
+    /// the branches and after them once, and in the order written (FN-3,
+    /// CTRL-5).
+    pub shared: Option<Shared>,
     /// Child graphs in source order, including a fallback for a switch.
     pub branches: Vec<Branch>,
+}
+
+/// How the calls that wiring makes once stand in the branches of a returning
+/// selection and after it (`wired_calls`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shared {
+    /// What marks the copies of what follows
+    /// ([`Block::shared`](crate::choice::Block::shared)).
+    pub mark: Location,
+    /// Whether a branch after the first that goes on has such a call of its own.
+    /// It comes before what follows, which the first one's graph ends with.
+    pub rehearsed: bool,
 }
 
 /// A child graph and the key that starts it.
@@ -713,26 +726,38 @@ fn continue_block(
     statements
 }
 
-/// CTRL-5, FN-3: `rest`, which `reached` branches of the selection at `at`
-/// reach, as the one block that each has a copy of, marked so that a target
-/// evaluates its store calls once. `None` where one branch alone reaches it,
-/// where it calls nothing, and where it is such a block already, of a
-/// selection around this one.
-fn shared_rest(rest: &[Stmt], reached: usize, at: Location) -> Option<Vec<Stmt>> {
-    if reached < 2 || matches!(rest, [lone] if shared_block(lone).is_some()) {
-        return None;
+/// CTRL-5, FN-3: what the selection at `at` does so that wiring evaluates each
+/// statement once and in the order written: `own` are the statements of its
+/// branches in their order, less what follows the selection, `None` for one that
+/// has none, and `rest` is what follows. With it, `rest` as the one block that
+/// each branch that goes on has a copy of, marked, where it is not such a block
+/// already, of a selection around this one. `None` where nothing in `rest` can
+/// tell: see [`acts`].
+fn shared(
+    program: &Program,
+    own: &[Option<&[Stmt]>],
+    rest: &[Stmt],
+    at: Location,
+) -> (Option<Shared>, Option<Vec<Stmt>>) {
+    let goes_on = |own: &Option<&[Stmt]>| own.is_some_and(|own| !always_returns(program, own));
+    let Some(first) = own.iter().position(goes_on) else {
+        return (None, None);
+    };
+    let copies = own.iter().filter(|own| goes_on(own)).count();
+    if !acts(program, rest) {
+        return (None, None);
     }
-    let mut calls = false;
-    walk_statement_nodes(rest, &mut |node| {
-        calls |= matches!(
-            node,
-            Node::Expression(Expr {
-                kind: ExprKind::Call { .. },
-                ..
-            })
-        );
-    });
-    calls.then(|| vec![statement_block(rest.to_vec(), shared_mark(at))])
+    let rehearsed = own[first + 1..]
+        .iter()
+        .flatten()
+        .any(|own| acts(program, own));
+    let marked = matches!(rest, [lone] if shared_block(lone).is_some());
+    let mark = shared_mark(at);
+    let shared = (rehearsed || (copies > 1 && !marked)).then_some(Shared { mark, rehearsed });
+    let block = shared
+        .filter(|_| !marked)
+        .map(|_| vec![statement_block(rest.to_vec(), mark)]);
+    (shared, block)
 }
 
 /// What marks the copies of what follows the selection at `at`: the empty
@@ -926,32 +951,48 @@ fn returned(
             reason: &reasons::UNROLLED_RETURN,
         });
     }
-    let reached = branches
+    let own: Vec<_> = branches
         .iter()
-        .filter(|(key, statements)| {
-            !matches!(key, Key::Unmatched) && !always_returns(site.program, statements)
-        })
-        .count();
-    let copies = shared_rest(rest, reached, at);
-    let rest = copies.as_deref().unwrap_or(rest);
-    let branches: Vec<_> = branches
+        .map(|(key, own)| (!matches!(key, Key::Unmatched)).then_some(own.as_slice()))
+        .collect();
+    let (shared, block) = shared(site.program, &own, rest, at);
+    let rest = block.as_deref().unwrap_or(rest);
+    let branches = branches
         .into_iter()
-        .map(|(key, statements)| Pending {
-            statements: match key {
+        .map(|(key, statements)| {
+            let statements = match key {
                 Key::Unmatched => Vec::new(),
                 Key::Condition(_) => continue_block(site.program, statements, rest, at),
                 _ => continued(site.program, &statements, rest),
-            },
+            };
+            (key, statements)
+        })
+        .collect();
+    went_on(site, (key, form), branches, shared, at)
+}
+
+/// [`returned`] of branches that have what follows the selection already.
+fn went_on(
+    site: &Site,
+    (key, form): (&Expr, Form),
+    branches: Vec<(Key, Vec<Stmt>)>,
+    shared: Option<Shared>,
+    at: Location,
+) -> Result<Vec<Step>, Unwritten> {
+    if site.unrolled {
+        return Err(Unwritten {
+            at,
+            reason: &reasons::UNROLLED_RETURN,
+        });
+    }
+    let branches = branches
+        .into_iter()
+        .map(|(key, statements)| Pending {
             key,
+            statements,
             value: None,
         })
         .collect();
-    // The copies may have been put in the branches before (`returned_value`).
-    let mark = shared_mark(at);
-    let shared = branches
-        .iter()
-        .any(|branch| branch.statements.last().and_then(shared_block) == Some(mark))
-        .then_some(mark);
     let mut builder = Builder::new(site);
     selection(
         &mut builder,
@@ -982,37 +1023,36 @@ fn returned_value(
     branches: [Option<(&[Stmt], Option<&Expr>)>; 2],
     rest: &[Stmt],
 ) -> Result<Vec<Step>, Unwritten> {
-    let mut written = Vec::new();
-    let reached = branches
-        .iter()
-        .filter(|branch| {
-            branch.is_some_and(|(statements, _)| !always_returns(site.program, statements))
-        })
-        .count();
-    let copies = shared_rest(rest, reached, at);
-    let rest = copies.as_deref().unwrap_or(rest);
-    for (key, branch) in [true, false].into_iter().zip(branches) {
+    let mut own = Vec::new();
+    for branch in branches {
         let (statements, value) = branch.unwrap_or((&[], None));
-        let statements = match value {
-            _ if always_returns(site.program, statements) => statements.to_vec(),
-            Some(value) => {
-                let mut all = statements.to_vec();
-                all.push(Stmt::Declare {
-                    local,
-                    value: Some(value.clone()),
-                });
-                continue_block(site.program, all, rest, at)
-            }
-            None => {
+        let mut statements = statements.to_vec();
+        if !always_returns(site.program, &statements) {
+            let Some(value) = value else {
                 return Err(Unwritten {
                     at,
                     reason: &reasons::MISSING_VALUE,
                 });
-            }
-        };
-        written.push((Key::Condition(key), statements));
+            };
+            statements.push(Stmt::Declare {
+                local,
+                value: Some(value.clone()),
+            });
+        }
+        own.push(statements);
     }
-    returned(site, (condition, Form::If), written, &[], at)
+    let each: Vec<_> = own.iter().map(|own| Some(own.as_slice())).collect();
+    let (shared, block) = shared(site.program, &each, rest, at);
+    let rest = block.as_deref().unwrap_or(rest);
+    let written = [true, false]
+        .into_iter()
+        .zip(own)
+        .map(|(key, own)| {
+            let statements = continue_block(site.program, own, rest, at);
+            (Key::Condition(key), statements)
+        })
+        .collect();
+    went_on(site, (condition, Form::If), written, shared, at)
 }
 
 /// An `if` or a `switch` over the connection `key` that stands as a

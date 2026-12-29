@@ -1,0 +1,271 @@
+//! A value function given what an operator's call gives, a window or an
+//! `atomic`, as lifting passes it (GEN-5c condition 6, GEN-11a condition 2,
+//! FN-12, #4071).
+
+use crate::common;
+
+use common::{Checked, call_generics, check, selected, selected_in_instances};
+
+/// The operators and functions called below. Each caller is checked on its
+/// own, so that a rejection hides nothing of another.
+const DECLARATIONS: &str = r#"
+struct Order { qty: i64 }
+struct Trade { qty: i64 }
+impl fn add_(lhs: Order, rhs: Order) -> rolling_window<f64, 3> { when {} }
+impl fn add_(lhs: Trade, rhs: Order) -> rolling_window<f64, 3> { when {} }
+impl fn neg_(value: Order) -> rolling_window<f64, 3> { when {} }
+operator filled<T, O>(value: T) -> O
+impl fn filled(value: i64) -> Order { when {} }
+impl fn filled(value: f64) -> Trade { when {} }
+operator either<T, U, O>(first: T, second: U, third: O) -> O requires O in {T, U}
+impl fn either<T, U, O>(first: T, second: U, third: O) -> O => third
+fn chosen<T, U, O>(first: T, second: U, third: O) -> O requires O in {T, U} { when {} }
+operator recent<V>(value: V) -> rolling_window<V, 3>
+impl fn recent<V>(value: V) -> rolling_window<V, 3> { when { return value } }
+operator made<T, V, O>(value: V) -> O requires O in {T, result<T, error>}
+impl fn made(value: f64) -> rolling_window<f64, 3> { when { return value } }
+operator kept<T, V, O>(value: V) -> O requires O in {T, result<T, error>}
+impl fn kept<V>(value: V) -> V => value
+operator same<T>(value: T) -> T
+impl fn same<T>(value: T) -> T => value
+operator echo<T, O>(value: T) -> O requires O in {T, i64}
+impl fn echo<T>(value: T) -> T => value
+operator whole(value: Order) -> atomic<Order>
+impl fn whole(value: Order) -> atomic<Order> { when {} }
+operator hold<T, V>(value: V) -> T
+impl fn hold(value: i64) -> atomic<list<i64>> { when {} }
+operator pick<T>(value: T) -> i64
+impl const fn pick(value: list<f64>) -> i64 => 1
+impl fn pick(value: rolling_window<f64, 3>) -> i64 { when { return 2 } }
+fn free<T, O>(value: T) -> O requires O in {T, i64} { when {} }
+fn shown<T, O>(value: T) -> O requires O in {T, list<f64>} { when {} }
+fn paired<T, O>(value: T, other: O) -> O requires O in {T, result<T, error>} { when {} }
+fn undecided<T, O>(value: T) -> O requires O in {T, result<T, error>} { when {} }
+operator success<T>(value: T) -> result<T, error>
+impl const fn success(value: i64) -> i64 => value
+operator spun<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    -> rolling_window<f64, N>
+impl fn spun(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, 3> { when {} }
+fn node(prices: list<f64>) -> f64 { when {} }
+const fn settled(outcome: result<i64, error>) -> bool => is_ok(outcome)
+const fn total(prices: list<f64>) -> f64 => prices[0]
+const fn size(prices: list<f64>?) -> i64 => if prices == null { 0 } else { len(prices) }
+const fn entries(book: dict<str, list<f64>>) -> i64 => len(book)
+const fn words(names: list<str>) -> i64 => len(names)
+const fn sum_of(values: list<i64>) -> i64 => len(values)
+const fn quantity(order: Order) -> i64 => order.qty
+const fn counted(value: i64) -> i64 => value
+const fn held<T>(values: list<T>) -> i64 => len(values)
+"#;
+
+fn module(text: &str) -> Checked {
+    check(&[("m.hgl", &format!("module m{DECLARATIONS}{text}\n"))])
+}
+
+/// GEN-5c, condition 6: "what the place expects is asked ... of the value
+/// that lifting passes (FN-12): of an `atomic<S>` as its S and of a window as
+/// its `list<V>`, each at any depth". "What the call writes is asked of the
+/// connection itself."
+#[test]
+fn a_value_function_takes_the_value_of_an_operators_connection() {
+    for caller in [
+        "fn declared(price: f64) -> f64 => total(recent(price))",
+        "fn grouped(price: f64) -> f64 => total((recent(price)))",
+        "fn block(price: f64) -> f64 => total({ recent(price) })",
+        "fn branch(c: bool, a: f64, b: f64) -> f64 => total(if c { recent(a) } else { recent(b) })",
+        "fn payload(order: Order) -> i64 => quantity(whole(order))",
+        "fn written(price: f64) -> f64 => total(made<rolling_window<f64, 3>>(price))",
+        "fn stated(w: rolling_window<f64, 3>) -> f64 => total(same<rolling_window<f64, 3>>(w))",
+        "fn echoed(w: rolling_window<f64, 3>) -> f64 => total(echo<rolling_window<f64, 3>>(w))",
+        "fn nullable(w: rolling_window<f64, 3>) -> i64 => size(same(w))",
+        "fn symbol(a: Order, b: Order) -> i64 => size(a + b)",
+        "fn negated(a: Order) -> i64 => size(-a)",
+        "fn completed(x: i64) -> bool => settled(success<i64>(x))",
+        "fn reflected(x: f64) -> f64 => total(spun(fn(xs) => xs[0], x))",
+        "fn inside(book: dict<str, atomic<list<f64>>>) -> i64 =>\n    \
+         entries(kept<dict<str, atomic<list<f64>>>>(book))",
+    ] {
+        let checked = module(caller);
+        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+    }
+}
+
+/// GEN-5c, condition 6: "A type parameter that the place binds ... is the
+/// type so bound, and a candidate that gives an `atomic` or a window for it
+/// does not meet the request." Nor does a place that lifting does not serve
+/// take the list a window holds.
+#[test]
+fn a_place_that_binds_or_is_not_lifted_takes_no_connection_for_its_value() {
+    for caller in [
+        "fn unsaid(w: rolling_window<f64, 3>) -> f64 => total(same(w))",
+        "fn bound(x: i64) -> i64 => sum_of(hold(x))",
+        "fn symbol(a: Order, b: Order) -> f64 => total(a + b)",
+        "fn temporal(price: f64) -> f64 => node(recent(price))",
+        "fn returned(price: f64) -> list<f64> => recent(price)",
+        "fn local(price: f64) -> f64 => total({\n    let xs: list<f64> = recent(price)\n    xs\n})",
+        "fn element(price: f64) -> i64 => words(recent(price))",
+        "fn stated(w: rolling_window<f64, 3>) -> i64 => words(same<rolling_window<f64, 3>>(w))",
+        "fn size_written(price: f64) -> f64 => total(made<rolling_window<f64, 5>>(price))",
+        "fn completed(x: i64) -> i64 => words(success<i64>(x))",
+    ] {
+        let checked = module(caller);
+        let judged = checked.judged();
+        assert_eq!(judged.len(), 1, "{caller}\n{}", checked.report);
+        assert!(
+            judged[0].contains("operator/operator.no_candidate"),
+            "{caller}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5c, GEN-8, FN-17: `lead` names no one candidate until that of the outer
+/// call gives its template. That settles M, and with it the default of N: the
+/// call asks for a window of three. A window of five passes a `list<f64>` too,
+/// so the parameter of `total` cannot tell them apart.
+#[test]
+fn a_size_that_a_callback_settles_is_asked_of_the_window() {
+    let given = |size: i64| {
+        module(&format!(
+            "operator lead<T>(xs: T) -> f64
+impl const fn lead(xs: list<f64, 3>) -> f64 => xs[0]
+impl const fn lead(xs: list<f64, 4>) -> f64 => xs[1]
+operator sized<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    -> rolling_window<f64, N>
+impl fn sized(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, {size}> {{ when {{}} }}
+fn reflected(x: f64) -> f64 => total(sized(lead, x))"
+        ))
+    };
+    let asked = given(3);
+    assert!(asked.summary().is_empty(), "{}", asked.report);
+    let other = given(5);
+    let judged = other.judged();
+    assert_eq!(judged.len(), 1, "{}", other.report);
+    assert!(
+        judged[0].contains("operator/operator.no_candidate"),
+        "{}",
+        other.report
+    );
+}
+
+/// GEN-11a, condition 2: a place whose type the `requires` lists binds O,
+/// though the call writes a listed type that lifting passes as it.
+#[test]
+fn a_listed_place_binds_the_result() {
+    let checked = module(concat!(
+        "fn scalar(a: atomic<i64>) -> i64 => counted(free<atomic<i64>>(a))\n",
+        "fn window(w: rolling_window<f64, 3>) -> f64 => total(shown<rolling_window<f64, 3>>(w))",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for (caller, callee, place) in [("scalar", "free", "i64"), ("window", "shown", "list<f64>")] {
+        let bound = call_generics(&checked, caller, callee);
+        assert_eq!(bound.len(), 1, "{caller}\n{}", checked.report);
+        assert_eq!(bound[0][1], place, "{caller}\n{}", checked.report);
+    }
+}
+
+/// GEN-11a, conditions 2 and 4: a place whose type is not listed binds
+/// nothing of a function's result either. The arguments then decide it, and a
+/// call that nothing resolves rejects.
+#[test]
+fn an_unlisted_place_leaves_a_functions_result_to_its_arguments() {
+    let checked = module(
+        "fn decided(w: rolling_window<f64, 3>) -> f64 => total(paired<rolling_window<f64, 3>>(w, w))",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let found = call_generics(&checked, "decided", "paired");
+    assert_eq!(found.len(), 1, "{}", checked.report);
+    assert_eq!(found[0][0], found[0][1], "{}", checked.report);
+
+    let checked = module(
+        "fn open(w: rolling_window<f64, 3>) -> f64 => total(undecided<rolling_window<f64, 3>>(w))",
+    );
+    let judged = checked.judged();
+    assert_eq!(judged.len(), 1, "{}", checked.report);
+    assert!(
+        judged[0].contains("type/generic.unresolved"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-11a, condition 2: a type that the `requires` lists can be one that
+/// only an argument says. The place binds where that is its type, and nothing
+/// where it is another.
+#[test]
+fn a_listed_type_that_an_argument_says_is_known_before_the_place_binds() {
+    for callee in ["either", "chosen"] {
+        let checked = module(&format!(
+            "fn unlisted(w: rolling_window<f64, 3>, flag: bool) -> f64 =>
+    total({callee}<rolling_window<f64, 3>>(w, flag, w))
+fn listed(w: rolling_window<f64, 3>, xs: list<f64>) -> f64 =>
+    total({callee}<rolling_window<f64, 3>>(w, xs, xs))"
+        ));
+        assert!(checked.summary().is_empty(), "{callee}\n{}", checked.report);
+        let unlisted = call_generics(&checked, "unlisted", callee);
+        assert_eq!(unlisted.len(), 1, "{callee}\n{}", checked.report);
+        assert_eq!(unlisted[0][2], unlisted[0][0], "{}", checked.report);
+        let listed = call_generics(&checked, "listed", callee);
+        assert_eq!(listed.len(), 1, "{callee}\n{}", checked.report);
+        assert_eq!(listed[0][2], "list<f64>", "{}", checked.report);
+    }
+    // The listed place binds O before the last argument, which is a window.
+    let checked = module(
+        "fn bound(w: rolling_window<f64, 3>, xs: list<f64>) -> f64 =>
+    total(chosen<rolling_window<f64, 3>>(w, xs, w))",
+    );
+    let judged = checked.judged();
+    assert_eq!(judged.len(), 1, "{}", checked.report);
+    assert!(
+        judged[0].contains("type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7: a symbol whose operand each instance types keeps what takes its
+/// result until then.
+#[test]
+fn a_symbol_an_instance_selects_keeps_its_lifted_place() {
+    let checked = module(
+        "fn summed<T>(x: T, b: Order) -> i64 requires T in {i64, f64} => size(filled(x) + b)
+fn orders(x: i64, b: Order) -> i64 => summed(x, b)
+fn trades(x: f64, b: Order) -> i64 => summed(x, b)",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let chosen = selected_in_instances(&checked, "summed");
+    let sums = chosen.iter().filter(|one| one.contains("add_")).count();
+    assert_eq!(sums, 2, "{chosen:?}\n{}", checked.report);
+}
+
+/// GEN-5, FN-4: the outer operator still takes the connection. Its temporal
+/// candidate of the window is the direct one.
+#[test]
+fn an_outer_operator_keeps_its_temporal_candidate() {
+    let checked = module("fn outer(price: f64) -> i64 => pick(recent(price))");
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let chosen = selected(&checked, "outer");
+    assert!(
+        chosen
+            .iter()
+            .any(|one| one.starts_with("pick(rolling_window<")),
+        "{chosen:?}\n{}",
+        checked.report
+    );
+}
+
+/// GEN-7: each instance of a generic graph asks its own candidate the same.
+#[test]
+fn an_instance_takes_the_value_of_its_candidates_connection() {
+    let checked = module(concat!(
+        "fn generic<T>(price: T) -> i64 => held<T>(recent(price))\n",
+        "fn made_of(price: f64) -> i64 => generic(price)",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let chosen = selected_in_instances(&checked, "generic");
+    assert!(
+        chosen.iter().any(|one| one.contains("recent")),
+        "{chosen:?}\n{}",
+        checked.report
+    );
+}

@@ -970,9 +970,10 @@ impl<'a> Printer<'a> {
             },
             self.captures(&selection.captures, Names::Locals),
             at(selection.at),
-            selection
-                .shared
-                .map_or_else(String::new, |mark| format!(" shared {}", at(mark)))
+            selection.shared.map_or_else(String::new, |shared| {
+                let rehearsed = if shared.rehearsed { " rehearsed" } else { "" };
+                format!(" shared{rehearsed} {}", at(shared.mark))
+            })
         );
         self.flush(out, indent, line);
         for branch in &selection.branches {

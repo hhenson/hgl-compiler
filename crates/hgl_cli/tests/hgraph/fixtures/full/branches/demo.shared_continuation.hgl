@@ -123,16 +123,125 @@ test a_mapped_function {
     assert eval mapped([false, true], [false], [["a": 3]], [1]) == [32, 32]
 }
 
-# A branch's own call comes first where it uses another key, or none does after.
-fn own(b: bool, c: bool, n: i64) -> i64 {
+# FN-3: the order written. Each branch's own calls come before what follows them all,
+# whichever branch goes on. The digits are those of the calls, in turn.
+const fn mark(store: GlobalState, digit: i64) {
+    let seen: i64 = get(store, "continued_order")
+    put(store, "continued_order", seen * 10 + digit)
+}
+fn order_now(n: i64) -> i64 {
     inject global_state
-    put(global_state, "continued_visits", 0)
-    if b { if c { return 100 } } else { put(global_state, "continued_other", 7) }
-    let visits: i64 = get(global_state, "continued_visits")
-    put(global_state, "continued_visits", visits + 1)
-    return visits_now(n)
+    when modified(n) { return get<i64>(global_state, "continued_order") }
 }
-test a_branchs_own_put {
-    assert eval own([false, true], [false], [1]) == [1, 1]
+fn first_goes_on(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    if b { mark(global_state, 1) } else {
+        mark(global_state, 2)
+        return 100
+    }
+    mark(global_state, 3)
+    return order_now(n)
 }
-# eval-run: compiler, 9 tests: Store calls of a continuation that several branches reach, made once in wiring #2429, #4096
+test a_later_branch_that_returns {
+    assert eval first_goes_on([true, false], [1]) == [123, 100]
+}
+
+fn both_go_on(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    if b { if c { return 100 } } else { put(global_state, "continued_later", 7) }
+    let later: i64 = get(global_state, "continued_later")
+    return times(n, later)
+}
+test a_later_branch_that_goes_on {
+    assert eval both_go_on([true, false], [false], [2]) == [14, 14]
+}
+
+fn inner_ones(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    if b {
+        mark(global_state, 1)
+        if c { mark(global_state, 2) } else {
+            mark(global_state, 3)
+            return 100
+        }
+        mark(global_state, 4)
+    } else {
+        mark(global_state, 5)
+        if c {
+            mark(global_state, 6)
+            return 200
+        }
+    }
+    mark(global_state, 7)
+    if c { mark(global_state, 8) } else { return 300 }
+    mark(global_state, 9)
+    return order_now(n)
+}
+test branches_in_branches {
+    assert eval inner_ones([true, true, false], [true, false, true], [1]) == [123456789, 100, 200]
+}
+
+fn of_a_value(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    let from = if b {
+        mark(global_state, 1)
+        if c {
+            mark(global_state, 2)
+            return 100
+        }
+        n
+    } else {
+        mark(global_state, 3)
+        n
+    }
+    mark(global_state, 4)
+    return order_now(from)
+}
+test a_value_in_order {
+    assert eval of_a_value([true, false, true], [false, _, true], [1]) == [1234, 1234, 100]
+}
+
+fn of_cases(choice: i64, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    switch choice {
+        case 1: mark(global_state, 1)
+        case 2:
+            mark(global_state, 2)
+            return 100
+        default: mark(global_state, 3)
+    }
+    mark(global_state, 4)
+    return order_now(n)
+}
+test cases_in_order {
+    assert eval of_cases([1, 2, 3], [1]) == [1234, 100, 1234]
+}
+
+fn of_passes(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    for item in 0..<2 {
+        if b { mark(global_state, 1) } else {
+            mark(global_state, 2)
+            return 100
+        }
+        mark(global_state, 3)
+    }
+    return order_now(n)
+}
+test passes_in_order {
+    assert eval of_passes([true, false], [1]) == [123123, 100]
+}
+
+# ERR-8: in a captured graph, whose feedless part is wired once.
+fn captured(b: bool, n: i64) -> i64 {
+    return capture(first_goes_on, b, n).value
+}
+test in_a_capture {
+    assert eval captured([true, false], [1]) == [123, 100]
+}
+# eval-run: compiler, 15 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096

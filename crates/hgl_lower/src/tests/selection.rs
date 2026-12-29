@@ -1233,18 +1233,27 @@ fn a_branch_binds_the_store_under_each_name() {
     }
 }
 
-/// FN-3, CTRL-5 (#4096): what follows a returning selection is marked as shared
-/// where several branches reach it and it calls something. One branch has it to
-/// itself, and a `return` of a name has nothing to evaluate.
+/// FN-3, CTRL-5 (#4096): what follows a returning selection is marked where it
+/// makes a call that wiring makes once, and several branches reach it or one
+/// after the first that goes on has such a call too. Those are rehearsed in the
+/// second case alone. A node, a lifted call and arithmetic make none.
 #[test]
-fn what_several_branches_reach_is_shared() {
+fn calls_that_wiring_makes_once_are_ordered() {
     let program = program(&[(
         "m.hgl",
         r#"module m
 fn told(n: i64, const k: i64) -> i64 { when { return n * k } }
+const fn kept(store: GlobalState) -> i64 {
+    put(store, "k", 1)
+    return 2
+}
+fn noted(n: i64) -> i64 {
+    inject global_state
+    return told(n, kept(global_state))
+}
 fn nested(b: bool, c: bool, n: i64) -> i64 {
     if b { if c { return n } }
-    return told(n, 2)
+    return noted(n)
 }
 fn cased(choice: i64, n: i64) -> i64 {
     switch choice {
@@ -1252,43 +1261,64 @@ fn cased(choice: i64, n: i64) -> i64 {
         case 2: let two = 2
         default: let more = 3
     }
-    return told(n, 2)
+    return noted(n)
 }
 fn valued(b: bool, c: bool, n: i64) -> i64 {
     let from = if b {
         if c { return n }
         n
-    } else { n }
-    return told(from, 2)
+    } else { noted(n) }
+    return noted(from)
 }
-fn single(b: bool, n: i64) -> i64 {
-    if b { return n }
-    return told(n, 2)
+fn returns_last(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else { return noted(n) }
+    return noted(n)
 }
-fn named(b: bool, c: bool, n: i64) -> i64 {
+fn returns_first(b: bool, n: i64) -> i64 {
+    if b { return noted(n) }
+    return noted(n)
+}
+fn given(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else { return noted(n) }
+    return apply(noted, n)
+}
+fn apply(step: fn(i64) -> i64, n: i64) -> i64 => step(n)
+fn printed(b: bool, c: bool, n: i64) -> i64 {
     if b { if c { return n } }
+    debug_print("after")
     return n
+}
+fn quiet(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } } else { let k = 6 // 2 }
+    return told(n, 6 // 3) + n
 }
 "#,
     )]);
-    for (name, shared) in [
-        ("nested", true),
-        ("cased", true),
-        ("valued", true),
-        ("single", false),
-        ("named", false),
+    for (name, wanted) in [
+        ("nested", Some(false)),
+        ("cased", Some(false)),
+        ("valued", Some(true)),
+        ("returns_last", Some(true)),
+        ("returns_first", None),
+        ("given", Some(true)),
+        ("printed", Some(false)),
+        ("quiet", None),
     ] {
         let at = At::new(&program, name, 0);
         let (selection, ends) = selection(at.lower(0));
         assert!(ends, "{name}");
-        assert_eq!(selection.shared.is_some(), shared, "{name}");
-        // The false branch, or the last case, ends in the copy.
-        let last = selection.branches.last().unwrap().body.body.last();
-        let copied = last.and_then(|last| match last.steps.last() {
-            Some(Step::Block(block)) => block.shared,
-            _ => None,
+        let shared = selection.shared;
+        assert_eq!(shared.map(|shared| shared.rehearsed), wanted, "{name}");
+        // Each branch that goes on ends in a copy, with the mark.
+        let marks = selection.branches.iter().filter_map(|branch| {
+            match branch.body.body.last()?.steps.last()? {
+                Step::Block(block) => block.shared,
+                _ => None,
+            }
         });
-        assert_eq!(copied, selection.shared, "{name}");
+        for mark in marks {
+            assert_eq!(Some(mark), shared.map(|shared| shared.mark), "{name}");
+        }
     }
 }
 

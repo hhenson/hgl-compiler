@@ -4,6 +4,7 @@
 #include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
+#include "composition.h"
 #include "crossing.h"
 #include "map_entries.h"
 
@@ -592,6 +593,34 @@ hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, h
 }
 
 } // namespace detail
+
+detail::DroppedComposition::DroppedComposition() : set_(current) {
+    if (!set_) {
+        return;
+    }
+    in_children_ = set_->in_children;
+    for (const auto& [name, site] : set_->channels) {
+        if (site.composed) {
+            called_.insert(name);
+        }
+    }
+    if (current_counts != nullptr) {
+        counts_ = *current_counts;
+    }
+}
+
+detail::DroppedComposition::~DroppedComposition() {
+    if (!set_) {
+        return;
+    }
+    set_->in_children = std::move(in_children_);
+    for (auto& [name, site] : set_->channels) {
+        site.composed = called_.contains(name);
+    }
+    if (current_counts != nullptr) {
+        *current_counts = std::move(counts_);
+    }
+}
 
 Children::Children() : set_(detail::composing()) {
     if (set_) {

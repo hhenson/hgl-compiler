@@ -193,6 +193,7 @@ add_library(hglrt SHARED
     src/checked.cpp
     src/collections.cpp
     src/composing.cpp
+    src/continuation.cpp
     src/control.cpp
     src/conversions.cpp
     src/crossing.cpp

@@ -391,57 +391,105 @@ i64 visits_after(const std::function<void(hgraph::Wiring&)>& wired) {
 
 } // namespace
 
-TEST_CASE("the copies of a continuation call the store once, and each sees the same (FN-3, CTRL-5)") {
+namespace {
+
+/// `order = order * 10 + digit` on the run's store, and `visits += 1`.
+void mark(hgraph::Wiring& wiring, i64 digit) {
+    const hglrt::GlobalState store = hglrt::run_store(wiring);
+    hglrt::put_GlobalState_str_V<i64>(store, "visits", hglrt::get_GlobalState_str<i64>(store, "visits") * 10 + digit);
+}
+
+int provided_calls = 0;
+i64 provided_count(i64 by) {
+    return provided_calls += static_cast<int>(by);
+}
+void provided_place(i64& place) {
+    place += 1;
+}
+
+} // namespace
+
+TEST_CASE("the copies of what follows a selection make its calls once, and each sees the same (FN-3, CTRL-5)") {
+    provided_calls = 0;
     CHECK(visits_after([](hgraph::Wiring& wiring) {
-              const hglrt::SharedContinuation shared{1};
+              hglrt::SharedContinuation shared{1};
               for (int copy = 0; copy < 3; ++copy) {
-                  const hglrt::Continuation continuation{1};
+                  const hglrt::Continuation tail{1};
                   CHECK(hglrt::has_GlobalState_str(hglrt::run_store(wiring), "visits"));
                   CHECK(count_visit(wiring) == 0);
+                  CHECK(hglrt::provided<&provided_count>(2) == 2);
+                  // A place is written each time.
+                  i64 place = 0;
+                  hglrt::provided<&provided_place>(place);
+                  CHECK(place == 1);
                   // An inner one has copies in each copy of the outer.
-                  const hglrt::SharedContinuation inner{2};
+                  hglrt::SharedContinuation inner{2};
                   for (int nested = 0; nested < 2; ++nested) {
                       const hglrt::Continuation within{2};
                       CHECK(count_visit(wiring) == 1);
                   }
               }
           }) == 2);
+    CHECK(provided_calls == 2);
+    // Outside one, each call is made.
+    CHECK(hglrt::provided<&provided_count>(1) == 3);
+    CHECK(hglrt::provided<&provided_count>(1) == 4);
 }
 
-TEST_CASE("a branch's own call on the store is no continuation's (FN-3)") {
+TEST_CASE("each branch's own calls come before those of what follows, at any depth (FN-3)") {
+    // `if { 1 if { 2 } else { 3 return } 4 } else { 5 }  6`, the first of each going on.
     CHECK(visits_after([](hgraph::Wiring& wiring) {
-              const hglrt::SharedContinuation shared{1};
-              CHECK(count_visit(wiring) == 0);
-              {
-                  const hglrt::Continuation continuation{1};
-                  CHECK(count_visit(wiring) == 1);
-              }
-              // Another key does not meet the continuation's.
-              hglrt::put_GlobalState_str_V<i64>(hglrt::run_store(wiring), "other", 7);
-          }) == 2);
+              const auto inner = [&] {
+                  hglrt::SharedContinuation continued{2};
+                  const auto goes_on = [&] {
+                      mark(wiring, 2);
+                      const hglrt::Continuation tail{2};
+                      mark(wiring, 4);
+                      const hglrt::Continuation outer{1};
+                      mark(wiring, 6);
+                  };
+                  const auto returns = [&] { mark(wiring, 3); };
+                  continued.rehearse(goes_on);
+                  continued.rehearse(returns);
+                  continued.branch(0, goes_on);
+                  continued.branch(1, returns);
+              };
+              hglrt::SharedContinuation continued{1};
+              const auto first = [&] {
+                  mark(wiring, 1);
+                  inner();
+              };
+              const auto second = [&] {
+                  mark(wiring, 5);
+                  const hglrt::Continuation tail{1};
+                  mark(wiring, 6);
+              };
+              continued.rehearse(first);
+              continued.rehearse(second);
+              continued.branch(0, first);
+              continued.branch(1, second);
+          }) == 123456);
 }
 
-TEST_CASE("a branch's call that belongs before a wired continuation fails and is not misordered (#4096)") {
-    const auto own = [](const auto& call) {
-        return [=] {
-            (void)visits_after([&](hgraph::Wiring& wiring) {
-                const hglrt::SharedContinuation shared{1};
-                {
-                    const hglrt::Continuation continuation{1};
-                    count_visit(wiring);
-                }
-                call(hglrt::run_store(wiring));
-            });
-        };
-    };
-    CHECK_THROWS_WITH(own([](const hglrt::GlobalState& store) {
-                          hglrt::put_GlobalState_str_V<i64>(store, "visits", 9);
-                      })(),
-                      doctest::Contains("this order is not written yet"));
-    CHECK_THROWS_WITH(own([](const hglrt::GlobalState& store) {
-                          (void)hglrt::get_GlobalState_str<i64>(store, "visits");
-                      })(),
-                      doctest::Contains("this order is not written yet"));
+TEST_CASE("a failure of a rehearsal is let out, and ends it (RUN-4)") {
+    CHECK_THROWS_WITH((void)visits_after([](hgraph::Wiring&) {
+                          hglrt::SharedContinuation continued{1};
+                          continued.rehearse([] { hglrt::fail_uncoded("in a branch"); });
+                      }),
+                      doctest::Contains("in a branch"));
+    CHECK_FALSE(hglrt::detail::wiring_continues);
+}
+
+TEST_CASE("a branch's call that is wired too late fails and is not misordered (FN-3)") {
+    CHECK_THROWS_WITH((void)visits_after([](hgraph::Wiring& wiring) {
+                          const hglrt::SharedContinuation shared{1};
+                          {
+                              const hglrt::Continuation tail{1};
+                              count_visit(wiring);
+                          }
+                          count_visit(wiring);
+                      }),
+                      doctest::Contains("after what follows its `if` or `switch`"));
 }
 
 void fails_while_building_child() {

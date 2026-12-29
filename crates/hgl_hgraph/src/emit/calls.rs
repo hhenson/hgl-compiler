@@ -58,6 +58,8 @@ use hgl_lower::code::{
 use hgl_lower::instances::CallableLimit;
 use hgl_lower::types::{fixed_list_size, inherited};
 
+use crate::runtime;
+
 use super::Emitter;
 use super::anonymous::anonymous_signature;
 use super::equality::{Written, from_entries};
@@ -244,11 +246,12 @@ impl Emitter<'_> {
                     // crosses (`natives`).
                     Ok(_) if super::provider::crosses(signature) => {
                         self.piece.reach.uses.insert((module, declaration, None));
-                        Some(names::function(program, module, declaration, None))
+                        let name = names::function(program, module, declaration, None);
+                        Some(once(&name))
                     }
                     Ok(name) => {
                         self.piece.natives.insert(module);
-                        Some(name)
+                        Some(once(&name))
                     }
                     Err(why) => {
                         self.missing_reason(
@@ -328,6 +331,8 @@ impl Emitter<'_> {
         }
         scope.acted = true;
         let hold = call.hold(copied.contains(&true));
+        // FN-18: each argument stands in its parameter's slot, those of the
+        // braces included, whatever the order they are written in.
         let joined = |given: Vec<String>| {
             let given = call.order.iter().map(|&index| {
                 // The key, read or held, is checked where the operation is
@@ -798,4 +803,10 @@ impl Emitter<'_> {
         let list = entries_list(parameter, argument)?;
         Some(self.named_type(&list).ok_or(list))
     }
+}
+
+/// The function `name` of a provider as it is called: in wiring, which can wire a
+/// statement again, it is called once (FN-3, `hglrt/continuation.h`).
+fn once(name: &str) -> String {
+    format!("::{}::provided<&{name}>", runtime::NAMESPACE)
 }

@@ -130,7 +130,9 @@ test defaults {
             .count(),
         2
     );
-    assert!(unit.contains("flag_hgl(wiring_, x_hgl, ::hgl_native::probe_hgl::n_::echo_hgl(true))"));
+    assert!(unit.contains(
+        "flag_hgl(wiring_, x_hgl, ::hglrt::provided<&::hgl_native::probe_hgl::n_::echo_hgl>(true))"
+    ));
 }
 
 /// TYPE-24, conditions 3 and 5. Each side of BIG + BIG exceeds a block.

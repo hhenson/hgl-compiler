@@ -16,7 +16,7 @@
 //! | Selected outer bindings and a consumed `if` value (CTRL-4, CTRL-13, CTRL-14) | one port for a single result, or a structural bundle with a typed field per connection |
 //! | What a reader outside gets as a branch is selected (CTRL-13: "In that cycle the connection samples a result that holds a value") | `::hglrt::selected_result(wiring_, key_, selected_)` over what `switch_` gives, `selected_results` for several connections; in a branch, a result that may itself be selected goes through `::hglrt::branch_result`, which passes its sample on |
 //! | One that assigns nothing (CTRL-3: "An outputless if has no synthetic result") | branches with no result, wired through `::hglrt::if_sink_` for `if` and `::hglrt::switch_<void>` for `switch` |
-//! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives. Statements that several branches reach are written in each, under `::hglrt::Continuation`, which has the calls on the store made once (FN-3) |
+//! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives. Statements that several branches reach are written in each, under `::hglrt::Continuation`, which has each ordinary call that can be told from its absence made once, and a branch's own before them (FN-3) |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
 //! | `var x = c`, `x = d`, with `c`, `d` connections (CTRL-14) | `::hgraph::Port<S> x = c;`, `x = d;` |
 //! | `x.bid = d`, a field of a struct or a constant position of a tuple of a `var` that holds a connection, at any depth (EXPR-15) | `x = ::hglrt::replaced_field<0>(x, d);`: a new structural port of `x`'s other children and `d`, so that a `let` that took `x` before keeps what it took |
@@ -53,7 +53,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::choice::{Arm, Block, Choice};
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
-use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Step};
+use hgl_lower::selection::{Branch, Form, Key, Output, Selection, Shared, Step};
 use hgl_lower::services::ChildKind;
 use hgl_lower::statement::{Evaluate, Inside, Ordinary, Statement};
 use hgl_lower::wire::Operand;
@@ -639,6 +639,8 @@ impl Emitter<'_> {
         let holds = self.holds(at, &[ChildKind::If, ChildKind::Switch]);
         // The branches, each a child graph.
         let mut compiled = Vec::new();
+        // What wires each branch a first time, up to what follows them.
+        let mut rehearsed = Vec::new();
         let mut fallback = None;
         for (position, (branch, case)) in selection.branches.iter().zip(&labels).enumerate() {
             let graph = names::temporary("branch", position);
@@ -729,10 +731,15 @@ impl Emitter<'_> {
             };
             let mut arguments = vec![WIRING.to_string()];
             arguments.extend(given);
-            let graph_call = format!(
+            let mut graph_call = format!(
                 "::hgraph::compile_subgraph<{graph}>({})",
                 arguments.join(", ")
             );
+            if selection.shared.is_some_and(|shared| shared.rehearsed) && !takes_key {
+                let index = rehearsed.len();
+                let wired = format!("continued_.branch({index}, [&] {{ return {graph_call}; }})");
+                rehearsed.push(std::mem::replace(&mut graph_call, wired));
+            }
             match (&branch.key, case) {
                 // CTRL-6: "Switch labels are typed source constants ...
                 // compared by resolved value": hgraph's `switch_` selects
@@ -766,10 +773,11 @@ impl Emitter<'_> {
         }
         let deeper = INDENT.repeat(2);
         let mut wiring = String::new();
-        if let Some(mark) = selection.shared {
-            // FN-3, CTRL-5: several branches reach what follows.
+        if let Some(Shared { mark, .. }) = selection.shared {
+            // FN-3, CTRL-5: each ordinary call is made once, those of the
+            // branches before those of what follows.
             wiring.push_str(&format!(
-                "{deeper}const ::{}::SharedContinuation continued_{{{}}};\n",
+                "{deeper}::{}::SharedContinuation continued_{{{}}};\n",
                 runtime::NAMESPACE,
                 mark.span.start
             ));
@@ -782,6 +790,11 @@ impl Emitter<'_> {
         wiring.push_str(&format!(
             "{deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n"
         ));
+        for call in &rehearsed {
+            wiring.push_str(&format!(
+                "{deeper}continued_.rehearse([&] {{ static_cast<void>({call}); }});\n"
+            ));
+        }
         for graph in &compiled {
             wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
         }

@@ -82,3 +82,121 @@ fn omitted_fallible_field_defaults_run_in_wiring() {
         "{stdout}"
     );
 }
+
+/// FN-3, RUN-4 (#2070, #2126, #2429): the ordinary failures of an arm that have
+/// no catalogued code fail the run's construction though the arm is never
+/// selected: a literal naming a zone that the provider has not (LEX-12), and `==`
+/// and `!=` of boxed values with no equality (TYPE-8). Boxed values that have one
+/// give each start of the arm the same. The failures with a code are the fixture
+/// `audit.unselected_ordinary_failures`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn uncoded_failures_of_an_unselected_arm_run_in_wiring() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("unselected-uncoded-failures");
+    let file = write(
+        &root,
+        "audit.uncoded.hgl",
+        r#"module audit.uncoded
+fn scaled(value: i64, const by: i64) -> i64 { when { return value * by } }
+fn zoned(value: i64, const zone: timezone) -> i64 { when { return value } }
+# The set of an error's contexts has no equality, as a context has no hash.
+const fn none_of<T>(like: T?) -> any {
+    let empty: set<T> = {,}
+    return empty
+}
+const fn box() -> any => none_of(error(message: "m").context)
+fn bad_zone(open: bool, n: i64) -> i64 {
+    if open { return zoned(n, @[Nowhere/Atlantis]) }
+    return n
+}
+fn equal(open: bool, n: i64, const x: any, const y: any) -> i64 {
+    if open { return scaled(n, if x == y { 2 } else { 3 }) }
+    return n
+}
+fn unequal(open: bool, n: i64, const x: any, const y: any) -> i64 {
+    if open { return scaled(n, if x != y { 2 } else { 3 }) }
+    return n
+}
+test comparable {
+    assert eval equal([false, true], [5], 1, 1) == [5, 10]
+    assert eval unequal([false, true], [5], 1, 1) == [5, 15]
+}
+test unselected_zone { assert eval bad_zone([false], [5]) == [5] }
+test unselected_equal { assert eval equal([false], [5], box(), box()) == [5] }
+test unselected_unequal { assert eval unequal([false], [5], box(), box()) == [5] }
+"#,
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    for (test, reason) in [
+        (
+            "unselected_zone",
+            "the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue",
+        ),
+        (
+            "unselected_equal",
+            "the value held by `any` has no equality",
+        ),
+        (
+            "unselected_unequal",
+            "the value held by `any` has no equality",
+        ),
+    ] {
+        let row = format!("FAILED   executable  audit.uncoded::{test}");
+        let said = stdout
+            .lines()
+            .skip_while(|line| *line != row)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{row}\n{stdout}"));
+        assert!(said.contains(reason), "{stdout}");
+        assert!(said.contains("(in graph, construction, at "), "{stdout}");
+    }
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 3 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// FN-3, CTRL-5, DBG-2 (#4096): wiring writes each line once and in the order
+/// written, those of both branches before what follows them, which both hold.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn wiring_writes_each_line_once_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("written-once");
+    write(
+        &root,
+        "audit.written_once.hgl",
+        r#"application audit.written_once
+fn opened(b: bool, c: bool, n: i64) -> i64 {
+    if b {
+        debug_print("first")
+        if c { return 100 }
+    } else { debug_print("second") }
+    debug_print("after")
+    return n
+}
+fn off() -> bool { yield 1us: false }
+fn one() -> i64 { yield 1us: 1 }
+fn entry() -> i64 => opened(off(), off(), one())
+eval entry()
+"#,
+    );
+    let output = hgl_in(
+        &["run", &super::argument(&root), "--target", "hgraph"],
+        &[],
+        &[],
+    );
+    let said = text(&output.stdout) + &text(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let written: Vec<&str> = said
+        .lines()
+        .filter(|line| ["first", "second", "after"].contains(line))
+        .collect();
+    assert_eq!(written, ["first", "second", "after"], "{said}");
+}

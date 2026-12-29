@@ -95,6 +95,7 @@ pub mod statement;
 pub mod store;
 pub mod types;
 pub mod wire;
+mod wired_calls;
 pub mod writes;
 
 use hgl_analyser::{CallableLimits, Program};

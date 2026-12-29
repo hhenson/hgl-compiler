@@ -6,6 +6,7 @@
 //! CTRL-14, CTRL-15).
 
 use crate::calls::may_fail;
+use crate::wired_calls::acts;
 use hgl_analyser::hir::{
     Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
     ValueCategory, walk_block_nodes_if, walk_statement_nodes,
@@ -129,6 +130,9 @@ pub(crate) struct ArgumentReturn<'s> {
 ///   calls, can check a literal that can fail (LEX-12): its child graph is
 ///   built, and such a literal checked, even while the returning branch is
 ///   selected (CTRL-5);
+/// - the second branch returns and makes a call that wiring makes once
+///   ([`acts`]): it belongs after the first branch's value and before what else
+///   the statement evaluates (FN-3), which that branch has in one;
 /// - a continuing branch can also return, or gives no value or an ordinary
 ///   one (CTRL-13, FN-6);
 /// - the `if` has no `else`, or is the statement's whole value, which the
@@ -176,6 +180,11 @@ pub(crate) fn argument_arms<'s>(
     };
     let arms = [arm(then)?, arm(otherwise)?];
     if earlier.iter().any(|local| named.contains(local)) {
+        return None;
+    }
+    // FN-3: the first branch holds its value within the statement that follows
+    // both, so a call of the second would come after that statement's.
+    if arms[0].1 && acts(program, &arms[1].0) {
         return None;
     }
     // LEX-12: one pass over each continuing arm covers the arguments after

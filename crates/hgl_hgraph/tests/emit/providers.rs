@@ -1286,10 +1286,12 @@ fn a_call_is_of_the_providers_function() {
     );
     assert!(unit.contains(&included), "{unit}");
     assert!(output.files.iter().all(|file| !file.path.contains("prov-")));
-    let call = "::hgl_native::demo_hgl::words_hgl::n_::trim_hgl(";
-    assert!(unit.matches(call).count() >= 2, "{unit}");
+    // FN-3: wiring that repeats a statement calls it once.
+    let function = "::hgl_native::demo_hgl::words_hgl::n_::trim_hgl";
+    let call = format!("::hglrt::provided<&{function}>(");
+    assert!(unit.matches(&call).count() >= 2, "{unit}");
     assert!(file(&native.check).contains(&included));
-    assert!(file(&native.check).contains(&format!("= &{};\n", call.trim_end_matches('('))));
+    assert!(file(&native.check).contains(&format!("= &{function};\n")));
     let linked: Vec<_> = output
         .executables
         .iter()
@@ -1776,8 +1778,8 @@ fn a_program_names_the_providers_type() {
     let unit = file("modules/mod-demo-wires.cpp");
     for part in [
         "::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl(one_hgl)",
-        "::hgl::demo_hgl::wires_hgl::m_::wire_hgl(",
-        "::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl(one_hgl)",
+        "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::wire_hgl>(",
+        "::hglrt::provided<&::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl>(one_hgl)",
         "the native function `demo.wires::wire` gives no value",
     ] {
         assert!(unit.contains(part), "{part} in {unit}");
