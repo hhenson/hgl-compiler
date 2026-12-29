@@ -88,9 +88,8 @@ sdk_tests! {
     the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
 }
 
-/// The tests `gate.txt` names that are compiled on Unix alone. The gate
-/// runs on Unix; elsewhere the listing does not have these.
-const UNIX_GATE_TESTS: &[&str] = &[
+/// The listed SDK cases that are compiled on Unix alone.
+const UNIX_SDK_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
     "build_reuse::named_tests_extend_partial_builds",
@@ -114,24 +113,27 @@ fn every_checked_document_has_an_ignored_test() {
     assert!(listed.status.success());
     let ignored = String::from_utf8_lossy(&listed.stdout);
     // An exact libtest filter with no match succeeds. Check the
-    // SDK gate's list here so a rename cannot silently narrow coverage.
+    // SDK lists here so a rename cannot silently narrow coverage.
     let gate = include_str!("gate.txt");
+    let integration = include_str!("integration.txt");
     assert!(!gate.is_empty());
-    for test in UNIX_GATE_TESTS {
+    assert!(!integration.is_empty());
+    let sdk_tests = || gate.lines().chain(integration.lines());
+    for test in UNIX_SDK_TESTS {
         assert!(
-            gate.lines().any(|line| line == *test),
-            "{test} is not gated"
+            sdk_tests().any(|line| line == *test),
+            "{test} is missing from the SDK lists"
         );
     }
-    for test in gate.lines() {
-        if !cfg!(unix) && UNIX_GATE_TESTS.contains(&test) {
+    for test in sdk_tests() {
+        if !cfg!(unix) && UNIX_SDK_TESTS.contains(&test) {
             continue;
         }
         assert!(
             ignored
                 .lines()
                 .any(|line| line.strip_suffix(": test") == Some(test)),
-            "missing SDK gate test {test}"
+            "missing ignored SDK test {test}"
         );
     }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
