@@ -2,6 +2,8 @@
 // TIME-9a).
 #include <hglrt/given.h>
 
+#include <hgraph/types/subgraph_wiring.h>
+
 #include <algorithm>
 #include <mutex>
 #include <span>
@@ -316,6 +318,42 @@ std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFacts
     return std::nullopt;
 }
 
+namespace {
+using Flag = hgraph::TS<hgraph::Bool>;
+
+/// FN-11: a change of admission wakes the lifted call, even if only a
+/// field beyond the declared ones became complete.
+struct EitherHeld {
+    static constexpr auto name = "hgl.either_held";
+
+    static void eval(hgraph::In<"left", Flag, hgraph::InputValidity::Unchecked> left,
+                     hgraph::In<"right", Flag, hgraph::InputValidity::Unchecked> right, hgraph::Out<Flag> out) {
+        const bool held = (left.valid() && left.value()) || (right.valid() && right.value());
+        publish_guard(out, held);
+    }
+};
+
+/// A nested collection's moving parts count only on the selected side.
+struct SelectedGuard {
+    static constexpr auto name = "hgl.selected_guard";
+
+    static void eval(hgraph::In<"choose", Flag, hgraph::InputValidity::Unchecked> choose,
+                     hgraph::In<"guard", Flag, hgraph::InputValidity::Unchecked> guard,
+                     hgraph::Scalar<"side", hgraph::Bool> side, hgraph::Out<Flag> out) {
+        const bool held = (choose.valid() && choose.value()) == side.value() && guard.valid() && guard.value();
+        publish_guard(out, held);
+    }
+};
+} // namespace
+
+Guard combine_guards(hgraph::Wiring& wiring, Guard left, Guard right) {
+    if (!left || !right) {
+        return left ? left : right;
+    }
+    return hgraph::wire<EitherHeld>(wiring, hgraph::Port<Flag>{wiring, *left},
+                                    hgraph::Port<Flag>{wiring, *right}).erased();
+}
+
 GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenChoice& condition,
                          const std::optional<GivenSource>& before, const std::optional<GivenSource>& after) {
     SelectedStruct selected{declared};
@@ -399,6 +437,24 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
             if (after) {
                 part_candidates(after->facts, key, into);
             }
+        };
+        facts.moving_guards = [before, after, selector = condition.selector](hgraph::Wiring& here, const Reach& reach) {
+            std::vector<MovingGuard> guards;
+            const auto append = [&](const std::optional<GivenSource>& source, bool side) {
+                if (!source || !source->facts || !source->facts->moving_guards) {
+                    return;
+                }
+                const auto held = reached(source->facts, reach);
+                const hgraph::Port<Flag> choose{here, reach ? reach(selector) : selector};
+                for (auto& guard : held->moving_guards(here, held->reach)) {
+                    guard.held = hgraph::wire<SelectedGuard>(here, choose, hgraph::Port<Flag>{here, guard.held}, side)
+                                     .erased();
+                    guards.push_back(std::move(guard));
+                }
+            };
+            append(before, false);
+            append(after, true);
+            return guards;
         };
         facts.lookup = [condition, before, after, element = schema->element_ts()](
                            hgraph::Wiring& here, const hgraph::ValueView& key,
@@ -606,6 +662,46 @@ bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>&
 
 bool is_whole(const GivenSource& given) {
     return whole_selection(given.source.schema, {given});
+}
+
+/// Walk the same parts as whole_selection, now following the active
+/// producers. Fixed reads already resolve every overwrite at that key.
+Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenSource& source) {
+    if (!open_schema(declared) || (source.facts && source.facts->none)) {
+        return std::nullopt;
+    }
+    Guard held;
+    const auto* schema = source.source.schema;
+    if (is_other_struct(schema, declared)) {
+        held = struct_wiring(schema).incomplete(wiring, source.source);
+    }
+    const auto add = [&](const SchemaMeta* child, const GivenSource& part) {
+        held = combine_guards(wiring, held, concrete_guard(wiring, child, part));
+    };
+    for (std::size_t at = 0; at < child_count(schema); ++at) {
+        const auto* child = child_schema(schema, at);
+        if (open_schema(child)) {
+            add(child, given_child(source, at, schema));
+        }
+    }
+    const auto& facts = source.facts;
+    if (facts && facts->parts) {
+        for (const auto& [name, part] : *facts->parts) {
+            if (!facts->lookup) {
+                add(schema->element_ts(), given_part(*facts, part));
+            } else if (name.has_value()) {
+                if (auto current = given_at_key(wiring, facts, name.view())) {
+                    add(schema->element_ts(), *current);
+                }
+            }
+        }
+        if (facts->moving_guards) {
+            for (const auto& guard : facts->moving_guards(wiring, facts->reach)) {
+                held = combine_guards(wiring, held, guard.held);
+            }
+        }
+    }
+    return held;
 }
 
 void register_struct_wiring(const SchemaMeta* schema, StructWiring wiring) {

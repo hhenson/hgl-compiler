@@ -115,16 +115,22 @@ struct WholeStruct {
 /// The node of `held_back_port`: whether the struct `S` is valid and has no whole
 /// value for a lifted call (FN-11). It ticks as that changes. A plain abstract
 /// `S` has no whole value.
-template <class S>
+template <class S, bool Structure = false>
 struct HeldBack {
-    static constexpr auto name = "hgl.held_back";
+    static constexpr auto name = Structure ? "hgl.incomplete" : "hgl.held_back";
 
     static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
                      hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
-        const bool held = fn_valid(fields) && !detail::admits_whole(fields);
-        if (held != (out.valid() && out.value().template checked_as<hgraph::Bool>())) {
-            out.set(held);
-        }
+        // TIME-9a.3: structure queries never read the declared abstract
+        // fields as values. Their concrete fields have separate guards.
+        const bool held = [&] {
+            if constexpr (Structure) {
+                return detail::holds_back(fields);
+            } else {
+                return fn_valid(fields) && !detail::admits_whole(fields);
+            }
+        }();
+        detail::publish_guard(out, held);
     }
 };
 
@@ -147,6 +153,9 @@ void register_given() {
                                         ...));
                  }(std::type_identity<typename parents<T>::type>{});
                  return whole;
+             },
+             [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own) {
+                 return hgraph::wire<HeldBack<S, true>>(wiring, hgraph::Port<S>{wiring, own}).erased();
              },
              key_ticks::watch_choice<S>,
              [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own) {
@@ -202,18 +211,19 @@ hgraph::Port<hgraph::TS<hgraph::Bool>> held_back_port(hgraph::Wiring& wiring, co
     return hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, detail::struct_wiring(own.schema).held_back(wiring, own)};
 }
 
-/// What the node of a lifted call that asks for the keys or the size of `port`
-/// reads (TIME-9a.3): `len(book)` where the graph has no whole value of `book`
-/// to give. Where it has one, the call waits for it (FN-11).
+/// TIME-9a.3: only a collection with a whole value waits for its
+/// incomplete children (FN-11). Its declared view omits derived fields.
 template <class S>
-hgraph::Port<S> structure_port(hgraph::Wiring&, const hgraph::Port<S>& port,
-                               std::source_location where = std::source_location::current()) {
-    if (detail::is_whole(port.given())) {
-        fail_uncoded("a lifted call over a collection of connections given as structs that inherit from its "
-                     "element's is not written yet",
-                     where);
+hgraph::Port<hgraph::TS<hgraph::Bool>> structure_held_back_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                               std::source_location = std::source_location::current()) {
+    using Flag = hgraph::TS<hgraph::Bool>;
+    const auto given = port.given();
+    if (!detail::is_whole(given)) {
+        return never<Flag>(wiring);
     }
-    return port;
+    const auto declared = hgraph::wire<HeldBack<S, true>>(wiring, port);
+    auto extra = detail::concrete_guard(wiring, hgraph::schema_descriptor<S>::ts_meta(), given);
+    return hgraph::Port<Flag>{wiring, *detail::combine_guards(wiring, declared.erased(), std::move(extra))};
 }
 
 /// The node of `struct_test`: `held is S` of each whole value (EXPR-34.8).

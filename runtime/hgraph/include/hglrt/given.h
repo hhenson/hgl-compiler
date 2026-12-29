@@ -230,6 +230,8 @@ struct StructWiring {
     /// A connection of `atomic<A>`, `A` an abstract struct it inherits from, of
     /// each whole value of it.
     hgraph::WiringPortRef (*whole)(hgraph::Wiring&, const hgraph::WiringPortRef&, const std::type_info& as);
+    /// FN-11 for the concrete fields hidden by a collection's declared schema.
+    hgraph::WiringPortRef (*incomplete)(hgraph::Wiring&, const hgraph::WiringPortRef&);
     /// Include key changes of fields introduced by this concrete struct.
     GivenChoice (*watch_keys)(hgraph::Wiring&, const GivenChoice&, const hgraph::WiringPortRef*,
                               const hgraph::WiringPortRef*);
@@ -249,6 +251,26 @@ using GivenParts = std::vector<std::pair<hgraph::Value, GivenSource>>;
 
 /// A source of the wiring around, in a child graph that reads it.
 using Reach = std::function<hgraph::WiringPortRef(const hgraph::WiringPortRef&)>;
+
+/// A moving write can supply a part with no fixed name. Keep its original
+/// parent so that a later write compares absolute list positions (IDX-7).
+struct MovingGuard {
+    hgraph::WiringPortRef parent;
+    hgraph::WiringPortRef key;
+    hgraph::WiringPortRef held;
+};
+
+/// FN-11: only a transition in admission can wake a call. An initial
+/// false would invent a tick on an otherwise silent input.
+inline void publish_guard(hgraph::Out<hgraph::TS<hgraph::Bool>>& out, bool held) {
+    if (held != (out.valid() && out.value().template checked_as<hgraph::Bool>())) {
+        out.set(held);
+    }
+}
+
+using Guard = std::optional<hgraph::WiringPortRef>;
+Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenSource& source);
+Guard combine_guards(hgraph::Wiring& wiring, Guard left, Guard right);
 
 /// What a graph knows of a connection beside its schema.
 struct GivenFacts {
@@ -270,6 +292,8 @@ struct GivenFacts {
     /// TIME-9a.3: enumerate the possible producers at one key without
     /// wiring a read. An empty key asks about positions not named explicitly.
     std::function<void(const hgraph::ValueView&, std::vector<GivenSource>&)> candidates{};
+    /// FN-11: guards for writes to positions without a fixed name.
+    std::function<std::vector<MovingGuard>(hgraph::Wiring&, const Reach&)> moving_guards{};
     /// A fixed read after a moving write needs the concrete fields of the
     /// current source. Wire them only for the keys the graph actually reads.
     std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};

@@ -119,6 +119,31 @@ fn moved_box_length(key: str, round: Round, square: Square) -> i64 {
     return len(boxes)
 }
 
+# TIME-9a.3, FN-11: a concrete child of a growing row holds back the
+# length while its derived fields are incomplete, unless overwritten.
+struct RowBox { row: list<Shape> }
+
+fn row_length(first: Round) -> i64 {
+    let row: list<Shape> = [first]
+    let boxes: dict<str, RowBox> = {"x": RowBox(row: row)}
+    return len(boxes)
+}
+
+fn moved_row_length(key: str, first: Round, second: Round) -> i64 {
+    let left: list<Shape> = [first]
+    let right: list<Shape> = [second]
+    var boxes: dict<str, RowBox> = {"x": RowBox(row: left)}
+    boxes[key] = RowBox(row: right)
+    return len(boxes)
+}
+
+fn overwritten_length(key: str, first: Round, second: Round) -> i64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    book["y"] = first
+    return len(book)
+}
+
 fn moved_radius(key: str, first: Round, second: Round) -> f64 {
     var book: dict<str, Shape> = {"x": first}
     book[key] = second
@@ -217,6 +242,17 @@ test shape_held {
 test concrete_fields_after_writes {
     let a = Round(name: "a", radius: 2.0)
     let b = Round(name: "b", radius: 5.0)
+    assert eval row_length(first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0)]) == [_, 1]
+    assert eval moved_row_length(key: ["x", "y"], first: [a], second: [b]) == [1, 2]
+    assert eval moved_row_length(
+        key: ["x", "y", _], first: [delta<Round>(name: "a"), _, delta<Round>(radius: 2.0)], second: [b],
+    ) == [1, _, 2]
+    assert eval moved_row_length(
+        key: ["y", _], first: [a], second: [delta<Round>(name: "b"), delta<Round>(radius: 5.0)],
+    ) == [_, 2]
+    assert eval overwritten_length(
+        key: ["y", "z", _], first: [a], second: [delta<Round>(name: "b"), _, delta<Round>(radius: 5.0)],
+    ) == [2, _, 3]
     assert eval moved_radius(
         key: ["x", _, "y", "x"], first: [a, delta<Round>(radius: 3.0)], second: [b],
     ) == [5.0, _, 3.0, 5.0]
@@ -265,6 +301,19 @@ fn row_keys(key: str, round: Round, original: dict<str, dict<i64, i64>>,
     return keys(boxes["x"].rows["a"])
 }
 
+# SET-1, MAP-10: a list can have positions even while all are invalid.
+struct ListBox {
+    shape: Shape
+    rows: list<dict<i64, i64>>
+}
+
+fn list_keys(key: str, round: Round, original: list<dict<i64, i64>>,
+             rows: list<dict<i64, i64>>) -> set<i64> {
+    var boxes: dict<str, ListBox> = {"x": ListBox(shape: round, rows: original)}
+    boxes[key] = ListBox(shape: round, rows: map(inner, rows))
+    return keys(boxes["x"].rows[0])
+}
+
 test silent_keys_after_writes {
     let round = Round(name: "a", radius: 2.0)
     assert eval item_keys(
@@ -277,6 +326,10 @@ test silent_keys_after_writes {
     ) == [{1, 4}, delta<set<i64>>(removed: {1,})]
     assert eval new_keys(key: ["y", "x", "y"], round: [round], row: [{1: 0}])
         == [{1,}, delta<set<i64>>(removed: {1,}), delta<set<i64>>(added: {1,})]
+    assert eval list_keys(
+        key: ["x", _], round: [round], original: [[{9: 0}]], rows: [[{1: 0}],
+            delta<list<dict<i64, i64>>>(updated: [0: delta<dict<i64, i64>>(updated: {3: 0})])],
+    ) == [{1,}, delta<set<i64>>(added: {3,})]
     assert eval row_keys(
         key: ["x", _], round: [round], original: [{"a": {9: 0}}], rows: [{"a": {1: 0}},
             delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})],

@@ -11,6 +11,7 @@
 //! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
 //! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held)` and `::hglrt::struct_cast<Round?, F>(wiring_, held)`, which asks each value |
 //! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
+//! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
 //! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>`, and `GivenBranches<S, true>` where it gives several (`control`) |
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};
@@ -384,9 +385,8 @@ impl Given {
     /// The connection the node is wired to, for `port`.
     pub(super) fn wired(self, emitter: &mut Emitter, port: String, at: Location) -> String {
         let native = match self {
-            Self::AsDeclared => return port,
+            Self::AsDeclared | Self::Structure => return port,
             Self::Whole => "whole_port",
-            Self::Structure => "structure_port",
         };
         let at = emitter.source_location(at);
         format!("::{}::{native}({WIRING}, {port}, {at})", runtime::NAMESPACE)
@@ -413,17 +413,20 @@ impl HeldBack {
         port: &str,
         at: Location,
         indent: &str,
+        given: Given,
     ) -> Self {
+        let native = match given {
+            Given::Structure => "structure_held_back_port",
+            _ => "held_back_port",
+        };
+        let lib = runtime::NAMESPACE;
         let name = super::names::temporary("held_back", emitter.temporary());
         let at = emitter.source_location(at);
         Self {
             parameter: format!(
                 "::hgraph::In<\"held_back_{id}\", ::hgraph::TS<::hgraph::Bool>, ::hgraph::InputValidity::Unchecked> {name}"
             ),
-            port: format!(
-                "::{}::held_back_port({WIRING}, {port}, {at})",
-                runtime::NAMESPACE
-            ),
+            port: format!("::{lib}::{native}({WIRING}, {port}, {at})"),
             admission: format!("{indent}if ({name}.valid() && {name}.value()) return;\n"),
         }
     }

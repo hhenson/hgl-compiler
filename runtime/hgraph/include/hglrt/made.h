@@ -419,6 +419,30 @@ struct WritesHere {
     }
 };
 
+/// FN-11, IDX-7: an incomplete replacement holds back a whole collection
+/// only while it has a key and no later assignment overwrites that key.
+template <class S, class Key>
+struct WrittenGuard {
+    using Flag = hgraph::TS<hgraph::Bool>;
+    static constexpr auto name = "hgl.written_guard";
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"later", S, hgraph::InputValidity::Unchecked> later,
+                     hgraph::In<"next", Key, hgraph::InputValidity::Unchecked> next,
+                     hgraph::In<"guard", Flag, hgraph::InputValidity::Unchecked> guard,
+                     hgraph::Scalar<"last", hgraph::Bool> last, hgraph::Out<Flag> out) {
+        auto current = whole<Key>::read(key);
+        auto replacement = whole<Key>::read(next);
+        if constexpr (list_schema<S>::value) {
+            current = write_index(current, original.base().data_view().indexed_child_count());
+            replacement = write_index(replacement, later.base().data_view().indexed_child_count());
+        }
+        const bool held = guard.valid() && guard.value() && current && (last.value() || current != replacement);
+        publish_guard(out, held);
+    }
+};
+
 /// TIME-9a.1: parts enumerate every source for a moving read. For a fixed
 /// read, resolve the previous writes to that key in order, then use the
 /// current selector to follow either the original or the replacement.
@@ -455,6 +479,33 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         if (!fixed || replaces) {
             into.push_back(value);
         }
+    };
+    facts.moving_guards = [moving, old = original.given(), value = part.given(), index = selector.erased()](
+                              hgraph::Wiring& wiring, const Reach& reach) {
+        std::vector<MovingGuard> guards;
+        if (const auto prior = reached(old.facts, reach); prior && prior->moving_guards) {
+            guards = prior->moving_guards(wiring, prior->reach);
+        }
+        const auto parent = reach ? reach(old.source) : old.source;
+        const auto key = reach ? reach(index) : index;
+        const auto watch = [&](MovingGuard& guard, bool last) {
+            guard.held = hgraph::wire<WrittenGuard<S, Key>>(
+                             wiring, hgraph::Port<S>{wiring, guard.parent}, hgraph::Port<Key>{wiring, guard.key},
+                             hgraph::Port<S>{wiring, parent}, hgraph::Port<Key>{wiring, key},
+                             hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, guard.held}, last)
+                             .erased();
+        };
+        for (auto& guard : guards) {
+            watch(guard, false);
+        }
+        if (moving) {
+            const auto incoming = reach ? GivenSource{reach(value.source), reached(value.facts, reach)} : value;
+            if (auto held = concrete_guard(wiring, hgraph::schema_descriptor<V>::ts_meta(), incoming)) {
+                guards.push_back({parent, key, *held});
+                watch(guards.back(), true);
+            }
+        }
+        return guards;
     };
     facts.lookup = [fixed, open = facts.open_parts, old = original.given(), value = part.given(),
                     index = selector.erased()](hgraph::Wiring& wiring, const hgraph::ValueView& name,
