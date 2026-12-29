@@ -167,7 +167,7 @@ fn queries_see_the_guarded_atomic_type_under_a_struct_bound() {
 operator items<K, R>(key: K, id: i64) -> R
 impl const fn items<K>(key: K, id: i64) -> i64 => id
 impl const fn items(key: i64, id: i64) -> bool => true
-fn nullable<T, K>(x: atomic<T?>?, key: K) -> i64 requires T in struct {
+fn nullable<T, K>(key: K, x: atomic<T?>?) -> i64 requires T in struct {
     if x != null {
         let direct = Stamp<type(x)>(id: 1)
         let deferred = Stamp<type(items(key, Stamp<type(x)>(id: 1).id))>(id: 2)
@@ -175,7 +175,7 @@ fn nullable<T, K>(x: atomic<T?>?, key: K) -> i64 requires T in struct {
     }
     return 0
 }
-fn omission_only<T, K>(x: atomic<T>?, key: K) -> i64 requires T in struct {
+fn omission_only<T, K>(key: K, x: atomic<T>?) -> i64 requires T in struct {
     if x != null {
         let direct = Stamp<type(x)>(id: 1)
         let deferred = Stamp<type(items(key, Stamp<type(x)>(id: 1).id))>(id: 2)
@@ -208,8 +208,9 @@ fn omission_only<T, K>(x: atomic<T>?, key: K) -> i64 requires T in struct {
         let ConstantValue::InstanceTypeQuery { bindings, .. } = kind("deferred") else {
             panic!("expected an instance-dependent type query in {name}");
         };
+        let x = body.locals.iter().find(|local| local.name == "x").unwrap();
         let local = bindings.iter().find_map(|(at, binding)| match binding {
-            Argument::Type(ty) if *at == body.locals[0].at => Some(ty.to_string()),
+            Argument::Type(ty) if *at == x.at => Some(ty.to_string()),
             _ => None,
         });
         assert_eq!(local.as_deref(), captured, "{name}");
