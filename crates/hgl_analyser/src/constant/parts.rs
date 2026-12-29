@@ -1024,7 +1024,7 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
             match super::computed((at.owner, at.used), Some(ty), scope) {
                 Ok(read) if read.failed => read,
                 Ok(read) => match super::computed::settled(read, ty, scope) {
-                    Some(value) => Typed::of(value, Some(ty.clone())),
+                    Some(read) => read,
                     None => return Ok(None),
                 },
                 Err(_) => return Ok(None),
@@ -1041,13 +1041,13 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
             ..Typed::unevaluated(Some(ty.clone()))
         }));
     }
-    let value = fit(read, Some(ty), scope.program).map_err(|_| Fault::Reported)?;
+    let read = super::computed::placed(read, ty, scope).map_err(|_| Fault::Reported)?;
     // The default of a generic struct's field may name the struct's own
     // parameter, which is given no value here.
-    if symbolic(&value) || matches!(value, ConstantValue::Unevaluated) {
+    if symbolic(&read.value) || matches!(read.value, ConstantValue::Unevaluated) {
         return Ok(None);
     }
-    Ok(Some(Typed::of(value, Some(ty.clone()))))
+    Ok(Some(read))
 }
 
 /// What a step selects.

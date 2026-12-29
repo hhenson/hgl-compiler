@@ -273,12 +273,14 @@ impl Typed {
 
     /// TYPE-8, TYPE-14: lifting a box preserves its contents. At an
     /// optional place an absent value has no contained type, whereas
-    /// a present box can itself hold a typed null.
+    /// a present box can itself hold a typed null. `None` for a present box
+    /// too where what it holds is not known.
     pub(crate) fn contained_at(&self, place: &Type) -> Option<String> {
         if non_null(place) != &Type::Scalar(Scalar::Any) {
             return None;
         }
         self.boxed.clone().or_else(|| match (place, self.ty()?) {
+            _ if self.is_box() => None,
             (Type::Nullable(_), Type::Nullable(payload)) => {
                 if matches!(self.value, ConstantValue::Null) {
                     None
@@ -300,10 +302,11 @@ impl Typed {
         if expected == Some(&Type::Scalar(Scalar::Any))
             && self.is_box()
             && matches!(self.ty, Some(Type::Nullable(_)))
-            && matches!(self.value, ConstantValue::Null)
             && self.boxed.is_none()
+            // An `if` that an instance decides may give an absent value.
+            && matches!(self.value, ConstantValue::Null | ConstantValue::Choice(_))
         {
-            self.failed = true;
+            self.failed = matches!(self.value, ConstantValue::Null);
             self.value = ConstantValue::Unevaluated;
         }
         self
@@ -1363,10 +1366,12 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
             .arguments
             .iter()
             .find_map(|(local, argument)| match argument {
-                Argument::Constant(given) if local == at => Some(
-                    computed::copies(&given.value, scope)
-                        .map(|()| Typed::of(given.value.clone(), (scope.parameter)(*at))),
-                ),
+                Argument::Constant(given) if local == at => {
+                    Some(computed::copies(&given.value, scope).map(|()| Typed {
+                        boxed: computed::contained(*at, scope),
+                        ..Typed::of(given.value.clone(), (scope.parameter)(*at))
+                    }))
+                }
                 _ => None,
             })
             .unwrap_or(Err(Fault::NotConstant)),
@@ -2911,7 +2916,12 @@ fn equated(
         let known = |read: &Typed, contained: &Option<String>| {
             contained.is_some() || matches!(read.value, ConstantValue::Null)
         };
-        if known(&left, &a) && known(&right, &b) && a != b {
+        if !known(&left, &a) || !known(&right, &b) {
+            // One box is equal to itself, whatever it holds.
+            if left.value.same(&right.value) != Some(true) || a != b {
+                return Err(untyped());
+            }
+        } else if a != b {
             return Err(Box::new(Typed::scalar(
                 ConstantValue::Bool(operator == BinaryOperator::NotEqual),
                 Scalar::Bool,
