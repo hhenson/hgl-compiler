@@ -404,7 +404,9 @@ constexpr std::span<const trait_node* const> trait_children() {
 // instantiate a dependent exception specification.
 struct eq_operator_tag {};
 
-template <class Owner, bool CheckPeers>
+enum class peer_pass { none, direct, all };
+
+template <class Owner, peer_pass Pass>
 struct eq_dependency_tag {};
 
 template <class From, class To>
@@ -452,36 +454,35 @@ struct aggregate_operand : T {};
 
 template <class T, class Owner, class... Fields>
 consteval bool check_fields(const std::tuple<Fields Owner::*...>&) {
-    if constexpr (check_arguments<T, Fields...>()) {
-        return true;
-    } else if constexpr (std::is_final_v<T> && sizeof...(Fields) == 2) {
-        // The two fields can also initialize a pair. Check for that
-        // competing conversion without calling a by-value comparison
-        // on two real operands or omitting a field with a default.
-        using pair = std::pair<Fields...>;
-        return !check_arguments<T, aggregate_operand<pair>>();
-    } else {
-        return false;
-    }
+    return check_arguments<T, Fields...>();
 }
 
 template <class T>
+concept can_derive = std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T>;
+
+template <class T>
 consteval bool check_free() {
-    if constexpr (std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T>) {
-        using element = aggregate_operand<T>;
-        if constexpr (check_arguments<T, element>()) {
-            return true;
-        } else {
-            // Two elements still match initializer_list<T>, but cannot
-            // copy a single T. Persistent ambiguity can come from list
-            // overloads alone, even for every reflected field type.
-            return !check_arguments<T, element, element>();
-        }
+    if constexpr (can_derive<T>) {
+        return check_arguments<T, aggregate_operand<T>>();
     } else if constexpr (std::is_aggregate_v<T>) {
         return check_fields<T>(fields<T>::members);
     } else {
         // Non-aggregates need no constructor accepting their fields.
         return check_arguments<T, std::reference_wrapper<const T>>();
+    }
+}
+
+// A list overload can accept even two derived elements. A complete
+// field list can initialize an unrelated type with the same layout.
+// Neither ambiguity tells us whether a same-type operator also exists.
+template <class T>
+consteval bool ambiguous_free() {
+    if constexpr (can_derive<T>) {
+        using element = aggregate_operand<T>;
+        return !check_arguments<T, element, element>();
+    } else {
+        return std::is_final_v<T> && std::is_aggregate_v<T> &&
+               std::tuple_size_v<decltype(fields<T>::members)> > 1;
     }
 }
 
@@ -522,10 +523,11 @@ struct equality_argument<F<Arg, Values...>, T>
 
 // When lookup succeeds, confirm equality with two const operands after
 // checking the peer's own stored arguments and outgoing edges.
-// Disable peer expansion on that pass so peers cannot request each other.
-template <class T, bool CheckPeers>
+// An ambiguous peer must first check its own direct dependencies. Each
+// peer step reduces the pass so a cycle cannot request itself again.
+template <class T, peer_pass Pass>
 consteval bool equality_operator_ready() {
-    using dependencies = eq_dependency_tag<T, CheckPeers>;
+    using dependencies = eq_dependency_tag<T, Pass>;
     if constexpr (trait_reach<false>(&trait_node_holder<dependencies, T>::value)) {
         return std::equality_comparable<T>;
     } else {
@@ -533,17 +535,21 @@ consteval bool equality_operator_ready() {
     }
 }
 
-template <class Owner, bool CheckPeers, class T>
-struct trait_node_holder<eq_dependency_tag<Owner, CheckPeers>, T> {
+template <class Owner, peer_pass Pass, class T>
+struct trait_node_holder<eq_dependency_tag<Owner, Pass>, T> {
     static constexpr bool in_cycle = equality_reaches<T, Owner>;
     static constexpr bool ready = [] {
         if constexpr (!in_cycle) {
             return trait_base<eq_operator_tag, T>::value;
         } else if constexpr (equality_argument<Owner, T>::value) {
-            return equality_operator_ready<T, CheckPeers>();
-        } else if constexpr (CheckPeers && !std::same_as<Owner, T>) {
+            return equality_operator_ready<T, Pass>();
+        } else if constexpr (Pass != peer_pass::none && !std::same_as<Owner, T> &&
+                             requires { fields<T>::members; }) {
             if constexpr (equality_lookup::needs_check<T>) {
-                return equality_operator_ready<T, false>();
+                return equality_operator_ready<T, peer_pass::none>();
+            } else if constexpr (Pass == peer_pass::all && !equality_lookup::check_free<T>() &&
+                                 equality_lookup::ambiguous_free<T>()) {
+                return equality_operator_ready<T, peer_pass::direct>();
             }
         }
         return true;
@@ -551,7 +557,7 @@ struct trait_node_holder<eq_dependency_tag<Owner, CheckPeers>, T> {
 
     static constexpr std::span<const trait_node* const> children() {
         if constexpr (in_cycle) {
-            return trait_children<eq_dependency_tag<Owner, CheckPeers>, T>();
+            return trait_children<eq_dependency_tag<Owner, Pass>, T>();
         } else {
             return {};
         }
@@ -561,7 +567,8 @@ struct trait_node_holder<eq_dependency_tag<Owner, CheckPeers>, T> {
 };
 
 template <class T>
-struct trait_base<eq_operator_tag, T> : std::bool_constant<equality_operator_ready<T, true>()> {};
+struct trait_base<eq_operator_tag, T>
+    : std::bool_constant<equality_operator_ready<T, peer_pass::all>()> {};
 
 /// TYPE-1, TYPE-8: skip the operator walk entirely if any reachable leaf
 /// lacks equality or any stored key lacks a hash.

@@ -154,6 +154,25 @@ using FinalPair = std::pair<int, hglrt::recursive<Outer<signed char>>>;
 [[maybe_unused]] bool operator==(const FinalPair& a, const FinalPeer& b) { return a.first == b.id; }
 [[maybe_unused]] bool operator==(const FinalPeer& a, const FinalPair& b) { return a.id == b.first; }
 
+template <>
+struct Inner<char16_t> final {
+    int id{};
+    hglrt::recursive<Outer<char16_t>> back;
+};
+
+struct OtherFields {
+    int first{};
+    hglrt::recursive<Outer<char16_t>> back;
+};
+
+using AggregatePeer = Inner<char16_t>;
+[[maybe_unused]] bool operator==(const OtherFields& a, const AggregatePeer& b) {
+    return a.first == b.id;
+}
+[[maybe_unused]] bool operator==(const AggregatePeer& a, const OtherFields& b) {
+    return a.id == b.first;
+}
+
 using ListPeer = Inner<wchar_t>;
 
 [[maybe_unused]] bool operator==(std::initializer_list<ListPeer>, const ListPeer&) { return false; }
@@ -284,6 +303,17 @@ template <class T>
 struct ByValueInner {
     hglrt::recursive<ByValueOuter<T>> back;
 };
+
+// TYPE-6, TYPE-8: unrelated comparisons coexist with dependent equality.
+using ListWrapper = ByValueOuter<i64>;
+using WrapperList = std::initializer_list<ListWrapper>;
+[[maybe_unused]] bool operator==(WrapperList, const ListWrapper&) { return false; }
+[[maybe_unused]] bool operator==(const ListWrapper&, WrapperList) { return false; }
+
+using PairWrapper = ByValueOuter<std::tuple<i64, i64>>;
+using WrapperPair = std::pair<decltype(PairWrapper::value), int>;
+[[maybe_unused]] bool operator==(const WrapperPair&, const PairWrapper&) { return false; }
+[[maybe_unused]] bool operator==(const PairWrapper&, const WrapperPair&) { return false; }
 
 template <>
 struct Inner<bool> {
@@ -584,6 +614,11 @@ struct hglrt::fields<Inner<short>> {
 template <>
 struct hglrt::fields<FinalPeer> {
     static constexpr auto members = std::tuple{&FinalPeer::id, &FinalPeer::back};
+};
+
+template <>
+struct hglrt::fields<AggregatePeer> {
+    static constexpr auto members = std::tuple{&AggregatePeer::id, &AggregatePeer::back};
 };
 
 template <>
@@ -931,6 +966,7 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     check_missing_equality(Outer<f64>{Inner<f64>{}});
     check_missing_equality(Outer<int>{Inner<int>{}});
     check_missing_equality(Outer<unsigned>{Inner<unsigned>{}});
+    // TYPE-6, TYPE-8: list comparisons must not expose the dependent friend.
     check_missing_equality(ByValueInner<i64>{});
     check_missing_equality(ByValueOuter<i64>{ByValueInner<i64>{}});
     // TYPE-6, TYPE-8: the empty link never requests the wrapper's default
@@ -960,7 +996,8 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     using DeducedPeer = ByValueInner<std::tuple<i64>>;
     check_missing_equality(DeducedPeer{});
     check_missing_equality(ByValueOuter<std::tuple<i64>>{DeducedPeer{}});
-    // TYPE-6, TYPE-8: both operands must still deduce T on a final wrapper.
+    // TYPE-6, TYPE-8: the final wrapper has both pair comparisons and
+    // a dependent operator that deduces T from both operands.
     using FinalDeducedPeer = ByValueInner<std::tuple<i64, i64>>;
     check_missing_equality(FinalDeducedPeer{});
     check_missing_equality(ByValueOuter<std::tuple<i64, i64>>{FinalDeducedPeer{}, 7});
@@ -973,10 +1010,12 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // TYPE-8: neither an id nor a pair of all fields can compare two peers.
     check_missing_equality(Outer<short>{Inner<short>{}});
     check_missing_equality(Outer<unsigned short>{Inner<unsigned short>{}});
-    // TYPE-6, TYPE-8: the braced operand can match a pair for a final peer
-    // or an initializer list for a non-final peer. Neither compares peers.
+    // TYPE-6, TYPE-8: pairs, unrelated aggregates and initializer lists
+    // all accept braced operands without comparing two peers.
     check_missing_equality(Outer<signed char>{FinalPeer{}});
-    static_assert(hglrt::detail::equality_lookup::check_free<ListPeer>());
+    check_missing_equality(Outer<char16_t>{AggregatePeer{}});
+    check_missing_equality(AggregatePeer{});
+    static_assert(hglrt::detail::equality_lookup::ambiguous_free<ListPeer>());
     check_missing_equality(Outer<wchar_t>{ListPeer{}});
     check_missing_equality(Outer<str>{Inner<str>{}});
     // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.
