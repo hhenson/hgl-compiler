@@ -84,8 +84,10 @@ impl FunctionCall<'_, '_> {
     /// one that is not `const`. TST-5: "Each cell is one cycle's
     /// publication: it is read as the `delta<T>` (TYPE-16) of its
     /// parameter's type T". A type that names a generic parameter
-    /// stands for its cells until they say what it is.
+    /// stands for its cells until they say what it is. The parts of a
+    /// declared key are none of the caller's (TYPE-25.7).
     fn taken(&self, parameter: &Parameter, ty: Type) -> Type {
+        let ty = ty.without_declared_key();
         if self.evaluating && !parameter.constant && !matches!(ty, Type::Function(_)) {
             trace_input_type(ty)
         } else {

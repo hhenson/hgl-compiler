@@ -608,11 +608,13 @@ impl Type {
 
     /// The type that a parameter has in its body and for its callers. The
     /// parts of a `subscribe`'s or a mesh's key belong to the declaration
-    /// alone (TYPE-25.7, SVC-42, GEN-40).
+    /// alone (TYPE-25.7, SVC-42, GEN-40). A `result` is its own atomic, so
+    /// its arms can have parts with no `atomic` around it (TYPE-9). The keys
+    /// of a collection keep theirs.
     pub fn without_declared_key(&self) -> Type {
         match self {
             Self::Atomic(payload) => Self::atomic(payload.without_key_parts()),
-            _ => self.clone(),
+            _ => self.without_key_parts(),
         }
     }
 
@@ -1107,6 +1109,9 @@ impl fmt::Display for Type {
             Type::Atomic(payload) => match payload.as_ref() {
                 Type::Keyed(base, parts) => {
                     write!(f, "atomic<{base}> with key {{{}}}", parts.join(", "))
+                }
+                Type::Nullable(inner) if let Type::Keyed(base, parts) = inner.as_ref() => {
+                    write!(f, "atomic<{base}?> with key {{{}}}", parts.join(", "))
                 }
                 _ => write!(f, "atomic<{payload}>"),
             },

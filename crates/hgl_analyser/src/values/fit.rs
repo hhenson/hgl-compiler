@@ -629,14 +629,15 @@ impl<'a> Typer<'a> {
     /// inherits from is expected; or a generic parameter that the `requires`
     /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
-        // SVC-42: the subscription declares its key parts. A client
-        // supplies the ordinary atomic payload, without those parts.
-        if let Type::Atomic(key) = expected
-            && key.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+        // SVC-42, GEN-40: the declaration has the key's parts. A client
+        // supplies the ordinary payload, or the `result` that is its own
+        // atomic (TYPE-9), without those parts.
+        if matches!(expected, Type::Atomic(_) | Type::Result { .. })
+            && expected.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
         {
-            let plain = key.without_key_parts();
-            if plain != **key {
-                return self.admits(&Type::atomic(plain), ty);
+            let plain = expected.without_declared_key();
+            if plain != *expected {
+                return self.admits(&plain, ty);
             }
         }
         if open(expected) || open(ty) || agree(expected, ty) {

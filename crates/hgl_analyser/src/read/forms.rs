@@ -627,7 +627,12 @@ impl Reader<'_> {
         parts.sort_by(|a, b| (a != "type", a).cmp(&(b != "type", b)));
         match base {
             Type::Atomic(inner) if matches!(self.holds(used), Holds::Parameter) => {
-                Type::Atomic(Box::new(Type::Keyed(inner, parts)))
+                // TYPE-25.3: the `?` stays outside the parts, where the
+                // check of a nullable key reads it (SVC-42).
+                Type::Atomic(Box::new(match *inner {
+                    Type::Nullable(base) => Type::Nullable(Box::new(Type::Keyed(base, parts))),
+                    base => Type::Keyed(Box::new(base), parts),
+                }))
             }
             // TYPE-12 takes precedence over key.form.
             Type::Atomic(_) | Type::Signal | Type::RollingWindow { .. } | Type::Unknown => base,

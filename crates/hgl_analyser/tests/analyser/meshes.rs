@@ -196,3 +196,48 @@ mesh scalar(what: str with key {type}) -> result<f64, error> #! type/key.form SV
 "#,
     )]);
 }
+
+/// TYPE-9, TYPE-25.7 and .9, MESH-1: a `result` is its own atomic, and its
+/// parts are the declaration's all the same.
+#[test]
+fn a_result_key_is_plain_in_the_body_and_for_callers() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Bond { id: str }
+mesh echo(x: atomic<result<Bond with key {.id}, error>>) -> result<Bond, error> => x
+mesh nested(x: atomic<result<list<Bond with key {.id}>, error>>) -> result<list<Bond>, error> => x
+mesh open<T>(x: atomic<result<T with key {.id}, error>>) -> result<i64, error>
+subscribe held(x: atomic<result<Bond with key {.id}, error>>) -> i64
+fn asked(x: result<Bond, error>) -> result<Bond, error> => echo(x)
+fn listed(x: result<list<Bond>, error>) -> result<list<Bond>, error> => nested(x)
+fn inferred(x: result<Bond, error>) -> result<i64, error> => open(x)
+fn subscribed(x: result<Bond, error>) -> i64 => held(x)
+fn wrong(x: result<str, error>) -> result<Bond, error> => echo(x) #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}
+
+/// MESH-1, SVC-42, TYPE-14, TYPE-25.3: a nullable key rejects before its
+/// parts are read, for a mesh and a `subscribe`.
+#[test]
+fn a_nullable_key_with_parts_is_refused() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Bond { id: str }
+mesh good(x: atomic<Bond> with key {.id}) -> result<i64, error>
+mesh bad(x: atomic<Bond?> with key {.id}) -> result<i64, error> #! type/nullable.key SVC-42
+mesh missing(x: atomic<Bond?> with key {.name}) -> result<i64, error> #! type/nullable.key SVC-42
+subscribe price(x: atomic<Bond> with key {.id}) -> i64
+subscribe worse(x: atomic<Bond?> with key {.id}) -> i64 #! type/nullable.key SVC-42
+mesh any_key<T>(x: atomic<T> with key {.id}) -> result<i64, error>
+fn asked(x: atomic<Bond?>) -> result<i64, error> => any_key(x) #! type/nullable.key SVC-42
+"#,
+    )]);
+    assert!(
+        checked.report.contains("`atomic<Bond?> with key {.id}`"),
+        "{}",
+        checked.report
+    );
+}
