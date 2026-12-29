@@ -30,7 +30,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod defaults;
-pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
+pub(super) use defaults::{
+    FailedDefault, Implementation, Read, TakenDefault, reads_open_value, settled_operator_error,
+};
 mod exact;
 use exact::callback_input_from_arguments;
 mod listed;
@@ -133,7 +135,7 @@ use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, infer, infer_whole_packs, tuple_pack_cardinality, type_pack,
+    bare_parameter, infer, infer_whole_packs, result_match, tuple_pack_cardinality, type_pack,
 };
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -4742,17 +4744,26 @@ fn instance<'s>(
             && let GenericKind::Value(expected) = &generic.kind
             && let Argument::Constant(value) = &resolved[index]
         {
-            let slot = given
-                .iter()
-                .zip(bound)
-                .find_map(|(given, place)| match place {
-                    Place::Parameter(slot) => typer.slot_type(
-                        generic.at,
-                        &signature.parameters[*slot].ty,
-                        &given.value.ty,
-                    ),
-                    _ => None,
-                });
+            // GEN-5: candidate_bindings tries the requested result first.
+            let slot_type = |pattern: &Type, actual: &Type| {
+                typer.inferred_slot_type(generic.at, pattern, actual, &pack_types)
+            };
+            let result_slot = signature.result.as_ref().and_then(|result| {
+                if let Some(listed) = listed {
+                    return slot_type(result, listed);
+                }
+                let (pattern, actual, _) =
+                    result_match(result, wanted.place?, wanted.explicit_result);
+                slot_type(pattern, actual)
+            });
+            let slot = result_slot.or_else(|| {
+                given.iter().zip(bound).find_map(|(given, place)| {
+                    let Place::Parameter(slot) = place else {
+                        return None;
+                    };
+                    slot_type(&signature.parameters[*slot].ty, &given.value.ty)
+                })
+            });
             if typer.unfit_inferred(&value.value, slot, expected).is_some() {
                 return None;
             }
