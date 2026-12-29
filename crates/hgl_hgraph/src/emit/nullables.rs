@@ -546,6 +546,7 @@ mod tests {
             .position(|decl| decl.name == "Level8")
             .expect("struct Level8");
         let level8 = Type::Named {
+            widths: None,
             module: module_id,
             declaration: level8_id,
             name: "Level8".to_string(),

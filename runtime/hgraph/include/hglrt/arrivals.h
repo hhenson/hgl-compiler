@@ -2,7 +2,8 @@
 // CSVC-2, CSVC-3, CSVC-11, CSVC-20): what waits for the plain call and for
 // `burst`, `Arrivals`, and for `conflate`, `Conflated`. The connector
 // (channels.h) holds one of each and calls them with its lock held: here are no
-// lock, no bound and no thread.
+// lock, no bound and no thread. The channels that an adaptor of HGL serves
+// (service_channels.h) merge under `conflate` by `Merging` too.
 //
 // Each takes D, the delta that is offered, and `Schema`, the form of the
 // result type whose delta D is, or void where D is its value. D alone does not
@@ -1008,6 +1009,8 @@ class Merging {
 
   public:
     [[nodiscard]] bool empty() const noexcept { return steps_.empty(); }
+    /// How many steps it holds: one, but for the offers that merge with no other.
+    [[nodiscard]] std::size_t size() const noexcept { return steps_.size(); }
 
     /// Merges `delta`, the later.
     void merge(D&& delta) {

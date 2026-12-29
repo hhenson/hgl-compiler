@@ -117,6 +117,7 @@ fn is_generated_source_name(dir: &str, name: &str) -> bool {
         "modules" => {
             (name.starts_with("mod-") && (name.ends_with(".h") || name.ends_with(".cpp")))
                 || (name.starts_with("test-mod-") && name.ends_with(".cpp"))
+                || (name.starts_with("test-leaves-") && name.ends_with(".h"))
                 || (name.starts_with("type-") && name.ends_with(".h"))
                 || (name.starts_with("prov-") && name.ends_with(".inputs"))
                 || (name.starts_with("check-") && name.ends_with(".cpp"))

@@ -59,6 +59,7 @@ impl Typer<'_> {
         at: Location,
         (module, declaration): (usize, usize),
         arguments: &[Argument],
+        widths: Option<&[usize]>,
         occurrence: impl Fn() -> usize,
     ) {
         let unit = &self.env.program.modules[module];
@@ -76,7 +77,10 @@ impl Typer<'_> {
             if matches!(generic.kind, GenericKind::Pack { .. }) {
                 return None;
             }
-            let index = read.taken(slot, arguments.len()).next()?;
+            let index = match widths {
+                Some(counts) => counts[..slot].iter().sum(),
+                None => read.taken(slot, arguments.len()).next()?,
+            };
             let location = move || {
                 struct_entry(
                     program,

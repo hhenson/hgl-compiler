@@ -234,6 +234,7 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
     let mut pending = parents.iter().rev().cloned().collect::<Vec<_>>();
     while let Some(parent) = pending.pop() {
         let Type::Named {
+            widths,
             module,
             declaration,
             arguments,
@@ -253,7 +254,12 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
             }
         } else {
             for above in read.parents.iter().rev() {
-                pending.push(program.checked_struct_type(read, arguments, above)?);
+                pending.push(program.checked_struct_type_in(
+                    read,
+                    arguments,
+                    widths.as_deref(),
+                    above,
+                )?);
             }
         }
     }
@@ -264,6 +270,7 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
 /// Project even an empty parent, with the same field forms as the child.
 fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let Type::Named {
+        widths,
         module,
         declaration,
         arguments,
@@ -278,7 +285,7 @@ fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     };
     let mut parents = Vec::new();
     for parent in nominal_parents(program, &read.parents)? {
-        let parent = program.checked_struct_type(read, arguments, &parent)?;
+        let parent = program.checked_struct_type_in(read, arguments, widths.as_deref(), &parent)?;
         let origin = emitter.named_type(&parent)?;
         let above = held_parents(emitter, &parent)?;
         let mut fields = String::new();
