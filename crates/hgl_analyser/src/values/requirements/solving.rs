@@ -9,6 +9,7 @@ use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
+use crate::values::read_state::ReadCall;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
 };
@@ -1601,14 +1602,15 @@ impl<'a> Typer<'a> {
     /// types the operator's own requirement admits for it. `None` where
     /// the call would be rejected so: a default it would take is not of
     /// its parameter's type (GEN-13), or the operator's defaults make its
-    /// output another type than the arrow's.
-    pub(super) fn requirement_call(
+    /// output another type than the arrow's. GEN-13d: exhaustion leaves
+    /// the answer unknown, including under negation.
+    fn requirement_call(
         &mut self,
         (operator, asking): (OperatorRef, &Asking),
         public: &Signature,
         operands: &[&Type],
         result: Option<&Type>,
-    ) -> Option<(Option<Type>, Option<Vec<Type>>)> {
+    ) -> Result<ReadCall, TypeStorageLimit> {
         let mut found = options_of_operator(public, &asking.options);
         let said = found.iter().any(Option::is_some);
         from_place(public, result, &mut found);
@@ -1622,15 +1624,16 @@ impl<'a> Typer<'a> {
         if let Some(failure) = unfit {
             if matches!(failure, crate::values::requests::Unfit::StorageLimit) {
                 self.solver.note_requirement_limit();
+                return Err(TypeStorageLimit);
             }
-            return None;
+            return Ok(None);
         }
         // With `operator count<T, const mode: i64 = 0>(value: T) -> i64`,
         // `requires count(bool) -> str` holds for no candidate.
         if let (Some(requested), Some(arrow)) = (&requested, result)
             && !self.admits(arrow, requested)
         {
-            return None;
+            return Ok(None);
         }
         // What the call asks of the result: with the operator's
         // defaults, or as its arrow says.
@@ -1638,7 +1641,7 @@ impl<'a> Typer<'a> {
             .or_else(|| result.cloned())
             .or_else(|| fixed_result(self.env.program, operator));
         let among = intersect_results(result_sets.into_iter());
-        Some((asked, among))
+        Ok(Some((asked, among)))
     }
 
     /// What answers a requirement that `operator` is callable with
@@ -1668,8 +1671,9 @@ impl<'a> Typer<'a> {
         // place expects, and the types it is supplied with are its
         // arguments.
         let types: Vec<&Type> = operands.iter().map(|(_, ty)| ty).collect();
-        let Some((asked, among)) =
-            self.requirement_call((operator, asking), public, &types, result)
+        let Some((asked, among)) = self
+            .requirement_call((operator, asking), public, &types, result)
+            .ok()?
         else {
             return Some(Answered::Unmet);
         };
@@ -1678,17 +1682,17 @@ impl<'a> Typer<'a> {
         // arrow ask, not what the whole ones do (#1886).
         let read = self.nullable_ties.read_operands().map(<[Type]>::to_vec);
         let arrow = self.nullable_ties.read_arrow().cloned();
-        let read_call = read.map(|read| {
+        if let Some(read) = read {
             let types: Vec<&Type> = read.iter().collect();
-            self.requirement_call(
-                (operator, asking),
-                public,
-                &types,
-                arrow.as_ref().or(result),
-            )
-        });
-        if read_call.is_some() {
-            self.nullable_ties.ask_read_call(read_call);
+            let read_call = self
+                .requirement_call(
+                    (operator, asking),
+                    public,
+                    &types,
+                    arrow.as_ref().or(result),
+                )
+                .ok()?;
+            self.nullable_ties.ask_read_call(Some(read_call));
         }
         if generic {
             // GEN-7: what the declaration being read states is evidence
