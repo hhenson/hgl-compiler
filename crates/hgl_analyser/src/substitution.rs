@@ -21,7 +21,7 @@ use std::borrow::Cow;
 
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
-use crate::types::{Argument, Constant, ConstantValue, Type};
+use crate::types::{Argument, Constant, ConstantValue, EnumOf, Type};
 
 /// Resolve a bound query by checking it, or by reading its lowered identity.
 pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) -> Option<Type> + 'a;
@@ -463,6 +463,11 @@ fn type_text(ty: &Type) -> usize {
     }
 }
 
+/// What the name of an enum weighs.
+fn enum_text(EnumOf { written, .. }: &EnumOf) -> usize {
+    text_weight(written)
+}
+
 /// What the texts that `value` itself owns weigh, without those of its parts.
 /// A set and an enum's members are texts with no part of their own, so each
 /// of them also weighs one.
@@ -473,14 +478,14 @@ fn constant_text(value: &ConstantValue) -> usize {
         | ConstantValue::Field(_, text) => text_weight(text),
         ConstantValue::Temporal(temporal) => temporal.zone.as_deref().map_or(0, text_weight),
         ConstantValue::Member(member) => {
-            let of = member.of.as_ref().map_or(0, |of| text_weight(&of.written));
+            let of = member.of.as_ref().map_or(0, enum_text);
             of + text_weight(&member.name)
         }
         ConstantValue::StringSet(texts) => texts.iter().map(|text| 1 + text_weight(text)).sum(),
         // TYPE-7: it owns the names of all the members it may come to.
         ConstantValue::Constructed { of, members, .. } => {
             let names = members.iter().map(|(name, _)| 1 + text_weight(name));
-            text_weight(&of.written) + names.sum::<usize>()
+            enum_text(of) + names.sum::<usize>()
         }
         // The octets of a `bytes` are shared by its copies, and the rest
         // owns no text.
@@ -1743,7 +1748,7 @@ mod tests {
     use hgl_source::{SourceMap, Span};
 
     use super::*;
-    use crate::types::{EnumOf, MemberOf, NamedKind, Scalar};
+    use crate::types::{MemberOf, NamedKind, Scalar};
 
     /// A parameter declared at the byte `start` of one short file.
     fn parameter(name: &str, start: u32) -> ConstantValue {

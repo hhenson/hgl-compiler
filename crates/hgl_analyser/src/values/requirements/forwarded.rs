@@ -5,7 +5,51 @@
 
 use super::*;
 use crate::constant::Fault;
-use crate::declared::{forwards, mentions, same_type};
+use crate::declared::{forward_match, mentions};
+
+/// GEN-8: recover the generic entry even inside a larger annotation.
+/// A constructor's recorded type ends at `>`, before its field values.
+fn struct_entry(
+    program: &Program,
+    owner: OwnerId,
+    at: Location,
+    target: (usize, usize),
+    arguments: &[Argument],
+    index: usize,
+    mut occurrence: usize,
+) -> Option<Location> {
+    let body = program.body_tree.owner(owner);
+    for (key, written) in &program.module_of(owner)?.struct_applications {
+        if key.owner() != owner
+            || written.at.file != at.file
+            || !(at.span.start..at.span.end).contains(&written.at.span.start)
+        {
+            continue;
+        }
+        let Type::Named {
+            module,
+            declaration,
+            arguments: given,
+            ..
+        } = &written.ty
+        else {
+            continue;
+        };
+        if (*module, *declaration) == target && given.as_slice() == arguments {
+            if occurrence != 0 {
+                occurrence -= 1;
+                continue;
+            }
+            let term = key.term();
+            let used = Use {
+                term,
+                at: body.term_site(term),
+            };
+            return Some(crate::read::generic_location(body, used, index, at));
+        }
+    }
+    None
+}
 
 impl Typer<'_> {
     /// Holds the arguments `ty` gives the struct it applies, written at
@@ -15,77 +59,109 @@ impl Typer<'_> {
         at: Location,
         (module, declaration): (usize, usize),
         arguments: &[Argument],
+        occurrence: impl Fn() -> usize,
     ) {
         let unit = &self.env.program.modules[module];
         let Some(Detail::Struct(read)) = unit.details.get(declaration) else {
             return;
         };
-        let given: Vec<_> = arguments
-            .iter()
-            .map(|argument| (at, argument.clone()))
-            .collect();
         let name = &unit.declarations[declaration].name;
-        // The arguments of a struct with a pack are not one for each
-        // parameter from the pack on.
-        let fixed = |(index, _): &(usize, _)| {
-            read.generics[..=*index]
-                .iter()
-                .all(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-        };
-        let slots = (0..read.generics.len()).zip(&given).take_while(fixed);
+        let program = self.env.program;
+        let owner = self.env.declaration.typing_owner();
+        let occurrence = &occurrence;
+        // GEN-10c: fixed slots on either side of a pack take one entry.
+        // Look up the original generic inputs only for a diagnostic.
+        let fixed = read.generics.iter().enumerate();
+        let slots = fixed.filter_map(|(slot, generic)| {
+            if matches!(generic.kind, GenericKind::Pack { .. }) {
+                return None;
+            }
+            let index = read.taken(slot, arguments.len()).next()?;
+            let location = move || {
+                struct_entry(
+                    program,
+                    owner,
+                    at,
+                    (module, declaration),
+                    arguments,
+                    index,
+                    occurrence(),
+                )
+                .unwrap_or(at)
+            };
+            Some((slot, &arguments[index], location))
+        });
         self.misforwarded(name, &read.generics, slots);
     }
 
-    /// Whether a value parameter of this declaration is passed on to a
-    /// marked slot of `callee`, whose generic parameters are `generics`,
-    /// that not every value it may have fits. Reported at the argument.
-    /// `given` has the slot of each argument.
-    pub(in crate::values) fn misforwarded<'g>(
+    /// Whether a forwarded parameter or a concrete struct argument fails
+    /// to fit a marked slot of `callee`. Reported at the argument.
+    /// `given` pairs each argument with its slot and diagnostic location.
+    pub(in crate::values) fn misforwarded<'g, F: Fn() -> Location>(
         &mut self,
         callee: &str,
         generics: &[GenericParameter],
-        given: impl Iterator<Item = (usize, &'g (Location, Argument))>,
+        given: impl Iterator<Item = (usize, &'g Argument, F)>,
     ) -> bool {
         let given: Vec<_> = given
-            .take_while(|(slot, _)| !matches!(generics[*slot].kind, GenericKind::Pack { .. }))
+            .take_while(|(slot, _, _)| !matches!(generics[*slot].kind, GenericKind::Pack { .. }))
             .collect();
         let map: Vec<_> = given
             .iter()
-            .map(|(slot, (_, argument))| (generics[*slot].at, argument))
+            .map(|(slot, argument, _)| (generics[*slot].at, *argument))
             .collect();
         let mut found = false;
-        for (slot, (at, argument)) in &given {
+        for (slot, argument, at) in &given {
             let slot = &generics[*slot];
-            let (
-                GenericKind::Value(ty),
-                Argument::Constant(Constant {
-                    value: ConstantValue::Parameter { at: own, .. },
-                    ..
-                }),
-            ) = (&slot.kind, argument)
-            else {
+            let (GenericKind::Value(ty), Argument::Constant(value)) = (&slot.kind, argument) else {
                 continue;
             };
             let expected = substitute_within(ty, &map);
-            // The callee's parameters the call has still to infer.
-            let open: Vec<_> = generics
-                .iter()
-                .map(|generic| generic.at)
-                .filter(|at| map.iter().all(|(given, _)| given != at))
-                .collect();
-            let Some(refused) = self.refused_forward(*own, &expected, (generics, &open)) else {
+            let refused = match &value.value {
+                ConstantValue::Parameter { at: own, .. } => {
+                    // The callee's parameters the call has still to infer.
+                    let open: Vec<_> = generics
+                        .iter()
+                        .map(|generic| generic.at)
+                        .filter(|at| map.iter().all(|(given, _)| given != at))
+                        .collect();
+                    self.refused_forward(*own, &expected, (generics, &open))
+                        .map(|ty| Fault::Mismatch(Some(Box::new(ty))))
+                }
+                // GEN-8, TYPE-3: only now are the canonical arguments and
+                // parents of a named constant's declared type available.
+                other => self.refused_struct_value(other, &expected),
+            };
+            let Some(refused) = refused else {
                 continue;
             };
             found = true;
             let place = format!("`{}` of `{callee}`", slot.name);
-            if let Some(report) =
-                Fault::Mismatch(Some(Box::new(refused))).report(*at, &place, &expected)
+            if let Some(report) = refused.report(at(), &place, &expected)
                 && !self.results.diagnostics.as_slice().contains(&report)
             {
                 self.results.diagnostics.emit(report);
             }
         }
         found
+    }
+
+    /// The declaration reader leaves applied structs to the full type
+    /// checker. A dependent place is fitted once inference supplies it.
+    fn refused_struct_value(&self, value: &ConstantValue, expected: &Type) -> Option<Fault> {
+        let structure = crate::constant::struct_place(expected);
+        if !structure && !matches!(value, ConstantValue::Named { .. }) {
+            return None;
+        }
+        if !whole(expected) || names_parameter(expected) {
+            return None;
+        }
+        if matches!(value, ConstantValue::Null) {
+            return (!matches!(expected, Type::Nullable(_))).then_some(Fault::Mismatch(None));
+        }
+        let actual = self.value_type_from_signature(value)?;
+        ((structure || crate::constant::struct_place(&actual)) && !self.admits(expected, &actual))
+            .then(|| Fault::Mismatch(Some(Box::new(actual))))
     }
 
     /// The type the parameter declared at `own` may have for which it is
@@ -136,10 +212,12 @@ impl Typer<'_> {
         let own = self.env.generic_locations();
         let fits = |expected: &Type, ty: &Type| {
             self.admits(expected, ty)
-                || forwards(ty, expected, &own)
-                    && (mentions(expected, open)
-                        || mentions(expected, &own)
-                        || same_type(ty, expected).is_some())
+                || forward_match(
+                    ty,
+                    expected,
+                    &own,
+                    mentions(expected, open) || mentions(expected, &own),
+                )
         };
         if fits(expected, ty) {
             return true;
