@@ -72,6 +72,15 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
     })
 }
 
+/// The number of entries written out, as a list's size (TYPE-10).
+pub(super) fn entry_count(length: usize) -> Option<Constant> {
+    let count = i64::try_from(length).ok()?;
+    Some(Constant {
+        text: count.to_string(),
+        value: ConstantValue::Int(count),
+    })
+}
+
 /// TYPE-10: an unsized `list<T>` value parameter accepts a fixed-size
 /// `list<T, N>` when their element types agree. This does not reach
 /// inside an element type (for example `list<list<i64>>` given
@@ -627,6 +636,25 @@ impl<'a> Typer<'a> {
         super::pack_lengths::normalize_pack_members(self.env.program, &mut expected);
         super::pack_lengths::normalize_pack_members(self.env.program, &mut ty);
         Some((expected, ty))
+    }
+
+    /// What the list size `size` is in the body being read, with the
+    /// `requires` of its declaration in place as [`Typer::as_required`] puts
+    /// it in a type: 3 for `n + 1` under `requires n == 2`.
+    pub(super) fn required_size(&self, size: &Constant) -> ConstantValue {
+        if self.flow.equated().is_empty() {
+            return size.value.clone();
+        }
+        let sized = Type::list(Type::Unknown, Some(size.clone()));
+        match self.as_required(&sized, &Type::Unknown) {
+            Some((
+                Type::List {
+                    size: Some(size), ..
+                },
+                _,
+            )) => size.value,
+            _ => size.value.clone(),
+        }
     }
 
     /// True when a value of type `ty` is a value of `expected`: the same
