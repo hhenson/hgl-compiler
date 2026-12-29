@@ -722,6 +722,28 @@ fn a_branch_that_composes_a_fallible_value_says_so() {
     assert_eq!(fallible, [true, false]);
 }
 
+/// CTRL-7, FN-9, SVC-23: activating the deferred arm needs only its
+/// own connection from the common boundary.
+#[test]
+fn mixed_branches_keep_their_own_inputs() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pick(open: bool, a: i64, b: i64, const by: i64) -> i64 {
+    if open { return a }
+    return if 6 / by > 2 { b } else { 0 }
+}
+",
+    )]);
+    let at = At::new(&program, "pick", 0);
+    let (selection, _) = selection(at.lower(0));
+    assert_eq!(selection.captures.inputs, at.locals(&["a", "b"]));
+    assert!(!selection.branches[0].built.on_activation());
+    assert_eq!(selection.branches[0].inputs, at.locals(&["a"]));
+    assert!(selection.branches[1].built.on_activation());
+    assert_eq!(selection.branches[1].inputs, at.locals(&["b"]));
+}
+
 /// CTRL-2, CTRL-6, FN-9, ERR-5: a wiring-time switch with a possible miss
 /// defers its temporal arm. A default, covering labels, or a temporal
 /// selector leaves the arm precompiled when its other work is infallible.
@@ -1016,6 +1038,8 @@ fn bindings_and_consumed_values_have_separate_sources() {
         two.gives,
         [Output::Var(at.local("a")), Output::Var(at.local("b"))]
     );
+    // CTRL-4: the empty arm still forwards both inputs.
+    assert_eq!(two.branches[1].inputs, at.locals(&["a", "b"]));
     for branch in &two.branches {
         assert_eq!(branch.body.gives, two.gives);
         for (source, var) in branch.sources.iter().zip(at.locals(&["a", "b"])) {

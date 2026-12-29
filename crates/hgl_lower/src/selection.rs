@@ -313,6 +313,9 @@ pub struct Selection {
 pub struct Branch {
     /// What selects the branch.
     pub key: Key,
+    /// The shared connection inputs this branch names or forwards
+    /// (CTRL-4, CTRL-7). A deferred branch needs these before activation.
+    pub inputs: Vec<usize>,
     /// The complete child graph.
     pub body: Graph,
     /// Work whose timing matters when building it.
@@ -1213,8 +1216,9 @@ fn selection(
     let mut read = Vec::new();
     let mut declared = Vec::new();
     let mut assigned = Vec::new();
-    let mut branch_writes = Vec::with_capacity(branches.len());
+    let mut branch_uses = Vec::with_capacity(branches.len());
     for branch in &branches {
+        let start = read.len();
         let mut visit = |node| named_in(node, &mut read, &mut declared);
         walk_statement_nodes(&branch.statements, &mut visit);
         if let Some(value) = &branch.value {
@@ -1224,7 +1228,7 @@ fn selection(
         if !continues {
             assigned.extend_from_slice(&writes);
         }
-        branch_writes.push(writes);
+        branch_uses.push((start..read.len(), writes));
     }
     // CTRL-4, CTRL-13, CTRL-14: the expression precedes the final bindings,
     // in local order. Every arm forwards the bindings it leaves alone.
@@ -1279,23 +1283,15 @@ fn selection(
     });
     let branches = branches
         .into_iter()
-        .zip(branch_writes)
-        .map(|(branch, writes)| {
+        .zip(branch_uses)
+        .map(|(branch, (names, writes))| {
             let tails: Vec<_> = branch.value.iter().collect();
-            let mut read = Vec::new();
-            let mut declared = Vec::new();
-            if !captures.stores.is_empty() {
-                let mut visit = |node| named_in(node, &mut read, &mut declared);
-                walk_statement_nodes(&branch.statements, &mut visit);
-                for tail in &tails {
-                    tail.walk_nodes(&mut visit);
-                }
-            }
+            let named = &read[names];
             let built = built_with(
                 program,
                 site.instances,
                 (locals, branch.statements.as_slice(), tails.as_slice()),
-                captures.stores.iter().any(|local| read.contains(local)),
+                captures.stores.iter().any(|local| named.contains(local)),
             );
             // Even a first binding confined to this arm needs local storage.
             let mut declares: Vec<_> = writes
@@ -1314,8 +1310,22 @@ fn selection(
                 );
             }
             let (body, sources) = child(site, (&captures, &built), &branch, &gives, at);
+            // CTRL-4: an unchanged variable can be an implicit output
+            // even when the branch never mentions it.
+            let inputs = captures
+                .inputs
+                .iter()
+                .copied()
+                .filter(|input| {
+                    named.contains(input)
+                        || sources.iter().any(|source| {
+                            matches!(source, Operand::Local { local } if local == input)
+                        })
+                })
+                .collect();
             Branch {
                 key: branch.key,
+                inputs,
                 declares,
                 sources,
                 built,

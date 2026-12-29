@@ -231,6 +231,30 @@ test the_branch_skips_the_incoming_variable {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
+# ERR-5, CTRL-1, SVC-23. Division defers the second branch. It needs
+# its own capture, while only the eager branch can read the key count.
+adaptor mixed_count{on: bool, by: i64 = 2} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    scaled = table(10)
+    joined = if enabled() { if on { n } else { one() } } else {
+        if 6 / by > 2 { fallback } else { counting() }
+    }
+    changes = n
+}
+
+test an_eager_branch_keeps_its_capture_beside_a_deferred_branch {
+    bind mixed_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test an_eager_branch_skips_its_capture_beside_a_deferred_branch {
+    bind mixed_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
 # SVC-39. Only the entry can close the path from keys through the
 # channel's send and the feed back to the subscription key.
 channel wire(send: i64)
@@ -259,4 +283,18 @@ test an_excluded_entry_capture_does_not_close_a_cycle {
     assert eval guarded_client(y: [1]) == [10]
 }
 
-# eval-run: compiler, 14 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# CTRL-1, SVC-39. The inner choice alone makes the read conditional.
+fn optional_client(y: i64) -> i64 {
+    let use_echo = many(2)
+    let e = echo_sent()
+    let x = if enabled() { if use_echo { e } else { y } } else { y }
+    return scaled(x)
+}
+
+test an_inner_choice_alone_can_leave_out_a_cycle {
+    bind spy
+    bind reporting
+    assert eval optional_client(y: [1]) == [10]
+}
+
+# eval-run: compiler, 17 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

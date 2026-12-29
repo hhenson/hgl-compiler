@@ -711,16 +711,18 @@ impl Emitter<'_> {
         if given && holds.any() {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
-        // SVC-23, SVC-39: a capture mentioned only in an ordinary arm may never
-        // be read. Eager branches can settle that before wiring the host.
-        let traced = if self.trace_captures
-            && !given
-            && selection.branches.iter().all(|b| !b.built.on_activation())
-        {
-            inputs.as_slice()
-        } else {
-            &[]
-        };
+        // SVC-23, SVC-39: eager branches can settle their ordinary
+        // choices now. Keep the inputs of each deferred branch available
+        // for its callback without forcing the inputs of its siblings.
+        let mut traced = Vec::new();
+        if self.trace_captures && !given {
+            traced.clone_from(inputs);
+            for branch in &selection.branches {
+                if branch.built.on_activation() {
+                    traced.retain(|local| !branch.inputs.contains(local));
+                }
+            }
+        }
         self.piece.services |= !traced.is_empty();
         // The branches, each a child graph.
         let mut compiled = Vec::new();
@@ -790,7 +792,7 @@ impl Emitter<'_> {
                 &branch_ref_ports,
                 demand,
                 inputs,
-                traced,
+                if deferred { &[] } else { &traced },
             )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {

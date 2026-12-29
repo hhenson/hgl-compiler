@@ -1429,6 +1429,35 @@ adaptor stub{from: i64 = 0} serves wire { wire = s1{path: \"b\"}(wire.send) }";
     );
 }
 
+/// CTRL-1, SVC-39: a read in just one ordinary arm stays possible
+/// when the temporal child is judged whole, including at a return.
+#[test]
+fn an_ordinary_choice_inside_a_child_can_leave_out_a_cycle() {
+    for body in [
+        "    let x = if on(y) { if take { e } else { y } } else { y }
+    return x",
+        "    if on(y) {
+        if take { return e }
+        return y
+    }
+    return y",
+    ] {
+        let client = spied("    return ask(pick(y, echo_sent(), choose())).request");
+        let source = format!(
+            "{client}const fn choose() -> bool {{
+    var i = 0
+    while i < 1_000_000 {{ i += 1 }}
+    return i < 2
+}}
+fn pick(y: i64, e: i64, const take: bool) -> i64 {{
+{body}
+}}
+"
+        );
+        assert!(planned(&source).check_wiring, "{body}");
+    }
+}
+
 /// A cycle that hangs on a value only the building of the graph has is
 /// admitted with the decision left to construction (hgl-compiler#2592).
 #[test]

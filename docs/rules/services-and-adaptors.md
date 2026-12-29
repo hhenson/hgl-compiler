@@ -337,6 +337,7 @@ lowering: done
 hgraph: done
 
 - Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, eager temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39).
+- A deferred sibling keeps its own named and forwarded inputs while eager branches still choose their other captures (CTRL-4, CTRL-7, FN-9).
 
 hgl-rust: partial
 
@@ -489,6 +490,7 @@ lowering: partial
 
 - Items 1 to 3: a cycle of the connections of a whole run, the entry's and each bound adaptor's, fails admission (local `admission.connection_cycle`). A feedback, an arrival and a status are no steps.
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`. Joined meshes count as one adaptor that serves a `subscribe` to outside callers (MESH-8).
+- An ordinary choice inside a temporal child leaves a read confined to one arm conditional, including on return paths (CTRL-1). Construction decides a cycle that depends on that read.
 - A cycle through an unmade pass-through graph can be certain where known generic arguments or omitted nullable inputs select its branch, as for SVC-23. Tests: `service_timing`.
 - Left: an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
