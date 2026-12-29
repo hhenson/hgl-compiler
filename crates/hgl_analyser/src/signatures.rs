@@ -528,7 +528,7 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 Location::new(file, expression.span),
                 format!(
                     "evaluating `{}` fails: an operation in it is out of its type's range, \
-                     divides by zero, or reads what a list or a dictionary does not hold",
+                     divides by zero, reads a null, or reads a missing entry",
                     declaration.name
                 ),
                 "UNIT-13",
