@@ -820,6 +820,26 @@ fn an_error_in_the_surviving_source_stops_the_run() {
     assert!(ran.report.prevented());
 }
 
+/// ERR-1 and TST-14: warnings are reported and cases remain available.
+#[test]
+fn a_warning_in_the_surviving_source_leaves_cases_available() {
+    let ran = run_cases(concat!(
+        "module m\n",
+        "const fn value(x: i64) -> i64 => x\n",
+        "test survives {\n",
+        "    let value = value(1)\n",
+        "    assert value == 1\n",
+        "}\n",
+    ));
+    assert!(!ran.report.prevented());
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(ran.cases, ["not-run executable m::survives"]);
+    assert!(ran.report.surviving.as_slice().iter().any(|diagnostic| {
+        diagnostic.code.as_str() == "name.hides_declaration"
+            && diagnostic.severity == hgl_diagnostics::Severity::Warning
+    }));
+}
+
 /// TST-13: "Use the primary range's first character and the EOF
 /// position's line for EOF errors."
 #[test]
