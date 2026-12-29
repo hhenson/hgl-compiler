@@ -371,6 +371,66 @@ const fn reversed(q: bool, v: dict<str, f64>?) -> any =>
     }
 }
 
+/// GEN-5k, GEN-5l, GEN-8: the public place may be nullable even when
+/// the literal's own type is required. Only a nullable arm needs R4.
+#[test]
+fn written_braces_rank_the_operand_not_the_nullable_place() {
+    let checked = accepted(
+        r#"operator pick<T>(xs: dict<str, T>?) -> i64
+impl const fn pick(xs: dict<str, f64>) -> i64 => 1
+impl const fn pick(xs: dict<str, f64>?) -> i64 => 2
+operator hold<T>(xs: set<T>?) -> i64
+impl const fn hold<U>(xs: U) -> i64 => 1
+const fn direct() -> i64 => pick<f64>({"a": 7})
+const fn branch(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { {"b": 8} })
+const fn optional(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { null })
+const fn members() -> i64 => hold<i64>({7,})"#,
+    );
+    for name in ["direct", "branch"] {
+        assert_eq!(selected(&checked, name), ["pick(dict<str, f64>)"], "{name}");
+    }
+    assert_eq!(selected(&checked, "optional"), ["pick(dict<str, f64>?)"]);
+    let ExprKind::Call { callee, .. } = &returned(&checked, "members").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(callee.generics()[0].to_string(), "set<i64>");
+}
+
+/// FN-8, GEN-8, CTRL-10: pack entries have no per-parameter brace
+/// schema. Each takes the written type before its branches join.
+#[test]
+fn written_braces_in_a_homogeneous_pack() {
+    let checked = accepted(
+        r#"operator gather<T>(xs: ...dict<str, T>?) -> i64
+impl const fn gather(xs: ...dict<str, f64>) -> i64 => 1
+impl const fn gather(xs: ...dict<str, f64>?) -> i64 => 2
+operator store<T>(xs: ...dict<str, T>) -> i64
+impl const fn store(xs: ...any) -> i64 => 1
+const fn boxed() -> i64 => store<f64>({"a": 7}, {"b": 8})
+const fn direct() -> i64 => gather<f64>({"a": 7}, {"b": 8})
+const fn branch(q: bool, v: dict<str, f64>?) -> i64 =>
+    gather<f64>({"a": 7}, { if q { v } else { {"b": 8} } })"#,
+    );
+    assert_eq!(selected(&checked, "direct"), ["gather(dict<str, f64>)"]);
+    assert_eq!(selected(&checked, "branch"), ["gather(dict<str, f64>?)"]);
+    let ExprKind::Call { arguments, .. } = &returned(&checked, "boxed").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(arguments.len(), 2);
+    for argument in arguments {
+        assert_eq!(argument.value.ty.to_string(), "dict<str, f64>");
+    }
+}
+
+/// GEN-7b, GEN-17: a runtime entry can still be typed in each trial.
+#[test]
+fn written_braces_in_membership_trials() {
+    accepted(
+        r#"const fn same<T>(x: T, y: T) -> bool requires T in {i64, f64} =>
+    {"a": x} == {"a": y}"#,
+    );
+}
+
 /// GEN-8, GEN-5h: a candidate cannot widen a fixed dictionary value.
 #[test]
 fn written_braces_exclude_a_different_candidate() {

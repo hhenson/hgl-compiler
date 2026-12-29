@@ -1025,26 +1025,37 @@ impl<'a> Typer<'a> {
             // GEN-5h: keep the written element types even through an any
             // candidate. GEN-5g leaves an any slot to the candidate.
             let keep = fixed && !has_any_slot(&pattern);
-            if let Some(schema) = &argument.explicit {
-                if keep && *schema == pattern {
-                    argument.by_place = false;
-                }
+            if let Some(schema) = &argument.explicit
+                && (!keep || *schema != pattern)
+            {
                 continue;
             }
             // ERR-2, GEN-8: a written type can complete the result
             // place of ok or err even when the payload is a variable.
-            let tagged = !public_bindings.is_empty()
+            let tagged = argument.explicit.is_none()
+                && !public_bindings.is_empty()
                 && argument.source().ungrouped().result_tag().is_some()
                 && matches!(
                     super::fit::not_null(Some(&pattern)),
                     Some(Type::Result { .. })
                 );
-            if !tagged && !written_collection_literal(&pattern, argument.source(), fixed) {
+            if argument.explicit.is_none()
+                && !tagged
+                && !written_collection_literal(&pattern, argument.source(), fixed)
+            {
                 continue;
             }
-            if keep && !tagged {
+            let pattern = if keep && !tagged {
                 argument.by_place = false;
-            }
+                // GEN-5k, GEN-5l: the public place can take null without
+                // making a literal nullable. Only a nullable arm needs R4.
+                match pattern {
+                    Type::Nullable(payload) if !may_be_null(&argument.value) => *payload,
+                    _ => pattern,
+                }
+            } else {
+                pattern
+            };
             argument.explicit =
                 Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
         }

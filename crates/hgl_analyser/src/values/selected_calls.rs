@@ -5,7 +5,7 @@ use super::Typer;
 use super::call_terms::{Place, Wanted};
 use super::callback_evidence::CallbackInputs;
 use super::candidates::{
-    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type, written_tuple,
+    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type,
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{placed, whole};
@@ -931,7 +931,7 @@ impl<'a> Typer<'a> {
     /// rejected here, at the declaration: no candidate is known to admit
     /// it.
     ///
-    /// GEN-7 D2/D4, EXPR-8, OPS-2: a sequence or tuple literal can take
+    /// GEN-7 D2/D4, EXPR-8, EXPR-9, OPS-2: a collection or tuple literal can take
     /// its type from a candidate even when its entries are not constants.
     /// Each trial reads the entries against that member's candidate.
     pub(super) fn select_per_instance(
@@ -1188,9 +1188,11 @@ impl<'a> Typer<'a> {
             ))
         };
         let can_try = given.iter().all(|given| {
-            !given.by_place
-                || given.source().ungrouped().sequence()
-                || written_tuple(given.source())
+            if !given.by_place {
+                return true;
+            }
+            let node = given.source().view().ungrouped();
+            (node.aggregate().is_some() && !node.pair())
                 || !matches!(
                     self.source_constant(given.source(), None),
                     Err(Fault::NotConstant)
