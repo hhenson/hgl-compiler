@@ -1032,6 +1032,8 @@ pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
         Literal::String(text) => decode_string(text)
             .ok()
             .map(|value| (Value::Str(value), Scalar::Str)),
+        // GEN-19: dot syntax passes the member name as a string constant.
+        Literal::Member(name) => Some((Value::Str(name.to_string()), Scalar::Str)),
         Literal::Bool(true) => Some((Value::Bool(true), Scalar::Bool)),
         Literal::Bool(false) => Some((Value::Bool(false), Scalar::Bool)),
         Literal::Duration(text) => decode_duration(text)
@@ -1990,6 +1992,14 @@ fn member_of(of: EnumOf, name: &str) -> ConstantValue {
         of: Some(of),
         name: name.to_string(),
     })
+}
+
+/// Every member of the enum `of`, as constants. `None` before they are read.
+pub(crate) fn enum_values(program: &Program, of: (usize, usize)) -> Option<Vec<ConstantValue>> {
+    let values = members(program, of)?
+        .iter()
+        .map(|member| member_of(enum_of(program, of), &member.name));
+    Some(values.collect())
 }
 
 /// The member of the enum `of` named `name` (TYPE-7).

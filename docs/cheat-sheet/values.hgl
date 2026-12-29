@@ -68,9 +68,9 @@ test brackets_say_the_types {
 const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
 
 const fn maybe_levels(empty: bool) -> bool =>
-    accepts_levels(if empty { [] } else { ["bid": [1, 2]] })
+    accepts_levels(if empty { {:} } else { {"bid": {1, 2}} })
 
-test empty_brackets_beside_nested_collections {
+test an_empty_literal_beside_nested_collections {
     assert maybe_levels(true)
     assert maybe_levels(false)
 }
@@ -368,6 +368,13 @@ test value_code {
 }
 
 enum Side { buy, sell }
+
+test a_program_member {
+    impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"
+    let side: Side = Side.buy
+    assert side.is_buy
+    assert getattr_(side, "is_buy")
+}
 struct Level {
     side: Side
     price: i64

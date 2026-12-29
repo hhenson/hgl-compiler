@@ -1199,6 +1199,7 @@ fn record_tied_call<'t>(
         place: request.place.as_ref().or(witness.output),
         among: request.among,
         explicit_result: false,
+        lifted: None,
         callback: None,
     };
     let (mut selected, unknown) = typer.admitted(operator, candidates, &given, &wanted, None);
@@ -1292,6 +1293,7 @@ fn public_witness_requires_holds(
         (arguments, packs),
         (&[], &[]),
         &[],
+        None,
         None,
     );
     let kept = typer.take_back(mark, false);

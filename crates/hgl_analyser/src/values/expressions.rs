@@ -19,7 +19,6 @@ use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
-use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
@@ -52,7 +51,7 @@ use crate::hir::{
 use crate::program::Naming;
 use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::signals::is_signal;
-use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
 pub(super) use super::read_state::ExpressionFit;
@@ -108,6 +107,15 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        // FN-12, GEN-5c condition 6: a call here is one the lifted function
+        // takes. A block or conditional says so of its tails instead.
+        let lifted_call = (fit == ExpressionFit::LiftedParameter)
+            .then(|| node.ungrouped())
+            .filter(|inner| !inner.block() && !inner.conditional())
+            .map(|inner| match super::symbols::symbol_span(&inner) {
+                Some(span) => Location::new(self.env.file, span),
+                None => inner.construction().at(),
+            });
         // EXPR-1, TYPE-10: a block or conditional passes its own
         // place through to the tail. Literal entries get ordinary places.
         let fit = if matches!(
@@ -150,6 +158,11 @@ impl<'a> Typer<'a> {
         {
             let value = self.memoised_closed(node, expected, (value_use, fit), result);
             return (value, node.used);
+        }
+        if lifted_call.is_some() {
+            return self.with_position(Modes::LIFTED_CALL, lifted_call, |typer| {
+                typer.expression_with_fit_read(node, expected, value_use, fit)
+            });
         }
         self.expression_with_fit_read(node, expected, value_use, fit)
     }
@@ -448,7 +461,7 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Identity(CoreName::GetAttr),
                 ..
-            } => self.member(node.view()),
+            } => self.member(node.view(), expected),
             // The body has its own scope and result (FN-7, FN-14).
             // The function itself "is no value" (FN-17): what accepts one,
             // a parameter that takes a function or a direct call, reads it
@@ -877,37 +890,9 @@ impl<'a> Typer<'a> {
         let Type::Parameter { at, .. } = expected else {
             return matches!(expected, Type::Nullable(_));
         };
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(trials) = self.flow.stated_trials(&[*at]) else {
             return false;
         };
-        let domains = self.finite_domains();
-        if domains.contradictory() {
-            return false;
-        }
-        let related =
-            |seed| self.related_parameters(&condition, &self.env.signature.generics, [seed]);
-        let inputs = related(*at);
-        let (choices, mut independent): (Vec<_>, Vec<_>) = domains
-            .memberships()
-            .into_iter()
-            .partition(|(of, _)| inputs.contains(of));
-        if !choices.iter().any(|(of, _)| of == at) {
-            return false;
-        }
-        // GEN-3b.5: each independent group must admit a combination.
-        // Check them separately so their trial counts do not multiply.
-        while let Some(&(seed, _)) = independent.last() {
-            let group = related(seed);
-            // extract_if moves this group out, leaving the others for later.
-            let members: Vec<_> = independent
-                .extract_if(.., |(of, _)| group.contains(of))
-                .collect();
-            let trials = self.admitted_trials(&domains, &members);
-            if trials.is_empty() || trials.len() > crate::INSTANCES {
-                return false;
-            }
-        }
-        let trials = self.admitted_trials(&domains, &choices);
         Self::every_trial_type(&trials, *at, |ty| {
             matches!(ty.omission_removed(), Type::Nullable(_))
         })
@@ -2063,29 +2048,12 @@ impl<'a> Typer<'a> {
                 let entries: Vec<_> = items.iter().map(|item| item.view()).collect();
                 self.check_collection_constants(entries.into_iter(), expected);
             }
-            // TYPE-10: "Size participates in identity." A list of a
-            // size that is known has that many entries.
+            // TYPE-10: "Size participates in identity."
             if let Type::List {
                 size: Some(size), ..
             } = expected
-                && let ConstantValue::Int(size) = size.value
-                && i64::try_from(elements.len()) != Ok(size)
             {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    node.at(),
-                    format!(
-                        "this has {} {}, and a `{expected}` has {size}",
-                        elements.len(),
-                        if elements.len() == 1 {
-                            "entry"
-                        } else {
-                            "entries"
-                        }
-                    ),
-                    "TYPE-10",
-                ));
+                self.check_count(node.at(), elements.len(), (size, expected));
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected
@@ -2134,9 +2102,9 @@ impl<'a> Typer<'a> {
         // are read first only to learn their type, that reading taken
         // back, and every entry is then read where it is written.
         let ordered = items.iter().any(holds_block) && self.may_reread();
-        // EXPR-9: defer empty brackets when another entry can supply a
-        // type. Otherwise read them now so the missing type is reported
-        // at the empty brackets, including in `[[]]`.
+        // EXPR-9: defer an empty collection when another entry can supply a
+        // type. Otherwise read it now so the missing type is reported
+        // at the empty collection, including in `[[]]`.
         let has_typed_sibling = items.iter().any(|item| !branch_needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()
@@ -2275,11 +2243,45 @@ impl<'a> Typer<'a> {
             (true, false) => Type::Unknown,
             (true, true) => Type::Nullable(Box::new(Type::Unknown)),
         };
-        let ty = Type::List {
-            element: Box::new(element),
-            size: None,
+        // EXPR-9: in composition a connected entry fixes the length,
+        // including any ordinary entries wired as constant connections.
+        let size = if self.modes.graph()
+            && elements
+                .iter()
+                .any(|entry| self.category(entry) == ValueCategory::Connection)
+        {
+            super::fit::entry_count(elements.len())
+        } else {
+            None
         };
+        let ty = Type::list(element, size);
         (ExprKind::Sequence(elements), ty)
+    }
+
+    /// TYPE-10, GEN-7 D1: a body needs its requirements to establish
+    /// that the size equals the literal's count. A dependent default
+    /// is checked at the omission (UNIT-8).
+    #[inline(never)]
+    fn check_count(&mut self, at: Location, count: usize, (size, expected): (&Constant, &Type)) {
+        let wanted = match self.required_size(size) {
+            ConstantValue::Int(size) if i64::try_from(count) == Ok(size) => return,
+            ConstantValue::Int(size) => format!("has {size}"),
+            value
+                if !self.modes.reading_default()
+                    && value.names_one_of(&self.env.generic_locations()) =>
+            {
+                format!("has `{size}`, which the requirements do not establish as {count}")
+            }
+            _ => return,
+        };
+        let entries = if count == 1 { "entry" } else { "entries" };
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::TYPE_MISMATCH,
+            at,
+            format!("this has {count} {entries}, and a `{expected}` {wanted}"),
+            "TYPE-10",
+        ));
     }
 
     /// Reports each of `entries` that is a connection of `signal` or of

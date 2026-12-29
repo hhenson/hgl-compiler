@@ -11,6 +11,7 @@ use super::*;
 
 mod arithmetic;
 mod nodes;
+mod shapes;
 mod sinks;
 
 /// Builds and runs a native probe over emitted graph functions.
