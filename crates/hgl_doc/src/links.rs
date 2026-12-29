@@ -175,7 +175,8 @@ fn subject_locations<'a>(
                 .collect(),
         );
     };
-    // A field or member has a single owning declaration.
+    // Member lookup needs a single owner. Both functions of a pair
+    // are destinations only when the span names the functions themselves.
     let [declaration] = declarations.as_slice() else {
         return None;
     };
