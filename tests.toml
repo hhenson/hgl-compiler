@@ -155,21 +155,25 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # Each tester step has a private SDK path, part of hgl's runtime key.
 # Run Core (including unsupported_cases.toml) and Linux doc examples
 # alongside the plain SDK harness with separate working directories, one
-# hgl and one locked cache. Keep installed libraries by content across SDK
-# paths and retries. Both keys include the runtime sources (#3791, #4136).
+# hgl and one locked cache. The key includes the runtime sources (#3791).
+# A tester can supply HGL_NATIVE_LIBRARIES to reuse libraries across packs (#4136).
 # Gate uses gate.txt. Nightly and release run all cases, also sanitized.
 # At one job the step is serial, so its time covers the old SDK (90m),
 # Core (60m) and, on Linux, documentation (60m) allowances together.
-# After `test`: of 41 runs on 27 and 28 December 21 failed, each in `test` within 11 minutes
-# and none in this step alone, which used 54 processor hours for them.
+# Run the SDK step on every landing stack via `train` (hgl-ai#6210).
+# In the last 400 test runs as of 29 December, the SDK step ran 277 times
+# for a single change and failed 4 times. The `test` step failed 40 times.
+# On Linux the SDK step costs about 3 processor hours per run, and the gate
+# waits for the same machines. An SDK-only failure stops the stack, then
+# the lander searches for the change that caused it.
 # Charge each job at the heavier documentation estimate (1,280 MiB)
 # until there are measured peaks for concurrent SDK and Core work.
 [[step]]
 name = "sdk-plain"
-on = ["main", "pull-request", "workflow-dispatch"]
+on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_NATIVE_LIBRARIES = "$HGL_AI_BUILD_DIR/native-libraries", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -184,7 +188,7 @@ name = "sdk-full"
 on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_NATIVE_LIBRARIES = "$HGL_AI_BUILD_DIR/native-libraries", HGL_CPP_FLAGS = "" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -206,7 +210,7 @@ on = ["nightly", "release"]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["linux"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_NATIVE_LIBRARIES = "$HGL_AI_BUILD_DIR/native-libraries", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
 parallel_safe = true
 memory_per_job_mib = 1536
@@ -260,10 +264,10 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-plain"
-on = ["main", "pull-request", "workflow-dispatch"]
+on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
 platforms = ["macos"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_NATIVE_LIBRARIES = "$HGL_AI_BUILD_DIR/native-libraries", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -278,7 +282,7 @@ name = "macos-sdk-full"
 on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
 platforms = ["macos"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_NATIVE_LIBRARIES = "$HGL_AI_BUILD_DIR/native-libraries", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
 parallel_safe = true
 memory_per_job_mib = 1280
@@ -294,7 +298,7 @@ on = ["nightly", "release"]
 address_limit = false
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk full"
 platforms = ["macos"]
-env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_NATIVE_LIBRARIES = "$HGL_AI_BUILD_DIR/native-libraries", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sanitize" }
 cargo_group = "sdk-sanitize"
 parallel_safe = true
 memory_per_job_mib = 2816

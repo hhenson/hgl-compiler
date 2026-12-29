@@ -1095,18 +1095,22 @@ exec "$HGL_TEST_REAL_CMAKE" "$@"
         .as_bytes(),
         fs::Permissions::from_mode(0o755),
     );
-    let build = |options: &[&str]| -> Value {
-        // Trace runtime preparation without creating a distinct compiler
-        // identity or a private native cache.
-        let output = ninja
-            .hgl(&[
-                "build", &sources, "--out", &workspace, "--tests", "--format", "json",
-            ])
-            .args(options)
+    // Trace runtime preparation without changing the compiler or the
+    // native cache used by the rest of the SDK cases.
+    let traced_hgl = |arguments: &[&str]| {
+        let mut command = ninja.hgl(arguments);
+        command
             .env("HGL_TEST_CMAKE_TRACE", &trace)
-            .env("HGL_TEST_REAL_CMAKE", &cmake)
-            .output()
-            .unwrap();
+            .env("HGL_TEST_REAL_CMAKE", &cmake);
+        command
+    };
+    let build = |options: &[&str]| -> Value {
+        let output = traced_hgl(&[
+            "build", &sources, "--out", &workspace, "--tests", "--format", "json",
+        ])
+        .args(options)
+        .output()
+        .unwrap();
         serde_json::from_str(&success(output)).unwrap()
     };
     let first = build(&["--compile-commands"]);
@@ -1174,17 +1178,16 @@ exec "$HGL_TEST_REAL_CMAKE" "$@"
     assert_eq!(ninja_database(&ninja, &path), changed);
     assert_eq!(build(&["--compile-commands"])["reused"], true);
 
-    let output = ninja
-        .hgl(&[
-            "build",
-            &sources,
-            "--debug",
-            "--compile-commands",
-            "--format",
-            "json",
-        ])
-        .output()
-        .unwrap();
+    let output = traced_hgl(&[
+        "build",
+        &sources,
+        "--debug",
+        "--compile-commands",
+        "--format",
+        "json",
+    ])
+    .output()
+    .unwrap();
     let launched: Value = serde_json::from_str(&success(output)).unwrap();
     let debug = PathBuf::from(launched["workspace"].as_str().unwrap());
     assert!(debug.parent().unwrap().ends_with("debug-programs"));
