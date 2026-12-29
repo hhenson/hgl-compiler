@@ -1014,8 +1014,9 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                 if !parameter.configuration || parameter.unwritten() {
                     continue;
                 }
-                let (at, message) = match place {
+                let (code, at, message) = match place {
                     None => (
+                        codes::IMPL_CONFIGURATION,
                         candidate.at,
                         format!(
                             "this candidate must declare `{}` in its configuration",
@@ -1028,6 +1029,7 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                             && !signature.parameters[index].constant =>
                     {
                         (
+                            codes::IMPL_PARAMETER,
                             signature.parameters[index].at,
                             format!(
                                 "this candidate must declare configuration parameter `{}` as `const`",
@@ -1038,14 +1040,8 @@ fn configuration_shapes(program: &Program, diagnostics: &mut Diagnostics) {
                     Some(_) => continue,
                 };
                 diagnostics.emit(
-                    crate::error(
-                        Category::Operator,
-                        codes::IMPL_CONFIGURATION,
-                        at,
-                        message,
-                        "GEN-6",
-                    )
-                    .with_related(parameter.at, "the operator's configuration parameter"),
+                    crate::error(Category::Operator, code, at, message, "GEN-6")
+                        .with_related(parameter.at, "the operator's configuration parameter"),
                 );
             }
         }
