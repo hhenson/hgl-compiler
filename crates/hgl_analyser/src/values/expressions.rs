@@ -124,6 +124,15 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        // FN-12, GEN-5c condition 6: a call here is one the lifted function
+        // takes. A block or conditional says so of its tails instead.
+        let lifted_call = (fit == ExpressionFit::LiftedParameter)
+            .then(|| node.ungrouped())
+            .filter(|inner| !inner.block() && !inner.conditional())
+            .map(|inner| match super::symbols::symbol_span(&inner) {
+                Some(span) => Location::new(self.env.file, span),
+                None => inner.construction().at(),
+            });
         // EXPR-1, TYPE-10: a block or conditional passes its own
         // place through to the tail. Literal entries get ordinary places.
         let fit = if matches!(
@@ -166,6 +175,11 @@ impl<'a> Typer<'a> {
         {
             let value = self.memoised_closed(node, expected, (value_use, fit), result);
             return (value, node.used);
+        }
+        if lifted_call.is_some() {
+            return self.with_position(Modes::LIFTED_CALL, lifted_call, |typer| {
+                typer.expression_with_fit_read(node, expected, value_use, fit)
+            });
         }
         self.expression_with_fit_read(node, expected, value_use, fit)
     }
@@ -2156,9 +2170,9 @@ impl<'a> Typer<'a> {
         // One in a pass is read apart from the others.
         let ordered = (items.iter()).any(|item| item.pass.is_none() && holds_block(&item.node))
             && self.may_reread();
-        // EXPR-9: defer empty brackets when another entry can supply a
-        // type. Otherwise read them now so the missing type is reported
-        // at the empty brackets, including in `[[]]`.
+        // EXPR-9: defer an empty collection when another entry can supply a
+        // type. Otherwise read it now so the missing type is reported
+        // at the empty collection, including in `[[]]`.
         let needs_context = |item: &ListEntry| item.null || branch_needs_context(&item.tail);
         let has_typed_sibling = items.iter().any(|item| !needs_context(item));
         let mut read: Vec<Option<Expr>> = items

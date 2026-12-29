@@ -103,6 +103,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidate_contracts/dispatch.rs",
     "values/candidate_contracts/ties.rs",
     "values/inference.rs",
+    "values/inference/call_packs.rs",
+    "values/inference/placing.rs",
     "values/forwarded_packs.rs",
     "values/pack_slices.rs",
     "values/slice_constants.rs",
@@ -127,6 +129,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/part_equalities.rs",
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
+    "values/requirements/applied.rs",
     "values/requirements/deferred.rs",
     "values/requirements/branch_types.rs",
     "values/requirements/categories.rs",
@@ -321,6 +324,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidate_contracts/dispatch.rs", 0),
     ("values/candidate_contracts/ties.rs", 0),
     ("values/inference.rs", 0),
+    ("values/inference/call_packs.rs", 0),
+    ("values/inference/placing.rs", 0),
     ("values/forwarded_packs.rs", 0),
     ("values/pack_slices.rs", 0),
     ("values/slice_constants.rs", 0),
@@ -346,6 +351,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/part_equalities.rs", 0),
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 0),
+    ("values/requirements/applied.rs", 0),
     ("values/requirements/deferred.rs", 0),
     ("values/requirements/branch_types.rs", 0),
     ("values/requirements/categories.rs", 0),

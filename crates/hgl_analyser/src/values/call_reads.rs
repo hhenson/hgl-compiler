@@ -154,6 +154,7 @@ impl PairScope {
             naming: typer.modes.naming(),
             binding_child: typer.modes.binding_child(),
             designating: typer.modes.designating(),
+            lifted_call: typer.modes.lifted_call(),
             range_bindings: typer.flow.unrolled_range_bindings().to_vec(),
             generic_bindings: typer.flow.bound().to_vec(),
             pass_bindings: typer.flow.field_passes().to_vec(),
@@ -250,6 +251,7 @@ impl PairScope {
             && self.naming == typer.modes.naming()
             && self.binding_child == typer.modes.binding_child()
             && self.designating == typer.modes.designating()
+            && self.lifted_call == typer.modes.lifted_call()
             && self.range_bindings == typer.flow.unrolled_range_bindings()
             && self.generic_bindings == typer.flow.bound()
             && self.pass_bindings == typer.flow.field_passes()

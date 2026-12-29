@@ -16,7 +16,7 @@
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
-//!   an `eval` makes.
+//!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks.
 //! - `program`: which pieces can be written, the crates and the `main`.
@@ -30,6 +30,8 @@ mod natives;
 mod nodes;
 mod program;
 pub mod runtime;
+#[cfg(test)]
+mod structs_tests;
 #[cfg(test)]
 mod tests;
 
