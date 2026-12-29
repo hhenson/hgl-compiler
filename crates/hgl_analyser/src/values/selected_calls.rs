@@ -1724,7 +1724,10 @@ impl<'a> Typer<'a> {
                             super::expressions::ExpressionFit::InputPattern,
                         )
                     } else {
-                        self.read_source(given.source(), Some(&Type::Unknown))
+                        // GEN-7: a symbolic request can leave no candidate
+                        // while other parts of this input are closed.
+                        let place = given.symbolic_place.as_ref();
+                        self.read_source(given.source(), place.or(Some(&Type::Unknown)))
                     }
                 } else {
                     given.value

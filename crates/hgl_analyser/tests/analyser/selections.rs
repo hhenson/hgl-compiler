@@ -1593,6 +1593,71 @@ impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
     }
 }
 
+/// GEN-2, GEN-7, UNIT-8: a helper's result keeps its shape around the open
+/// type, so no candidate takes the symbolic operand (#1855). The closed
+/// tuple position still has its own request, and the open one no record.
+#[test]
+fn mixed_operator_default_through_an_aggregate_result() {
+    use hgl_analyser::{
+        Scalar::{F64, I64},
+        Type,
+    };
+    let float = Type::Scalar(F64);
+    let fallible = |value| Type::Result {
+        value: Box::new(value),
+        error: Box::new(Type::Error),
+    };
+    let listed = |value| Type::List {
+        element: Box::new(value),
+        size: None,
+    };
+    let cases: [(&str, &str, &dyn Fn(Type) -> Type); 2] = [
+        ("result<T, error>", "ok(x)", &fallible),
+        ("list<T>", "[x]", &listed),
+    ];
+    for (slot, body, shape) in cases {
+        let text = format!(
+            r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+const fn shaped<T>(x: T) -> {slot} => {body}
+operator relay<A, B>(x: tuple<A, B>) -> tuple<A, B>
+impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
+struct Box<T> {{
+ marker: T
+ value: tuple<f64, {slot}> = relay((seed(1), shaped(seed(2))))
+}}
+"#
+        );
+        let (program, calls) = checked_program(&text, &[]);
+        assert_eq!(written_calls(&text, &calls), ["seed(1)"], "{slot}");
+        let seed = &calls[0];
+        assert_eq!(
+            seed.requested,
+            Some(Requested {
+                ty: float.clone(),
+                written: false
+            }),
+            "{slot}"
+        );
+        assert_eq!(selected(seed).result.given.as_ref(), Some(&float));
+        let mut open = Vec::new();
+        for argument in [I64, F64] {
+            let second = Type::Scalar(argument);
+            let outer = Type::Tuple(vec![float.clone(), shape(second.clone())]);
+            let outputs = [outer, float.clone(), second];
+            let sites = specialized_box_results(&program, argument, &outputs);
+            let closed = (seed.call, selected(seed).candidate.identity.at);
+            assert_eq!(closed, sites[1], "{slot}");
+            open.push(sites[2]);
+        }
+        // The omitted site is the one whose candidate the instances decide.
+        assert_eq!(open[0].0, open[1].0, "{slot}");
+        assert_ne!(open[0].1, open[1].1, "{slot}");
+    }
+}
+
 /// GEN-8: a membership fixes the entire list before the open place
 /// can supply its own element type to the public result parameter.
 #[test]
