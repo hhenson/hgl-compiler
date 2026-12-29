@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run ignored SDK cases with fixed libtest threads and native jobs per case.
 set -euo pipefail
-jobs=${1:?expected JOBS CASES [--gate|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
+jobs=${1:?expected JOBS CASES [--gate|--integration|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
 cases=${2:?expected CASES}
 shift 2
 if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs ]]; then
@@ -13,7 +13,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
-case "${1:-}" in --gate|--gate-runtime|--gate-rest|--full) mode=$1; shift ;; esac
+case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full) mode=$1; shift ;; esac
 part=
 if [[ ${1:-} = --part ]]; then
     part=${2:-}
@@ -117,7 +117,22 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode != --full ]]; then
+if [[ $mode = --integration ]]; then
+    integration=${gate%/*}/integration.txt
+    [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
+    LC_ALL=C sort "$integration" > "$results/expected"
+    LC_ALL=C sort -cu "$results/expected"
+    status=0
+    # Each case gets the entire native job grant and its own elapsed time.
+    while IFS= read -r name; do
+        check_run "$results/log" 1 --exact -- "$name" || {
+            failure=$?
+            [[ $stop -eq 0 ]] || exit "$stop"
+            if [[ $status -eq 0 ]]; then status=$failure; fi
+        }
+    done < "$results/expected"
+    [[ $status -eq 0 ]] || exit "$status"
+elif [[ $mode != --full ]]; then
     # Exact filters do not order libtest. Run the independent runtime
     # builds as a separate batch, even with only one test thread (#3812).
     runtime=${gate%/*}/runtime.txt
