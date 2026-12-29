@@ -44,7 +44,10 @@ fn a_dictionary_of_a_child_or_branch_has_its_own_writer() {
         "{mixed}"
     );
     let deferred = body("maybe");
-    assert!(deferred.contains("::hglrt::deferred_composer("), "{deferred}");
+    assert!(
+        deferred.contains("::hglrt::deferred_composer("),
+        "{deferred}"
+    );
     assert!(
         deferred.contains("::hglrt::selected_child_result("),
         "{deferred}"
