@@ -2,9 +2,8 @@
 //! integer literal is taken as an `f64` is settled among the candidates
 //! that read the fewest `result` operands (ERR-15, EXPR-5).
 
-use crate::common::{Checked, body, module, selected};
+use crate::common::{Checked, module, selected, visit_selected};
 use hgl_analyser::Role;
-use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, walk_statement_nodes};
 
 /// `text` beside `made()`, a `result<i64, error>`, with the errors found.
 fn checked(text: &str) -> (Checked, Vec<String>) {
@@ -254,29 +253,25 @@ fn calls(x: i64) -> str {
         ["spread(f64, f64, i64)", "spread(f64, f64, i64)"]
     );
     let mut roles = Vec::new();
-    walk_statement_nodes(&body(&checked, "calls").statements, &mut |node| {
-        if let Node::Expression(Expr {
-            kind:
-                ExprKind::Call {
-                    callee:
-                        Callee::Candidate {
-                            module,
-                            declaration,
-                            ..
-                        },
-                    ..
-                },
-            ..
-        }) = node
-        {
-            roles.push(
-                checked.program.modules[*module].declarations[*declaration]
-                    .kind
-                    .role(),
-            );
-        }
+    visit_selected(&checked, "calls", |candidate, _, _| {
+        roles.push(candidate.kind.role());
     });
     assert_eq!(roles, [Some(Role::Value), Some(Role::Value)]);
+}
+
+/// GEN-5e.3 and GEN-5l: boxing an inferred constructor still counts as
+/// a widening even when its fields could take their types from the call.
+#[test]
+fn a_constructor_and_a_scalar_can_have_opposite_exact_matches() {
+    let (checked, errors) = checked(
+        r#"struct Box<T> { value: T }
+operator pick<A, B>(a: A, b: B) -> i64
+impl const fn pick(a: Box<i64>, b: any) -> i64 => 1
+impl const fn pick(a: any, b: i64) -> i64 => 2
+const fn calls(n: i64) -> i64 => pick(Box(value: 1), n)
+"#,
+    );
+    assert_eq!(errors, ["operator/operator.ambiguous"], "{}", checked.report);
 }
 
 /// GEN-5h.4: a shared integer place makes no difference, whether it is
@@ -350,9 +345,10 @@ const fn calls() {
     let a = sized([1, 2])
     let b = sized([1, 2, 3])
     let c = strict_size([1, 2, 3])
-    let d = grid(Grid<3>(cell: 0), 1)
+    let three = Grid<3>(cell: 0)
+    let d = grid(three, 1)
     let e = exact_size([1, 2, 3])
-    let f = exact_grid(Grid<3>(cell: 0), 1)
+    let f = exact_grid(three, 1)
 }
 "#,
     );

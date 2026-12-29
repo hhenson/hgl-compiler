@@ -237,6 +237,24 @@ impl<'a> Typer<'a> {
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
                     || wider_delta(expected),
             ),
+            // GEN-2e, GEN-5l: contextual fields can specialize the same
+            // struct without widening it. Boxing or taking a parent still
+            // widens the constructed value.
+            ExprKind::Construct {
+                module,
+                declaration,
+                infer_types: true,
+                ..
+            } => match not_null(Some(expected)) {
+                Some(Type::Named {
+                    module: m,
+                    declaration: d,
+                    ..
+                }) if (m, d) == (module, declaration) => {
+                    Some(matches!(expected, Type::Nullable(_)))
+                }
+                _ => self.type_widening(&value.ty, expected, false),
+            },
             // CTRL-10: an `if` has the one type of its branches' values,
             // and a null among them makes it a `T?`.
             ExprKind::Block { .. } | ExprKind::If { .. } => self
