@@ -5,21 +5,35 @@
 
 #include <hglrt/bytes.h>
 
-#include <atomic>
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <doctest/doctest.h>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
 constexpr std::size_t block_size = 8192;
 
-/// A chain of `blocks` blocks of memory of its own, each given back through `given_back`, with its octets in `flat`.
-absl::Cord chain_of(std::size_t blocks, std::string& flat, std::atomic<std::size_t>& given_back) {
+/// The thread that gave back each block, in order. `threads` is read only while no other thread can record.
+struct releases {
+    std::mutex guard;
+    std::vector<std::thread::id> threads;
+
+    void record() {
+        const std::lock_guard lock{guard};
+        threads.push_back(std::this_thread::get_id());
+    }
+};
+
+/// A chain of `blocks` blocks of memory of its own, with its octets in `flat`. `given_back` records each
+/// block that is given back.
+absl::Cord chain_of(std::size_t blocks, std::string& flat, releases& given_back) {
     absl::Cord chain;
     for (std::size_t block = 0; block < blocks; ++block) {
         char* memory = new char[block_size];
@@ -27,7 +41,7 @@ absl::Cord chain_of(std::size_t blocks, std::string& flat, std::atomic<std::size
         flat.append(memory, block_size);
         chain.Append(absl::MakeCordFromExternal(std::string_view{memory, block_size}, [memory, &given_back] {
             delete[] memory;
-            given_back.fetch_add(1);
+            given_back.record();
         }));
     }
     return chain;
@@ -38,28 +52,34 @@ absl::Cord chain_of(std::size_t blocks, std::string& flat, std::atomic<std::size
 TEST_CASE("a cord joins, cuts and compares blocks, and gives them back on the last reader's thread") {
     for (const std::size_t blocks : {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{200}}) {
         CAPTURE(blocks);
-        std::atomic<std::size_t> given_back{0};
+        releases given_back;
         std::string flat;
+        absl::Cord chain = chain_of(blocks, flat, given_back);
+        CHECK(chain.size() == flat.size());
+        CHECK(chain == flat);
+        CHECK(chain.TryFlat().has_value() == (blocks < 2));
         {
-            absl::Cord chain = chain_of(blocks, flat, given_back);
-            CHECK(chain.size() == flat.size());
-            CHECK(chain == flat);
-            CHECK(chain.TryFlat().has_value() == (blocks < 2));
+            // The part shares blocks with the chain: it ends here, so the reader is the last to hold them.
             const std::size_t cut = flat.size() / 3;
             const absl::Cord part = chain.Subcord(cut, flat.size() - cut);
             CHECK(part == std::string_view{flat}.substr(cut));
-            bool same = false;
-            std::thread reader{[held = std::move(chain), &flat, &same] {
-                std::string read;
-                for (const std::string_view piece : held.Chunks()) {
-                    read += piece;
-                }
-                same = read == flat;
-            }};
-            reader.join();
-            CHECK(same);
         }
-        CHECK(given_back.load() == blocks);
+        CHECK(given_back.threads.empty());
+        bool same = false;
+        std::thread reader{[held = std::move(chain), &flat, &same]() mutable {
+            // A local of the call, so that the blocks are given back on this thread before it ends.
+            const absl::Cord last{std::move(held)};
+            std::string read;
+            for (const std::string_view piece : last.Chunks()) {
+                read += piece;
+            }
+            same = read == flat;
+        }};
+        const std::thread::id reader_id = reader.get_id();
+        reader.join();
+        CHECK(same);
+        CHECK(given_back.threads.size() == blocks);
+        CHECK(std::ranges::all_of(given_back.threads, [&](std::thread::id id) { return id == reader_id; }));
     }
 }
 
