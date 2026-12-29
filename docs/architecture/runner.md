@@ -294,11 +294,13 @@ microseconds, and values:
 - It is a source that wakes itself for one value after another and publishes each as
   it is, an equal one too (CEVAL-3). An empty list makes no cycle.
 - Two traces with a value at one time make one cycle.
+- The trace of a struct is one list for each field that its declared type has, down
+  to the scalars. A cell gives a value to each field that it names (TST-5).
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
 - Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`, a delta, null or nonliteral cell, or a key that is nonliteral,
-  before the start or past the year 9999.
+  another `eval`, a null or nonliteral cell, a delta of a type that is no struct,
+  or a key that is nonliteral, before the start or past the year 9999.
 
 The target accepts literal `start`, `end` and `length` bounds and reads literal
 datetime keys relative to that start. The test host compares the publications

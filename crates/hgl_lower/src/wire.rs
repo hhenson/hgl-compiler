@@ -7,6 +7,7 @@ mod calls;
 mod capture;
 mod children;
 mod comprehension;
+pub mod condition;
 mod dispatch;
 mod inputs;
 mod lifting;
