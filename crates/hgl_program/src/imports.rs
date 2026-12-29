@@ -637,6 +637,9 @@ mod tests {
         let mut diagnostics = Diagnostics::new();
         let store = build(&files);
         let mut program = crate::assemble::assemble(&store, &[], &mut diagnostics);
+        for module in &mut program.modules {
+            crate::declare::declare(module, &store, &[], &mut diagnostics);
+        }
         find_modules(&mut program, &mut diagnostics);
         let paths: Vec<&str> = program.modules.iter().map(|unit| &*unit.path).collect();
         assert_eq!(paths, ["a", "b", "c", "d"]);
