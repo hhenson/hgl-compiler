@@ -198,6 +198,7 @@ differ, so the inequality passes ([TST-4][tests], [TST-7][tests]).
 ```hgl
 test a_heartbeat_lasts_as_long_as_the_run {
     assert eval{length: 4s} heartbeat(every: 1s) == [1s: 1, 2s: 2, 3s: 3]
+    # TST-4, TST-7: the epoch precedes the default start.
     assert eval{length: 2s} heartbeat(every: 1s) != [@1970-01-01T00:00Z: 1]
 }
 ```
