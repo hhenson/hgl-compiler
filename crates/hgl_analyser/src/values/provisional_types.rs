@@ -173,6 +173,7 @@ impl Typer<'_> {
                 if let Type::Named {
                     module,
                     declaration,
+                    widths,
                     arguments,
                     ..
                 } = &base
@@ -187,7 +188,7 @@ impl Typer<'_> {
                     {
                         self.env
                             .program
-                            .specialized_member(read, arguments, *member)
+                            .specialized_member(read, arguments, widths.as_deref(), *member)
                             .unwrap_or(Type::Unknown)
                     } else {
                         let map = read.single_arguments(arguments);
@@ -382,15 +383,17 @@ fn common_type(mut left: Type, right: Type) -> Type {
                 module: lm,
                 declaration: ld,
                 arguments: x,
+                widths: left_widths,
                 ..
             },
             Type::Named {
                 module: rm,
                 declaration: rd,
                 arguments: y,
+                widths: right_widths,
                 ..
             },
-        ) if (*lm, *ld) == (rm, rd) && x.len() == y.len() => {
+        ) if (*lm, *ld) == (rm, rd) && *left_widths == right_widths && x.len() == y.len() => {
             for (a, b) in x.iter_mut().zip(y) {
                 match (a, b) {
                     (Argument::Type(a), Argument::Type(b)) => merge(a, b),
@@ -418,4 +421,29 @@ fn unknown_arg(generic: &GenericParameter) -> Argument {
         }),
         _ => Argument::Type(Type::Unknown),
     }
+}
+
+/// GEN-2b, GEN-10d: equal argument counts do not establish equal splits.
+#[test]
+fn provisional_structs_take_the_whole_split_or_keep_their_own() {
+    use crate::types::{NamedKind, Scalar, StructWidths};
+    let named = |widths, types: Vec<Type>| Type::Named {
+        name: "S".into(),
+        module: 0,
+        declaration: 0,
+        kind: NamedKind::Struct,
+        arguments: types.into_iter().map(Argument::Type).collect(),
+        widths,
+    };
+    let split = || Some(StructWidths::inferred(0, Box::new([0, 2])));
+    let types = vec![Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)];
+    let settled = named(split(), types.clone());
+    let ordinary = named(None, types);
+    let mut open = named(None, vec![Type::Unknown; 2]);
+    assert!(super::lifting::fill_type(&mut open, settled.clone()));
+    assert_eq!(open, settled);
+    assert_eq!(common_type(ordinary, settled), Type::Unknown);
+    let mut partial = named(None, vec![Type::Unknown; 2]);
+    let other = named(split(), vec![Type::Scalar(Scalar::I64), Type::Unknown]);
+    assert!(!super::lifting::fill_type(&mut partial, other));
 }
