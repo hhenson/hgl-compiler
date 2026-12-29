@@ -1698,6 +1698,28 @@ fn a_nullable_constant_is_a_value_of_its_nullable_type() {
     );
 }
 
+/// TYPE-5, LEX-9, UNIT-13, GEN-8c: a supplied reserved-word field keeps
+/// its value when read as a constant generic argument.
+#[test]
+fn keyed_keyword_fields_keep_their_constant_values() {
+    expect(
+        concat!(
+            "struct Limits {\n",
+            "    if: i64 = 99\n",
+            "    return: i64?\n",
+            "    max: i64\n",
+            "}\n",
+            "const C: Limits = {if: 1, return: 7, max: 2}\n",
+            "struct IntBox<const N: i64> { v: i64 }\n",
+            "struct OptBox<const N: i64?> { v: i64 }\n",
+            "const fn first(x: IntBox<C.if>) -> IntBox<1> => x\n",
+            "const fn second(x: OptBox<C.return>) -> OptBox<7> => x\n",
+            "const fn third(x: IntBox<C.max>) -> IntBox<2> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// GEN-6: "An option the call omits takes its candidate's default",
 /// read as a value of the option's type (EXPR-5): integer literals past
 /// 2^53 joined by `+` where an `f64` is expected are `f64` arithmetic.
