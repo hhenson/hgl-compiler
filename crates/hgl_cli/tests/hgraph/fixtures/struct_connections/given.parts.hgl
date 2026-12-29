@@ -1,0 +1,133 @@
+module given.parts
+
+# TIME-9a, condition 1: what a graph knows of a connection that its schema does
+# not say goes with it, into a parent's type, a part and a branch.
+
+use given.shapes::{Shape, Flat, Round, Square, Tile, radius}
+
+struct Frame { inner: Shape }
+
+fn asked(shape: Shape) -> str {
+    if shape is Round { return "round" }
+    if shape is Tile { return "tile" }
+    return "other"
+}
+
+# a connection that a live index selects, given for the parent's type
+fn widened(at: i64, a: Tile, b: Tile) -> str {
+    let xs: list<Flat> = [a, b]
+    return asked(xs[at])
+}
+
+fn widened_cast(at: i64, a: Tile, b: Tile) -> str {
+    let xs: list<Flat, 2> = [a, b]
+    let shape = xs[at] as Shape
+    if shape == null { return "none" }
+    return asked(shape)
+}
+
+fn widened_none(const flag: bool, side: bool, tile: Tile, round: Round) -> str {
+    let none: Flat = if flag { tile }
+    return asked(if side { none } else { round })
+}
+
+test widened {
+    let tile = Tile(name: "t", sides: 4, edge: 1.0)
+    let round = Round(name: "r", radius: 2.0)
+    assert eval widened(at: [0], a: [tile], b: [tile]) == ["tile"]
+    assert eval widened_cast(at: [1], a: [tile], b: [tile]) == ["tile"]
+    assert eval widened_none(flag: false, side: [false], tile: [tile], round: [round]) == ["round"]
+    assert raises("struct.unknown") {
+        eval widened_none(flag: true, side: [false], tile: [tile], round: [round])
+    }
+}
+
+# the same as a part of a connection that the graph makes
+fn in_fixed(at: i64, a: Round, b: Round) -> str {
+    let xs: list<Shape> = [a, b]
+    let ys: list<Shape, 1> = [xs[at]]
+    return asked(ys[0])
+}
+
+fn in_growing(at: i64, a: Round, b: Round) -> str {
+    let xs: list<Shape> = [a, b]
+    let ys: list<Shape> = [xs[at], a]
+    return asked(ys[0]) + asked(ys[at])
+}
+
+fn in_loop(at: i64, a: Round, b: Round) -> str {
+    let xs: list<Shape> = [a, b]
+    let ys: list<Shape, 2> = [xs[at], b]
+    let zs: list<Shape, 2> = [for y in ys: y]
+    return asked(zs[0])
+}
+
+fn in_dict(at: i64, key: str, a: Round, b: Round) -> str {
+    let xs: list<Shape> = [a, b]
+    let book: dict<str, Shape> = {"x": xs[at], "y": b}
+    return asked(book["x"]) + asked(book[key])
+}
+
+fn in_struct(at: i64, a: Round, b: Round) -> str {
+    let xs: list<Shape> = [a, b]
+    let frame = Frame(inner: xs[at])
+    let pair: tuple<Shape, i64> = (xs[at], at)
+    return asked(frame.inner) + asked(pair[0])
+}
+
+fn replaced(at: i64, a: Round, b: Round, square: Square) -> str {
+    let xs: list<Shape> = [a, b]
+    var ys: list<Shape, 2> = [square, square]
+    ys[0] = xs[at]
+    return asked(ys[0]) + asked(ys[1])
+}
+
+fn within_parts(a: Round, square: Square) -> f64 {
+    let pair: tuple<list<Shape>, i64> = ([square, a], 1)
+    return radius(pair[0][1])
+}
+
+test parts {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", side: 3.0)
+    assert eval in_fixed(at: [1], a: [round], b: [round]) == ["round"]
+    assert eval in_growing(at: [1], a: [round], b: [round]) == ["roundround"]
+    assert eval in_loop(at: [1], a: [round], b: [round]) == ["round"]
+    assert eval in_dict(at: [1], key: ["y"], a: [round], b: [round]) == ["roundround"]
+    assert eval in_struct(at: [1], a: [round], b: [round]) == ["roundround"]
+    assert eval replaced(at: [1], a: [round], b: [round], square: [square]) == ["roundother"]
+    assert eval within_parts(a: [round], square: [square]) == [2.0]
+}
+
+# the same in a branch that takes the whole
+fn sparse_in(const flag: bool, side: bool, at: i64, round: Round, square: Square) -> str {
+    let none: Shape = if flag { round }
+    let xs: list<Shape, 2> = [none, square]
+    return if side { if xs[at] is Square { "square" } else { "other" } } else { "no" }
+}
+
+fn fixed_in(side: bool, at: i64, a: Round, b: Round) -> str {
+    let xs: list<Shape> = [a, b]
+    let ys: list<Shape, 1> = [xs[at]]
+    return if side { asked(ys[0]) } else { "no" }
+}
+
+fn parts_in(side: bool, a: Round, square: Square) -> f64 {
+    let pair: tuple<list<Shape>, i64> = ([square, a], 1)
+    return if side { radius(pair[0][1]) } else { 0.5 }
+}
+
+test taken {
+    let round = Round(name: "r", radius: 2.0)
+    let square = Square(name: "s", side: 3.0)
+    assert eval sparse_in(
+        flag: false, side: [true, false], at: [1], round: [round], square: [square]
+    ) == ["square", "no"]
+    assert raises("struct.unknown") {
+        eval sparse_in(flag: true, side: [true], at: [1], round: [round], square: [square])
+    }
+    assert eval fixed_in(side: [true, false], at: [1], a: [round], b: [round]) == ["round", "no"]
+    assert eval parts_in(side: [true, false], a: [round], square: [square]) == [2.0, 0.5]
+}
+
+# eval-run: compiler, 3 tests: Hgraph ports whose known struct goes with them into a parent's type, a part of another connection and a child graph #3967

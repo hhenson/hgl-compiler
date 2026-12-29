@@ -41,6 +41,30 @@ namespace detail {
 
 using SchemaMeta = hgraph::TSValueTypeMetaData;
 
+struct GivenFacts;
+using GivenFactsRef = std::shared_ptr<const GivenFacts>;
+
+/// What `source` says itself: that it, or a child of a structural one, stands
+/// for none. Null where it says nothing.
+GivenFactsRef facts_of(const hgraph::WiringPortRef& source);
+
+} // namespace detail
+
+/// A connection of a type with a plain abstract struct in it, and what the graph
+/// knows of it that its schema does not say (TIME-9a.1). A connection made of
+/// others keeps both of each.
+struct GivenSource {
+    GivenSource() = default;
+    GivenSource(hgraph::WiringPortRef own) : source(std::move(own)), facts(detail::facts_of(source)) {}
+    GivenSource(hgraph::WiringPortRef own, detail::GivenFactsRef known)
+        : source(std::move(own)), facts(std::move(known)) {}
+
+    hgraph::WiringPortRef source;
+    detail::GivenFactsRef facts;
+};
+
+namespace detail {
+
 /// What the value bundle `T` of a struct's schema is a schema of: the struct,
 /// and of hgraph's held form of a struct (`HeldNominalBundle`, RFC 0046), whose
 /// fields' own forms are not the ones its ordinary bundle has, that struct.
@@ -121,13 +145,16 @@ hgraph::WiringPortRef declared_view(const hgraph::WiringPortRef& source, const S
 
 /// The child of `own`, given for `declared`, that is the child of `declared` at
 /// `at`: a struct has each field of its parent, by its name.
-hgraph::WiringPortRef given_child(const hgraph::WiringPortRef& own, std::size_t at, const SchemaMeta* declared);
+GivenSource given_child(const GivenSource& own, std::size_t at, const SchemaMeta* declared);
+
+/// The structural source of `schema` with `children`, and what is known of each.
+GivenSource structural_given(const SchemaMeta* schema, std::vector<GivenSource> children);
 
 /// `own`, given for `declared`, with `part` for the child of `declared` at `at`
 /// (EXPR-15). It keeps its struct, and each other child of it. None where `own`
 /// is of no other struct than the declared one.
-std::optional<hgraph::WiringPortRef> replaced_given_child(const hgraph::WiringPortRef& own, std::size_t at,
-                                                          hgraph::WiringPortRef part, const SchemaMeta* declared);
+std::optional<GivenSource> replaced_given_child(const GivenSource& own, std::size_t at, GivenSource part,
+                                                const SchemaMeta* declared);
 
 /// `own`, a connection of the wiring around, in the child graph `child`, whose
 /// input `boundary` is that connection as `declared`.
@@ -155,7 +182,7 @@ class SelectedStruct {
 
     /// Takes the struct of one more connection, null of one that stands for none.
     void take(const SchemaMeta* given);
-    void take(const hgraph::WiringPortRef& source) { take(stands_for_none(source) ? nullptr : source.schema); }
+    void take(const GivenSource& given);
 
     /// Whether every connection taken stands for none.
     [[nodiscard]] bool none() const { return selected_ == nullptr; }
@@ -177,8 +204,7 @@ void check_whole(const hgraph::WiringPortRef& own, std::source_location where);
 
 /// Whether the graph has a whole value of `own` to give, `parts` what it was
 /// given for each key where it made it.
-bool is_whole(const hgraph::WiringPortRef& own,
-              const std::vector<std::pair<hgraph::Value, hgraph::WiringPortRef>>* parts);
+bool is_whole(const hgraph::WiringPortRef& own, const std::vector<std::pair<hgraph::Value, GivenSource>>* parts);
 
 /// What is wired for a struct known only as its graph is built.
 struct StructWiring {
@@ -199,19 +225,47 @@ void register_given();
 
 /// The connection given for a key of a dictionary, or a position of a growing
 /// list, that a graph makes.
-using GivenParts = std::vector<std::pair<hgraph::Value, hgraph::WiringPortRef>>;
+using GivenParts = std::vector<std::pair<hgraph::Value, GivenSource>>;
 
-/// What a port of a type with a plain abstract struct in it holds beside the
-/// declared fields, for a child graph that takes it (given_branches.h).
-struct GivenPort {
-    hgraph::WiringPortRef own;
-    std::shared_ptr<const GivenParts> parts;
-    /// A part, one of `parts`, in the wiring of the port. Empty where each is
-    /// of that wiring already.
-    std::function<hgraph::WiringPortRef(const hgraph::WiringPortRef&)> reach;
+/// A source of the wiring around, in a child graph that reads it.
+using Reach = std::function<hgraph::WiringPortRef(const hgraph::WiringPortRef&)>;
+
+/// What a graph knows of a connection beside its schema.
+struct GivenFacts {
+    /// The struct of a connection that a moving key or index selects from
+    /// connections that all have it. The connection has the declared fields alone.
     const SchemaMeta* known = nullptr;
+    /// Whether it stands for none: an `else` left out, or a case that fails.
     bool none = false;
+    /// What is known of each child of its own schema. Empty where nothing is.
+    std::vector<GivenFactsRef> children{};
+    /// What each key was given, where a graph made it of its parts.
+    std::shared_ptr<const GivenParts> parts{};
+    /// A source of `parts`, in the wiring of the connection. Empty where each is
+    /// of that wiring already.
+    Reach reach{};
 };
+
+/// `facts` of a connection in a child graph, which reaches a part by `reach` as
+/// it is read.
+GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach);
+
+/// The connection given for one of the parts of `facts`.
+GivenSource given_part(const GivenFacts& facts, const GivenSource& part);
+
+/// `source` as a port of `S` keeps it.
+template <class S>
+hgraph::Port<S> given_port(hgraph::Wiring* wiring, GivenSource given) {
+    if constexpr (holds_abstract<S>) {
+        return hgraph::Port<S>{wiring, std::move(given)};
+    } else {
+        return hgraph::Port<S>{wiring, std::move(given.source)};
+    }
+}
+
+/// A child of the schema `S`, in a connection that a graph makes of others.
+template <class S>
+using child_source_t = std::conditional_t<holds_abstract<S>, GivenSource, hgraph::WiringPortRef>;
 
 } // namespace detail
 
@@ -233,9 +287,9 @@ constexpr bool moves(IndexSource source, i64 offset) {
 
 /// The connection that `port` was given.
 template <class S>
-hgraph::WiringPortRef own_source(const hgraph::Port<S>& port) {
+detail::child_source_t<S> own_source(const hgraph::Port<S>& port) {
     if constexpr (detail::holds_abstract<S>) {
-        return port.own();
+        return port.given();
     } else {
         return port.erased();
     }
@@ -261,11 +315,13 @@ class hgraph::Port<S> {
     explicit Port(WiringPortRef source) : Port(nullptr, std::move(source)) {}
     Port(Wiring& wiring, WiringPortRef source) : Port(&wiring, std::move(source)) {}
     /// `source` may be of a struct that inherits from the one declared.
-    Port(Wiring* wiring, WiringPortRef source)
-        : wiring_(wiring), declared_(hglrt::detail::declared_view(source, meta())) {
-        none_ = hglrt::detail::stands_for_none(source);
-        if (hglrt::detail::is_given(source, meta())) {
-            own_ = std::move(source);
+    Port(Wiring* wiring, WiringPortRef source) : Port(wiring, hglrt::GivenSource{std::move(source)}) {}
+    Port(Wiring& wiring, hglrt::GivenSource given) : Port(&wiring, std::move(given)) {}
+    Port(Wiring* wiring, hglrt::GivenSource given)
+        : wiring_(wiring), declared_(hglrt::detail::declared_view(given.source, meta())),
+          facts_(std::move(given.facts)) {
+        if (hglrt::detail::is_given(given.source, meta())) {
+            own_ = std::move(given.source);
         }
     }
     /// TIME-9a.1: a `Round` given for a `Shape` stays a `Round`.
@@ -301,49 +357,35 @@ class hgraph::Port<S> {
 
     /// The connection given.
     [[nodiscard]] const WiringPortRef& own() const { return own_ ? *own_ : declared_; }
+    /// The connection given, and what is known of it.
+    [[nodiscard]] hglrt::GivenSource given() const { return {own(), facts_}; }
+    [[nodiscard]] const hglrt::detail::GivenFactsRef& facts() const { return facts_; }
+    void set_facts(hglrt::detail::GivenFacts facts) {
+        facts_ = std::make_shared<const hglrt::detail::GivenFacts>(std::move(facts));
+    }
+    void set_facts(hglrt::detail::GivenFactsRef facts) { facts_ = std::move(facts); }
+
     /// What each key was given, where a graph made this of its parts.
-    [[nodiscard]] const hglrt::detail::GivenParts* parts() const { return parts_.get(); }
+    [[nodiscard]] const hglrt::detail::GivenParts* parts() const {
+        return facts_ != nullptr ? facts_->parts.get() : nullptr;
+    }
     void set_parts(hglrt::detail::GivenParts parts) {
-        parts_ = std::make_shared<const hglrt::detail::GivenParts>(std::move(parts));
+        set_facts({.parts = std::make_shared<const hglrt::detail::GivenParts>(std::move(parts))});
     }
     /// One of `parts()` as this port's wiring takes it.
-    [[nodiscard]] Port<hglrt::detail::part_schema_t<S>> part(const WiringPortRef& given) const {
-        Port<hglrt::detail::part_schema_t<S>> part{wiring_, reach_ ? reach_(given) : given};
-        part.none_ = hglrt::detail::stands_for_none(given);
-        return part;
+    [[nodiscard]] Port<hglrt::detail::part_schema_t<S>> part(const hglrt::GivenSource& given) const {
+        return {wiring_, hglrt::detail::given_part(*facts_, given)};
     }
-    /// True of a connection that stands for none: an `else` left out, or a case
-    /// that fails. It has no struct to compare with another's (TIME-9a.1).
-    [[nodiscard]] bool stands_for_none() const { return none_; }
+    /// True of a connection that stands for none. It has no struct to compare
+    /// with another's (TIME-9a.1).
+    [[nodiscard]] bool stands_for_none() const { return facts_ != nullptr && facts_->none; }
 
-    /// The struct of a connection that a moving key or index selects from
-    /// connections that all have it, where this port has the declared fields
-    /// alone. Null otherwise.
-    [[nodiscard]] const TSValueTypeMetaData* known() const { return known_; }
-    void set_known(const TSValueTypeMetaData* schema) { known_ = schema; }
+    /// The struct of a connection that has the declared fields alone
+    /// (`GivenFacts::known`). Null otherwise.
+    [[nodiscard]] const TSValueTypeMetaData* known() const { return facts_ != nullptr ? facts_->known : nullptr; }
     /// The struct of the connection given, null of one that stands for none.
     [[nodiscard]] const TSValueTypeMetaData* given_struct() const {
-        return none_ ? nullptr : known_ != nullptr ? known_ : own().schema;
-    }
-    /// Takes what `selected` says of the connections this is selected from.
-    void set_selected(const hglrt::detail::SelectedStruct& selected) {
-        none_ = selected.none();
-        known_ = selected.common();
-    }
-
-    /// What this port holds beside the declared fields.
-    [[nodiscard]] hglrt::detail::GivenPort given() const { return {own(), parts_, reach_, known_, none_}; }
-    /// Holds what `given`, a port of the wiring around, does, as this port's
-    /// wiring, a child of that one, reaches it: a part is captured as it is read.
-    void take_given(const hglrt::detail::GivenPort& given) {
-        parts_ = given.parts;
-        known_ = given.known;
-        none_ = given.none;
-        if (parts_ != nullptr) {
-            reach_ = [child = wiring_, around = given.reach](const WiringPortRef& part) {
-                return child->capture_outer_source(around ? around(part) : part);
-            };
-        }
+        return stands_for_none() ? nullptr : known() != nullptr ? known() : own().schema;
     }
 
   private:
@@ -355,10 +397,7 @@ class hgraph::Port<S> {
     Wiring* wiring_{nullptr};
     WiringPortRef declared_{};
     std::optional<WiringPortRef> own_{};
-    std::shared_ptr<const hglrt::detail::GivenParts> parts_{};
-    std::function<WiringPortRef(const WiringPortRef&)> reach_{};
-    const TSValueTypeMetaData* known_{nullptr};
-    bool none_{false};
+    hglrt::detail::GivenFactsRef facts_{};
 };
 
 namespace hglrt {
@@ -375,8 +414,9 @@ bool graph_is(const hgraph::Port<S>& port, std::source_location where = std::sou
         if (port.known() != nullptr) {
             return detail::struct_is(port.known(), hgraph::schema_descriptor<R>::ts_meta(), where);
         }
+        return detail::struct_is(port.own().schema, hgraph::schema_descriptor<R>::ts_meta(), where);
     }
-    return detail::struct_is(own_source(port).schema, hgraph::schema_descriptor<R>::ts_meta(), where);
+    return detail::struct_is(port.erased().schema, hgraph::schema_descriptor<R>::ts_meta(), where);
 }
 
 /// What `shape as Round` of a plain connection gives in a graph (EXPR-34,
@@ -396,16 +436,17 @@ GraphCast<R> graph_cast(const hgraph::Port<S>& port, std::source_location where 
     if (!graph_is<R>(port, where)) {
         return {};
     }
-    if constexpr (detail::holds_abstract<S>) {
-        if (port.known() != nullptr) {
-            detail::not_carried(port.known(), where);
-        }
-    }
     if constexpr (detail::given_as<S, R>) {
         // A `Round` as a `Shape` is given for one, as where a call widens it.
         return {hgraph::Port<R>{port}};
+    } else {
+        if constexpr (detail::holds_abstract<S>) {
+            if (port.known() != nullptr) {
+                detail::not_carried(port.known(), where);
+            }
+        }
+        return {detail::given_port<R>(port.wiring(), own_source(port))};
     }
-    return {hgraph::Port<R>{port.wiring(), own_source(port)}};
 }
 
 } // namespace hglrt

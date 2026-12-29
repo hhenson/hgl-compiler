@@ -407,13 +407,23 @@ pub(super) struct HeldBack {
 
 impl HeldBack {
     /// That of the argument `id`, wired as `port`.
-    pub(super) fn of(emitter: &mut Emitter, id: usize, port: &str, indent: &str) -> Self {
+    pub(super) fn of(
+        emitter: &mut Emitter,
+        id: usize,
+        port: &str,
+        at: Location,
+        indent: &str,
+    ) -> Self {
         let name = super::names::temporary("held_back", emitter.temporary());
+        let at = emitter.source_location(at);
         Self {
             parameter: format!(
                 "::hgraph::In<\"held_back_{id}\", ::hgraph::TS<::hgraph::Bool>, ::hgraph::InputValidity::Unchecked> {name}"
             ),
-            port: format!("::{}::held_back_port({WIRING}, {port})", runtime::NAMESPACE),
+            port: format!(
+                "::{}::held_back_port({WIRING}, {port}, {at})",
+                runtime::NAMESPACE
+            ),
             admission: format!("{indent}if ({name}.valid() && {name}.value()) return;\n"),
         }
     }

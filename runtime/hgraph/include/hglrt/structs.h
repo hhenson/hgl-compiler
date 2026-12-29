@@ -398,8 +398,8 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
     // TIME-9a.1: a part has the struct it was given.
     if constexpr (detail::holds_abstract<S>) {
         const auto* declared = hgraph::schema_descriptor<S>::ts_meta();
-        if (detail::is_given(port.own(), declared)) {
-            return hgraph::Port<Field>{port.wiring(), detail::given_child(port.own(), I, declared)};
+        if (port.facts() != nullptr || detail::is_given(port.own(), declared)) {
+            return detail::given_port<Field>(port.wiring(), detail::given_child(port.given(), I, declared));
         }
     }
     // MAP-2, MAP-8, END-10: split_reference presents a REF<S> as a Port<S>.
@@ -441,25 +441,37 @@ hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
     if constexpr (detail::holds_abstract<S>) {
         // TIME-9a.1: `shape.name = name` leaves a `Round` a `Round`, with every
         // field that `Shape` does not declare.
-        if (auto made = detail::replaced_given_child(whole.own(), I, own_source(part),
+        if (auto made = detail::replaced_given_child(whole.given(), I, own_source(part),
                                                      hgraph::schema_descriptor<S>::ts_meta())) {
             return hgraph::Port<S>{whole.wiring(), std::move(*made)};
         }
     }
-    std::vector<hgraph::WiringPortRef> children;
+    std::vector<detail::child_source_t<S>> children;
     children.reserve(detail::field_count<S>);
     // A fold over the positions: each is `part` at `I`, and `whole`'s
     // own child at any other.
     [&]<std::size_t... J>(std::index_sequence<J...>) {
-        ((children.push_back(J == I ? own_source(part) : own_source(field_port<J>(whole)))), ...);
+        const auto add = [&]<std::size_t At>() {
+            if constexpr (At == I) {
+                children.push_back(own_source(part));
+            } else {
+                children.push_back(own_source(field_port<At>(whole)));
+            }
+        };
+        (add.template operator()<J>(), ...);
     }(std::make_index_sequence<detail::field_count<S>>{});
-    hgraph::Port<S> made{whole.wiring(),
-                         hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<S>::ts_meta(),
-                                                                  std::move(children))};
+    const auto* schema = hgraph::schema_descriptor<S>::ts_meta();
     if constexpr (detail::holds_abstract<S>) {
-        made.set_known(whole.known());
+        auto made = detail::structural_given(schema, std::move(children));
+        if (whole.known() != nullptr) {
+            detail::GivenFacts facts = made.facts != nullptr ? *made.facts : detail::GivenFacts{};
+            facts.known = whole.known();
+            made.facts = std::make_shared<const detail::GivenFacts>(std::move(facts));
+        }
+        return hgraph::Port<S>{whole.wiring(), std::move(made)};
+    } else {
+        return hgraph::Port<S>{whole.wiring(), hgraph::WiringPortRef::structural_source(schema, std::move(children))};
     }
-    return made;
 }
 
 namespace detail {

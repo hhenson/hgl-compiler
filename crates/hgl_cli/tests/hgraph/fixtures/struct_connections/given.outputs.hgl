@@ -3,17 +3,7 @@ module given.outputs
 # CTRL-14: each of several connections that a selection gives has a sample of its
 # own, also where a branch takes a plain abstract struct.
 
-abstract struct Shape { name: str }
-
-struct Round : Shape { radius: f64 }
-
-struct Square : Shape { side: f64 }
-
-fn radius(shape: Shape) -> f64 {
-    let round = shape as Round
-    if round == null { return 0.0 }
-    return round.radius
-}
+use given.shapes::{Shape, Round, radius}
 
 fn count(x: f64) -> i64 {
     state n: i64 = 0

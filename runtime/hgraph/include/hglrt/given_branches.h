@@ -90,7 +90,7 @@ class GivenBranches {
     };
 
     template <class P>
-    static detail::GivenPort given(const hgraph::Port<P>& input) {
+    static GivenSource given(const hgraph::Port<P>& input) {
         if constexpr (detail::holds_abstract<P>) {
             return input.given();
         } else {
@@ -112,9 +112,12 @@ class GivenBranches {
                 auto boundary = hgraph::WiringPortRef::boundary_source(at, {}, schema);
                 if constexpr (detail::holds_abstract<typename P::schema>) {
                     const auto& input = given_.at(at - (takes_key ? 1 : 0));
-                    P port{*made.child, detail::within_child(*made.child, input.own, boundary, schema)};
-                    port.take_given(input);
-                    return port;
+                    // A part is captured as it is read.
+                    const detail::Reach reach = [child = made.child.get()](const hgraph::WiringPortRef& part) {
+                        return child->capture_outer_source(part);
+                    };
+                    return P{*made.child, GivenSource{detail::within_child(*made.child, input.source, boundary, schema),
+                                                      detail::reached(input.facts, reach)}};
                 } else {
                     return P{*made.child, std::move(boundary)};
                 }
@@ -222,10 +225,8 @@ class GivenBranches {
                 hgraph::Port<S> result{wiring_,
                                        detail::selected_result(wiring_, selector.erased(), selected, selected, 0)};
                 if constexpr (detail::plain_abstract<S>) {
-                    result.set_selected(selected_);
-                    if (joined_ != nullptr) {
-                        result.set_known(nullptr);
-                    }
+                    result.set_facts({.known = joined_ != nullptr ? nullptr : selected_.common(),
+                                      .none = selected_.none()});
                 }
                 return result;
             }
@@ -242,7 +243,7 @@ class GivenBranches {
 
     hgraph::Wiring& wiring_;
     std::vector<hgraph::WiringPortRef> inputs_;
-    std::vector<detail::GivenPort> given_;
+    std::vector<GivenSource> given_;
     std::vector<Open> open_;
     std::optional<Open> fallback_;
     /// The struct of what the branches give, and that struct where each gives

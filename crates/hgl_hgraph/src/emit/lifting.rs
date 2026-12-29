@@ -419,7 +419,7 @@ impl Emitter<'_> {
                     let mut port = printer.supply(self, scope, &input.from);
                     if given.get(id) == Some(&Given::Whole) && admit.fallback.is_some() {
                         port = Printer::hold(self, scope, "whole", "auto", port);
-                        let held = HeldBack::of(self, id, &port, &indent);
+                        let held = HeldBack::of(self, id, &port, at, &indent);
                         admission.push_str(&held.admission);
                         held_back.push(held);
                     }

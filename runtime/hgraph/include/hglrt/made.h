@@ -38,6 +38,11 @@ hgraph::Port<S> structural(hgraph::Wiring& wiring, std::vector<hgraph::WiringPor
     return hgraph::Port<S>{wiring, hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<S>::ts_meta(),
                                                                             std::move(children))};
 }
+template <class S>
+    requires holds_abstract<S>
+hgraph::Port<S> structural(hgraph::Wiring& wiring, std::vector<GivenSource> children) {
+    return given_port<S>(&wiring, structural_given(hgraph::schema_descriptor<S>::ts_meta(), std::move(children)));
+}
 
 /// The structural port of a fixed list of `C` of as many children as there
 /// are, a count known when the graph is built.
@@ -111,7 +116,7 @@ struct MadeDictionaryKeyed {
 template <class S, class... P>
     requires(sizeof...(P) == detail::field_count<S>)
 hgraph::Port<S> made(hgraph::Wiring& wiring, const P&... parts) {
-    std::vector<hgraph::WiringPortRef> children;
+    std::vector<detail::child_source_t<S>> children;
     children.reserve(sizeof...(P));
     [&]<std::size_t... I>(std::index_sequence<I...>) {
         const auto add = [&]<std::size_t J>(const hgraph::Port<typename detail::field_of<J, S>::schema>& part) {
@@ -144,7 +149,7 @@ hgraph::Port<hgraph::TSL<C, N>> replaced_element(const hgraph::Port<hgraph::TSL<
                                                  std::source_location where = std::source_location::current()) {
     constexpr auto size = detail::list_schema<hgraph::TSL<C, N>>::size;
     const auto position = detail::list_position(index, size, where);
-    std::vector<hgraph::WiringPortRef> children;
+    std::vector<detail::child_source_t<C>> children;
     children.reserve(size);
     for (std::size_t at = 0; at < size; ++at) {
         children.push_back(at == position ? own_source(part)
@@ -155,21 +160,24 @@ hgraph::Port<hgraph::TSL<C, N>> replaced_element(const hgraph::Port<hgraph::TSL<
 
 /// `[bid, ask]` where a `list<T>` is expected, and a list that a loop makes
 /// whose count is known when the graph is built (EXPR-9, EXPR-17): the
-/// connection of the growing list whose elements are `children`. One with no
+/// connection of the growing list whose elements are `made_of`. One with no
 /// element is the constant empty list, valid from when the graph starts.
 template <class C>
-hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<hgraph::WiringPortRef> children) {
-    if (children.empty()) {
+hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detail::child_source_t<C>> made_of) {
+    if (made_of.empty()) {
         using Whole = schema_value_t<hgraph::TSL<C>>;
         return constant<Whole, hgraph::TSL<C>>(wiring, Whole{});
     }
     detail::GivenParts given;
+    std::vector<hgraph::WiringPortRef> children;
     if constexpr (detail::holds_abstract<C>) {
         // TIME-9a.1: a reader of a position in this graph has what it was given.
-        for (auto& child : children) {
-            given.emplace_back(hgraph::Value{}, child);
-            child = detail::declared_view(child, hgraph::schema_descriptor<C>::ts_meta());
+        for (auto& part : made_of) {
+            children.push_back(detail::declared_view(part.source, hgraph::schema_descriptor<C>::ts_meta()));
+            given.emplace_back(hgraph::Value{}, std::move(part));
         }
+    } else {
+        children = std::move(made_of);
     }
     std::vector<hgraph::Port<void>> moved;
     if constexpr (key_ticks::KeyTicks<C>::any) {
@@ -216,25 +224,28 @@ hgraph::Port<hgraph::TSL<V>> published_map_positions(hgraph::Wiring& wiring,
 /// written last".
 template <class K, class V, std::size_t N>
 hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K (&keys)[N],
-                                                const hgraph::WiringPortRef (&children)[N]) {
+                                                const detail::child_source_t<V> (&children)[N]) {
     list<K> held;
-    std::vector<hgraph::WiringPortRef> parts;
+    std::vector<detail::child_source_t<V>> made_of;
     dict<K, std::size_t> positions;
     for (std::size_t at = 0; at < N; ++at) {
-        const auto [found, added] = positions.try_emplace(keys[at], parts.size());
+        const auto [found, added] = positions.try_emplace(keys[at], made_of.size());
         if (added) {
             held.push_back(keys[at]);
-            parts.push_back(children[at]);
+            made_of.push_back(children[at]);
         } else {
-            parts[found->second] = children[at];
+            made_of[found->second] = children[at];
         }
     }
     detail::GivenParts given;
+    std::vector<hgraph::WiringPortRef> parts;
     if constexpr (detail::holds_abstract<V>) {
-        for (std::size_t at = 0; at < parts.size(); ++at) {
-            given.emplace_back(hgraph::Value{K(held[at])}, parts[at]);
-            parts[at] = detail::declared_view(parts[at], hgraph::schema_descriptor<V>::ts_meta());
+        for (std::size_t at = 0; at < made_of.size(); ++at) {
+            parts.push_back(detail::declared_view(made_of[at].source, hgraph::schema_descriptor<V>::ts_meta()));
+            given.emplace_back(hgraph::Value{K(held[at])}, std::move(made_of[at]));
         }
+    } else {
+        parts = std::move(made_of);
     }
     const auto with_given = [&](hgraph::Port<hgraph::TSD<K, V>> made) {
         if constexpr (detail::holds_abstract<V>) {
@@ -267,7 +278,18 @@ hgraph::Port<V> selected_from(const GivenParts& parts, const Select& select) {
         for (const auto& part : parts) {
             selected.take(part.second);
         }
-        made.set_selected(selected);
+        made.set_facts({.known = selected.common(), .none = selected.none()});
+    }
+    return made;
+}
+
+/// A connection that `select` wires, selected from `whole`, whose parts the graph
+/// does not know. One of none is none.
+template <class V, class S, class Select>
+hgraph::Port<V> selected_of(const hgraph::Port<S>& whole, const Select& select) {
+    hgraph::Port<V> made = select();
+    if (whole.stands_for_none()) {
+        made.set_facts({.none = true});
     }
     return made;
 }
@@ -280,7 +302,7 @@ hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const 
                               const Select& select) {
     const auto* parts = values.parts();
     if (parts == nullptr) {
-        return select();
+        return detail::selected_of<V>(values, select);
     }
     if (index == nullptr || moves(source, *index)) {
         return detail::selected_from<V>(*parts, select);
@@ -299,7 +321,7 @@ hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const s
                             IndexSource source, const Select& select) {
     const auto* parts = book.parts();
     if (parts == nullptr) {
-        return select();
+        return detail::selected_of<V>(book, select);
     }
     if (key == nullptr || source == IndexSource::moving) {
         return detail::selected_from<V>(*parts, select);

@@ -198,6 +198,12 @@ fn a_selection_says_what_it_selects_from_and_a_cast_waits_for_its_turn() {
         "    return 0.0\n",
         "}\n",
         "const fn number() -> bool => 3 is i64\n",
+        "fn listed(xs: list<Shape>, at: i64) -> bool {\n",
+        "    let ys: list<Shape, 1> = [xs[at]]\n",
+        "    return asked(ys[0])\n",
+        "}\n",
+        "const fn title(n: i64, shape: Shape?) -> str => if shape == null { \"\" } else { shape.name }\n",
+        "fn titled(shape: Shape, n: i64) -> str => title(n, shape)\n",
     ));
     for expected in [
         "::hglrt::IndexSource::fixed, ",
@@ -205,6 +211,11 @@ fn a_selection_says_what_it_selects_from_and_a_cast_waits_for_its_turn() {
         "::hglrt::IndexSource::at_build, ",
         "(flag_hgl && (::hglrt::graph_cast<",
         "::hglrt::is_struct<::hgraph::Int>(::hgraph::Int(3))",
+        // A part keeps what is known of it.
+        "::std::vector<::hglrt::GivenSource> ",
+        "::hglrt::detail::structural<",
+        // Either node of a lifted call says where a struct is unknown.
+        "::hglrt::held_back_port(wiring_, whole_01_, ::std::source_location::current())",
     ] {
         assert!(unit.contains(expected), "no `{expected}` in\n{unit}");
     }

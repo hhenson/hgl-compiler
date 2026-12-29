@@ -47,6 +47,22 @@ WiringPortRef child_of(const WiringPortRef& source, std::size_t at) {
     return projected_child(source, at, child_schema(source.schema, at), unbound);
 }
 
+/// What `facts` says of the child at `at`. A part of none is none.
+GivenFactsRef facts_of_child(const GivenFactsRef& facts, std::size_t at) {
+    if (facts == nullptr || facts->none) {
+        return facts;
+    }
+    return at < facts->children.size() ? facts->children[at] : nullptr;
+}
+
+/// The facts of a connection with `children`, null where none has any.
+GivenFactsRef facts_with(std::vector<GivenFactsRef> children) {
+    if (std::ranges::all_of(children, [](const auto& child) { return child == nullptr; })) {
+        return nullptr;
+    }
+    return std::make_shared<const GivenFacts>(GivenFacts{.children = std::move(children)});
+}
+
 /// Whether `schema` is of another struct than `declared`, which it inherits from.
 bool is_other_struct(const SchemaMeta* schema, const SchemaMeta* declared) {
     return schema != declared && is_struct(schema) && is_abstract(declared) &&
@@ -157,27 +173,85 @@ WiringPortRef declared_view(const WiringPortRef& source, const SchemaMeta* decla
     std::vector<WiringPortRef> children;
     children.reserve(child_count(declared));
     for (std::size_t at = 0; at < child_count(declared); ++at) {
-        children.push_back(declared_view(given_child(source, at, declared), child_schema(declared, at)));
+        const std::size_t place = is_other_struct(source.schema, declared) ? place_in(source.schema, at, declared) : at;
+        children.push_back(declared_view(child_of(source, place), child_schema(declared, at)));
     }
     return WiringPortRef::structural_source(declared, std::move(children));
 }
 
-WiringPortRef given_child(const WiringPortRef& own, std::size_t at, const SchemaMeta* declared) {
-    return child_of(own, is_other_struct(own.schema, declared) ? place_in(own.schema, at, declared) : at);
+GivenSource given_child(const GivenSource& own, std::size_t at, const SchemaMeta* declared) {
+    const auto* schema = own.source.schema;
+    const std::size_t place = is_other_struct(schema, declared) ? place_in(schema, at, declared) : at;
+    return {child_of(own.source, place), facts_of_child(own.facts, place)};
 }
 
-std::optional<WiringPortRef> replaced_given_child(const WiringPortRef& own, std::size_t at, WiringPortRef part,
-                                                  const SchemaMeta* declared) {
-    if (!is_other_struct(own.schema, declared)) {
+GivenSource structural_given(const SchemaMeta* schema, std::vector<GivenSource> children) {
+    std::vector<WiringPortRef> sources;
+    std::vector<GivenFactsRef> facts;
+    sources.reserve(children.size());
+    facts.reserve(children.size());
+    for (auto& child : children) {
+        sources.push_back(std::move(child.source));
+        facts.push_back(std::move(child.facts));
+    }
+    return {WiringPortRef::structural_source(schema, std::move(sources)), facts_with(std::move(facts))};
+}
+
+std::optional<GivenSource> replaced_given_child(const GivenSource& own, std::size_t at, GivenSource part,
+                                                const SchemaMeta* declared) {
+    const auto* schema = own.source.schema;
+    if (!is_other_struct(schema, declared)) {
         return std::nullopt;
     }
-    const std::size_t place = place_in(own.schema, at, declared);
-    std::vector<WiringPortRef> children;
-    children.reserve(own.schema->field_count());
-    for (std::size_t from = 0; from < own.schema->field_count(); ++from) {
-        children.push_back(from == place ? std::move(part) : child_of(own, from));
+    const std::size_t place = place_in(schema, at, declared);
+    std::vector<GivenSource> children;
+    children.reserve(schema->field_count());
+    for (std::size_t from = 0; from < schema->field_count(); ++from) {
+        children.push_back(from == place ? std::move(part) : given_child(own, from, schema));
     }
-    return WiringPortRef::structural_source(own.schema, std::move(children));
+    auto made = structural_given(schema, std::move(children));
+    if (own.facts != nullptr && own.facts->known != nullptr) {
+        GivenFacts facts = made.facts != nullptr ? *made.facts : GivenFacts{};
+        facts.known = own.facts->known;
+        made.facts = std::make_shared<const GivenFacts>(std::move(facts));
+    }
+    return made;
+}
+
+GivenFactsRef facts_of(const WiringPortRef& source) {
+    if (stands_for_none(source)) {
+        return std::make_shared<const GivenFacts>(GivenFacts{.none = true});
+    }
+    if (source.schema == nullptr || !source.is_structural_source()) {
+        return nullptr;
+    }
+    std::vector<GivenFactsRef> children;
+    children.reserve(child_count(source.schema));
+    for (std::size_t at = 0; at < child_count(source.schema); ++at) {
+        children.push_back(facts_of(child_of(source, at)));
+    }
+    return facts_with(std::move(children));
+}
+
+GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach) {
+    if (facts == nullptr || (facts->parts == nullptr && facts->children.empty())) {
+        return facts;
+    }
+    GivenFacts made = *facts;
+    if (made.parts != nullptr) {
+        made.reach = facts->reach ? Reach{[around = facts->reach, reach](const WiringPortRef& part) {
+            return reach(around(part));
+        }}
+                                  : reach;
+    }
+    for (auto& child : made.children) {
+        child = reached(child, reach);
+    }
+    return std::make_shared<const GivenFacts>(std::move(made));
+}
+
+GivenSource given_part(const GivenFacts& facts, const GivenSource& part) {
+    return facts.reach ? GivenSource{facts.reach(part.source), reached(part.facts, facts.reach)} : part;
 }
 
 WiringPortRef within_child(hgraph::Wiring& child, const WiringPortRef& own, const WiringPortRef& boundary,
@@ -210,6 +284,15 @@ bool stands_for_none(const WiringPortRef& source) {
 void SelectedStruct::take(const SchemaMeta* given) {
     if (given != nullptr) {
         selected_ = selected_ == nullptr || selected_ == given ? given : declared_;
+    }
+}
+
+void SelectedStruct::take(const GivenSource& given) {
+    const auto* facts = given.facts.get();
+    if (facts == nullptr) {
+        take(given.source.schema);
+    } else if (!facts->none) {
+        take(facts->known != nullptr ? facts->known : given.source.schema);
     }
 }
 
@@ -250,7 +333,7 @@ bool is_whole(const WiringPortRef& own, const GivenParts* parts) {
     if (parts == nullptr) {
         return !open_source(own);
     }
-    return std::ranges::none_of(*parts, [](const auto& part) { return open_source(part.second); });
+    return std::ranges::none_of(*parts, [](const auto& part) { return open_source(part.second.source); });
 }
 
 void register_struct_wiring(const SchemaMeta* schema, StructWiring wiring) {

@@ -1037,8 +1037,8 @@ struct FixedElement {
 };
 
 namespace detail {
-/// The connection given for the position `at` of `values`, where the graph has
-/// one of another struct than the list declares.
+/// The connection given for the position `at` of `values`, where the graph knows
+/// more of it than the list declares.
 template <class C, auto N>
 std::optional<hgraph::Port<C>> given_position(const hgraph::Port<hgraph::TSL<C, N>>& values, std::size_t at) {
     if constexpr (list_schema<hgraph::TSL<C, N>>::growing) {
@@ -1047,8 +1047,8 @@ std::optional<hgraph::Port<C>> given_position(const hgraph::Port<hgraph::TSL<C, 
         }
     } else {
         const auto* declared = hgraph::schema_descriptor<hgraph::TSL<C, N>>::ts_meta();
-        if (is_given(values.own(), declared)) {
-            return hgraph::Port<C>{values.wiring(), given_child(values.own(), at, declared)};
+        if (values.facts() != nullptr || is_given(values.own(), declared)) {
+            return hgraph::Port<C>{values.wiring(), given_child(values.given(), at, declared)};
         }
     }
     return std::nullopt;
@@ -1096,7 +1096,7 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
         for (std::size_t at = 0; at < static_cast<std::size_t>(N); ++at) {
             selected.take(element_port(values, static_cast<i64>(at)).given_struct());
         }
-        element.set_selected(selected);
+        element.set_facts({.known = selected.common(), .none = selected.none()});
     }
     return element;
 }

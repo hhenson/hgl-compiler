@@ -2,11 +2,7 @@ module given.loops
 
 # TIME-9a, condition 3: what a node reads of the child that a loop binds.
 
-abstract struct Shape { name: str }
-
-struct Round : Shape { radius: f64 }
-
-struct Square : Shape { side: f64 }
+use given.shapes::{Shape, Round, Square}
 
 struct Pair { parts: tuple<Shape, i64> }
 

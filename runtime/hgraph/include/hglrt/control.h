@@ -156,6 +156,19 @@ void register_given() {
 }
 } // namespace detail
 
+namespace detail {
+/// The connection given as `port`, whose whole value a lifted call reads. Fails
+/// where the graph does not know its struct.
+template <class S>
+const hgraph::WiringPortRef& whole_source(const hgraph::Port<S>& port, std::source_location where) {
+    if (port.known() != nullptr) {
+        not_carried(port.known(), where);
+    }
+    check_whole(port.own(), where);
+    return port.own();
+}
+} // namespace detail
+
 /// The connection of each whole value of the struct that `port`, declared as the
 /// plain abstract struct `S`, was given, as a connection of `atomic` of that
 /// struct: what a lifted call reads (TIME-9a, condition 2). Fails with
@@ -167,25 +180,23 @@ auto whole_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
     if (port.stands_for_none()) {
         return never<Whole>(wiring);
     }
-    if (port.known() != nullptr) {
-        detail::not_carried(port.known(), where);
-    }
-    detail::check_whole(port.own(), where);
+    const auto& own = detail::whole_source(port, where);
     return hgraph::Port<Whole>{
-        wiring, detail::struct_wiring(port.own().schema)
-                    .whole(wiring, port.own(), typeid(detail::struct_of_schema_t<S>))};
+        wiring, detail::struct_wiring(own.schema).whole(wiring, own, typeid(detail::struct_of_schema_t<S>))};
 }
 
 /// Whether `whole_port` of `port` gives nothing because the struct is valid and
 /// not whole. A lifted call binds a default or a null for an invalid argument,
-/// and is not made for this one (FN-11).
+/// and is not made for this one (FN-11). It fails as `whole_port` does: C++ may
+/// wire either first.
 template <class S>
-hgraph::Port<hgraph::TS<hgraph::Bool>> held_back_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
+hgraph::Port<hgraph::TS<hgraph::Bool>> held_back_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                      std::source_location where = std::source_location::current()) {
     if (port.stands_for_none()) {
         return never<hgraph::TS<hgraph::Bool>>(wiring);
     }
-    return hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring,
-                                                  detail::struct_wiring(port.own().schema).held_back(wiring, port.own())};
+    const auto& own = detail::whole_source(port, where);
+    return hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, detail::struct_wiring(own.schema).held_back(wiring, own)};
 }
 
 /// What the node of a lifted call that asks for the keys or the size of `port`
@@ -528,7 +539,7 @@ hgraph::Port<S> branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result, i6
         auto reference =
             hgraph::graph_wiring_detail::adapt_source_for_input(wiring, types.ref(own.schema), own);
         reference.schema = own.schema;
-        return hgraph::Port<S>{wiring, std::move(reference)};
+        return hgraph::Port<S>{wiring, GivenSource{std::move(reference), result.facts()}};
     }
     detail::branch_result(wiring, result.erased(), index);
     if (detail::is_within_reference(result.erased())) {

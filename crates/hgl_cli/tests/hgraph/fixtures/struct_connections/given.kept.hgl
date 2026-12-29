@@ -3,17 +3,7 @@ module given.kept
 # TIME-9a, condition 1: what a graph has of the struct a connection was given,
 # where the connection is rebuilt, taken by a branch or selected.
 
-abstract struct Shape { name: str }
-
-struct Round : Shape { radius: f64 }
-
-struct Square : Shape { side: f64 }
-
-fn radius(shape: Shape) -> f64 {
-    let round = shape as Round
-    if round == null { return 0.0 }
-    return round.radius
-}
+use given.shapes::{Shape, Round, Square, radius}
 
 # EXPR-15: a field replaced leaves the struct, and its other fields
 fn renamed(round: Round, name: str) -> f64 {

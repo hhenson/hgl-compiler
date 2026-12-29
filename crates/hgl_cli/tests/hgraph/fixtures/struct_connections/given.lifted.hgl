@@ -3,11 +3,7 @@ module given.lifted
 # FN-11: a struct that is valid and not all valid binds no fallback, whether the
 # connection is declared as the struct or as its parent.
 
-abstract struct Shape { name: str }
-
-struct Round : Shape { radius: f64 }
-
-struct Square : Shape { side: f64 }
+use given.shapes::{Shape, Round, Square}
 
 const fn title_or(n: i64, shape: Shape?) -> str {
     if shape == null { return "none" }
@@ -26,6 +22,17 @@ fn nullable(round: Round, n: i64) -> str {
 fn defaulted(round: Round, n: i64) -> str {
     let shape: Shape = round
     return title_by(n, shape)
+}
+
+# TIME-9a, condition 2: a struct that the graph does not know, with a fallback too
+fn unknown(shape: Shape, n: i64) -> str => title_or(n, shape)
+
+fn unknown_defaulted(shape: Shape, n: i64) -> str => title_by(n, shape)
+
+test unknown {
+    let round = Round(name: "a", radius: 1.0)
+    assert raises("struct.unknown") { eval unknown(shape: [round], n: [1]) }
+    assert raises("struct.unknown") { eval unknown_defaulted(shape: [round], n: [1]) }
 }
 
 test lifted {
@@ -55,4 +62,4 @@ test lifted {
     ) == ["a", _, _, "default", "default"]
 }
 
-# eval-run: compiler, 1 test: Hgraph admission of a lifted call's whole-value node, told apart from an invalid input #3967
+# eval-run: compiler, 2 tests: Hgraph admission of a lifted call's whole-value node, told apart from an invalid input #3967
