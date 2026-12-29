@@ -300,17 +300,13 @@ fn check_ordinary_inputs(
         .map(|report| report.primary)
         .collect();
     let store = &program.body_tree;
-    let mut rejected_nullable = Vec::new();
+    let mut enclosing_invalid_nullable = HashSet::new();
     let mut reported = HashSet::new();
     // The reader queues named types after reading their arguments, so a
     // malformed nullable argument is reported before its enclosing type.
     for input in inputs {
         let key = store.annotation_key(input.owner, input.used);
-        let site = store.term_site(key);
-        if rejected_nullable
-            .iter()
-            .any(|&inner| inner != key && store.contains_term(site, inner))
-        {
+        if enclosing_invalid_nullable.contains(&key) {
             continue;
         }
         let ty = program
@@ -321,7 +317,13 @@ fn check_ordinary_inputs(
             && reported.insert((input.at, input.rule))
         {
             if input.rule == "TYPE-14" {
-                rejected_nullable.push(key);
+                let body = store.owner(input.owner);
+                for parent in body.parents.ancestors(key.term()) {
+                    let parent = body::TermKey::new(input.owner, parent.term);
+                    if !enclosing_invalid_nullable.insert(parent) {
+                        break;
+                    }
+                }
             }
             diagnostics.emit(crate::error(
                 Category::Type,
