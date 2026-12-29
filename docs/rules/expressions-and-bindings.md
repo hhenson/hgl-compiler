@@ -152,8 +152,8 @@ analyser: partial
 lowering: partial
 
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
-- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
-- Left: that composed guard.
+- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`, #2309). A temporal `if` supplies separate branches.
+- Left: that composed guard (#2309).
 
 hgraph: partial
 

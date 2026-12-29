@@ -791,11 +791,11 @@ pub enum WarningRead {
         /// The declaration, by position in its module.
         declaration: usize,
     },
-    /// Whether a binding of known type has a function type.
+    /// Whether a binding has a known value type or holds a callable.
     Binding {
         /// Where it is written.
         at: Location,
-        /// Whether its type is a function type.
+        /// Whether the binding is function-typed.
         function: bool,
     },
     /// Whether a checked anonymous function has no result.

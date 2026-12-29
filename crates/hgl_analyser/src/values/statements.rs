@@ -909,6 +909,15 @@ impl<'a> Typer<'a> {
             self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
         };
         let at = Location::new(self.env.file, name.span);
+        // ERR-10, UNIT-12: a checked lambda initializer binds a callable
+        // even though the function itself has no value type (FN-17).
+        if annotation.is_none()
+            && written
+                .as_ref()
+                .is_some_and(|value| value.ungrouped().lambda())
+        {
+            self.results.record_anonymous_binding(at);
+        }
         if kind == LocalKind::Var && binder.annotation.is_none() {
             self.check_trace_variable(&ty, at, reports_before);
         }

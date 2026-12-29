@@ -48,8 +48,13 @@ fn a_nullable_struct_refined_in_a_graph_is_projected() {
     let unit = written(concat!(
         "module m\n",
         "struct Quote { bid: i64 }\n",
+        "fn present(q: Quote?) -> bool => q != null\n",
         "fn bid(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }\n",
     ));
+    assert!(
+        unit.contains("::hglrt::CompareNull<::hgraph::TS<::hgraph::Optional<"),
+        "{unit}"
+    );
     assert!(
         unit.contains("::hglrt::ProjectNullablePayload<::hgraph::TS<::hgraph::Optional<"),
         "{unit}"

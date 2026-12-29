@@ -241,7 +241,7 @@ pub fn warn_hidden_callables(
         }
         let mut report =
             |owner: Option<OwnerId>, name: &str, at: Location, ty: &Type, suppressed: bool| {
-                let Some(function) = function_binding(ty) else {
+                let Some(function) = function_binding(ty).or_else(|| typed.get(&at).copied()) else {
                     return;
                 };
                 *typed.entry(at).or_default() |= function;
