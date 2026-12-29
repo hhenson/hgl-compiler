@@ -561,6 +561,7 @@ impl<'a> Typer<'a> {
                 }),
                 at,
                 expected: None,
+                lifted_call: None,
                 writing: false,
                 variant_proven: false,
             },

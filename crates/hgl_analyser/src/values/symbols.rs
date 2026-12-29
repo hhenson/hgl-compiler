@@ -5,6 +5,7 @@
 //! (TST-4). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::braces::AsWritten;
 use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
 use super::modes::Modes;
 use super::written::Written;
@@ -504,20 +505,21 @@ impl<'a> Typer<'a> {
         // sequence written out, again as the parameter of the candidate
         // selected. EXPR-13: "left operand, configuration entries in
         // their written order, then right operand".
-        let left_place = if read.is_none()
+        let braced_left = if read.is_none()
             && super::braces::contains_braced_literal(left.view())
             && !super::braces::contains_braced_literal(right.view())
             && let Some(identity) = identity
         {
-            let mark = self.mark();
-            let entries = config
-                .as_ref()
-                .map(|config| self.configuration(operator.symbol(), config, identity).0)
-                .unwrap_or_default();
-            let other = self.operand(1, right.clone());
-            let found = self.braced_symbol_place(identity, (&left, 0), &other, &entries, place);
-            self.take_back(mark, false);
-            found
+            // The configuration and the right operand are evidence alone here,
+            // read again below where they are written (EXPR-13).
+            let evidence = |typer: &mut Self| {
+                let entries = config
+                    .as_ref()
+                    .map(|config| typer.configuration(operator.symbol(), config, identity).0)
+                    .unwrap_or_default();
+                (entries, typer.operand(1, right.clone()))
+            };
+            Some(self.braced_operand(identity, (left.clone(), 0), evidence, place))
         } else {
             None
         };
@@ -525,12 +527,9 @@ impl<'a> Typer<'a> {
             && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
         let left_null = presence && written_null(&left);
         let right_null = presence && written_null(&right);
-        let left = match (read.take(), left_place) {
+        let left = match (read.take(), braced_left) {
             (Some(value), _) => Given::read(0, left.clone(), value),
-            (None, Some(ty)) => {
-                let value = self.read_source(&left, Some(&ty));
-                Given::read(0, left.clone(), value)
-            }
+            (None, Some(given)) => given,
             (None, None) if right_null && left.ungrouped().projection() => {
                 self.operand_with_fit(0, left, ExpressionFit::NullTest)
             }
@@ -613,36 +612,74 @@ impl<'a> Typer<'a> {
     ) -> Given {
         if super::braces::contains_braced_literal(right.view())
             && let (Some(identity), Some(left)) = (identity, left)
-            && let Some(ty) = self.braced_symbol_place(identity, (&right, 1), left, entries, place)
         {
-            let value = self.read_source(&right, Some(&ty));
-            Given::read(1, right.clone(), value)
-        } else {
-            self.operand(1, right)
+            let evidence = |_: &mut Self| (entries.to_vec(), left.clone());
+            return self.braced_operand(identity, (right, 1), evidence, place);
+        }
+        self.operand(1, right)
+    }
+
+    /// The operand `node`, which holds a brace literal, read as the type the
+    /// candidates give it, else as any operand is. `evidence` gives the
+    /// configuration's entries and the other operand. The operand is read
+    /// with nothing expected of it only where a candidate asks for that or
+    /// none gives a type, and that reading then stands: it is not made, or
+    /// paid for, a second time (EXPR-5).
+    fn braced_operand(
+        &mut self,
+        identity: OperatorRef,
+        (node, position): (SourceUse, usize),
+        evidence: impl Fn(&mut Self) -> (Vec<Given>, Given),
+        place: Option<&Type>,
+    ) -> Given {
+        let mark = self.mark();
+        let at = (&node, position);
+        let mut written = AsWritten::Unasked;
+        let mut schema = self.braced_symbol_place(identity, at, &evidence, place, &mut written);
+        if matches!(written, AsWritten::Asked) {
+            // Made with nothing after it read, and before the evidence is
+            // read again, so that each has its own locals (EXPR-13).
+            written = AsWritten::Read(Box::new(self.operand(position, node.clone())));
+            schema = self.braced_symbol_place(identity, at, &evidence, place, &mut written);
+        }
+        if let Some(ty) = schema {
+            self.take_back(mark, false);
+            let value = self.read_source(&node, Some(&ty));
+            return Given::read(position, node, value);
+        }
+        match written {
+            AsWritten::Read(given) => *given,
+            _ => self.operand(position, node),
         }
     }
 
     /// EXPR-10 and TYPE-5: give a grouped brace operand a schema only if
     /// the other operand alone determines the same place across signatures.
-    /// A candidate whose place remains generic supplies no schema; a
-    /// differing concrete candidate leaves the brace to its ordinary reading.
+    /// A candidate whose place remains generic supplies no schema; one that
+    /// takes the brace as `written`, or a differing concrete candidate,
+    /// leaves the brace to its ordinary reading. What `evidence` reads stands
+    /// while the candidates are asked, and is then taken back.
     fn braced_symbol_place(
         &mut self,
         operator: OperatorRef,
         (node, position): (&SourceUse, usize),
-        other: &Given,
-        entries: &[Given],
+        evidence: impl Fn(&mut Self) -> (Vec<Given>, Given),
         result: Option<&Type>,
+        written: &mut AsWritten,
     ) -> Option<Type> {
-        if !whole(other.ty()) || open(other.ty()) {
-            return None;
-        }
-        let mut given = entries.to_vec();
-        given.push(other.clone());
-        let target = entries.len() + position;
-        let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
-        given.insert(target, Given::read(position, node.clone(), unread));
-        self.candidate_brace_schema(operator, &mut given, target, result)
+        let mark = self.mark();
+        let (mut given, other) = evidence(self);
+        let schema = if whole(other.ty()) && !open(other.ty()) {
+            let target = given.len() + position;
+            given.push(other);
+            let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+            given.insert(target, Given::read(position, node.clone(), unread));
+            self.candidate_brace_schema(operator, &mut given, target, result, written)
+        } else {
+            None
+        };
+        self.take_back(mark, false);
+        schema
     }
 
     /// EXPR-6: read the right operand with the facts that hold on the
