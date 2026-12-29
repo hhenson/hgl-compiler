@@ -17,6 +17,7 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
@@ -62,6 +63,8 @@ mod expectations;
 mod file_order;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/formatting.rs"]
+mod formatting;
 #[path = "emit/input.rs"]
 mod input;
 #[path = "emit/keyed_fields.rs"]
@@ -2098,17 +2101,25 @@ fn windows_are_written() {
     }
 }
 
+/// The two arrival-delta checks inspect the same emitted program.
+fn window_trace() -> &'static Emitted {
+    static EMITTED: LazyLock<Emitted> = LazyLock::new(|| {
+        emit_with(
+            &[(
+                "demo.window_trace.hgl",
+                include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
+            )],
+            &hgl_hgraph::runtime::provides,
+        )
+    });
+    &EMITTED
+}
+
 /// TST-16, TYPE-11, TYPE-16, CEVAL-4: the store, eval and value helper
 /// agree on the arrival type even though a window holds a list.
 #[test]
 fn a_dictionary_trace_keeps_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted
@@ -2134,13 +2145,7 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
 /// their eval, their written traces and each written cell (#2072).
 #[test]
 fn list_and_tuple_traces_keep_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted
@@ -7448,6 +7453,35 @@ fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
                 "{bounds}\n{text}"
             );
         }
+    }
+}
+
+/// RUN-1, FN-1, FN-17a: an application's entry may take a function, named
+/// or anonymous, of either kind: the target writes its run.
+#[test]
+fn an_applications_entry_may_take_a_function() {
+    for call in [
+        "paced(square, 3)",
+        "paced(fn(n) => n + 1, 3)",
+        "composed(doubled, 3)",
+        "composed(fn(x) => doubled(x), 3)",
+    ] {
+        let source = format!(
+            "application m\n\
+             const fn square(n: i64) -> i64 => n * n\n\
+             fn doubled(x: i64) -> i64 {{ when {{ return x + x }} }}\n\
+             fn paced(g: const fn(i64) -> i64, const n: i64) -> i64 {{ yield 1s: g(n) }}\n\
+             fn composed(g: fn(i64) -> i64, const n: i64) -> i64 => g(paced(square, n))\n\
+             eval {call}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{call}");
+        let application = &emitted.output.applications[0];
+        assert!(
+            application.blocked.is_none(),
+            "{call}: {:?}",
+            application.blocked
+        );
     }
 }
 

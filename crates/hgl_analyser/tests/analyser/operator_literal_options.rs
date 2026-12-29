@@ -660,6 +660,18 @@ fn public_input_context_only_fixes_the_literals_it_types() {
     );
 }
 
+/// GEN-8, EXPR-9: when only a set candidate is available for the
+/// `any` slot, its reading succeeds without a competing list warning.
+#[test]
+fn a_written_tuple_member_leaves_its_any_sibling_open() {
+    let checked = module(concat!(
+        "operator pick<T>(xs:T)->i64\n",
+        "impl const fn pick(xs:tuple<list<i64>,set<i64>>)->i64=>1\n",
+        "const fn chosen()->i64 => pick<tuple<list<i64>,any>>(([1],[2]))\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// EXPR-9, GEN-5g: an `any` expects no collection, so brackets given to it
 /// are a list, at any depth. That list ranks before a set (#2387).
 #[test]

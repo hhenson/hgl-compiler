@@ -220,6 +220,31 @@ fn the_same_constant_is_not_the_equality_the_program_writes() {
     );
 }
 
+/// TYPE-8, TYPE-14: compare presence and contained type before the payload.
+#[test]
+fn optional_boxes_keep_their_contents_in_constant_equality() {
+    expect(
+        concat!(
+            "struct Flag<const X: bool> { v: i64 }\n",
+            "const NONE_I: i64? = null\n",
+            "const NONE_S: str? = null\n",
+            "const BOX_I: any = NONE_I\n",
+            "const BOX_S: any = NONE_S\n",
+            "const I: any? = BOX_I\n",
+            "const S: any? = BOX_S\n",
+            "const ABSENT: any? = null\n",
+            "const ONE_I: any? = 1\n",
+            "const ONE_F: any? = 1.0\n",
+            "const fn a(x: Flag<(I == ABSENT)>) -> Flag<false> => x\n",
+            "const fn b(x: Flag<(I == S)>) -> Flag<false> => x\n",
+            "const fn c(x: Flag<(ONE_I != ONE_F)>) -> Flag<true> => x\n",
+            "const fn d(x: Flag<(I == I)>) -> Flag<true> => x\n",
+            "const fn e(x: Flag<(ABSENT == null)>) -> Flag<true> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// UNIT-13: "How a constant is written is kept with it, for diagnostics
 /// ... and is never compared: a constant has one value however it is
 /// written." TYPE-18, FMT-5: a message names each type by its canonical

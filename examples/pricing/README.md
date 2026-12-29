@@ -26,8 +26,9 @@ grows.
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
   over dense traces ([TST-5][tests], [TST-6][tests]).
 - An application that runs a simulation ([UNIT-14][units],
-  [RUN-1][execution], [RUN-3][execution]), with an argument replaced from
-  the command line ([RUN-2][execution]).
+  [RUN-1][execution], [RUN-3][execution]), gives its entry a function
+  ([FN-17][functions]), and has an argument replaced from the command line
+  ([RUN-2][execution]).
 
 ## How it works
 
@@ -169,12 +170,15 @@ export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
 ```
 
 `session` replays a market: a bid each second, an ask every two, and a
-fixed skew. Its parameters are all `const`, fixed when the graph is
-built, so it can be the entry of a run ([RUN-1][execution]):
+fixed skew. It takes the pricing function too, so another one can be
+replayed over the same quotes ([FN-17][functions]). A function and a
+`const` are both fixed when the graph is built, so `session` can be the
+entry of a run ([RUN-1][execution]):
 
 ```hgl
-export fn session(const bids: list<f64>, const asks: list<f64>, const skew_bps: f64 = 0.0) -> f64 {
-    return fair(ticks(bids), ticks(asks, every: 2s), skew_bps)
+export fn session(price: fn(f64, f64, f64) -> f64, const bids: list<f64>, const asks: list<f64>,
+                  const skew_bps: f64 = 0.0) -> f64 {
+    return price(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 ```
 
@@ -220,14 +224,15 @@ test the_widest_spread_is_published_when_it_grows {
 
 The application runs `session` as a simulation: `eval` runs the cycles
 one after another in logical time, without waiting, until nothing is
-scheduled ([UNIT-14][units], [RUN-3][execution]):
+scheduled ([UNIT-14][units], [RUN-3][execution]). It gives `fair` as the
+pricing function:
 
 ```hgl
 application examples.pricing.backtest
 
-use examples.pricing::{session}
+use examples.pricing::{fair, session}
 
-eval session(bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
+eval session(price: fair, bids: [99.0, 99.5, 100.0, 100.5], asks: [101.0, 101.5])
 ```
 
 The previous close and its venue can supply an opening reference before
