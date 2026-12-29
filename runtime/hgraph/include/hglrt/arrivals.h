@@ -378,6 +378,17 @@ class MergedParts {
         }(all);
         return any ? std::optional<D>{std::move(made)} : std::nullopt;
     }
+    /// `MergedNullable`'s, of each part that has one.
+    void supersede() {
+        const auto one = []<class Part>(MergedEntry<Part>& held) {
+            if constexpr (requires { held.set->supersede(); }) {
+                if (held.set.has_value()) {
+                    held.set->supersede();
+                }
+            }
+        };
+        std::apply([&](auto&... held) { (one(held), ...); }, parts_);
+    }
     [[nodiscard]] D after() {
         D made{};
         const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
@@ -748,10 +759,10 @@ class MergedNullable {
     static constexpr bool keeps_size = false;
     using Delta = nullable_delta<T, D>;
 
-    explicit MergedNullable(bool) {}
+    explicit MergedNullable(bool fresh) : fresh_(fresh) {}
     [[nodiscard]] bool takes(const Delta& change) const {
         if (!change.value.has_value()) {
-            return true;
+            return !needs_payload_;
         }
         const D& given = *change.value;
         // Keep an invalid offer on its own for publication to report (CSVC-11).
@@ -761,8 +772,16 @@ class MergedNullable {
             return false;
         }
         const bool null = null_ && !there_;
-        if (null && !hglrt::detail::sets_part<T>(given)) {
+        const bool sets = hglrt::detail::sets_part<T>(given);
+        if (null && !sets) {
             return true;
+        }
+        // Keep an update that needs an existing payload ahead of later writes.
+        // Otherwise complementary partial updates can hide its failure (CSVC-11).
+        const bool absent = !there_ && (null_ || fresh_);
+        if (sets && (needs_payload_ ||
+                     (absent && hglrt::detail::extent_of<T>(given) != hglrt::detail::delta_extent::whole))) {
+            return false;
         }
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
             // One that removes anything, at any depth, is not the whole tuple, and
@@ -777,6 +796,13 @@ class MergedNullable {
     }
     void merge(Delta&& change) {
         if (!change.value.has_value()) {
+            // The null ends what was set, and not the check that a payload
+            // existed for it. Only a complete value can follow, so the null
+            // itself needs no publication before that one.
+            if (first_partial_.has_value()) {
+                supersede();
+                keep_nested_checks();
+            }
             null_ = true;
             there_ = false;
             set_.reset();
@@ -785,6 +811,26 @@ class MergedNullable {
         // What it removes, `takes` has found to be of a null.
         if (!hglrt::detail::sets_part<T>(*change.value)) {
             return;
+        }
+        if (!there_ && hglrt::detail::extent_of<T>(*change.value) != hglrt::detail::delta_extent::whole) {
+            if constexpr (!AtEndpoint || !hglrt::detail::is_tuple<T>::value) {
+                // Publish the first partial on its own to check that a payload
+                // exists. The remaining partials can share one merged delta.
+                // Also merge it below so later offers see what it set or cleared.
+                first_partial_.emplace(change);
+            } else {
+                needs_payload_ = true;
+            }
+        } else if (first_partial_.has_value()) {
+            has_later_update_ = true;
+        }
+        if constexpr (!AtEndpoint) {
+            // A complete initialization replaces a nested null in the whole
+            // value. Publishing that null separately could require a partial
+            // initialization of an absent enclosing payload (TYPE-16).
+            if (null_ && !there_) {
+                null_ = false;
+            }
         }
         there_ = true;
         if constexpr (AtEndpoint && hglrt::detail::is_tuple<T>::value) {
@@ -798,19 +844,39 @@ class MergedNullable {
         set_->merge(*std::move(change.value));
     }
     [[nodiscard]] std::optional<Delta> before() {
+        if (first_partial_.has_value()) {
+            if (!has_later_update_) {
+                return std::nullopt;
+            }
+            keep_nested_checks();
+            return std::move(first_partial_);
+        }
         if (!set_.has_value()) {
             return std::nullopt;
         }
         if (null_) {
             return Delta{};
         }
-        if (auto first = set_->before(); first.has_value()) {
-            return Delta{*std::move(first)};
+        if (auto nested_first = set_->before(); nested_first.has_value()) {
+            return Delta{*std::move(nested_first)};
         }
         return std::nullopt;
     }
+    /// `after` will not be published: `before` then gives each check that a
+    /// payload exists, also one that `after` would have made.
+    void supersede() {
+        has_later_update_ = true;
+        if (set_.has_value()) {
+            if constexpr (requires(Set& set) { set.supersede(); }) {
+                set_->supersede();
+            }
+        }
+    }
     /// Of deltas that all set nothing, one that sets nothing.
     [[nodiscard]] Delta after() {
+        if (first_partial_.has_value() && !has_later_update_) {
+            return *std::move(first_partial_);
+        }
         if (set_.has_value()) {
             return Delta{set_->after()};
         }
@@ -822,10 +888,31 @@ class MergedNullable {
   private:
     using Set = typename held_whole<T, D>::type;
 
+    /// Adds to the first partial the checks that `set_` holds for nested fields.
+    /// Each is the first partial for its field. It either repeats the check in
+    /// the enclosing first write or adds one for an independent field. It cannot
+    /// complete an absent payload.
+    void keep_nested_checks() {
+        if (!set_.has_value()) {
+            return;
+        }
+        if (auto nested_first = set_->before(); nested_first.has_value()) {
+            Set first(false);
+            first.merge(*std::move(first_partial_->value));
+            first.merge(*std::move(nested_first));
+            first_partial_.emplace(Delta{first.after()});
+        }
+    }
+
+    /// Whether it had no value before the first delta, as after a removal.
+    bool fresh_;
     bool null_ = false;
+    bool needs_payload_ = false;
     /// Whether what was said since a null, or in all, gives the T a value.
     bool there_ = false;
     std::optional<Set> set_{};
+    std::optional<Delta> first_partial_{};
+    bool has_later_update_ = false;
 };
 
 template <class T, class D>

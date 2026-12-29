@@ -610,8 +610,9 @@ fn of_text(xs: list<i64, 3>, n: str) -> list<i64> => xs[:n] #! type/type.mismatc
 
 /// GEN-21h, condition 4, GEN-19f: a slice of a program's own type by a
 /// connection is the lifted call of its candidate. The brackets are
-/// `Form::Slice`, which waits for the end and the step written; the call by
-/// name is `Form::Named`, which follows FN-11 alone (condition 5).
+/// `Form::Slice`, which waits for a part written whose type has no `?` and
+/// takes an invalid `i64?` end as null; the call by name is `Form::Named`,
+/// which follows FN-11 alone (condition 5).
 #[test]
 fn a_slice_of_a_programs_own_type_by_a_connection_is_lifted() {
     let checked = sliced(
@@ -657,8 +658,8 @@ fn slice_forms(checked: &Checked, name: &str) -> Vec<Form> {
     forms
 }
 
-/// GEN-21h, condition 4, GEN-7e: a part of a known type can be a connection in
-/// one instance and an ordinary value in another. Brackets are read again in
+/// GEN-21h, condition 4, GEN-7e, GEN-7g: a part of a known type can be a
+/// connection in one instance and an ordinary value in another. Brackets are read again in
 /// each.
 #[test]
 fn a_slice_by_a_part_whose_category_an_instance_settles_is_read_there() {
