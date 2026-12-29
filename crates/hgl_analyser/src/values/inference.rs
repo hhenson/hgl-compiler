@@ -1158,7 +1158,9 @@ impl<'a> Typer<'a> {
                 let site = report.primary;
                 report.primary = at;
                 let note = format!("operator in the default of `{}`", generic.name);
-                self.results.diagnostics.emit(report.with_related(site, note));
+                self.results
+                    .diagnostics
+                    .emit(report.with_related(site, note));
                 break;
             }
         }

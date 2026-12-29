@@ -162,10 +162,9 @@ impl Typer<'_> {
                     .and_then(|read| crate::constant::fit(read, Some(ty), program))
             };
             match fits(resolved) {
-                Ok(_) if default.has_value_operator() => {
-                    (!self.default_expression_fits(trial, written, &default, resolved, true))
-                        .then_some(false)
-                }
+                Ok(_) if default.has_value_operator() => (!self
+                    .default_expression_fits(trial, written, &default, resolved, true))
+                .then_some(false),
                 Ok(_) => None,
                 // GEN-13: a call that cannot be folded still has a type.
                 // Check the complete expression in its defining module.
