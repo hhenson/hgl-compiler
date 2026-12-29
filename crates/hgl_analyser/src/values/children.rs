@@ -957,6 +957,7 @@ impl<'a> Typer<'a> {
         &mut self,
         node: Written<'_>,
         value: Expr,
+        fit: super::read_state::ExpressionFit,
         requires_whole_admission: fn(&Self, &Type) -> bool,
     ) -> Expr {
         // ERR-14: the alias selects the same entry and child as its
@@ -1047,7 +1048,11 @@ impl<'a> Typer<'a> {
                     ty: held_type(self.env.program, &value.ty),
                     ..value
                 };
-                if let Some(input) = self.lift_child(&path, whole, &read) {
+                // ERR-14, FN-14: a null test of a checked whole read needs
+                // the endpoint in the body. A lifted snapshot loses that form.
+                let checked_here = fit == super::read_state::ExpressionFit::NullTest
+                    && self.takes_nullable_form(&read);
+                if !checked_here && let Some(input) = self.lift_child(&path, whole, &read) {
                     return Expr {
                         kind: ExprKind::Local(input),
                         ..read

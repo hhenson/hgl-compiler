@@ -1051,7 +1051,7 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
 }
 
 /// What a step selects.
-pub(super) enum Selected<T> {
+pub(crate) enum Selected<T> {
     /// This.
     Value(T),
     /// Nothing: the read, or what it reads, fails where it is evaluated
@@ -1082,7 +1082,7 @@ pub(super) fn constructor(mut at: At<'_>) -> At<'_> {
 fn keyed_fields<'s>(at: At<'s>) -> Option<Vec<(&'s str, Use)>> {
     let fields = |entry: &Input| {
         let entry = at.to(entry.value);
-        let label = walk::name(at.body, operand(entry, Operand::Key)?.value)?;
+        let label = walk::field_name(at.body, operand(entry, Operand::Key)?.value)?;
         Some((&*label.text, operand(entry, Operand::Value)?.value))
     };
     (at.form() == WrittenForm::Keyed)

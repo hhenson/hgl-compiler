@@ -154,6 +154,10 @@ impl Writer<'_> {
                     let of = self.operand(of, at);
                     return Ok(self.cast(&of, ty, at));
                 }
+                // A choice prints its whole condition ([`Condition`]).
+                StructOp::Test | StructOp::Presence(_) => {
+                    return Err("a question of a struct outside an `if`'s condition");
+                }
             },
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
@@ -313,7 +317,7 @@ impl Writer<'_> {
     /// arm as the graph is built. `ends` as for the statements around it.
     pub(super) fn choice(&mut self, choice: &Choice, depth: usize, ends: bool) -> String {
         let condition = match choice.form {
-            Form::If if choice.on.inside.is_empty() => choice.on.condition(),
+            Form::If => choice.on.condition(),
             _ => None,
         };
         let Some(condition) = condition else {

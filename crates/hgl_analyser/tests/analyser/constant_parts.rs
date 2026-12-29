@@ -1563,3 +1563,37 @@ fn equated_enum_parameters_are_one_member() {
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/type.mismatch");
 }
+
+/// GEN-3, GEN-7, TYPE-7: an equality with a named member makes the parameter
+/// that member in the body, and no other (#2514).
+#[test]
+fn an_enum_parameter_equated_with_a_member_is_that_member() {
+    let source = |result: &str| {
+        module(&format!(
+            "enum Mode {{ fast, slow }}\n\
+             struct Tag<const m: Mode> {{ v: i64 }}\n\
+             const fn kept<const a: Mode>(x: Tag<a>) -> Tag<{result}> \
+             requires a == Mode.fast => x\n"
+        ))
+    };
+    let checked = source("Mode.fast");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let checked = source("Mode.slow");
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/type.mismatch");
+}
+
+/// TYPE-5, LEX-9, ERR-9: a field whose label is a reserved word is judged as
+/// any other is (#2414).
+#[test]
+fn a_reserved_word_field_of_a_const_argument_is_judged() {
+    let source = |value: &str| {
+        format!(
+            "{COMPUTED}struct Worded {{ switch: i64 }}\n\
+             const fn take(const w: Worded) -> i64 => 1\n\
+             const fn a() -> i64 => take({{switch: {value}}})\n"
+        )
+    };
+    assert_eq!(found(&source("4 // 2")), [""; 0]);
+    assert_eq!(found(&source("4 // 0")), ["38 type/constant.failure"]);
+}

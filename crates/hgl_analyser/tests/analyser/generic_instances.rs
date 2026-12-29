@@ -11,6 +11,7 @@ mod result_projections;
 mod struct_widening;
 mod unstated_laws;
 mod value_checks;
+mod value_equalities;
 
 use crate::common::{self, Checked, body, module};
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Stmt, ValueCategory, walk_statements};
@@ -1988,39 +1989,6 @@ fn rejected() -> f64 => mismatched("s")"#,
         assert_eq!(entry.ty.to_string(), "f64");
         assert!(matches!(entry.kind, ExprKind::Widen(_)));
     }
-}
-
-/// GEN-7, CTRL-12 and CTRL-15: the selected input determines what a
-/// deferred switch accepts as its selector and label types.
-#[test]
-fn graph_instances_check_settled_switch_selectors_and_labels() {
-    let checked = module(concat!(
-        "operator predicate<T>(input: T) -> bool\n",
-        "impl const fn predicate<T>(input: T) -> bool => true\n",
-        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-        "fn wrong_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case \"s\": return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn right_label<T>(const input: T) -> i64 {\n",
-        "    let key = if predicate(input) { 1 }\n",
-        "    switch key { case 1: return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn wrong() -> i64 => wrong_label(1)\n",
-        "fn nullable() -> i64 => right_label(\"s\")\n",
-        "fn temporal() -> i64 => right_label(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:15:22 type/type.mismatch EXPR-5",
-            "m.hgl:16:25 type/type.mismatch CTRL-15",
-        ],
-        "{}",
-        checked.report
-    );
 }
 
 /// TYPE-7, CTRL-6 and GEN-7: an implied label uses the settled selector
@@ -5645,29 +5613,6 @@ fn settled_pack_preserves_a_value_inferred_from_a_struct() {
     let (_, _, arguments, _) = first_call(&instance);
     assert!(
         matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(2.5))),
-        "{arguments:?}"
-    );
-}
-
-/// GEN-3c.3, GEN-10b: a value equality connects two witnesses;
-/// only the last witness supplies the type of the empty list.
-#[test]
-fn settled_pack_reaches_a_place_through_a_value_equality() {
-    let checked = late(concat!(
-        "native const fn f<U, const N: i64, const M: i64, ...Ps>(tag: tuple<...Ps>, extra: list<U>) -> bool\n",
-        "    requires any T in types(Ps) { T == list<i64, N> } && M == N\n",
-        "        && any T in types(Ps) { T == tuple<list<i64, M>, U> }\n",
-        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
-        "    let chosen = if predicate(input) { 1 }\n",
-        "    return f((chosen, pair, (pair, true)), [])\n",
-        "}\n",
-        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let instance = instance_called_by(&checked, body(&checked, "run_it"));
-    let (_, _, arguments, _) = first_call(&instance);
-    assert!(
-        matches!(&arguments[0], Argument::Type(ty) if ty.to_string() == "bool"),
         "{arguments:?}"
     );
 }

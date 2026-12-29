@@ -2,7 +2,7 @@
 //!
 //! The typer provides candidate evidence and an exact-match comparison.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
@@ -376,6 +376,26 @@ impl<'a> RankingType<'a> {
         Some(self.child(of, 0).child(held, 0).child(inner, 0))
     }
 
+    /// What this candidate writes where a type holds the value `constant`.
+    fn written_value(self, constant: &Constant) -> WrittenValue {
+        let own: Vec<_> = self.generics.iter().map(|generic| generic.at).collect();
+        if constant.value.names_one_of(&own) {
+            WrittenValue::Generic
+        } else {
+            WrittenValue::Fixed
+        }
+    }
+
+    /// The same of a list's size, which may be left out or `unbounded`.
+    fn size(self, size: &Option<Constant>) -> WrittenValue {
+        match size {
+            Some(size) if !matches!(size.value, ConstantValue::Unbounded) => {
+                self.written_value(size)
+            }
+            _ => WrittenValue::Unsized,
+        }
+    }
+
     fn tuple_source(self) -> Option<&'a [Type]> {
         match self.pattern? {
             Type::Tuple(elements) => Some(elements),
@@ -584,9 +604,18 @@ fn parent_specificity(
 /// The relation between two distinct abstract parents of the supplied type.
 type ParentOrder<'a> = dyn Fn(&Type, &Type, &Type) -> Option<Specific> + 'a;
 
-/// The type variables two candidates write in the same place, in the
-/// order [`specificity`] meets them; `None` for an element of a pack.
-type Occurrences = RefCell<Vec<(Option<Location>, Option<Location>)>>;
+/// What [`specificity`] meets beside the order it returns. The `Cell`
+/// types let each recursive call add to it through a shared borrow.
+#[derive(Default)]
+struct Occurrences {
+    /// The type variables two candidates write in the same place, in the
+    /// order they are met; `None` for an element of a pack.
+    variables: RefCell<Vec<(Option<Location>, Option<Location>)>>,
+    /// Whether they write two different concrete types in one place.
+    /// Neither is more specific there, and the candidates differ in more
+    /// than a repeated variable (GEN-12b, condition 2).
+    other_types: Cell<bool>,
+}
 
 /// How specific `left` is beside `right`, each a type of a candidate's
 /// signature as it is declared, so that a `Type::Parameter` in it is
@@ -646,6 +675,7 @@ fn specificity(
     match (left.ty, right.ty) {
         (Type::Parameter { at: l, .. }, Type::Parameter { at: r, .. }) => {
             occurrences
+                .variables
                 .borrow_mut()
                 .push((left.variable(*l), right.variable(*r)));
             Specific::Same
@@ -678,33 +708,43 @@ fn specificity(
         ),
         (Type::Set(left), Type::Set(right))
         | (Type::Endpoint(left), Type::Endpoint(right))
-        | (Type::Delta(left), Type::Delta(right))
-        | (Type::RollingWindow { value: left, .. }, Type::RollingWindow { value: right, .. }) => {
-            compare(left, right, 0)
-        }
+        | (Type::Delta(left), Type::Delta(right)) => compare(left, right, 0),
         (
-            Type::List {
-                element: left,
-                size: left_size,
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
             },
-            Type::List {
-                element: right,
-                size: right_size,
+            Type::RollingWindow {
+                value: other_value,
+                maximum: other_maximum,
+                minimum: other_minimum,
             },
         ) => {
-            // GEN-5, GEN-12, TYPE-10: a sized list pattern (`list<T, N>`) is
-            // more specific than an unsized one (`list<T>`), which also
-            // admits a fixed size.
-            let fixed = |size: &Option<Constant>| {
-                size.as_ref()
-                    .is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded))
-            };
-            let size = match (fixed(left_size), fixed(right_size)) {
-                (true, false) => Specific::More,
-                (false, true) => Specific::Less,
-                _ => Specific::Same,
-            };
-            compare(left, right, 0).and(size)
+            // TYPE-11: a minimum that is not written is the maximum.
+            let least = minimum.as_ref().unwrap_or(maximum);
+            let other_least = other_minimum.as_ref().unwrap_or(other_maximum);
+            compare(value, other_value, 0)
+                .and(value_specificity(
+                    left.written_value(maximum),
+                    right.written_value(other_maximum),
+                ))
+                .and(value_specificity(
+                    left.written_value(least),
+                    right.written_value(other_least),
+                ))
+        }
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other_element,
+                size: other_size,
+            },
+        ) => {
+            // GEN-5n, GEN-12a.4, TYPE-10: a size written outranks a generic
+            // one, and either an unsized list, which also admits a fixed size.
+            compare(element, other_element, 0)
+                .and(value_specificity(left.size(size), right.size(other_size)))
         }
         (Type::Tuple(left_elements), Type::Tuple(right_elements))
             if left_elements.len() == right_elements.len() =>
@@ -759,7 +799,10 @@ fn specificity(
                 .enumerate()
                 .map(|(index, pair)| match pair {
                     (Argument::Type(left), Argument::Type(right)) => compare(left, right, index),
-                    // A constant is as specific as a constant.
+                    // GEN-12a.4: a value is a part as a type is.
+                    (Argument::Constant(l), Argument::Constant(r)) => {
+                        value_specificity(left.written_value(l), right.written_value(r))
+                    }
                     _ => Specific::Same,
                 }))
         }
@@ -817,8 +860,39 @@ fn specificity(
         (left, right) => match (names_parameter(left), names_parameter(right)) {
             (false, true) => Specific::More,
             (true, false) => Specific::Less,
-            _ => Specific::Neither,
+            (true, true) => Specific::Neither,
+            // GEN-5e.2, GEN-12a.2: of two concrete types neither is the
+            // more specific, so another component may still decide.
+            (false, false) => {
+                occurrences.other_types.set(true);
+                Specific::Same
+            }
         },
+    }
+}
+
+/// What a candidate writes at a part of a type that is a value, the least
+/// specific first (GEN-12a.4). `derive(PartialOrd)` orders the variants as
+/// they are listed.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum WrittenValue {
+    /// A list that writes no size.
+    Unsized,
+    /// A value that names a generic parameter: `N`, or `N + 1`.
+    Generic,
+    /// A value: `2`, or a constant's name.
+    Fixed,
+}
+
+/// GEN-5n.5, GEN-12a.4: how specific one written value is beside another.
+/// Two values are as specific as each other, however each is spelled.
+fn value_specificity(left: WrittenValue, right: WrittenValue) -> Specific {
+    if left > right {
+        Specific::More
+    } else if left < right {
+        Specific::Less
+    } else {
+        Specific::Same
     }
 }
 
@@ -981,7 +1055,8 @@ fn compare_patterns(
         &worse_length,
         weight(worse_generics, &worse_length),
     );
-    specificity(
+    let occurrences = Occurrences::default();
+    let order = specificity(
         RankingType {
             ty: &better_expanded,
             pattern: Some(better),
@@ -996,10 +1071,17 @@ fn compare_patterns(
             generics: worse_generics,
             pack_length: &worse_length,
         },
-        &Occurrences::default(),
+        &occurrences,
         &|_, _, _| None,
         None,
-    )
+    );
+    // Alternatives with different concrete types describe different
+    // values, not two ways to take one argument: neither is preferred.
+    if occurrences.other_types.get() {
+        Specific::Neither
+    } else {
+        order
+    }
 }
 
 /// GEN-12: "a repeated variable counts once" (GEN-12b in hgl_spec#393's
@@ -1101,9 +1183,13 @@ pub(super) fn outranks<'a>(
         })
         .fold(Specific::Same, Specific::and);
     // GEN-12b, condition 2: sharing parts candidates only where no
-    // other step does, so a concrete type still outranks a repeated variable.
+    // other step does, so a concrete type still outranks a repeated variable,
+    // and only where they differ in nothing else.
     match whole {
-        Specific::Same => sharing(&occurrences.borrow()) == Specific::More,
+        Specific::Same => {
+            !occurrences.other_types.get()
+                && sharing(&occurrences.variables.borrow()) == Specific::More
+        }
         whole => whole == Specific::More,
     }
 }

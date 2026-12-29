@@ -225,8 +225,17 @@ fn clean_rebuilds_the_workspace_and_removes_retired_units() {
     assert!(recorded_app.is_file());
 
     fs::remove_file(app).unwrap();
-    build(&[]);
+    // CEVAL-1, UNIT-11: removing the application drops the only use of
+    // Core's recorder. The exported commands follow the current plan even
+    // while the old sources and objects are still on disk.
+    let remaining = build(&[]);
+    assert_eq!(remaining["units"], serde_json::json!(["demo.stamped"]));
+    let database = fs::read_to_string(remaining["compileCommands"].as_str().unwrap()).unwrap();
+    assert!(!database.contains("modules/mod-core"), "{database}");
     let retired = [
+        "modules/mod-core.h",
+        "modules/mod-core.cpp",
+        "obj/modules/mod-core.o",
         "applications/app-demo-app.cpp",
         "run/app-demo-app",
         "obj/applications/app-demo-app.o",
@@ -1270,7 +1279,9 @@ fn core_pch_follows_generic_instances() {
             ),
         );
     };
-    for index in 0..12 {
+    // Keep enough readers for repeated prototypes to outweigh the bodies
+    // even after pruning every unrelated Core declaration.
+    for index in 0..20 {
         part(index, index, 12);
     }
     let mut ninja = NinjaTrace::new(&root);
