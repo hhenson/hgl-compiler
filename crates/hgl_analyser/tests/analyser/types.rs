@@ -172,7 +172,7 @@ fn a_declarations_types_are_recorded() {
         "}\n",
         "const fn scale<const N: i64>(value: f64, factor: f64 = 2.0) -> list<f64, N> => [value]\n",
         "fn sink(value: f64, const depth: i64 = 3) {}\n",
-        "operator fuse<T, ...Rest{1:4}>(first: T, rest: ...Rest, named: ...{Rest}) -> str\n",
+        "operator fuse<T, ...Rest{1:4}, ...Named>(first: T, rest: ...Rest, named: ...{Named}) -> str\n",
         "native fn collect<...Ts>(items: ...Ts) -> list<any>\n",
     ));
     assert_eq!(checked.summary(), NONE);
@@ -187,7 +187,7 @@ fn a_declarations_types_are_recorded() {
     );
     assert_eq!(
         signature(&checked, "fuse"),
-        "<T, ...Rest{1:4}>(first: T, rest: ...Rest, named: ...{Rest}) -> str"
+        "<T, ...Rest{1:4}, ...Named>(first: T, rest: ...Rest, named: ...{Named}) -> str"
     );
     assert_eq!(
         signature(&checked, "collect"),
@@ -444,7 +444,7 @@ fn a_generic_parameter_is_named_where_its_kind_fits() {
         "struct Row<...Ts> { width: i64 }\n",
         "struct Grid<const N: i64, const M: i64> { cells: list<f64, N> }\n",
         "fn types<T>(value: T, items: list<T>) -> T => value\n",
-        "fn packs<...Ts>(rest: ...Ts, named: ...{Ts}) -> Row<...Ts> { when {} }\n",
+        "fn packs<...Ts, ...Ks>(rest: ...Ts, named: ...{Ks}) -> Row<...Ts> { when {} }\n",
         "fn values<const N: i64, const M: i64>(grid: Grid<N, M>, flat: list<f64, N * M>) {}\n",
         // UNIT-10: a name nothing binds is reported, and its type is
         // not known.
@@ -459,7 +459,7 @@ fn a_generic_parameter_is_named_where_its_kind_fits() {
     );
     assert_eq!(
         signature(&checked, "packs"),
-        "<...Ts>(rest: ...Ts, named: ...{Ts}) -> Row<Ts>"
+        "<...Ts, ...Ks>(rest: ...Ts, named: ...{Ks}) -> Row<Ts>"
     );
     assert_eq!(
         signature(&checked, "values"),
@@ -911,7 +911,7 @@ fn a_key_is_never_null() {
 #[test]
 fn a_cardinalitys_upper_bound_is_at_least_its_lower() {
     let checked = module(concat!(
-        "fn good<...Ts{2:2}>(rest: ...Ts, named: ...{Ts}{0:3}) {}\n",
+        "fn good<...Ts{2:2}, ...Ks>(rest: ...Ts, named: ...{Ks}{0:3}) {}\n",
         "fn generic<...Ts{3:2}>(rest: ...Ts) {}\n",
         "fn positional(rest: ...f64{2:1}) {}\n",
         "struct Row<T, ...Ts{5:0}> { first: T }\n",
