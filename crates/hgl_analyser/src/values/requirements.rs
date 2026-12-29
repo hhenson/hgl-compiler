@@ -56,7 +56,9 @@ use pack_keys::StatedPack;
 pub(super) use solving::{
     strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
-pub(super) use stated::{abstract_struct, matching_condition, matching_requirement};
+pub(super) use stated::{
+    abstract_struct, declared_condition, matching_condition, matching_requirement,
+};
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
 pub(crate) use unmatched::warn_unmatched;
@@ -112,7 +114,6 @@ pub(super) use super::operands::{pack_view, view_operands};
 use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
-use crate::constant::Scope;
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_within, weight,
 };
@@ -4265,57 +4266,6 @@ struct Told<'t> {
     member_fault: Option<&'t std::cell::RefCell<Option<super::dependent_packs::MemberFault>>>,
     /// A nested admission fault whose answer the current subtree still needs.
     nested_member: Option<&'t Cell<Option<Unjudged>>>,
-}
-
-/// GEN-6: what the operator's condition says of the types and values
-/// bound by the candidate's declared parameters. Callability requirements
-/// and options the declaration leaves open still need call-site facts.
-pub(super) fn declared_requirement(
-    scope: &Scope,
-    operator: (usize, usize),
-    arguments: &[Argument],
-    type_packs: &[hir::TypePackArgument],
-) -> Option<bool> {
-    let (_, condition) = required(scope.program, operator)?;
-    declared_condition(scope, operator, (arguments, type_packs), &condition)
-}
-
-/// [`declared_requirement`] of `condition` alone, a part of the `requires` of
-/// the declaration `owner`.
-pub(super) fn declared_condition(
-    scope: &Scope,
-    owner: (usize, usize),
-    (arguments, type_packs): (&[Argument], &[hir::TypePackArgument]),
-    condition: &SourceUse,
-) -> Option<bool> {
-    requires_holds(
-        scope.program,
-        owner,
-        arguments,
-        condition,
-        &Told {
-            stated: &[],
-            value_types: &[],
-            used_value_type: None,
-            options: &[],
-            constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
-            equal: &|left, right, given| {
-                let scope = Scope {
-                    arguments: given,
-                    ..*scope
-                };
-                crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
-            },
-            callable: &|_| None,
-            quantified: &|_, _, _| None,
-            unvalued: &std::cell::Cell::new(None),
-            open_alternatives: true,
-            type_packs,
-            caller_pack: &|_| StatedPack::default(),
-            member_fault: None,
-            nested_member: None,
-        },
-    )
 }
 
 /// Locates `(module_index, declaration_index)` for `target` in `program`.
