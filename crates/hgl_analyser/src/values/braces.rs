@@ -57,6 +57,7 @@ impl Typer<'_> {
             place: result,
             among: None,
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
