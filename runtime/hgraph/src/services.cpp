@@ -556,12 +556,20 @@ Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
     return at == nullptr ? the_one_site() : Shared<Chosen>{at->chosen};
 }
 
+/// SVC-39 item 4 judges even a call whose result is unused.
+void called_by_adaptor(Instance& instance) {
+    if (current->building && instance.kind != Kind::channel) {
+        current->calls[*current->building].insert(&instance);
+    }
+}
+
 void composed_later(std::initializer_list<Held> held) {
     for (const Held& call : held) {
         if (current) {
             note_in_child(call.name);
             const auto at = current->instances.find(call.name);
             if (at != current->instances.end()) {
+                called_by_adaptor(at->second);
                 watch_feed(at->second);
             }
         }
@@ -603,6 +611,7 @@ void note_in_child(std::string_view name) {
 }
 
 bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance) {
+    called_by_adaptor(instance);
     const bool child = wiring.kind() != hgraph::WiringKind::TopLevel;
     if (child) {
         instance.client_in_child = true;
@@ -731,6 +740,185 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
     }
 }
 
+namespace {
+
+using Node = const hgraph::WiringInstance*;
+using Links = std::map<Node, std::vector<Node>>;
+
+/// Return to a node after visiting its inputs to take it off the active path.
+struct Visit {
+    Node node;
+    bool leaving = false;
+};
+
+/// A bundle may have a different producer for each field.
+void producers(const hgraph::WiringPortRef& port, std::vector<Visit>& pending) {
+    if (port.is_structural_source()) {
+        for (const auto& child : port.structural_children()) {
+            producers(child, pending);
+        }
+    } else if (const auto* node = port.peered_node_or_null()) {
+        pending.push_back({node});
+    }
+}
+
+/// Walk backwards through ordinary wiring and the extra steps of the
+/// particular rule. Each node is expanded once, even for many clients
+/// sharing a producer. An explicit stack also handles long wiring loops.
+std::set<Node> upstream(std::vector<Visit> pending, const Links& links, bool check_cycles) {
+    std::set<Node> seen;
+    std::set<Node> active;
+    while (!pending.empty()) {
+        const auto [node, leaving] = pending.back();
+        pending.pop_back();
+        if (leaving) {
+            active.erase(node);
+            continue;
+        }
+        if (!seen.insert(node).second) {
+            if (active.contains(node)) {
+                fail_uncoded("the connections of this run form a cycle, and no feedback stands on it");
+            }
+            continue;
+        }
+        if (check_cycles) {
+            active.insert(node);
+            pending.push_back({node, true});
+        }
+        for (const auto& input : node->inputs) {
+            producers(input.source, pending);
+        }
+        if (const auto at = links.find(node); at != links.end()) {
+            for (Node source : at->second) {
+                pending.push_back({source});
+            }
+        }
+    }
+    return seen;
+}
+
+/// Every forbidden call cycle has a non-request edge. Follow all calls
+/// back from its destination, including requests (SVC-39 item 4).
+void check_calls(const detail::Set& set) {
+    for (const auto& [caller, calls] : set.calls) {
+        std::vector<std::size_t> pending;
+        for (const auto* call : calls) {
+            if (call->kind != detail::Kind::request) {
+                pending.push_back(call->adaptor);
+            }
+        }
+        std::set<std::size_t> seen;
+        while (!pending.empty()) {
+            const auto graph = pending.back();
+            pending.pop_back();
+            if (graph == caller) {
+                fail_uncoded("the adaptors of this run call each other in a cycle through a non-request service");
+            }
+            const auto next = set.calls.find(graph);
+            if (next != set.calls.end() && seen.insert(graph).second) {
+                for (const auto* call : next->second) {
+                    pending.push_back(call->adaptor);
+                }
+            }
+        }
+    }
+}
+
+} // namespace
+
+void begin_adaptor(std::initializer_list<std::string_view> names) {
+    auto& set = *detail::composing();
+    set.building = set.adaptor_count++;
+    for (const auto name : names) {
+        auto& instance = set.instances.find(name)->second;
+        instance.adaptor = *set.building;
+        set.group.push_back(&instance);
+    }
+}
+
+void end_adaptor(hgraph::Wiring& wiring) {
+    auto& set = *detail::composing();
+    const auto group = std::exchange(set.group, {});
+    set.building.reset();
+    // SVC-23: an argument leads to the result of its own request.
+    // Channel arrivals have no such edge. Do not cross into another
+    // adaptor's graph by following the ranks installed at close.
+    const auto arguments = std::exchange(set.arguments, {});
+    std::vector<std::pair<detail::Instance*, Feedbacks>> choices;
+    for (auto* input : group) {
+        if (input->choose) {
+            choices.emplace_back(input, input->feedbacks);
+        }
+    }
+    if (choices.empty()) {
+        return;
+    }
+    for (const auto* output : group) {
+        if (output->kind == detail::Kind::channel || output->kind == detail::Kind::publish) {
+            continue;
+        }
+        const auto sources = upstream({{output->reads}}, arguments, false);
+        for (auto& [input, timing] : choices) {
+            if (sources.contains(input->trace)) {
+                timing.request = true;
+                if (output == input && input->kind == detail::Kind::request) {
+                    timing.response = true;
+                }
+            }
+        }
+    }
+    for (auto& [input, timing] : choices) {
+        input->choose(wiring, *input, timing);
+        if (input->kind == detail::Kind::publish) {
+            wiring.add_rank_dependency(input->trace, input->reads);
+        }
+        input->choose = {};
+    }
+}
+
+void check_cycles() {
+    auto& set = *detail::composing();
+    check_calls(set);
+    // SVC-39 items 1 to 3: ordinary wiring is acyclic. Every remaining
+    // cycle must cross at least one of these joins between separate nodes.
+    Links joins;
+    for (const auto& [name, instance] : set.instances) {
+        const auto send = [&](Node sender) {
+            if (instance.entries && !instance.feedbacks.request) {
+                joins[instance.entries].push_back(sender);
+            }
+        };
+        const auto receive = [&](Node receiver) {
+            if (instance.reads && !instance.feedbacks.response && instance.kind != detail::Kind::channel &&
+                instance.kind != detail::Kind::publish) {
+                joins[receiver].push_back(instance.reads);
+            }
+        };
+        for (Node sender : instance.senders) {
+            send(sender);
+        }
+        for (Node receiver : instance.receivers) {
+            receive(receiver);
+        }
+        for (Node child : instance.children) {
+            send(child);
+            receive(child);
+        }
+        for (Node beside : instance.beside) {
+            send(beside);
+        }
+        if (instance.kind == detail::Kind::publish && instance.trace) {
+            joins[instance.trace].push_back(instance.reads);
+        }
+    }
+    std::vector<Visit> roots;
+    for (const auto& [after, before] : joins) {
+        roots.push_back({after});
+    }
+    upstream(std::move(roots), joins, true);
+    set.calls.clear();
+}
+
 void close(hgraph::Wiring& wiring, std::string_view name) {
     const auto set = detail::composing();
     const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
@@ -772,7 +960,7 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
         rank(receiver, instance.close);
         // Through a feedback, a response reaches its call a cycle later, and
         // an arrival always does (CSVC-12).
-        if (!channel && (!request || !instance.feedbacks.response)) {
+        if (!channel && instance.kind != detail::Kind::publish && (!request || !instance.feedbacks.response)) {
             rank(instance.reads, receiver);
         }
     }

@@ -108,9 +108,9 @@ that some client reads now, and `reserve.requests` the requests that wait
 for a reply ([SVC-9][services]):
 
 ```hgl
-export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serves fee, rate, reserve {
+export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25, on_demand: bool = true} serves fee, rate, reserve {
     fee = charge
-    rate = quoted(rate.keys, rates)
+    rate = if on_demand { quoted(rate.keys, rates) } else { rates }
     reserve = ledger(reserve.requests, cash)
 }
 ```
@@ -153,8 +153,10 @@ test a_payment_is_priced_and_reserved {
 }
 ```
 
-The treasury works its rates out from the keys asked for, so a key reaches
-it in the next step ([SVC-23][services]). A `request` always takes two: the
+By default the treasury quotes only the currencies requested, so a key
+reaches it in the next step ([SVC-23][services]). With `on_demand: false`
+it publishes the full table and the desk reads the rate in the same step.
+The ledger takes two steps. The
 request goes in one, and its reply comes back in the next
 ([SVC-24][services]). A step here is the smallest one, a microsecond, and
 nothing else runs in between.
@@ -185,12 +187,13 @@ eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])
 
 ```console
 $ hgl test . --target hgraph
+passed   executable  examples.payments_desk::a_preloaded_table
 passed   executable  examples.payments_desk::a_payment_is_priced_and_reserved
 passed   executable  examples.payments_desk::cash_runs_out
 passed   executable  examples.payments_desk::a_treasury_that_does_not_answer
 passed   executable  examples.payments_desk::the_books_add_up_what_was_not_paid
 rejection cases: 0 passed, 0 failed
-executable cases: 4 passed, 0 failed, 0 not run
+executable cases: 5 passed, 0 failed, 0 not run
 ```
 
 The application makes a payment each second. The third needs 525 cents, and

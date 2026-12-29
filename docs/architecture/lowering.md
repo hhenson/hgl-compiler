@@ -261,9 +261,12 @@ adaptors are ordered. A target inserts no other feedback (SVC-24).
 | `Served::response` | The same of a response: fed back where the output depends on its own `requests` | SVC-24 |
 | `ServicePlan::order` | The adaptor graphs in the order to compose them, each after those whose `feed`, `subscribe` or `publish` it calls. That a dictionary delivered direct is read after its clients is `Served::arrives` | SVC-22, SVC-39 |
 
-Where a value that only the building of the graph has decides one of
-these, or whether the connections form a cycle, the run is not written
-yet (`services.wired_timing`, #2592).
+`Delivery::Wiring` asks the target to trace each assigned service output
+back to the input after composing the adaptor. A request argument leads
+to its result for this check alone. When possible calls form a cycle,
+only certain calls constrain composition order. A client can follow an
+output assigned later. `ServicePlan::check_wiring` asks the target to
+check the selected calls and connections before the run starts (RUN-4).
 
 The cycle check is over the whole run (`services::connections`): each
 instance is where its clients send and where they read, and what `flow`

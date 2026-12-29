@@ -186,11 +186,10 @@ test t {{
     }
 }
 
-/// SVC-23: a run whose feedbacks only wiring decides is not written yet
-/// (#2592), and says so. The others of the program are.
+/// SVC-23: decide the feedback in the composed graph (#2592).
 #[test]
-fn a_run_that_is_not_timed_is_left_out() {
-    let emitted = emit(
+fn wiring_decides_the_feedback() {
+    let text = written(
         "subscribe held(key: i64) -> i64
 fn table(n: i64) -> dict<i64, i64> { when { } }
 fn size(keys: set<i64>) -> i64 { when { } }
@@ -215,12 +214,16 @@ test settled {
 }
 ",
     );
-    let [told] = &emitted.reported[..] else {
-        panic!("{:?}", emitted.reported);
-    };
-    assert!(told.contains("#2592"), "{told}");
-    assert_eq!(emitted.blocked("unsettled").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("settled"), None);
+    in_order(
+        &text,
+        &[
+            "open_wired_subscribe",
+            "begin_adaptor",
+            "end_adaptor",
+            "check_cycles",
+        ],
+    );
+    assert!(text.contains("open_subscribe"));
 }
 
 /// RUN-2, SVC-11 items 7 and 8, SVC-39: a test whose run fails admission is

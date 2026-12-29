@@ -29,6 +29,22 @@ struct Sum {
 
 // ---- Arrivals ----------------------------------------------------------------------------
 
+TEST_CASE("construction rejects a cycle through what is sent on a channel (SVC-39, RUN-4)") {
+    const auto selected = [](bool cycle) {
+        return run<Integer, Integer>(
+            [](Wiring& wiring, const auto& ports) {
+                services::serve_channel<Integer, Integer>(wiring, wire, ports.sent);
+            },
+            [=](Wiring& wiring, const auto& ports) {
+                const auto input = cycle ? ports.sent : replayed(wiring, Dense<i64>{3});
+                say(wiring, "heard", services::Channel<Form::plain, Integer, Integer>{wire}(wiring, input));
+                services::check_cycles();
+            });
+    };
+    CHECK(selected(false) == Ran{{"1: heard 3"}, 2});
+    CHECK_THROWS_WITH(selected(true), doctest::Contains("connections"));
+}
+
 TEST_CASE("what an adaptor assigns arrives one smallest step later (SVC-25, CSVC-12)") {
     CHECK(run<Integer, Integer>(
               [](Wiring& wiring, const auto& ports) {

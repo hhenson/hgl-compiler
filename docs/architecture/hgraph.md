@@ -399,6 +399,18 @@ A run that reaches a service composes in this order (SVC-11, SVC-22):
    it stands: in the root graph, a called graph or a child.
 5. The close of each instance, which ranks its nodes against its clients.
 
+When lowering leaves timing to construction, `begin_adaptor` records
+the instances of one graph. At `end_adaptor`, the runtime walks from
+the assigned outputs to their producers (SVC-23). For this walk alone
+it follows a request result to its argument. Keys and requests select
+delivery in their books. A published dictionary follows a reference to
+the selected side of the feedback (SVC-53).
+
+After composing the entry, `check_cycles` rejects a cycle of adaptor
+calls containing any non-request service, even an unused call. It also
+checks the graph with each client joined to its instance, omitting
+feedbacks and channel arrivals (SVC-39, RUN-4).
+
 A client in a temporal child reads and writes the run's object, and gives
 the child no input or result. hgraph must still rank that child's node
 against the adaptor, so the outermost child that holds a client is named to

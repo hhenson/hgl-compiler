@@ -147,4 +147,37 @@ test an_adaptor_reads_another {
     assert eval rates(xs: [{1: 8}]) == [_, _, {1: 8}, {1: 4}]
     assert eval both() == [_, "1 2", "2 3", "3 4"]
 }
-# eval-run: compiler, 6 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# SVC-23, SVC-24, SVC-39. The count is worked out when the graph is
+# built. Both bindings compose the same adaptor with different paths.
+const fn many(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+
+adaptor optional{on: bool} serves scaled, doubled {
+    scaled = if on { tenfold(scaled.keys) } else { table(10) }
+    doubled = if on { map(twice, doubled.requests) } else { silent() }
+}
+
+test feedback_selected_at_construction {
+    bind optional{on: many(3)}
+    assert eval looked_up(key: [1]) == [_, 10]
+    assert eval doubled_of(value: [3]) == [_, _, 6]
+}
+
+test feedback_left_out_at_construction {
+    bind optional{on: many(2)}
+    assert eval looked_up(key: [1]) == [10]
+}
+
+adaptor guarded{on: bool} serves level {
+    level = if on { level() } else { counting() }
+}
+
+test no_cycle_in_the_chosen_graph {
+    bind guarded{on: many(2)}
+    assert eval level() == [_, 1, 2, 3]
+}
+
+# eval-run: compiler, 9 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

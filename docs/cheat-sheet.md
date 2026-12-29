@@ -57,7 +57,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Declare | Call | Adaptor reads; assigns | Rule |
 | --- | --- | --- | --- |
 | `export feed`<br>`fee() -> i64` | `fee()` (a file-level declaration can continue across one line break after `feed`) | nothing; `fee = 5` | [SVC-4][svc] |
-| `export subscribe price(symbol: str) -> i64` | `price(symbol)` | `price.keys`; by key | [SVC-5][svc] |
+| `export subscribe price(symbol: str) -> i64` | `price(symbol)` | `price.keys` supplies keys one step later when a service output depends on them. The selected wiring decides | [SVC-5][svc], [SVC-23][svc] |
 | `export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>` | `approve(cost)`: a `response`, its `.request` and its `.outcome`, a `result` | `approve.requests`; a dictionary of results | [SVC-6][svc], [SVC-7][svc] |
 | `export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>` | `place(order)`: a struct is sent whole, as an `atomic` | `place.requests`; a dictionary of results | [SVC-42][svc], [TYPE-9][types] |
 | `export publish audit(event: Event)` | `audit(event)`, which gives nothing | `audit.event`, a dictionary by client; nothing | [SVC-9][svc] |

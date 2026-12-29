@@ -99,10 +99,18 @@ fn ledger(requests: dict<tuple<requestor_id, request_id>, atomic<Reservation>>, 
 }
 
 # A treasury with fixed rates and `cash` cents.
-export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serves fee, rate, reserve {
+export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25, on_demand: bool = true} serves fee, rate, reserve {
     fee = charge
-    rate = quoted(rate.keys, rates)
+    rate = if on_demand { quoted(rate.keys, rates) } else { rates }
     reserve = ledger(reserve.requests, cash)
+}
+
+# SVC-23. A fixed table is available immediately when the client joins.
+fn exchange(currency: str) -> f64 => rate(currency)
+
+test a_preloaded_table {
+    bind treasury{cash: 1_000, rates: ["EUR": 1.5], on_demand: false}
+    assert eval exchange(currency: ["EUR"]) == [1.5]
 }
 
 # ---- The books ------------------------------------------------------------------
