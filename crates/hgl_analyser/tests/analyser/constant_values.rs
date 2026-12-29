@@ -709,14 +709,14 @@ fn a_string_set_is_identified_by_its_members() {
     assert_eq!(found(&checked), ["4 type.mismatch"], "{}", checked.report);
 }
 
-/// EXPR-9, EXPR-22: repeated constant strings reject at the later member,
-/// including in a default or an explicit operator configuration.
+/// EXPR-9, EXPR-22, ERR-9: repeated constant strings reject once at the
+/// later member, including in a default or an explicit operator configuration.
 #[test]
 fn a_string_set_rejects_repeated_constant_members() {
     let checked = module(concat!(
-        "operator choose<const N: set<str> = [\"default\"]>() -> i64\n",
+        "operator choose<const N: set<str> = {\"default\",}>() -> i64\n",
         "impl const fn choose<const N: set<str>>() -> i64 => 11\n",
-        "const fn duplicate_override() -> i64 => choose{N: [\"key\", \"\\u{6b}ey\"]}()\n",
+        "const fn duplicate_override() -> i64 => choose{N: {\"key\", \"\\u{6b}ey\"}}()\n",
         "const fn duplicate_fallback<const N: set<str> = [\"key\", \"key\"]>() -> i64 => 0\n",
         "const repeated: set<str> = [\"key\", \"key\"]\n",
         "const fn literal_with_runtime(name: str) -> set<str> => [\"key\", name, \"key\"]\n",
@@ -1698,6 +1698,28 @@ fn a_nullable_constant_is_a_value_of_its_nullable_type() {
     );
 }
 
+/// TYPE-5, LEX-9, UNIT-13, GEN-8c: a supplied reserved-word field keeps
+/// its value when read as a constant generic argument.
+#[test]
+fn keyed_keyword_fields_keep_their_constant_values() {
+    expect(
+        concat!(
+            "struct Limits {\n",
+            "    if: i64 = 99\n",
+            "    return: i64?\n",
+            "    max: i64\n",
+            "}\n",
+            "const C: Limits = {if: 1, return: 7, max: 2}\n",
+            "struct IntBox<const N: i64> { v: i64 }\n",
+            "struct OptBox<const N: i64?> { v: i64 }\n",
+            "const fn first(x: IntBox<C.if>) -> IntBox<1> => x\n",
+            "const fn second(x: OptBox<C.return>) -> OptBox<7> => x\n",
+            "const fn third(x: IntBox<C.max>) -> IntBox<2> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// GEN-6: "An option the call omits takes its candidate's default",
 /// read as a value of the option's type (EXPR-5): integer literals past
 /// 2^53 joined by `+` where an `f64` is expected are `f64` arithmetic.
@@ -1912,9 +1934,8 @@ fn a_boolean_connective_short_circuits() {
     );
 }
 
-/// TYPE-7: a construction "takes one argument, by position, that is an
-/// `i64` or a `str`": one of another type, a `T?` among them (TYPE-14),
-/// constructs no member, and a member's number is no `T?` either.
+/// TYPE-7, ERR-12: a constructor takes an `i64` or `str`, reading a
+/// nullable argument's payload. An enum member number requires an `i64`.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn an_enum_construction_takes_an_integer_or_a_string() {
@@ -1935,14 +1956,13 @@ fn an_enum_construction_takes_an_integer_or_a_string() {
     expect(
         &format!(
             "{shared}const fn a(x: Box<Mode(A)>) -> Box<Mode.fast> => x\n\
-             const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n\
-             const fn c<const N: i64?>(x: Box<Mode(N)>) -> i64 => 1\n"
+             const fn c<const N: i64?>(x: Box<Mode(N)>) -> Box<Mode(N)> => x\n"
         ),
-        &[
-            "6 generic.argument_constant",
-            "7 generic.argument_constant",
-            "8 generic.argument_constant",
-        ],
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn b(x: Box<Mode(1.0)>) -> i64 => 1\n"),
+        &["6 generic.argument_constant"],
     );
     // An enum member's number is an `i64`, and no `i64?`.
     expect(

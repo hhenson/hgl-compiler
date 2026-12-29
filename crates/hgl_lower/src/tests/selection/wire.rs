@@ -972,6 +972,71 @@ fn moved(key: str, round: Round, square: Square) -> Shape {
     assert_eq!(by.shape(declared, 0, held, [square]), held);
 }
 
+/// EXPR-34.8, EXPR-34.9: a test of a plain connection, and of a cast of one,
+/// is an ordinary `bool`. Its value code wires what it asks and ends in the
+/// question, and holds no other connection.
+#[test]
+fn a_question_of_a_plain_connection_wires_what_it_asks() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn same(shape: Shape) -> Shape => shape
+fn tested(shape: Shape) -> i64 {
+    if same(shape) is Round { return 1 }
+    return 0
+}
+fn cast(shape: Shape) -> i64 {
+    if (shape as Round) == null { return 1 }
+    return 0
+}
+fn lifted(shape: atomic<Shape>) -> bool => shape is Round
+"#,
+    )]);
+    for (name, operation) in [
+        ("tested", wire::StructOp::Test),
+        ("cast", wire::StructOp::Presence(false)),
+    ] {
+        let at = At::new(&program, name, 0);
+        let run = at.lower(0);
+        let [Step::Choice(choice)] = run.steps.as_slice() else {
+            panic!("a wiring-time `if`: {run:#?}")
+        };
+        let [inside] = choice.on.inside.as_slice() else {
+            panic!("one question: {choice:#?}")
+        };
+        let [statement] = inside.body.as_slice() else {
+            panic!("one statement: {inside:#?}")
+        };
+        // The producer of what is asked, and the question.
+        assert!(
+            matches!(statement.steps.as_slice(), [Step::Wire(_), Step::Wire(Wire {
+                what: Wired::Struct {
+                    of: Ok(Operand::Temp { .. }),
+                    ty: Type::Named { name, .. },
+                    operation: asked,
+                },
+                gives: None,
+                ..
+            })] if *asked == operation && name == "Round"),
+            "{statement:#?}"
+        );
+    }
+    // A test of any other connection gives a connection.
+    assert!(matches!(
+        steps(&program, "lifted").as_slice(),
+        [Step::Wire(Wire {
+            what: Wired::Struct {
+                operation: wire::StructOp::LiftedTest,
+                ..
+            },
+            gives: Some(_),
+            ..
+        })]
+    ));
+}
+
 /// TYPE-9, EXPR-34.9: erasing the atomic around a scalar nullable
 /// leaves the cast a per-tick operation.
 #[test]
