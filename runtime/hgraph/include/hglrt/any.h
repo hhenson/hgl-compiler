@@ -444,31 +444,22 @@ consteval bool check_arguments() {
     };
 }
 
-// TYPE-6: a single derived element initializes the whole aggregate by
-// copying its base. No field defaults or conversions from a list of
-// fields participate. Only use this for non-final aggregate classes,
-// which cannot have virtual functions (including a final destructor).
+// TYPE-6: a single derived element can copy the whole base without
+// using field defaults. For user types only derive from non-final
+// aggregates, which cannot have a final virtual destructor.
 template <class T>
 struct aggregate_operand : T {};
-
-// A final aggregate's fields can also initialize another type (e.g. a
-// pair). Retry with actual operands so deduction sees T on both sides.
-// A by-value left operand beats marker, but the fallback binds the right
-// operand more closely than const T&. Exclude reversed candidates here.
-namespace free_lookup {
-template <class T>
-fallback operator==(marker, T&);
-
-template <class T>
-concept needs_check = requires(const T& lhs, T& rhs) { operator==(lhs, rhs); };
-} // namespace free_lookup
 
 template <class T, class Owner, class... Fields>
 consteval bool check_fields(const std::tuple<Fields Owner::*...>&) {
     if constexpr (check_arguments<T, Fields...>()) {
         return true;
-    } else if constexpr (std::is_final_v<T> && sizeof...(Fields) > 1) {
-        return free_lookup::needs_check<T>;
+    } else if constexpr (std::is_final_v<T> && sizeof...(Fields) == 2) {
+        // The two fields can also initialize a pair. Check for that
+        // competing conversion without calling a by-value comparison
+        // on two real operands or omitting a field with a default.
+        using pair = std::pair<Fields...>;
+        return !check_arguments<T, aggregate_operand<pair>>();
     } else {
         return false;
     }
@@ -480,15 +471,11 @@ consteval bool check_free() {
         using element = aggregate_operand<T>;
         if constexpr (check_arguments<T, element>()) {
             return true;
-        } else if constexpr (check_arguments<T, element, element>()) {
-            // Two elements still match initializer_list<T>, but cannot
-            // copy a single T. If the ambiguity disappears, defer the
-            // comparison without trying to rebuild T from its fields.
-            return false;
         } else {
-            // Both orientations also accept lists. Exclude list-only
-            // comparisons without exposing element to template deduction.
-            return check_fields<T>(fields<T>::members);
+            // Two elements still match initializer_list<T>, but cannot
+            // copy a single T. Persistent ambiguity can come from list
+            // overloads alone, even for every reflected field type.
+            return !check_arguments<T, element, element>();
         }
     } else if constexpr (std::is_aggregate_v<T>) {
         return check_fields<T>(fields<T>::members);

@@ -158,6 +158,9 @@ using ListPeer = Inner<wchar_t>;
 
 [[maybe_unused]] bool operator==(std::initializer_list<ListPeer>, const ListPeer&) { return false; }
 [[maybe_unused]] bool operator==(const ListPeer&, std::initializer_list<ListPeer>) { return false; }
+using BackList = std::initializer_list<hglrt::recursive<Outer<wchar_t>>>;
+[[maybe_unused]] bool operator==(BackList, const ListPeer&) { return false; }
+[[maybe_unused]] bool operator==(const ListPeer&, BackList) { return false; }
 
 template <>
 struct Inner<unsigned short> {
@@ -238,6 +241,17 @@ struct ByValueOuter<std::optional<T>> {
     friend bool operator==(const ByValueOuter& a, ByValueOuter b)
         noexcept(noexcept(*a.value == *b.value)) {
         return a.value == b.value;
+    }
+};
+
+template <class T>
+struct ByValueOuter<std::optional<std::optional<T>>> final {
+    hglrt::recursive<ByValueInner<std::optional<std::optional<T>>>> value;
+    int id{};
+
+    friend bool operator==(const ByValueOuter& a, ByValueOuter b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value && a.id == b.id;
     }
 };
 
@@ -590,6 +604,12 @@ struct hglrt::fields<ByValueOuter<std::pair<T, T>>> {
 };
 
 template <class T>
+struct hglrt::fields<ByValueOuter<std::optional<std::optional<T>>>> {
+    using Wrapper = ByValueOuter<std::optional<std::optional<T>>>;
+    static constexpr auto members = std::tuple{&Wrapper::value, &Wrapper::id};
+};
+
+template <class T>
 struct hglrt::fields<ByValueOuter<std::tuple<T, T>>> {
     using Wrapper = ByValueOuter<std::tuple<T, T>>;
     static constexpr auto members = std::tuple{&Wrapper::value, &Wrapper::id};
@@ -930,6 +950,13 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     static_assert(!hglrt::detail::equality_lookup::check_free<RightWrapper>());
     check_missing_equality(RightPeer{});
     check_missing_equality(RightWrapper{RightPeer{}});
+    // TYPE-6, TYPE-8: a final wrapper uses the full field list.
+    using FinalRightTag = std::optional<std::optional<i64>>;
+    using FinalRightWrapper = ByValueOuter<FinalRightTag>;
+    using FinalRightPeer = ByValueInner<FinalRightTag>;
+    static_assert(!hglrt::detail::equality_lookup::check_free<FinalRightWrapper>());
+    check_missing_equality(FinalRightPeer{});
+    check_missing_equality(FinalRightWrapper{FinalRightPeer{}, 7});
     using DeducedPeer = ByValueInner<std::tuple<i64>>;
     check_missing_equality(DeducedPeer{});
     check_missing_equality(ByValueOuter<std::tuple<i64>>{DeducedPeer{}});
