@@ -930,22 +930,8 @@ pub(in crate::values) fn instances_hold(
             // What each call of the instance calls, with what it gives
             // the callee's generic parameters and what answers the
             // callee's requirements there, and where it is written.
-            let mut calls: Vec<Resolved> = instance_calls
-                .into_iter()
-                .map(|call| Resolved {
-                    rejected: call.rejected,
-                    callee: call.callee,
-                    generics: call.generics,
-                    type_packs: call.type_packs,
-                    constants: call.constants,
-                    forwarded: false,
-                    laws: Vec::new(),
-                    answers: call.answers,
-                    test_candidates: call.test_candidates,
-                    at: call.at,
-                    via: call.via,
-                })
-                .collect();
+            let mut calls: Vec<Resolved> =
+                instance_calls.into_iter().map(Resolved::reread).collect();
             for call in inner.iter().filter(|call| !replaced.contains(&call.at)) {
                 // A call of an operation the body requires is a call of
                 // the candidate this instance's caller answers it with
@@ -1188,6 +1174,15 @@ pub(in crate::values) fn instances_hold(
                     }
                 }
             }
+            // GEN-3, ERR-9: a call whose `requires` the graph's reading found
+            // not to hold is told above, and makes no instance. A report
+            // from its body would cascade.
+            if recheck_graph {
+                calls.retain(|call| {
+                    let given = (&call.generics[..], &call.type_packs[..]);
+                    !rejected_instance(program, (call.callee, call.at), given, &body_reports)
+                });
+            }
             let mut link = None;
             let shape = PackShape::of_struct(program, made.callee, &made.generics);
             for Resolved {
@@ -1245,6 +1240,7 @@ pub(in crate::values) fn instances_hold(
                         .with_test_candidates(test_candidates);
                     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
                     let before = typer.results.diagnostics.len();
+                    let mut unmet = false;
                     for (&root, call) in from.iter().zip(&root_calls) {
                         if forwarded {
                             check_forwarded_call(
@@ -1255,10 +1251,22 @@ pub(in crate::values) fn instances_hold(
                                 &laws,
                             );
                         } else {
-                            typer.instance_met((call.outermost(), at), callee, &generics);
+                            // GEN-7p: this call's own path to the instance
+                            // whose body or field applies the struct.
+                            let path = || {
+                                let chain = InstanceChain {
+                                    made: &made,
+                                    from: &root_calls,
+                                    parent,
+                                    parents: &parents,
+                                };
+                                chain.paths(program, [call]).pop().unwrap_or_default()
+                            };
+                            let places = (call.outermost(), at);
+                            unmet |= typer.instance_met(places, callee, &generics, &path);
                         }
                     }
-                    if forwarded && typer.results.diagnostics.len() != before {
+                    if unmet || forwarded && typer.results.diagnostics.len() != before {
                         continue;
                     }
                 }
@@ -1857,11 +1865,13 @@ impl InstanceCallRejections {
             }
             // GEN-7i: a bound that settles in a graph names the same
             // instances as a bound checked by rereading a value body.
-            // So does what a body does with a `signal` (GEN-7m, GEN-7o).
+            // So does what a body does with a `signal` (GEN-7m, GEN-7o), and
+            // a `requires` that does not hold in the instance (GEN-7g).
             if [
                 codes::LIST_INDEX,
                 codes::SIGNAL_POSITION,
                 codes::DELTA_UNSUPPORTED_SHAPE,
+                codes::REQUIRES_UNMET,
             ]
             .map(Code::Catalogued)
             .contains(&report.code)
@@ -2196,6 +2206,26 @@ struct Resolved {
     test_candidates: Option<crate::TestCandidateScope>,
     at: Location,
     via: Option<Rc<MakingPath>>,
+}
+
+impl Resolved {
+    /// A call that the reading of an instance's own body made: it has the
+    /// instance's arguments and answers already (GEN-7).
+    fn reread(call: Made) -> Self {
+        Self {
+            rejected: call.rejected,
+            callee: call.callee,
+            generics: call.generics,
+            type_packs: call.type_packs,
+            constants: call.constants,
+            forwarded: false,
+            laws: Vec::new(),
+            answers: call.answers,
+            test_candidates: call.test_candidates,
+            at: call.at,
+            via: call.via,
+        }
+    }
 }
 
 /// The constants in `argument`, a generic argument a call in a generic

@@ -337,7 +337,7 @@ export const fn first(flag: bool) -> i64 => shade([if flag { null } else { .gree
 export const fn implicit(flag: bool) -> i64 => shade([if flag { .red }])
 ",
         "use lib::{shade}
-export enum Light { red, amber }
+export enum Light { red, amber, green }
 impl const fn shade(value: list<Light?, 1>) -> i64 => 2",
         &[
             case(

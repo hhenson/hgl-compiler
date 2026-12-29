@@ -996,6 +996,31 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
     );
 }
 
+/// EXPR-6, EXPR-13, EXPR-20, TYPE-10: a known left operand cannot
+/// hide a live input read or a write in a configured call.
+#[test]
+fn a_configured_link_in_an_immediate_call_reads_every_argument() {
+    let inline = |body| {
+        format!(
+            "impl const fn and_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+             impl const fn or_{{flip: bool}}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+             fn measured(input: bool, live: i64) -> i64 {{\n\
+             var held: list<i64, (fn() -> i64 {{ {body} }})()>\n\
+             return live\n}}\n"
+        )
+    };
+    for body in [
+        "if false &&{flip: true} input { return 3 }\nreturn 4",
+        "if true ||{flip: false} input { return 3 }\nreturn 4",
+        "var n = 4\nlet b = false &&{flip: { n = live\ntrue }} true\nreturn n",
+        "var n = 4\nlet b = true ||{flip: false} { n = live\ntrue }\nreturn n",
+    ] {
+        expect(&inline(body), &["5 list.size"]);
+    }
+    expect(&inline("if false && input { return 3 }\nreturn 4"), &[]);
+    expect(&inline("if true || input { return 3 }\nreturn 4"), &[]);
+}
+
 /// TYPE-10, EXPR-3 and FN-17: the immediate call preserves the category
 /// of a reached supplied callback, including through a local binding.
 #[test]
