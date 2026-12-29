@@ -2023,7 +2023,7 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
         concat!(
             "module selected.second\n",
             "# expect-error(type, \"type.mismatch\")\n",
-            "const fn outside_mismatch() -> i64 => 1\n",
+            "const fn outside_mismatch() -> i64 => true\n",
             "test failing_unit { assert false }\n",
             "integration_test integration_second { assert true }\n",
             "integration_test rejected_integration {\n",
@@ -2062,7 +2062,7 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     );
     assert!(!written.contains("integration_first"), "{written}");
     assert!(!written.contains("failing_unit"), "{written}");
-    assert!(!written.contains("outside_mismatch"), "{written}");
+    assert!(written.contains("const fn outside_mismatch\n"), "{written}");
     assert!(
         written.contains("passed   rejection   selected.second::rejected_integration\n"),
         "{written}"
@@ -2079,6 +2079,7 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
         "{written}"
     );
     assert!(!written.contains("failing_unit"), "{written}");
+    assert!(written.contains("const fn outside_mismatch\n"), "{written}");
     assert_eq!(ninja.calls(), 1);
 }
 

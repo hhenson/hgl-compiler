@@ -260,6 +260,10 @@ hgl-rust: partial
 
 ## ERR-9
 
+runner: done
+
+- Front-end errors reach analysis of declaration-owned and file-owned rejection cases before candidate contracts are checked (#2338).
+
 analyser: partial
 
 - A type that is not known is reported once, and nothing is reported of its uses
