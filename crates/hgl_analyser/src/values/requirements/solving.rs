@@ -1872,7 +1872,8 @@ impl<'a> Typer<'a> {
                 && self.nullable_ties.read_operands().is_none()
                 && let Some(key) = key.as_ref()
             {
-                self.solver.cache_independent(before, key.clone(), None, why);
+                self.solver
+                    .cache_independent(before, key.clone(), None, why);
             }
         }
         if untold && let Some(unjudged) = unjudged {
