@@ -199,8 +199,15 @@ impl<'a> Typer<'a> {
                     context,
                     (&public.generics, arguments),
                 ) {
-                    // TYPE-14: a named null can fit the public context but cannot be boxed into any.
-                    Ok(ConstantValue::Null) => matches!(expected, Type::Nullable(_) | Type::Signal),
+                    // TYPE-8, TYPE-14: `any` boxes a named null whole, with its
+                    // own type. At a public `any?` it is an absent value.
+                    Ok(ConstantValue::Null) => match expected {
+                        Type::Nullable(_) | Type::Signal => true,
+                        Type::Scalar(Scalar::Any) => {
+                            !matches!(context, Type::Nullable(inner) if **inner == *expected)
+                        }
+                        _ => false,
+                    },
                     Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
                     // GEN-6g: a call need not be constant for its result to be known.
                     Err(Fault::NotConstant) => self

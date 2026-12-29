@@ -732,7 +732,7 @@ const fn use_it() -> str {
     assert!(!checked.rejected, "{}", checked.report);
 }
 
-/// GEN-6g, TYPE-14: a named null fits the public any? but cannot be boxed as any.
+/// GEN-6g, TYPE-8, TYPE-14: a named null at a public any? is absent, and no value of an any.
 #[test]
 fn a_named_null_default_requires_a_nullable_candidate() {
     let text = "const NONE: i64? = null
@@ -748,6 +748,41 @@ const fn omitted() -> i64 => pick(1)";
     );
     let checked = module(&text.replace("cfg: any}", "cfg: any?}"));
     assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6g, TYPE-8, UNIT-8: a null of a nullable type other than `any?` is
+/// boxed whole, so a candidate that takes the input as `any` inherits it,
+/// whatever the operator calls the type. A literal `null` and an absent
+/// `any?` have no such type.
+#[test]
+fn a_named_null_default_is_boxed_with_its_type() {
+    let text = |generic: &str, input: &str, default: &str| {
+        module(&format!(
+            "const NONE: i64? = null
+const EMPTY: any? = null
+operator show{generic}(x: {input} = {default}) -> any
+impl const fn show(x: any) -> any => x
+const fn inherited() -> any => show()"
+        ))
+    };
+    for (generic, input) in [("", "i64?"), ("", "any"), ("<T>", "T")] {
+        let checked = text(generic, input, "NONE");
+        assert!(checked.findings.is_empty(), "{input}: {}", checked.report);
+    }
+    for (input, default) in [
+        ("i64?", "null"),
+        ("any?", "null"),
+        ("any?", "NONE"),
+        ("any?", "EMPTY"),
+    ] {
+        let checked = text("", input, default);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:32 operator/operator.no_candidate GEN-5"],
+            "{input} = {default}: {}",
+            checked.report
+        );
+    }
 }
 
 /// UNIT-8, TYPE-11, GEN-6g: a window default can publish a null arrival.
