@@ -1929,7 +1929,9 @@ impl<'a> Resolver<'a> {
                 // EXPR-9, TYPE-5: only a keyed brace entry may supply a field label.
                 Primitive::Aggregate(_) if form == WrittenForm::Keyed => {
                     for input in inputs {
-                        self.walk(input.value, Parent::KeyedEntry, within);
+                        self.entry(input, within, |resolver, entry, within| {
+                            resolver.walk(entry.value, Parent::KeyedEntry, within);
+                        });
                     }
                 }
                 Primitive::Aggregate(_)
@@ -1965,7 +1967,32 @@ impl<'a> Resolver<'a> {
     /// The inputs of an application, in written order.
     fn inputs(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
-            self.input(input, within);
+            self.entry(input, within, Self::input);
+        }
+    }
+
+    /// GEN-14: decide an entry at its own guard before assigning a
+    /// position to each selected input. Only the chosen arm is visited.
+    fn entry(&mut self, input: &Input, within: Within, visit: fn(&mut Self, &Input, Within)) {
+        let term = input.value.term;
+        let store = self.store;
+        let body = store.owner(self.owner());
+        if let Some((arms, entries)) = body.entry_choice(term)
+            && let Match::Static(StaticChoice::Constructor { guard, lambdas }) = &arms[0].test
+        {
+            if self.undecided(term, *guard, lambdas, arms[0].at, within) == Some(false) {
+                for entry in entries {
+                    visit(self, entry, within);
+                }
+            } else {
+                let constructor = Input {
+                    value: arms[0].body,
+                    ..input.clone()
+                };
+                visit(self, &constructor, within);
+            }
+        } else {
+            visit(self, input, within);
         }
     }
 
@@ -1982,7 +2009,7 @@ impl<'a> Resolver<'a> {
     /// written order: a generic input is written in its `<…>`.
     fn arguments(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
-            self.argument(input, within);
+            self.entry(input, within, Self::argument);
         }
     }
 
@@ -2484,7 +2511,11 @@ impl<'a> Resolver<'a> {
     ) {
         let owner = self.store.owner(self.owner());
         let mut kind = LocalKind::Iteration;
-        if let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true) {
+        // GEN-14: a rejected list may still look like an ordinary call.
+        // Dispatch reports the limit without inspecting any arguments.
+        if !owner.limited_choices.contains(&domain.term)
+            && let Some((callee, name, inputs)) = arg_keys_call(owner, domain, true)
+        {
             // UNIT-10, UNIT-2, GEN-17: only an absent name selects the
             // pack form. Publish that decision for the typing pass.
             let loop_key = self.term_key(term);
@@ -2537,12 +2568,10 @@ impl<'a> Resolver<'a> {
             ));
         }
         let mut kind = LocalKind::Iteration;
-        let arguments = if pack {
-            arg_keys_call(self.store.owner(self.owner()), domain, true)
-        } else {
-            None
-        };
-        if let Some((_, _, inputs)) = arguments {
+        let owner = self.store.owner(self.owner());
+        if owner.limited_choices.contains(&domain.term) {
+            self.walk(domain, Parent::Other, within);
+        } else if pack && let Some((_, _, inputs)) = arg_keys_call(owner, domain, true) {
             kind = LocalKind::PackIterationKey;
             self.pack_key_arguments(inputs, within);
         } else {
@@ -2575,7 +2604,7 @@ impl<'a> Resolver<'a> {
     fn pack_key_arguments(&mut self, inputs: &[Input], within: Within) {
         for input in inputs {
             if !matches!(input.role, InputRole::Configuration(_)) {
-                self.input(input, within);
+                self.entry(input, within, Self::input);
             }
         }
     }
@@ -2616,12 +2645,15 @@ impl<'a> Resolver<'a> {
     fn each_constraint(&mut self, domain: Use, binders: &[Binder], body: Use, within: Within) {
         let mut kind = LocalKind::GenericParameter;
         // What is iterated is outside the scope of the name.
-        if arg_keys_call(self.store.owner(self.owner()), domain, false).is_some() {
-            kind = LocalKind::PackKey;
-        }
         self.walk(domain, Parent::QuantifierDomain, within);
-        self.field_view_form(domain);
-        self.pack_view_form(domain);
+        let owner = self.store.owner(self.owner());
+        if !owner.limited_choices.contains(&domain.term) {
+            if arg_keys_call(owner, domain, false).is_some() {
+                kind = LocalKind::PackKey;
+            }
+            self.field_view_form(domain);
+            self.pack_view_form(domain);
+        }
         self.frames.push(Frame::default());
         if let Some(binder) = binders.first()
             && let Some(name) = binder.name.as_ref()

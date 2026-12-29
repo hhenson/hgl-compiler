@@ -451,7 +451,7 @@ parser: done
 
 analyser: partial
 
-- A compiler limit on overlapping alternatives reports local `generic.choice_limit` at the enclosing expression.
+- Independent runs in a comma list cost the sum of their alternatives. A list of 200 calls such as `make<Key, Val>(0)` checks under one allowance (#2198). Runs that can change the same entry, as in `[a<b, c>(d) + e<f, g>(h)]`, overlap. Exceeding the allowance reports local `generic.choice_limit` at the enclosing expression.
 - In a struct's application the parameters after the type pack take the last arguments, and the pack what is left (GEN-10c, condition 4). A call's list still gives a pack every argument from its place on. A type parameter before an expansion of a ranged length is a type there: `Tagged<T, ...Us>` with nothing for `const n` is `generic.argument_kind`, judged once the signature has said what `T` is (GEN-13, GEN-14a, #2478).
 - A generic call directly inside a chosen comparison is checked as an ordinary call.
 - The original name decides which subtree to check. Comparisons use ordinary operator typing, including when a comma supplies another argument to the enclosing call. A generic binding checks each argument against its parameter’s kind without fallback. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects. A deferred unqualified operator call replays through its constructor arm in an undecided run; a run with no constructor arm has no unqualified name to replay and stays deferred (partial, GEN-7).

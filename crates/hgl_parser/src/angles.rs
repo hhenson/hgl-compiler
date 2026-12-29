@@ -82,31 +82,60 @@ impl Comparisons {
         )
     }
 
-    /// Finish the retained trial for an undecided node. No token is
-    /// parsed again. Rowan shares the unchanged children of each fork.
-    pub fn fork(&self, run: &SyntaxNode) -> Option<Fork> {
+    fn trial(&self, run: &SyntaxNode) -> Option<&(GreenNode, bool)> {
         let span = run.span();
-        let (mut fragment, mut may_split) =
-            match (self.0.get(&(span, false)), self.0.get(&(span, true))) {
-                (Some(single), Some(list)) => {
-                    if in_comma_list(run) {
-                        list
-                    } else {
-                        single
-                    }
-                }
-                (Some(trial), None) | (None, Some(trial)) => trial,
-                (None, None) => return None,
-            }
-            .clone();
-        let split = is_split(&fragment);
-        let in_slice = in_slice_part(run);
-        if in_slice {
-            if split {
+        match (self.0.get(&(span, false)), self.0.get(&(span, true))) {
+            (Some(single), Some(list)) => Some(if in_comma_list(run) { list } else { single }),
+            (single, list) => single.or(list),
+        }
+    }
+
+    /// GEN-14: the whole entry a comma can reach in a call or aggregate
+    /// without changing the enclosing form. A nested trial can expose it.
+    pub fn splitting_entry(&self, run: &SyntaxNode) -> Option<SyntaxNode> {
+        if !self.trial(run)?.1 {
+            return None;
+        }
+        let slot = comma_operand(run);
+        let parent = slot.parent()?;
+        match parent.kind() {
+            K::Arg | K::PackSpreadArg => Some(parent),
+            K::TupleExpr | K::SequenceExpr | K::SetExpr => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// GEN-14: return only the written entry and the list fragment that
+    /// replaces it, including its own commas. The fragment can still be
+    /// one entry when a nested trial is what exposes the comma.
+    pub fn entry_fork(&self, run: &SyntaxNode) -> Option<(SyntaxNode, SyntaxNode)> {
+        let entry = self.splitting_entry(run)?;
+        let (slot, fragment, _) = self.join(run)?;
+        let list = entry.parent()?;
+        let local = if slot == entry {
+            GreenNode::new(
+                list.green().kind(),
+                fragment.children().map(|child| child.to_owned()),
+            )
+        } else if slot.parent().as_ref() == Some(&entry) {
+            argument_entries(&entry, &slot, fragment)
+        } else {
+            return None;
+        };
+        let comparison = positioned(local, entry.span().start);
+        debug_assert_eq!(comparison.span(), entry.span());
+        Some((entry, comparison))
+    }
+
+    /// Complete the operators and arrows before deciding whether to
+    /// materialize the surrounding expression or just the local entries.
+    fn join(&self, run: &SyntaxNode) -> Option<(SyntaxNode, GreenNode, bool)> {
+        let (mut fragment, mut may_split) = self.trial(run)?.clone();
+        if in_slice_part(run) {
+            if is_split(&fragment) {
                 return None;
             }
-            // EXPR-35, GEN-14: a slice already stands at this bracket
-            // level, so no nested run here may split a second `::`.
+            // EXPR-35: no nested run may split a second `::` here.
             may_split = false;
         }
         let mut slot = run.clone();
@@ -170,6 +199,15 @@ impl Comparisons {
             )?;
             slot = lambda;
         }
+        Some((slot, fragment, may_split))
+    }
+
+    /// Finish the retained trial for an undecided node. No token is
+    /// parsed again. Rowan shares the unchanged children of each fork.
+    pub fn fork(&self, run: &SyntaxNode) -> Option<Fork> {
+        let (mut slot, fragment, may_split) = self.join(run)?;
+        let split = is_split(&fragment);
+        let in_slice = in_slice_part(run);
         let alternate = if split {
             let (outer, replacement) = split_list(&slot, fragment)?;
             slot = outer;
@@ -298,38 +336,50 @@ fn in_slice_part(run: &SyntaxNode) -> bool {
     false
 }
 
-/// Only needed when two probes retained different contexts for the
-/// same run. Operators and arrow bodies inherit their delimiter (FN-10).
-fn in_comma_list(run: &SyntaxNode) -> bool {
+/// FN-10: operators and arrow bodies inherit their delimiter. A suffix
+/// continues its base, but its own arguments have a different delimiter.
+fn comma_operand(run: &SyntaxNode) -> SyntaxNode {
     let mut slot = run.clone();
     while let Some(parent) = slot.parent() {
         match parent.kind() {
             K::BinaryExpr | K::IsExpr | K::UnaryExpr | K::ArrowBody | K::FnExpr => {}
             K::CallExpr | K::IndexExpr | K::SliceExpr | K::MemberExpr => {
                 if parent.first_child().as_ref() != Some(&slot) {
-                    return false;
+                    break;
                 }
             }
-            K::Arg | K::PackSpreadArg => {
-                return parent
-                    .parent()
-                    .and_then(|list| list.parent())
-                    .is_some_and(|call| call.kind() != K::DeltaConstructor);
-            }
-            K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr | K::SequencePair => {
-                return true;
-            }
-            // EXPR-9, CTRL-10: a single tail can also read as a set.
-            K::ExprStmt => {
-                return parent.parent().is_some_and(|block| {
-                    block.kind() == K::Block && block.children().count() == 1
-                });
-            }
-            _ => return false,
+            _ => break,
         }
         slot = parent;
     }
-    false
+    slot
+}
+
+/// Only needed when two probes retained different contexts for the same run.
+fn in_comma_list(run: &SyntaxNode) -> bool {
+    let Some(parent) = comma_operand(run).parent() else {
+        return false;
+    };
+    match parent.kind() {
+        K::Arg | K::PackSpreadArg => parent
+            .parent()
+            .and_then(|list| list.parent())
+            .is_some_and(|call| call.kind() != K::DeltaConstructor),
+        K::TupleExpr | K::ParenExpr | K::SequenceExpr | K::SetExpr | K::SequencePair => true,
+        // EXPR-9, CTRL-10: a single tail can also read as a set.
+        K::ExprStmt => parent
+            .parent()
+            .is_some_and(|block| block.kind() == K::Block && block.children().count() == 1),
+        _ => false,
+    }
+}
+
+/// Rowan derives byte offsets from preceding siblings. Only the last
+/// child of this detached root belongs to the comparison.
+fn positioned(fragment: GreenNode, start: u32) -> SyntaxNode {
+    let children = [blank(start).into(), fragment.into()];
+    let root = GreenNode::new(rowan::SyntaxKind(K::Fragment.to_raw()), children);
+    SyntaxNode::new_root(root).last_child().unwrap()
 }
 
 /// `replacement` in the place of `node`, at the same byte position and under
@@ -372,21 +422,26 @@ fn placed(node: &SyntaxNode, replacement: GreenNode, whole: usize) -> Option<Syn
 /// A node over `length` bytes of blank text. Its parts double in length and
 /// share their halves, so it takes a few nodes however long it is.
 fn blank(length: u32) -> GreenNode {
-    let kind = rowan::SyntaxKind(K::Error.to_raw());
-    let space = rowan::GreenToken::new(rowan::SyntaxKind(K::Whitespace.to_raw()), " ");
-    let mut part = GreenNode::new(kind, [space.into()]);
-    let mut parts = Vec::new();
-    let mut left = length;
-    while left > 0 {
-        if left % 2 == 1 {
-            parts.push(part.clone().into());
+    use std::sync::LazyLock;
+
+    static PADDING: LazyLock<Vec<GreenNode>> = LazyLock::new(|| {
+        let kind = rowan::SyntaxKind(K::Error.to_raw());
+        let space = rowan::GreenToken::new(rowan::SyntaxKind(K::Whitespace.to_raw()), " ");
+        let mut sizes = vec![GreenNode::new(kind, [space.into()])];
+        for bit in 1..u32::BITS as usize {
+            let half = &sizes[bit - 1];
+            let pair = [half.clone().into(), half.clone().into()];
+            sizes.push(GreenNode::new(kind, pair));
         }
-        left /= 2;
-        if left > 0 {
-            part = GreenNode::new(kind, [part.clone().into(), part.into()]);
-        }
+        sizes
+    });
+    let mut children = Vec::new();
+    let mut remaining = length;
+    while remaining != 0 {
+        children.push(PADDING[remaining.trailing_zeros() as usize].clone().into());
+        remaining &= remaining - 1;
     }
-    GreenNode::new(kind, parts)
+    GreenNode::new(rowan::SyntaxKind(K::Error.to_raw()), children)
 }
 
 #[test]
@@ -420,6 +475,26 @@ fn precedence(node: &SyntaxNode) -> Option<u8> {
         .find_map(|token| binary_tier(token.kind()))
 }
 
+/// EXPR-2: only the first comparison inherits a label or spread.
+fn argument_entries(parent: &SyntaxNode, slot: &SyntaxNode, fragment: GreenNode) -> GreenNode {
+    let mut first = true;
+    let entries = fragment.children().map(|element| match element {
+        NodeOrToken::Token(token) => token.to_owned().into(),
+        NodeOrToken::Node(expr) => {
+            let entry = if first {
+                first = false;
+                parent
+                    .green()
+                    .replace_child(slot.index(), expr.to_owned().into())
+            } else {
+                GreenNode::new(rowan::SyntaxKind(K::Arg.to_raw()), [expr.to_owned().into()])
+            };
+            entry.into()
+        }
+    });
+    GreenNode::new(rowan::SyntaxKind(K::ArgList.to_raw()), entries)
+}
+
 /// EXPR-1, EXPR-2, EXPR-8, EXPR-9: commas in the comparison fork
 /// belong to the enclosing list. Only its first entry inherits a
 /// written label or spread. A group becomes a tuple.
@@ -441,24 +516,11 @@ fn split_list(slot: &SyntaxNode, fragment: GreenNode) -> Option<(SyntaxNode, Gre
     if matches!(parent.kind(), K::Arg | K::PackSpreadArg) {
         let list = parent.parent()?;
         let call = list.parent()?;
-        let mut first = true;
-        let entries = fragment.children().map(|element| match element {
-            NodeOrToken::Token(token) => token.to_owned().into(),
-            NodeOrToken::Node(expr) => {
-                let entry = if first {
-                    first = false;
-                    parent
-                        .green()
-                        .replace_child(slot.index(), expr.to_owned().into())
-                } else {
-                    GreenNode::new(rowan::SyntaxKind(K::Arg.to_raw()), [expr.to_owned().into()])
-                };
-                entry.into()
-            }
-        });
-        let args = list
-            .green()
-            .splice_children(parent.index()..=parent.index(), entries);
+        let entries = argument_entries(&parent, slot, fragment);
+        let args = list.green().splice_children(
+            parent.index()..=parent.index(),
+            entries.children().map(|child| child.to_owned()),
+        );
         let replacement = call.green().replace_child(list.index(), args.into());
         return Some((call, replacement));
     }
