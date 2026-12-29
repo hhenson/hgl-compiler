@@ -2,6 +2,13 @@
 # small macOS consumer through an imported shared library's text stub.
 cmake_minimum_required(VERSION 3.27)
 
+# with-sdk sets this for a relocated runtime test pack. The builder's
+# compiler path may only exist on the builder.
+if(NOT "$ENV{HGL_RUNTIME_TESTS}" STREQUAL "")
+    execute_process(COMMAND xcrun --find clang++ OUTPUT_VARIABLE CXX_COMPILER
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+endif()
+
 string(RANDOM LENGTH 12 suffix)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/linker-stubs-${suffix}")
 set(sdk "${root}/sdk")
