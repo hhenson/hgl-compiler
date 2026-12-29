@@ -152,6 +152,40 @@ fn selected_length(i: i64, first: Round, second: Round) -> i64 {
     return len(book)
 }
 
+# IDX-6, IDX-7: compare a live read with an earlier live write.
+fn written_length(i: i64, at: i64, first: Round, second: Round) -> i64 {
+    var shapes: list<Shape> = [first, first]
+    shapes[at] = second
+    var book: dict<str, Shape> = {"x": first}
+    book["x"] = shapes[i]
+    return len(book)
+}
+
+# EXPR-15, TIME-9a.1: the old name no longer supplies a field.
+fn renamed_length(i: i64, first: Round, second: Round, replacement: str) -> i64 {
+    let shapes: list<Shape> = [first, second]
+    var shape = shapes[i]
+    shape.name = replacement
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shape
+    return len(book)
+}
+
+fn fixed_selected_length(i: i64, first: Round, second: Round) -> i64 {
+    let shapes: list<Shape, 2> = [first, second]
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shapes[i]
+    return len(book)
+}
+
+fn branch_length(side: bool, i: i64, first: Round, second: Round) -> i64 {
+    let shapes: list<Shape> = [first, second]
+    let shape: Shape = if side { shapes[i] } else { second }
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shape
+    return len(book)
+}
+
 # FN-12, TIME-1: only a whole read needs a value for the middle position.
 fn gap_length(first: Round, second: Round) -> i64 {
     var xs: list<Shape> = [first]
@@ -267,6 +301,29 @@ test shape_held {
     assert eval fixed_end(row: [[round]], square: [square]) == [0.0]
 }
 
+# IDX-6, TIME-9a.1–3, FN-6, FN-11: follow just the surviving fields.
+test live_selection_after_writes {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval selected_length(i: [-3, -1], first: [a], second: [b]) == [_, 1]
+    assert eval selected_length(i: [-1, _], first: [_, a], second: [_, b]) == [_, 1]
+    assert eval written_length(i: [-3, -1], at: [1], first: [a], second: [b]) == [_, 1]
+    assert raises("value.index_out_of_range") {
+        eval written_length(i: [0], at: [-3], first: [a], second: [b])
+    }
+    assert eval renamed_length(
+        i: [0], first: [delta<Round>(radius: 2.0), delta<Round>(name: "old"), delta<Round>(radius: 3.0), _],
+        second: [b], replacement: ["new", _, _, "again"],
+    ) == [1, _, 1, 1]
+    assert eval fixed_selected_length(
+        i: [0], first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0), delta<Round>(radius: 3.0)], second: [b],
+    ) == [_, 1, 1]
+    assert eval branch_length(
+        side: [true], i: [0], first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0), delta<Round>(radius: 3.0)],
+        second: [b],
+    ) == [_, 1, 1]
+}
+
 test concrete_fields_after_writes {
     let a = Round(name: "a", radius: 2.0)
     let b = Round(name: "b", radius: 5.0)
@@ -378,4 +435,4 @@ test silent_keys_after_writes {
     ) == [{1,}, delta<set<i64>>(added: {3,})]
 }
 
-# eval-run: compiler, 3 tests: TIME-9a's example including moving and fixed writes #3967 #4054
+# eval-run: compiler, 4 tests: TIME-9a's example including moving and fixed writes #3967 #4054

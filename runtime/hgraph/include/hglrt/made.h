@@ -272,8 +272,7 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
 
 namespace detail {
 template <class S, class Key>
-Guard read_guard(hgraph::Wiring& wiring, const GivenSource& collection, const hgraph::WiringPortRef& index,
-                 const Reach& reach);
+std::optional<GivenSource> live_part(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key);
 
 /// A connection that `select` wires, selected from every one of `parts`
 /// (TIME-9a.1).
@@ -285,14 +284,13 @@ hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::P
         for (const auto& part : *collection.parts()) {
             selected.take(part.second);
         }
-        GivenFacts facts{.known = selected.common(), .none = selected.none()};
-        if (facts.known) {
-            facts.selected_guard = [parts = collection.given(), index = key.erased()](hgraph::Wiring& wiring,
-                                                                                     const Reach& reach) {
-                return read_guard<S, Key>(wiring, parts, index, reach);
-            };
+        if (selected.common()) {
+            if (auto source = live_part(collection, key)) {
+                made.set_selected(std::move(*source));
+            }
+        } else {
+            made.set_facts({.none = selected.none()});
         }
-        made.set_facts(std::move(facts));
     }
     return made;
 }
@@ -347,9 +345,6 @@ hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const h
 }
 
 namespace detail {
-
-/// IDX-7: resolve against the original, never the extension we published.
-std::optional<i64> write_index(std::optional<i64> index, std::size_t count);
 
 /// IDX-7: publish one replacement over the current input collection.
 void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& book,
@@ -409,83 +404,70 @@ struct KeyedWrite {
     }
 };
 
-/// IDX-7: a negative index follows the end of the original list, even
-/// when the index itself is silent. An invalid selector restores the old part.
-template <class S, class Key>
-struct WritesHere {
-    using K = schema_value_t<Key>;
-    static constexpr auto name = "hgl.writes_here";
-
-    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
-                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
-                     hgraph::Scalar<"position", configured<K>> position, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
-        auto current = whole<Key>::read(key);
-        if constexpr (list_schema<S>::value) {
-            current = write_index(current, original.base().data_view().indexed_child_count());
-        }
-        const bool here = current && *current == position.value().held;
-        if (!out.valid() || out.value().template checked_as<hgraph::Bool>() != here) {
-            out.set(here);
-        }
-    }
-};
-
-/// FN-11, IDX-7: an incomplete replacement holds back a whole collection
-/// only while it has a key and no later assignment overwrites that key.
-template <class S, class Key, bool Match = false>
-struct WrittenGuard {
-    using Flag = StructureState;
-    static constexpr auto name = "hgl.written_guard";
+/// IDX-7: a moving write owns its position until another write masks
+/// it. IDX-6: a live read selects it only when the read reaches it.
+template <class S, class Key, bool Read>
+struct ActiveWrite {
+    using Flag = hgraph::TS<hgraph::Bool>;
+    static constexpr auto name = Read ? "hgl.read_write" : "hgl.active_write";
 
     static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
                      hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
                      hgraph::In<"later", S, hgraph::InputValidity::Unchecked> later,
                      hgraph::In<"next", Key, hgraph::InputValidity::Unchecked> next,
-                     hgraph::In<"guard", Flag, hgraph::InputValidity::Unchecked> guard,
-                     hgraph::Scalar<"last", hgraph::Bool> last, hgraph::Out<Flag> out) {
+                     hgraph::In<"prior", Flag, hgraph::InputValidity::Unchecked> prior,
+                     hgraph::Scalar<"first", hgraph::Bool> first, hgraph::Out<Flag> out) {
         auto current = whole<Key>::read(key);
-        auto replacement = whole<Key>::read(next);
+        auto other = whole<Key>::read(next);
         if constexpr (list_schema<S>::value) {
             current = write_index(current, original.base().data_view().indexed_child_count());
-            replacement = write_index(replacement, later.base().data_view().indexed_child_count());
+            const auto count = later.base().data_view().indexed_child_count();
+            other = Read ? read_index(other, count) : write_index(other, count);
         }
-        // A later write masks the same position. A live read keeps only it.
-        const bool active = current && (last.value() || ((current == replacement) == Match));
-        publish_guard(out, active ? guard_state(guard) : supplied, active && guard.modified());
+        const bool matches = Read ? current == other : current != other;
+        const bool active = current && (first.value() || (prior.valid() && prior.value() && matches));
+        if (!out.valid() || out.value().template checked_as<hgraph::Bool>() != active) {
+            out.set(active);
+        }
     }
 };
 
-/// TIME-9a.1–3: follow the concrete fields of the live selection, even
-/// though the reader itself exposes only the declared fields.
+template <bool Read, class S, class Key>
+hgraph::WiringPortRef active_write(const MovingPart& part, const hgraph::Port<S>& parent,
+                                   const hgraph::Port<Key>& key, bool first = false) {
+    auto& wiring = parent.checked_wiring();
+    using Flag = hgraph::TS<hgraph::Bool>;
+    const auto prior = first ? never<Flag>(wiring) : hgraph::Port<Flag>{wiring, part.active};
+    return hgraph::wire<ActiveWrite<S, Key, Read>>(wiring, hgraph::Port<S>{wiring, part.parent},
+                                                  hgraph::Port<Key>{wiring, part.key}, parent, key, prior, first).erased();
+}
+
+/// TIME-9a.1: carry the concrete fields through a live selection. A
+/// subsequent member write can then replace just that input (EXPR-15).
 template <class S, class Key>
-Guard read_guard(hgraph::Wiring& wiring, const GivenSource& collection, const hgraph::WiringPortRef& index,
-                 const Reach& reach) {
-    using K = schema_value_t<Key>;
-    const auto facts = reached(collection.facts, reach);
-    const hgraph::Port<S> parent{wiring, reach ? reach(collection.source) : collection.source};
-    const hgraph::Port<Key> key{wiring, reach ? reach(index) : index};
-    Guard held;
-    for (const auto& part : *facts->parts) {
-        const auto& name = part.first;
+std::optional<GivenSource> live_part(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key) {
+    auto& wiring = collection.checked_wiring();
+    const auto& facts = collection.facts();
+    std::optional<GivenSource> selected;
+    for (const auto& [name, part] : *facts->parts) {
         if (!name.has_value()) {
             continue;
         }
-        if (auto child = given_at_key(wiring, facts, name.view())) {
-            auto guard = concrete_guard(wiring, collection.source.schema->element_ts(), *child);
-            const auto here = hgraph::wire<WritesHere<S, Key>>(
-                wiring, parent, key, configured<K>{name.view().template checked_as<K>()});
-            held = combine_guards(wiring, held, selected_guard(wiring, here.erased(), guard, true));
+        const auto& position = name.view().template checked_as<schema_value_t<Key>>();
+        if (!facts->lookup) {
+            select_part(collection, key, position, given_part(*facts, part), selected);
+        } else if (auto child = given_at_key(wiring, facts, name.view())) {
+            select_part(collection, key, position, *child, selected);
         }
     }
-    if (facts->moving_guards) {
-        for (const auto& guard : facts->moving_guards(wiring, facts->reach)) {
-            auto matched = hgraph::wire<WrittenGuard<S, Key, true>>(
-                wiring, hgraph::Port<S>{wiring, guard.parent}, hgraph::Port<Key>{wiring, guard.key}, parent, key,
-                hgraph::Port<StructureState>{wiring, guard.held}, false);
-            held = combine_guards(wiring, held, matched.erased());
+    if (facts->moving_parts) {
+        const auto* schema = hgraph::schema_descriptor<part_schema_t<S>>::ts_meta();
+        for (const auto& part : facts->moving_parts(wiring, facts->reach)) {
+            const auto here = active_write<true>(part, collection, key);
+            selected = choose_given(wiring, schema, {here, std::nullopt}, selected, part.value);
         }
     }
-    return held;
+    return selected;
 }
 
 /// TIME-9a.1: parts enumerate every source for a moving read. For a fixed
@@ -525,32 +507,23 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
             into.push_back(value);
         }
     };
-    facts.moving_guards = [moving, old = original.given(), value = part.given(), index = selector.erased()](
-                              hgraph::Wiring& wiring, const Reach& reach) {
-        std::vector<MovingGuard> guards;
-        if (const auto prior = reached(old.facts, reach); prior && prior->moving_guards) {
-            guards = prior->moving_guards(wiring, prior->reach);
+    facts.moving_parts = [moving, old = original.given(), value = part.given(), index = selector.erased()](
+                             hgraph::Wiring& wiring, const Reach& reach) {
+        std::vector<MovingPart> writes;
+        if (const auto prior = reached(old.facts, reach); prior && prior->moving_parts) {
+            writes = prior->moving_parts(wiring, prior->reach);
         }
-        const auto parent = reach ? reach(old.source) : old.source;
-        const auto key = reach ? reach(index) : index;
-        const auto watch = [&](MovingGuard& guard, bool last) {
-            guard.held = hgraph::wire<WrittenGuard<S, Key>>(
-                             wiring, hgraph::Port<S>{wiring, guard.parent}, hgraph::Port<Key>{wiring, guard.key},
-                             hgraph::Port<S>{wiring, parent}, hgraph::Port<Key>{wiring, key},
-                             hgraph::Port<StructureState>{wiring, guard.held}, last)
-                             .erased();
-        };
-        for (auto& guard : guards) {
-            watch(guard, false);
+        const hgraph::Port<S> parent{wiring, reach ? reach(old.source) : old.source};
+        const hgraph::Port<Key> key{wiring, reach ? reach(index) : index};
+        for (auto& write : writes) {
+            write.active = active_write<false>(write, parent, key);
         }
         if (moving) {
             const auto incoming = reach ? GivenSource{reach(value.source), reached(value.facts, reach)} : value;
-            if (auto held = concrete_guard(wiring, hgraph::schema_descriptor<V>::ts_meta(), incoming)) {
-                guards.push_back({parent, key, *held});
-                watch(guards.back(), true);
-            }
+            writes.push_back({parent.erased(), key.erased(), {}, incoming});
+            writes.back().active = active_write<false>(writes.back(), parent, key, true);
         }
-        return guards;
+        return writes;
     };
     facts.lookup = [fixed, open = facts.open_parts, old = original.given(), value = part.given(),
                     index = selector.erased()](hgraph::Wiring& wiring, const hgraph::ValueView& name,
@@ -568,7 +541,7 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         }
         const hgraph::Port<S> parent{wiring, reach ? reach(old.source) : old.source};
         const hgraph::Port<Key> key_port{wiring, reach ? reach(index) : index};
-        const auto here = hgraph::wire<WritesHere<S, Key>>(wiring, parent, key_port, configured<K>{wanted});
+        const auto here = hgraph::wire<SelectsPart<S, Key, true>>(wiring, parent, key_port, configured<K>{wanted});
         const auto next = incoming();
         const auto choice = key_ticks::watch_choice<V>(wiring, {here.erased(), std::nullopt},
                                                       prior ? &prior->source : nullptr, &next.source);

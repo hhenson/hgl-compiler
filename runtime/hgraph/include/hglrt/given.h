@@ -254,10 +254,11 @@ using Reach = std::function<hgraph::WiringPortRef(const hgraph::WiringPortRef&)>
 
 /// A moving write can supply a part with no fixed name. Keep its original
 /// parent so that a later write compares absolute list positions (IDX-7).
-struct MovingGuard {
+struct MovingPart {
     hgraph::WiringPortRef parent;
     hgraph::WiringPortRef key;
-    hgraph::WiringPortRef held;
+    hgraph::WiringPortRef active;
+    GivenSource value;
 };
 
 /// FN-11 precedes FN-12. Combine by maximum so any incomplete child
@@ -283,7 +284,6 @@ inline void publish_guard(hgraph::Out<StructureState>& out, hgraph::Int state, b
 
 using Guard = std::optional<hgraph::WiringPortRef>;
 Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenSource& source);
-Guard selected_guard(hgraph::Wiring& wiring, const hgraph::WiringPortRef& selector, Guard guard, bool side);
 Guard combine_guards(hgraph::Wiring& wiring, Guard left, Guard right);
 
 /// What a graph knows of a connection beside its schema.
@@ -306,11 +306,9 @@ struct GivenFacts {
     /// TIME-9a.3: enumerate the possible producers at one key without
     /// wiring a read. An empty key asks about positions not named explicitly.
     std::function<void(const hgraph::ValueView&, std::vector<GivenSource>&)> candidates{};
-    /// FN-6, FN-11: a live read carrying only a concrete name still
-    /// follows the selected producer's ticks and completeness.
-    std::function<Guard(hgraph::Wiring&, const Reach&)> selected_guard{};
-    /// FN-11: guards for writes to positions without a fixed name.
-    std::function<std::vector<MovingGuard>(hgraph::Wiring&, const Reach&)> moving_guards{};
+    /// The moving producers, including their fields and which writes
+    /// still supply a part after later writes (IDX-7, TIME-9a.1).
+    std::function<std::vector<MovingPart>(hgraph::Wiring&, const Reach&)> moving_parts{};
     /// A fixed read after a moving write needs the concrete fields of the
     /// current source. Wire them only for the keys the graph actually reads.
     std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
@@ -450,6 +448,13 @@ class hgraph::Port<S> {
         facts_ = std::make_shared<const hglrt::detail::GivenFacts>(std::move(facts));
     }
     void set_facts(hglrt::detail::GivenFactsRef facts) { facts_ = std::move(facts); }
+
+    /// TIME-9a.1: keep the ordinary reader for the declared view. A
+    /// member write, cast or whole read also needs the concrete fields.
+    void set_selected(hglrt::GivenSource selected) {
+        own_ = std::move(selected.source);
+        facts_ = std::move(selected.facts);
+    }
 
     /// What each key was given, where a graph made this of its parts.
     [[nodiscard]] const hglrt::detail::GivenParts* parts() const {

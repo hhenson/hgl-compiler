@@ -244,8 +244,6 @@ GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const Sch
     }
     GivenFacts facts;
     facts.known = whole.facts->known;
-    facts.selected_guard = whole.facts->selected_guard;
-    facts.reach = whole.facts->reach;
     facts.none = whole.facts->none;
     // One entry for each child, also where nothing is known of any: a written
     // one is not none.
@@ -284,11 +282,11 @@ GivenFactsRef facts_of(const WiringPortRef& source) {
 }
 
 GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach) {
-    if (!reach || facts == nullptr || (!facts->parts && !facts->selected_guard && facts->children.empty())) {
+    if (!reach || facts == nullptr || (!facts->parts && facts->children.empty())) {
         return facts;
     }
     GivenFacts made = *facts;
-    if (made.parts || made.selected_guard) {
+    if (made.parts) {
         made.reach = facts->reach ? Reach{[around = facts->reach, reach](const WiringPortRef& part) {
             return reach(around(part));
         }}
@@ -339,21 +337,20 @@ struct SelectedGuard {
     static constexpr auto name = "hgl.selected_guard";
 
     static void eval(hgraph::In<"choose", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> choose,
-                     hgraph::In<"guard", Flag, hgraph::InputValidity::Unchecked> guard,
-                     hgraph::Scalar<"side", hgraph::Bool> side, hgraph::Out<Flag> out) {
-        const bool active = (choose.valid() && choose.value()) == side.value();
+                     hgraph::In<"guard", Flag, hgraph::InputValidity::Unchecked> guard, hgraph::Out<Flag> out) {
+        const bool active = choose.valid() && choose.value();
         publish_guard(out, active ? guard_state(guard) : supplied, active && guard.modified());
     }
 };
-} // namespace
 
-Guard selected_guard(hgraph::Wiring& wiring, const WiringPortRef& selector, Guard guard, bool side) {
+Guard selected_guard(hgraph::Wiring& wiring, const WiringPortRef& selector, Guard guard) {
     if (!guard) {
         return std::nullopt;
     }
     return hgraph::wire<SelectedGuard>(wiring, hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, selector},
-                                       hgraph::Port<Flag>{wiring, *guard}, side).erased();
+                                       hgraph::Port<Flag>{wiring, *guard}).erased();
 }
+} // namespace
 
 Guard combine_guards(hgraph::Wiring& wiring, Guard left, Guard right) {
     if (!left || !right) {
@@ -418,20 +415,6 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
     GivenFacts facts = made.facts ? *made.facts : GivenFacts{};
     facts.none = selected.none();
     facts.known = schema == declared ? common : nullptr;
-    if (facts.known) {
-        facts.selected_guard = [before, after, declared, selector = condition.selector](
-                                   hgraph::Wiring& here, const Reach& reach) {
-            const auto choose = reach ? reach(selector) : selector;
-            const auto watch = [&](const std::optional<GivenSource>& source, bool side) -> Guard {
-                if (!source) {
-                    return std::nullopt;
-                }
-                const auto part = reach ? GivenSource{reach(source->source), reached(source->facts, reach)} : *source;
-                return selected_guard(here, choose, concrete_guard(here, declared, part), side);
-            };
-            return combine_guards(here, watch(before, false), watch(after, true));
-        };
-    }
     if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
         // A nested dictionary or list has its own key space. Defer the
         // join until a read names a key, including one absent on one side.
@@ -461,22 +444,22 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
                 part_candidates(after->facts, key, into);
             }
         };
-        facts.moving_guards = [before, after, selector = condition.selector](hgraph::Wiring& here, const Reach& reach) {
-            std::vector<MovingGuard> guards;
+        facts.moving_parts = [before, after, selector = condition.selector](hgraph::Wiring& here, const Reach& reach) {
+            std::vector<MovingPart> parts;
             const auto append = [&](const std::optional<GivenSource>& source, bool side) {
-                if (!source || !source->facts || !source->facts->moving_guards) {
+                if (!source || !source->facts || !source->facts->moving_parts) {
                     return;
                 }
                 const auto held = reached(source->facts, reach);
-                const auto choose = reach ? reach(selector) : selector;
-                for (auto& guard : held->moving_guards(here, held->reach)) {
-                    guard.held = *selected_guard(here, choose, guard.held, side);
-                    guards.push_back(std::move(guard));
+                const GivenChoice choose{reach ? reach(selector) : selector, std::nullopt};
+                for (auto& part : held->moving_parts(here, held->reach)) {
+                    part.active = chosen_leaf(here, choose, side ? nullptr : &part.active, side ? &part.active : nullptr);
+                    parts.push_back(std::move(part));
                 }
             };
             append(before, false);
             append(after, true);
-            return guards;
+            return parts;
         };
         facts.lookup = [condition, before, after, element = schema->element_ts()](
                            hgraph::Wiring& here, const hgraph::ValueView& key,
@@ -696,8 +679,6 @@ Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const G
     const auto* schema = source.source.schema;
     if (is_other_struct(schema, declared)) {
         held = struct_wiring(schema).incomplete(wiring, source.source);
-    } else if (source.facts && source.facts->selected_guard) {
-        held = source.facts->selected_guard(wiring, source.facts->reach);
     }
     const auto add = [&](const SchemaMeta* child, const GivenSource& part) {
         held = combine_guards(wiring, held, concrete_guard(wiring, child, part));
@@ -719,9 +700,10 @@ Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const G
                 }
             }
         }
-        if (facts->moving_guards) {
-            for (const auto& guard : facts->moving_guards(wiring, facts->reach)) {
-                held = combine_guards(wiring, held, guard.held);
+        if (facts->moving_parts) {
+            for (const auto& part : facts->moving_parts(wiring, facts->reach)) {
+                auto guard = concrete_guard(wiring, schema->element_ts(), part.value);
+                held = combine_guards(wiring, held, selected_guard(wiring, part.active, guard));
             }
         }
     }

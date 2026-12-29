@@ -633,6 +633,7 @@ hgraph: partial
   deselection (TIME-10, #3225).
 - A growing list read follows its index connection in the same way. An index
   that is not valid or is outside the list selects no child (TIME-10, #2171).
+- A live read before the beginning of a growing list stays invalid, including when following concrete fields through earlier writes. An out-of-range negative write still fails (IDX-7, `given.held`, #4054).
 - Left: the remaining candidate and projection cases.
 
 hgl-rust: partial

@@ -1037,6 +1037,58 @@ struct FixedElement {
 };
 
 namespace detail {
+/// IDX-6: an absent position of a growing list has no value. Only
+/// writes and fixed list reads diagnose an offset before the beginning.
+inline std::optional<i64> read_index(std::optional<i64> index, std::size_t count) {
+    if (!index) {
+        return std::nullopt;
+    }
+    return position_in(*index, count);
+}
+
+/// IDX-7: resolve against the original, never the extension we published.
+std::optional<i64> write_index(std::optional<i64> index, std::size_t count);
+
+/// TIME-9a.1: select the same producer for concrete fields as the
+/// ordinary bracket reader or writer selects for the declared ones.
+template <class S, class Key, bool Write = false>
+struct SelectsPart {
+    using K = schema_value_t<Key>;
+    static constexpr auto name = "hgl.selects_part";
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
+                     hgraph::Scalar<"position", configured<K>> position, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        auto current = whole<Key>::read(key);
+        if constexpr (list_schema<S>::value) {
+            if constexpr (!list_schema<S>::growing) {
+                if (current) {
+                    current = static_cast<i64>(list_position(*current, list_schema<S>::size,
+                                                             std::source_location::current()));
+                }
+            } else {
+                const auto size = original.base().data_view().indexed_child_count();
+                current = Write ? write_index(current, size) : read_index(current, size);
+            }
+        }
+        const bool here = current && *current == position.value().held;
+        if (!out.valid() || out.value().template checked_as<hgraph::Bool>() != here) {
+            out.set(here);
+        }
+    }
+};
+
+/// Select a concrete source with the same per-field switch as a moving
+/// write. Later member replacements can then reuse replaced_given_child.
+template <class S, class Key>
+void select_part(const hgraph::Port<S>& parent, const hgraph::Port<Key>& key, const schema_value_t<Key>& name,
+                 const GivenSource& source, std::optional<GivenSource>& selected) {
+    auto& wiring = parent.checked_wiring();
+    const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name});
+    selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(),
+                            {here.erased(), std::nullopt}, selected, source);
+}
+
 /// TIME-9a.1: a fixed write can name a sparse position. A moving write
 /// can contribute concrete fields even where the key is new.
 template <class S, class K>
@@ -1108,10 +1160,20 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
     auto element = hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
     if constexpr (detail::plain_abstract<C>) {
         detail::SelectedStruct selected{hgraph::schema_descriptor<C>::ts_meta()};
+        std::vector<GivenSource> parts;
         for (std::size_t at = 0; at < static_cast<std::size_t>(N); ++at) {
-            selected.take(element_port(values, static_cast<i64>(at)).given_struct());
+            parts.push_back(element_port(values, static_cast<i64>(at)).given());
+            selected.take(parts.back());
         }
-        element.set_facts({.known = selected.common(), .none = selected.none()});
+        if (selected.common()) {
+            std::optional<GivenSource> source;
+            for (std::size_t at = 0; at < parts.size(); ++at) {
+                detail::select_part(values, index, static_cast<i64>(at), parts[at], source);
+            }
+            element.set_selected(std::move(*source));
+        } else {
+            element.set_facts({.none = selected.none()});
+        }
     }
     return element;
 }

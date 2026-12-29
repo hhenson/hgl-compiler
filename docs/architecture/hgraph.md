@@ -218,9 +218,11 @@ possible sources of each part for struct tests and casts (TIME-9a).
 At a fixed key, `given_at_key` resolves earlier writes and `choose_given`
 follows the fields of the common struct. Nested collections resolve their
 own keys on demand. A partially known collection still exposes its structure
-to a lifted length or key query. For a whole collection, a live read
-carries the selected producer's updates and admission state alongside
-its declared fields. After admission the call checks for unreadable
+to a lifted length or key query. For a common concrete struct, a live
+read keeps the ordinary reader for the declared view and selects the
+concrete fields with `choose_given`. A member replacement then changes
+only that field, and a branch can return the concrete source. After
+admission the call checks for unreadable
 list positions (FN-6, FN-11, FN-12).
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
