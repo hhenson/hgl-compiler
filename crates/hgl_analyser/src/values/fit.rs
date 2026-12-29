@@ -838,6 +838,8 @@ impl<'a> Typer<'a> {
         let [equated_left, equated_right] =
             std::array::from_fn(|side| projected[side].as_ref().unwrap_or(types[side]));
         let mut named = self.env.generic_locations();
+        // GEN-10h: a selected field participates like a type parameter.
+        named.extend(self.flow.fields().iter().map(|field| field.at));
         named.retain(|at| {
             [left, right, equated_left, equated_right]
                 .into_iter()
@@ -880,7 +882,7 @@ impl<'a> Typer<'a> {
         // looked at. A struct reached by two lines of parents is looked
         // at once for each application, so that a ladder of diamonds
         // is walked in step with its length.
-        let mut followed: HashMap<(usize, usize), Vec<Vec<Argument>>> = HashMap::new();
+        let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
         // Structs that inherit from one another have been reported;
         // the count ends the walk for them.
         let mut budget = 100_000;
@@ -888,6 +890,7 @@ impl<'a> Typer<'a> {
             let Type::Named {
                 module,
                 declaration,
+                widths,
                 arguments,
                 ..
             } = &current
@@ -900,10 +903,10 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let applications = followed.entry((*module, *declaration)).or_default();
-            if applications.contains(arguments) {
+            if applications.contains(&current) {
                 continue;
             }
-            applications.push(arguments.clone());
+            applications.push(current.clone());
             // The struct's own parameters: one a parent still names
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
@@ -915,7 +918,7 @@ impl<'a> Typer<'a> {
                 // it (ERR-9). A parameter of the function being read
                 // is a type like any other, and is compared.
                 let parent = program
-                    .placed_in(read, arguments, parent)
+                    .placed_in(read, arguments, widths.as_deref(), parent)
                     .filter(|placed| *placed != Type::Unknown)
                     .map_or_else(
                         || parent.clone(),
@@ -955,8 +958,9 @@ impl<'a> Typer<'a> {
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
     pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
-        let over = (self.flow.field_names().iter())
-            .find_map(|(_, over, item)| (item.as_ref() == Some(ty)).then_some(over));
+        let over = self.flow.fields().iter().find_map(|field| {
+            matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
+        });
         self.flow.stated_structs().iter().any(|(of, stated)| {
             Self::stated_subject(of, ty, over)
                 && is_or_inherits(self.env.program, stated, expected) == Some(true)
@@ -1029,10 +1033,14 @@ fn may_be_one(left: &Type, right: &Type) -> bool {
     match (left, right) {
         (
             Type::Named {
-                arguments: given, ..
+                arguments: given,
+                widths,
+                ..
             },
             Type::Named {
-                arguments: other, ..
+                arguments: other,
+                widths: other_widths,
+                ..
             },
         ) => {
             let spreads = |arguments: &[Argument]| {
@@ -1042,7 +1050,8 @@ fn may_be_one(left: &Type, right: &Type) -> bool {
             same_declaration(left, right)
                 && (spreads(given)
                     || spreads(other)
-                    || given.len() == other.len()
+                    || widths == other_widths
+                        && given.len() == other.len()
                         && given.iter().zip(other).all(|pair| match pair {
                             (Argument::Type(left), Argument::Type(right)) => {
                                 may_be_one(left, right)
@@ -1475,6 +1484,7 @@ pub(super) fn parents_above(
         let Type::Named {
             module,
             declaration,
+            widths,
             arguments,
             kind: NamedKind::Struct,
             ..
@@ -1497,7 +1507,7 @@ pub(super) fn parents_above(
         let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
             continue;
         };
-        let Some(parents) = program.specialized_parents(read, arguments) else {
+        let Some(parents) = program.specialized_parents(read, arguments, widths.as_deref()) else {
             if !visit(None) {
                 return;
             }
@@ -2039,12 +2049,14 @@ fn rewrite_named_unbounded_sizes(ty: &Type) -> Type {
             }),
         },
         Type::Named {
+            widths,
             name,
             module,
             declaration,
             arguments,
             kind,
         } => Type::Named {
+            widths: widths.clone(),
             name: name.clone(),
             module: *module,
             declaration: *declaration,
@@ -2338,6 +2350,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let declared = &program.modules[module].declarations[declaration];
         let ty = Type::Named {
+            widths: None,
             name: declared.name.clone(),
             module,
             declaration,
