@@ -33,21 +33,12 @@ impl Emitter<'_> {
     /// The view of `value` in a hook, where it names an endpoint, or a part of
     /// one a loop binds, whose type has a plain abstract struct in it: there
     /// is no whole value to read (TIME-9a.3).
-    pub(super) fn structure_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
+    fn structure_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
         if !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted))
             || !self.keeps_given(&value.ty)
         {
             return None;
         }
-        // TIME-7: a child with no delta passes nothing on, "and nothing fails".
-        let value = match &value.kind {
-            ExprKind::CheckedChild {
-                read,
-                result: false,
-                ..
-            } => read,
-            _ => value,
-        };
         if let Some(view) = self.shown_view(scope, value) {
             return Some(view);
         }
@@ -59,6 +50,48 @@ impl Emitter<'_> {
         scope.read = true;
         scope.acted = true;
         self.read_endpoint_view(scope, value)
+    }
+
+    /// TIME-7: a child with no delta passes nothing on, "and nothing fails".
+    pub(super) fn structure_delta_view(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+    ) -> Option<String> {
+        let value = match &value.kind {
+            ExprKind::CheckedChild {
+                read,
+                result: false,
+                ..
+            } => read,
+            _ => value,
+        };
+        self.structure_view(scope, value)
+    }
+
+    /// TIME-1, ERR-14: a collection read checks the selected child before
+    /// inspecting its structure (TIME-9a.3).
+    pub(super) fn structure_read_view(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+    ) -> Option<String> {
+        let endpoint = match &value.kind {
+            ExprKind::CheckedChild {
+                read,
+                result: false,
+                ..
+            } => read,
+            _ => value,
+        };
+        let view = self.structure_view(scope, endpoint)?;
+        scope.read = true;
+        scope.acted = true;
+        let at = self.source_location(value.at);
+        Some(format!(
+            "::{}::checked_structure_view({view}, {at})",
+            runtime::NAMESPACE
+        ))
     }
 
     /// The view of `value`, a name in [`Scope::shown`] or a child of one. `None`
@@ -111,7 +144,7 @@ impl Emitter<'_> {
     /// TIME-9a.3: the read of an endpoint that has no whole value, for what
     /// asks for its keys or its size alone.
     pub(super) fn structure_read(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
-        let view = self.structure_view(scope, value)?;
+        let view = self.structure_read_view(scope, value)?;
         Some(
             if matches!(value.ty, Type::List { .. } | Type::Dict { .. }) {
                 format!("::{}::structure({view})", runtime::NAMESPACE)
