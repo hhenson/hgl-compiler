@@ -90,6 +90,7 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
         "examples.eval_placement",
         &[(6, "phase/run.position"), (12, "phase/run.position")],
     ),
+    ("examples.prices", &[(5, "phase/assert.position")]),
     // CTRL-6: examples.return_labels lacks switch.return_value at line 17 (#3882).
     // TYPE-1: "Each `set<Instrument>` here is warned of".
     (

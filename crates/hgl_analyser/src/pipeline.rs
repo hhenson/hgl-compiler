@@ -323,7 +323,7 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let (store_key_uses, headers) = values::check(&mut program, diagnostics, reports);
-    key_types::check_instantiations(&program, values::branches_left_out, diagnostics);
+    key_types::check_instantiations(&program, values::check_branch_keys, diagnostics);
     values::materialize_instantiations(&mut program, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
