@@ -720,6 +720,7 @@ fn callees(checked: &Checked, name: &str) -> Vec<String> {
                 | Callee::DeferredPackCall
                 | Callee::DeferredValue
                 | Callee::UnreadWithConnection
+                | Callee::UnreadWithoutResult
                 | Callee::Unread => "none".to_string(),
             });
         }
@@ -1517,6 +1518,7 @@ fn answers_in(checked: &Checked, body: &Body) -> Vec<String> {
             | Callee::DeferredPackCall
             | Callee::DeferredValue
             | Callee::UnreadWithConnection
+            | Callee::UnreadWithoutResult
             | Callee::Unread => found.push("none".to_string()),
         }
     });
