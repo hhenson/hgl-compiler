@@ -372,6 +372,30 @@ fn a_choice_of_boxes_compares_only_where_both_hold_one_type() {
     assert_eq!(case("2.0"), ["30 generic.argument_constant"]);
 }
 
+/// TYPE-8, GEN-8: two boxes whose contained types are not known are not equal
+/// for having equal contents: typed nulls that two choices swap, and nulls
+/// in a list of boxes. One parameter is one box, whatever it holds.
+#[test]
+fn boxes_of_unknown_types_are_equal_only_where_they_are_one() {
+    expect(
+        &format!(
+            "{COMPUTED_BOXES}\
+             const I: any = NO_I\n\
+             const S: any = NO_S\n\
+             const XS: list<any> = [NO_I, NO_S]\n\
+             const fn take<const X: bool>() -> bool => X\n\
+             const fn swapped<const N: i64>() -> bool =>\n\
+             take<same(if N > 0 {{ I }} else {{ S }}, if N > 0 {{ S }} else {{ I }})>()\n\
+             const fn entries() -> bool => take<(XS[0] == XS[1])>()\n\
+             const fn itself<const N: any>(x: Flag<(N == N)>) -> Flag<(N == N)> => x\n"
+        ),
+        &[
+            "33 generic.argument_constant",
+            "34 generic.argument_constant",
+        ],
+    );
+}
+
 /// UNIT-13: "How a constant is written is kept with it, for diagnostics
 /// ... and is never compared: a constant has one value however it is
 /// written." TYPE-18, FMT-5: a message names each type by its canonical

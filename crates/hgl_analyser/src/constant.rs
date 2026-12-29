@@ -2914,11 +2914,14 @@ fn equated(
         let a = left.contained_at(place);
         let b = right.contained_at(place);
         let known = |read: &Typed, contained: &Option<String>| {
-            contained.is_some() || matches!(read.value, ConstantValue::Null)
+            // A null in a required box is of a type, which is not known.
+            contained.is_some()
+                || matches!(read.value, ConstantValue::Null) && read.ty() != Some(&required)
         };
         if !known(&left, &a) || !known(&right, &b) {
-            // One box is equal to itself, whatever it holds.
-            if left.value.same(&right.value) != Some(true) || a != b {
+            // One box is equal to itself, whatever it holds. Two that are
+            // written alike need not be one: their values say no type.
+            if !names_one(&left.value) || left.value.same(&right.value) != Some(true) {
                 return Err(untyped());
             }
         } else if a != b {
@@ -2937,6 +2940,20 @@ fn equated(
         return Err(untyped());
     }
     Ok((left, right))
+}
+
+/// Whether `value` names a parameter or a declaration, or a part of one, so
+/// that another that is written the same is the same box (TYPE-8).
+fn names_one(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Parameter { .. } | ConstantValue::Named { .. } => true,
+        ConstantValue::Field(of, _) => names_one(of),
+        ConstantValue::Entry(of, key) => {
+            let plain = matches!(**key, ConstantValue::Int(_) | ConstantValue::Str(_));
+            names_one(of) && (plain || names_one(key))
+        }
+        _ => false,
+    }
 }
 
 /// GEN-3: whether two operands a `requires` compares are equal, by "the
