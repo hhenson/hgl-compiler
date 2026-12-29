@@ -16,15 +16,16 @@ use crate::constant::{Constants, Scope};
 use crate::declared::{
     lone_parameter, mentions, result_types_differ, substitute_within, symbolic_argument,
 };
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
+use crate::program::{Declaration, OperatorRef, Program};
 use crate::types::{
-    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Scalar,
+    Signature, Type,
 };
 use crate::{codes, error};
 
 use super::forms::index_collection;
 use super::forms::is_row;
-use super::requirements::declared_requirement;
+use super::requirements::declared_condition;
 use super::tables::BareReaders;
 
 mod dispatch;
@@ -65,63 +66,50 @@ pub(crate) fn check_candidate_contracts(
             {
                 continue;
             }
-            // GEN-40: a mesh candidate does not implement an operator contract.
-            if declared.kind == DeclarationKind::Mesh {
+            // GEN-39b, GEN-40: a dispatch and a mesh judge their candidates here.
+            // The path of a mesh is no option of a candidate (MESH-9).
+            let choice = dispatch::Choice::of(declared.kind);
+            let written = public.as_written();
+            let public = &*written;
+            if choice.is_some_and(|choice| !choice.is_formed(public)) {
                 continue;
             }
-            let dispatch = declared.kind == DeclarationKind::Dispatch;
-            let parents = if dispatch {
-                match dispatch::candidate(program, candidate, signature, public) {
-                    Ok(parents) => Some(parents),
-                    Err(problem) => {
-                        diagnostics
-                            .emit(problem.with_related(declared.at, "the dispatch declaration"));
-                        continue;
-                    }
+            let judged = choice.map_or(Ok(None), |choice| {
+                dispatch::candidate(choice, program, candidate, signature, public)
+            });
+            let parents = match judged {
+                Ok(parents) => parents,
+                Err(problem) => {
+                    diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
+                    continue;
                 }
-            } else {
-                None
             };
             if let Some(problem) = missing_modifier(public, signature) {
                 diagnostics.emit(problem);
                 continue;
             }
-            // GEN-19, GEN-19c to GEN-19e: core's own candidates are core's to
-            // declare, whatever type they are for.
-            let core = program.core();
-            if core == Some(operator.module)
-                && core != Some(index)
-                && let Some(first) = signature
-                    .parameters
-                    .iter()
-                    .find(|parameter| !parameter.configuration)
-                && let Some((code, rule, message)) = language_read(&declared.name, &first.ty)
+            if let Some(problem) =
+                core_read(program, (index, candidate, signature), operator, declared)
             {
-                let at = candidate
-                    .source_root(program, Slot::ParamType(0))
-                    .map_or(first.at, |ty| ty.at());
-                diagnostics.emit(
-                    error(Category::Operator, code, at, message, rule)
-                        .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(problem);
                 continue;
             }
             let mut parameters = match parameter_types(public, signature, role, parents.as_ref()) {
                 Ok(parameters) => parameters,
                 Err(at) => {
-                    if dispatch {
-                        diagnostics.emit(dispatch::parameter_error(
-                            at,
-                            "inconsistent bindings for the dispatch parameters",
-                        ));
+                    if let Some(choice) = choice {
+                        diagnostics.emit(
+                            choice.parameter_error(at, "inconsistent bindings for the parameters"),
+                        );
                     }
                     continue;
                 }
             };
-            bind_absent_result(public, signature, &mut parameters.arguments);
+            settle_absent_result(public, signature, &mut parameters.arguments);
             let bindings = parameters.bindings(public);
-            if dispatch
+            if let Some(choice) = choice
                 && let Some(problem) = dispatch::bound_inputs(
+                    choice,
                     program,
                     (index, candidate, signature),
                     operator,
@@ -130,7 +118,7 @@ pub(crate) fn check_candidate_contracts(
                     &parameters,
                 )
             {
-                diagnostics.emit(problem.with_related(declared.at, "the dispatch declaration"));
+                diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
                 continue;
             }
             let expected = parameters.projected_result(public, signature);
@@ -150,17 +138,27 @@ pub(crate) fn check_candidate_contracts(
                     error(Category::Operator, codes::IMPL_RESULT, at, message, "GEN-6")
                         .with_related(declared.at, "the operator's declaration"),
                 );
-            }
-            if declared.written_condition(program).is_some()
-                && violates_requirement(
+            } else if let Some(choice) = choice
+                && let Some(problem) = dispatch::replaces_block(
+                    choice,
                     program,
+                    (index, candidate, signature),
                     operator,
                     public,
-                    (readers(index), candidate, signature),
                     &parameters,
                     &constants,
                 )
             {
+                diagnostics.emit(problem.with_related(declared.at, "the mesh with its block"));
+            }
+            if violates_requirement(
+                program,
+                operator,
+                public,
+                (readers(index), candidate, signature),
+                &parameters,
+                &constants,
+            ) {
                 diagnostics.emit(
                     error(
                         Category::Operator,
@@ -177,11 +175,37 @@ pub(crate) fn check_candidate_contracts(
     ties::check(program, diagnostics, tests);
 }
 
-/// GEN-1, GEN-6d: only a complete result parameter may bind to none.
-fn bind_absent_result(public: &Signature, signature: &Signature, arguments: &mut [Argument]) {
-    // GEN-6: the candidate's own result can settle an otherwise
-    // unbound result-only parameter.
-    if signature.result.is_none()
+/// GEN-19, GEN-19c to GEN-19e: a candidate of a core operator for a read
+/// that is the language's own. Core's own candidates are core's to declare,
+/// whatever type they are for.
+fn core_read(
+    program: &Program,
+    (module, candidate, signature): (usize, &Declaration, &Signature),
+    operator: OperatorRef,
+    declared: &Declaration,
+) -> Option<Diagnostic> {
+    let core = program.core();
+    if core != Some(operator.module) || core == Some(module) {
+        return None;
+    }
+    let first = signature
+        .parameters
+        .iter()
+        .find(|parameter| !parameter.configuration)?;
+    let (code, rule, message) = language_read(&declared.name, &first.ty)?;
+    let at = candidate
+        .source_root(program, Slot::ParamType(0))
+        .map_or(first.at, |ty| ty.at());
+    Some(
+        error(Category::Operator, code, at, message, rule)
+            .with_related(declared.at, "the operator's declaration"),
+    )
+}
+
+/// GEN-6: the candidate's own result can settle an otherwise unbound
+/// result-only parameter.
+fn settle_absent_result(public: &Signature, candidate: &Signature, arguments: &mut [Argument]) {
+    if candidate.result.is_none()
         && let Some(Type::Parameter { at, .. }) = &public.result
         && let Some(argument) =
             public
@@ -247,41 +271,24 @@ fn violates_requirement(
             }
         }
     }
+    let owner = (operator.module, operator.declaration);
+    let declared = &program.modules[owner.0].declarations[owner.1];
+    let Some(condition) = declared.written_condition(program) else {
+        return false;
+    };
     let violates = |arguments: &[Argument]| {
-        let bindings: Vec<_> = public
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(arguments)
-            .collect();
-        let parameter = |at| {
-            let generic = public.generics.iter().find(|generic| generic.at == at)?;
-            match &generic.kind {
-                GenericKind::Value(ty) => Some(substitute_within(ty, &bindings)),
-                _ => None,
-            }
-        };
-        let declared = &program.modules[operator.module].declarations[operator.declaration];
-        let packs: Vec<_> = parameters
-            .captured
-            .iter()
-            .map(|pack| (public.generics[pack.parameter].at, pack))
-            .collect();
-        let scope = Scope {
+        let packs = &parameters.captured;
+        in_scope(
             program,
-            file: declared.at.file,
-            parameter: &parameter,
-            arguments: &bindings,
-            type_packs: &packs,
+            owner,
+            public,
+            (arguments, packs),
             constants,
-        };
-        declared_requirement(
-            &scope,
-            (operator.module, operator.declaration),
-            arguments,
-            &parameters.captured,
-        ) == Some(false)
-            || excluded_shape(program, declared, &bindings)
+            |scope| {
+                declared_condition(scope, owner, (arguments, packs), &condition) == Some(false)
+                    || excluded_shape(program, &condition, scope.arguments)
+            },
+        )
     };
     if violates(&arguments) {
         return true;
@@ -320,18 +327,52 @@ fn violates_requirement(
         })
 }
 
+/// Read in the scope of the declaration `owner`, `arguments` given to its
+/// generic parameters and `captured` to its type packs.
+fn in_scope<T>(
+    program: &Program,
+    owner: (usize, usize),
+    signature: &Signature,
+    (arguments, captured): (&[Argument], &[crate::hir::TypePackArgument]),
+    constants: &Constants,
+    read: impl FnOnce(&Scope<'_>) -> T,
+) -> T {
+    let bindings: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
+    let parameter = |at| {
+        let generic = signature.generics.iter().find(|generic| generic.at == at)?;
+        match &generic.kind {
+            GenericKind::Value(ty) => Some(substitute_within(ty, &bindings)),
+            _ => None,
+        }
+    };
+    let packs: Vec<_> = captured
+        .iter()
+        .map(|pack| (signature.generics[pack.parameter].at, pack))
+        .collect();
+    read(&Scope {
+        program,
+        file: program.modules[owner.0].declarations[owner.1].at.file,
+        parameter: &parameter,
+        arguments: &bindings,
+        type_packs: &packs,
+        constants,
+    })
+}
+
 /// GEN-6b: even a symbolic input can have a known outer shape or be
 /// identical to a second input. Only unconditional relations are evidence.
 fn excluded_shape(
     program: &Program,
-    operator: &Declaration,
+    condition: &super::SourceUse,
     bindings: &[(Location, &Argument)],
 ) -> bool {
-    let Some(condition) = operator.written_condition(program) else {
-        return false;
-    };
     let mut terms = Vec::new();
-    conjoined_terms(&condition, &|term| term.relation(), &mut terms);
+    conjoined_terms(condition, &|term| term.relation(), &mut terms);
     let read = |node: &super::SourceUse| {
         if let Some(crate::program::Binding::Local { at, .. }) =
             program.binding_of(node.owner, node.used)
@@ -520,6 +561,7 @@ fn result_constraints(
 ) -> (Vec<Location>, Vec<(Location, Argument)>) {
     let mut links = petgraph::unionfind::UnionFind::<usize>::new(signature.generics.len());
     let mut assigned = Vec::new();
+    let mut nonzero = Vec::new();
     let slot = |at| {
         signature
             .generics
@@ -550,7 +592,14 @@ fn result_constraints(
                 let mut diagnostics = Diagnostics::default();
                 let typer = unit.signature_reader(declaration, sig, &mut diagnostics);
                 let mut known = typer.bindings();
-                for (at, choices) in typer.finite_domains().memberships() {
+                let memberships = typer.finite_domains().memberships();
+                nonzero.extend(
+                    sig.generics
+                        .iter()
+                        .filter(|generic| excludes_zero(&typer, &memberships, generic))
+                        .filter_map(|generic| project(generic.at).and_then(slot)),
+                );
+                for (at, choices) in memberships {
                     match choices.as_slice() {
                         [one] => known.push((at, one.clone())),
                         [zero, ..] if choices.iter().all(either_zero) => {
@@ -631,10 +680,13 @@ fn result_constraints(
             .find(|(slot, _)| links.find(*slot) == root)
             .map(|(_, value)| value);
         // GEN-3 condition 4, UNIT-13: equal parameters can hold opposite
-        // zeros. Only a choice that is no zero makes them one constant.
+        // zeros. They are one constant only where no zero is admitted.
         if let Some(value) = value.filter(|value| !either_zero(value)) {
             replacements.push((generic.at, value.clone()));
-        } else if value.is_none() && index != root && !holds_float(generic) {
+        } else if value.is_none()
+            && index != root
+            && (!holds_float(generic) || nonzero.iter().any(|slot| links.find(*slot) == root))
+        {
             replacements.push((generic.at, symbolic_argument(&signature.generics[root])));
         }
         if !own.contains(&generic.at)
@@ -652,6 +704,29 @@ fn result_constraints(
 fn either_zero(argument: &Argument) -> bool {
     matches!(argument, Argument::Constant(constant)
         if super::quantifiers::contains_float_zero(&constant.value))
+}
+
+/// GEN-3 condition 4: whether the `requires` being read admits neither zero
+/// for `generic`. An aggregate is told only by the choices it is given.
+fn excludes_zero(
+    typer: &super::Typer<'_>,
+    memberships: &[(Location, Vec<Argument>)],
+    generic: &GenericParameter,
+) -> bool {
+    match &generic.kind {
+        GenericKind::Value(Type::Scalar(Scalar::F64)) => [0.0, -0.0].into_iter().all(|zero| {
+            let zero = Argument::Constant(Constant {
+                text: format!("{zero:?}"),
+                value: ConstantValue::Float(zero),
+            });
+            !typer.admits_trial(&[(generic.at, zero)])
+        }),
+        _ => memberships.iter().any(|(at, choices)| {
+            *at == generic.at
+                && super::requirements::all_known(choices)
+                && !choices.iter().any(either_zero)
+        }),
+    }
 }
 
 /// Whether a value parameter can hold an `f64`, alone or in an aggregate.

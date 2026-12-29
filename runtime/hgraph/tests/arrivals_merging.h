@@ -21,6 +21,7 @@
 #include <random>
 #include <source_location>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -42,6 +43,12 @@ struct Deep {
     std::optional<Pair> maybe{};
     std::optional<i64> note{};
     friend bool operator==(const Deep&, const Deep&) = default;
+};
+
+struct Sides {
+    std::optional<Pair> left{};
+    std::optional<Pair> right{};
+    friend bool operator==(const Sides&, const Sides&) = default;
 };
 
 namespace d_ {
@@ -70,8 +77,32 @@ struct Deep {
     hglrt::set<hglrt::str> removed_{};
     friend bool operator==(const Deep&, const Deep&) = default;
 };
+struct Sides {
+    std::optional<hglrt::delta_t<std::optional<t::Pair>>> left{};
+    std::optional<hglrt::delta_t<std::optional<t::Pair>>> right{};
+    hglrt::set<hglrt::str> removed_{};
+    friend bool operator==(const Sides&, const Sides&) = default;
+};
 } // namespace hglrt_arrivals_test::d_
 
+template <>
+struct hglrt::delta_of<t::Sides> {
+    using type = t::d_::Sides;
+};
+template <>
+struct hglrt::fields<t::Sides> {
+    static constexpr auto members = std::tuple{&t::Sides::left, &t::Sides::right};
+};
+template <>
+struct hglrt::fields<t::d_::Sides> {
+    static constexpr auto members = std::tuple{&t::d_::Sides::left, &t::d_::Sides::right};
+};
+template <>
+struct hglrt::type_named<t::d_::Sides> {
+    static constexpr std::string_view name = "delta<test::Sides>";
+    static constexpr std::array<std::string_view, 2> fields{"left", "right"};
+    static constexpr bool delta = true;
+};
 template <>
 struct hglrt::delta_of<t::Deep> {
     using type = t::d_::Deep;
@@ -113,6 +144,10 @@ struct std::hash<t::Deep> {
     std::size_t operator()(const t::Deep& value) const { return ::hglrt::hash_of(value); }
 };
 template <>
+struct std::hash<t::Sides> {
+    std::size_t operator()(const t::Sides& value) const { return ::hglrt::hash_of(value); }
+};
+template <>
 struct hgraph::native_bundle<t::Pair> {
     using schema = NominalBundle<"test.arrivals", "Pair", false, BundleParents<>, BundleArguments<>,
                                  Field<"a", Int>, Field<"b", Int>>;
@@ -125,6 +160,14 @@ struct hgraph::native_bundle<t::Deep> {
                                  Field<"maybe", Optional<native_bundle<t::Pair>::schema>>,
                                  Field<"note", Optional<Int>>>;
     static constexpr auto members = ::hglrt::fields<t::Deep>::members;
+};
+
+template <>
+struct hgraph::native_bundle<t::Sides> {
+    using schema = NominalBundle<"test.arrivals", "Sides", false, BundleParents<>, BundleArguments<>,
+                                 Field<"left", Optional<native_bundle<t::Pair>::schema>>,
+                                 Field<"right", Optional<native_bundle<t::Pair>::schema>>>;
+    static constexpr auto members = ::hglrt::fields<t::Sides>::members;
 };
 
 namespace hglrt_arrivals_test {
@@ -258,6 +301,11 @@ std::string held(const V& view) {
                                            (value->maybe ? text(value->maybe->a) + " " + text(value->maybe->b) : "null") +
                                            " " + text(value->note)
                                      : "null";
+        } else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>, std::optional<t::Sides>>) {
+            const auto pair = [](const std::optional<t::Pair>& field) {
+                return field ? text(field->a) + " " + text(field->b) : "null";
+            };
+            return value ? pair(value->left) + " / " + pair(value->right) : "null";
         } else {
             return value.has_value() ? text(*value) : "null";
         }
@@ -270,8 +318,9 @@ std::string held(const V& view) {
 
 struct Random {
     std::mt19937 bits;
-    /// Whether what is made is of a struct held whole, in a nullable, from which
-    /// nothing is removed yet (`apply_whole_delta`, structs.h).
+    /// Whether a delta is for a value held whole inside a nullable. The
+    /// generator does not track which payloads are present, so every such
+    /// delta must be able to initialize an absent payload (TYPE-16).
     bool whole = false;
 
     i64 below(i64 bound) { return static_cast<i64>(bits() % static_cast<std::uint32_t>(bound)); }
@@ -346,10 +395,9 @@ struct Random {
             D made{};
             std::size_t at = 0;
             const auto part_of = [&]<class Part>(std::optional<Part>& part) {
-                if (one_in(2)) {
+                if (whole || one_in(2)) {
                     part = make<Part>();
-                }
-                if (!whole && !part.has_value() && one_in(3)) {
+                } else if (one_in(3)) {
                     if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
                         made.removed.insert(static_cast<i64>(at));
                     } else {
@@ -465,6 +513,28 @@ void run_sides() {
             hgraph::wire<ReadSide<Schema>>(wiring, hgraph::wire<Publish<Schema>>(wiring, which), which);
         }
     });
+}
+
+/// Publishes `initial` to both sides, then `offers` one a cycle to the first and
+/// their merged `changes` in the last of those cycles to the second. Both must
+/// then hold `held`.
+template <class Schema>
+void check_batch(const Change<Schema>& initial, const std::vector<Change<Schema>>& offers,
+                 const std::vector<Change<Schema>>& changes, std::string_view held) {
+    auto& [in_order, merged] = sides<Schema>;
+    in_order = merged = {};
+    in_order.given = {{initial}};
+    merged.given = {{initial}};
+    for (const auto& offer : offers) {
+        in_order.given.push_back({offer});
+        merged.given.emplace_back();
+    }
+    merged.given.back() = changes;
+    run_sides<Schema>();
+    REQUIRE(in_order.held.size() == in_order.given.size());
+    REQUIRE(merged.held.size() == in_order.given.size());
+    CHECK(in_order.held.back() == held);
+    CHECK(merged.held.back() == held);
 }
 
 /// Whether two deltas of the form are published as their net change. Those of a

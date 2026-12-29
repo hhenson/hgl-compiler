@@ -1871,7 +1871,9 @@ fn an_equality_with_a_zero_leaves_a_result_of_two_identities() {
     let open = "<const U: f64>(x: Scaled<U>, y: Scaled<0.0>)";
     let nonzero = "<const U: f64>(x: Scaled<U>, y: Scaled<1.0>)";
     let single = "<const U: f64>(x: Scaled<U>)";
-    for (operator, candidate, accepted) in [
+    let mut text = String::from("struct Scaled<const K: f64> { v: i64 }\n");
+    let mut expected = Vec::new();
+    for (index, (operator, candidate, accepted)) in [
         (equal.as_str(), format!("{open} -> Scaled<0.0> => y"), false),
         (&equal, format!("{open} -> Scaled<U> => x"), true),
         (&equal, format!("{nonzero} -> Scaled<1.0> => y"), true),
@@ -1886,6 +1888,22 @@ fn an_equality_with_a_zero_leaves_a_result_of_two_identities() {
             &equal,
             format!("{two} -> Scaled<B> requires A == 1.0 => y"),
             true,
+        ),
+        // Equal values that are no zero are one constant, whichever they are.
+        (
+            &equal,
+            format!("{two} -> Scaled<B> requires A in {{1.0, 2.0}} => y"),
+            true,
+        ),
+        (
+            &equal,
+            format!("{two} -> Scaled<B> requires B != 0.0 => y"),
+            true,
+        ),
+        (
+            &equal,
+            format!("{two} -> Scaled<B> requires A in {{0.0, 1.0}} => y"),
+            false,
         ),
         (
             one,
@@ -1902,24 +1920,24 @@ fn an_equality_with_a_zero_leaves_a_result_of_two_identities() {
             format!("{single} -> Scaled<1.0> requires U == 1.0 => Scaled<1.0>(v: 1)"),
             true,
         ),
-    ] {
-        let checked = module(&format!(
-            "struct Scaled<const K: f64> {{ v: i64 }}\noperator f{operator}\nimpl const fn f{candidate}\n"
-        ));
-        let codes: Vec<_> = checked
-            .findings
-            .iter()
-            .map(|one| one.code.as_str())
-            .collect();
-        let expected: &[&str] = if accepted {
-            &[]
-        } else {
-            &["operator/impl.result"]
-        };
-        assert_eq!(
-            codes, expected,
-            "{operator}\n{candidate}\n{}",
-            checked.report
-        );
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        text += &format!("operator f{index}{operator}\nimpl const fn f{index}{candidate}\n");
+        if !accepted {
+            // `module` puts its own line before these.
+            expected.push(format!("m.hgl:{}", 2 * index + 4));
+        }
     }
+    let checked = module(&text);
+    let places: Vec<_> = checked
+        .summary()
+        .iter()
+        .map(|line| {
+            assert!(line.ends_with(" operator/impl.result GEN-6"), "{line}");
+            line.rsplit_once(':').unwrap().0.to_string()
+        })
+        .collect();
+    assert_eq!(places, expected, "{text}\n{}", checked.report);
 }
