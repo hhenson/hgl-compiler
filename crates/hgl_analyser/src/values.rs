@@ -123,6 +123,7 @@ mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
+mod traces;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
@@ -191,7 +192,8 @@ pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
 mod node;
-pub(crate) use node::republished;
+mod publications;
+pub(crate) use publications::republished;
 // Omitted configuration defaults in selected operator calls (GEN-6, UNIT-8).
 mod operator_defaults;
 pub(crate) use operator_defaults::{

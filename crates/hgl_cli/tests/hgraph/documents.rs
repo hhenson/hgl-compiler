@@ -10,7 +10,7 @@
 
 use std::process::Command;
 
-use super::common::checked::{
+use super::checked::{
     Document, cheat_sheet, checked_document, checked_documents, run_commands, run_sources,
     unregistered,
 };
