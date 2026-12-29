@@ -62,6 +62,8 @@ mod expectations;
 mod file_order;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
+#[path = "emit/formatting.rs"]
+mod formatting;
 #[path = "emit/input.rs"]
 mod input;
 #[path = "emit/keyed_fields.rs"]
@@ -7467,6 +7469,35 @@ fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
                 "{bounds}\n{text}"
             );
         }
+    }
+}
+
+/// RUN-1, FN-1, FN-17a: an application's entry may take a function, named
+/// or anonymous, of either kind: the target writes its run.
+#[test]
+fn an_applications_entry_may_take_a_function() {
+    for call in [
+        "paced(square, 3)",
+        "paced(fn(n) => n + 1, 3)",
+        "composed(doubled, 3)",
+        "composed(fn(x) => doubled(x), 3)",
+    ] {
+        let source = format!(
+            "application m\n\
+             const fn square(n: i64) -> i64 => n * n\n\
+             fn doubled(x: i64) -> i64 {{ when {{ return x + x }} }}\n\
+             fn paced(g: const fn(i64) -> i64, const n: i64) -> i64 {{ yield 1s: g(n) }}\n\
+             fn composed(g: fn(i64) -> i64, const n: i64) -> i64 => g(paced(square, n))\n\
+             eval {call}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{call}");
+        let application = &emitted.output.applications[0];
+        assert!(
+            application.blocked.is_none(),
+            "{call}: {:?}",
+            application.blocked
+        );
     }
 }
 
