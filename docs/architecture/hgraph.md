@@ -218,7 +218,10 @@ possible sources of each part for struct tests and casts (TIME-9a).
 At a fixed key, `given_at_key` resolves earlier writes and `choose_given`
 follows the fields of the common struct. Nested collections resolve their
 own keys on demand. A partially known collection still exposes its structure
-to a lifted length or key query.
+to a lifted length or key query. For a whole collection, a live read
+carries the selected producer's updates and admission state alongside
+its declared fields. After admission the call checks for unreadable
+list positions (FN-6, FN-11, FN-12).
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
 the graph's struct. Lowering supplies the ordinary body, the input
@@ -989,8 +992,9 @@ and a run in real time stopped by an interrupt of `hgl` alone. Run the SDK
 suite with `scripts/check-hgraph-sdk.sh 16 8` to share up to 16 native build
 jobs among eight concurrent cases. A case that builds the runtime library itself
 keeps to its share: one compile for each processor takes up to 26 GB. Pass `--gate` after the two counts
-to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
-`--full` to run all SDK tests. By default the script selects the gate
+to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
+`--integration` to run the names in the adjacent `integration.txt` one case
+at a time, or `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
 
 Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder

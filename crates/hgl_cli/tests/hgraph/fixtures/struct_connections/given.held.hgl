@@ -144,6 +144,34 @@ fn overwritten_length(key: str, first: Round, second: Round) -> i64 {
     return len(book)
 }
 
+# TIME-9a.1–3: a live read keeps the selected producer's FN-11 guard.
+fn selected_length(i: i64, first: Round, second: Round) -> i64 {
+    let shapes: list<Shape> = [first, second]
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shapes[i]
+    return len(book)
+}
+
+# FN-12, TIME-1: only a whole read needs a value for the middle position.
+fn gap_length(first: Round, second: Round) -> i64 {
+    var xs: list<Shape> = [first]
+    xs[2] = second
+    return len(xs)
+}
+
+fn nested_gap_length(first: Round, second: Round) -> i64 {
+    var xs: list<Shape> = [first]
+    xs[2] = second
+    let boxes: dict<str, RowBox> = {"x": RowBox(row: xs)}
+    return len(boxes)
+}
+
+fn abstract_gap_length(i: i64, first: Round, other: Square) -> i64 {
+    var xs: list<Shape> = [first]
+    xs[i] = other
+    return len(xs)
+}
+
 fn moved_radius(key: str, first: Round, second: Round) -> f64 {
     var book: dict<str, Shape> = {"x": first}
     book[key] = second
@@ -243,6 +271,20 @@ test concrete_fields_after_writes {
     let a = Round(name: "a", radius: 2.0)
     let b = Round(name: "b", radius: 5.0)
     assert eval row_length(first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0)]) == [_, 1]
+    # FN-6: an update to radius alone republishes the same length.
+    assert eval row_length(first: [a, delta<Round>(radius: 3.0)]) == [1, 1]
+    assert eval selected_length(
+        i: [0, _, _, _],
+        first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0), _, delta<Round>(radius: 3.0)],
+        second: [b, _, delta<Round>(radius: 6.0), _],
+    ) == [_, 1, _, 1]
+    assert eval moved_row_length(
+        key: ["x", _, _], first: [a, delta<Round>(radius: 3.0), _], second: [b, _, delta<Round>(radius: 6.0)],
+    ) == [1, _, 1]
+    assert raises("value.unset_read") { eval gap_length(first: [a], second: [b]) }
+    assert raises("value.unset_read") { eval nested_gap_length(first: [a], second: [b]) }
+    assert eval gap_length(first: [delta<Round>(name: "a")], second: [b]) == [_]
+    assert eval abstract_gap_length(i: [2], first: [a], other: [Square(name: "s", side: 1.0)]) == [3]
     assert eval moved_row_length(key: ["x", "y"], first: [a], second: [b]) == [1, 2]
     assert eval moved_row_length(
         key: ["x", "y", _], first: [delta<Round>(name: "a"), _, delta<Round>(radius: 2.0)], second: [b],

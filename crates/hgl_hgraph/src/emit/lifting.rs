@@ -452,6 +452,7 @@ impl Emitter<'_> {
                         port = Printer::hold(self, scope, "whole", "auto", port);
                         let held = HeldBack::of(self, id, &port, at, &indent, form);
                         admission.push_str(&held.admission);
+                        bindings.push_str(&held.read);
                         held_back.push(held);
                     }
                     form.wired(self, port, at)

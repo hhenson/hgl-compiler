@@ -244,6 +244,8 @@ GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const Sch
     }
     GivenFacts facts;
     facts.known = whole.facts->known;
+    facts.selected_guard = whole.facts->selected_guard;
+    facts.reach = whole.facts->reach;
     facts.none = whole.facts->none;
     // One entry for each child, also where nothing is known of any: a written
     // one is not none.
@@ -282,11 +284,11 @@ GivenFactsRef facts_of(const WiringPortRef& source) {
 }
 
 GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach) {
-    if (!reach || facts == nullptr || (facts->parts == nullptr && facts->children.empty())) {
+    if (!reach || facts == nullptr || (!facts->parts && !facts->selected_guard && facts->children.empty())) {
         return facts;
     }
     GivenFacts made = *facts;
-    if (made.parts != nullptr) {
+    if (made.parts || made.selected_guard) {
         made.reach = facts->reach ? Reach{[around = facts->reach, reach](const WiringPortRef& part) {
             return reach(around(part));
         }}
@@ -319,7 +321,7 @@ std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFacts
 }
 
 namespace {
-using Flag = hgraph::TS<hgraph::Bool>;
+using Flag = StructureState;
 
 /// FN-11: a change of admission wakes the lifted call, even if only a
 /// field beyond the declared ones became complete.
@@ -328,8 +330,7 @@ struct EitherHeld {
 
     static void eval(hgraph::In<"left", Flag, hgraph::InputValidity::Unchecked> left,
                      hgraph::In<"right", Flag, hgraph::InputValidity::Unchecked> right, hgraph::Out<Flag> out) {
-        const bool held = (left.valid() && left.value()) || (right.valid() && right.value());
-        publish_guard(out, held);
+        out.set(std::max(guard_state(left), guard_state(right)));
     }
 };
 
@@ -337,14 +338,22 @@ struct EitherHeld {
 struct SelectedGuard {
     static constexpr auto name = "hgl.selected_guard";
 
-    static void eval(hgraph::In<"choose", Flag, hgraph::InputValidity::Unchecked> choose,
+    static void eval(hgraph::In<"choose", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> choose,
                      hgraph::In<"guard", Flag, hgraph::InputValidity::Unchecked> guard,
                      hgraph::Scalar<"side", hgraph::Bool> side, hgraph::Out<Flag> out) {
-        const bool held = (choose.valid() && choose.value()) == side.value() && guard.valid() && guard.value();
-        publish_guard(out, held);
+        const bool active = (choose.valid() && choose.value()) == side.value();
+        publish_guard(out, active ? guard_state(guard) : supplied, active && guard.modified());
     }
 };
 } // namespace
+
+Guard selected_guard(hgraph::Wiring& wiring, const WiringPortRef& selector, Guard guard, bool side) {
+    if (!guard) {
+        return std::nullopt;
+    }
+    return hgraph::wire<SelectedGuard>(wiring, hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, selector},
+                                       hgraph::Port<Flag>{wiring, *guard}, side).erased();
+}
 
 Guard combine_guards(hgraph::Wiring& wiring, Guard left, Guard right) {
     if (!left || !right) {
@@ -409,6 +418,20 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
     GivenFacts facts = made.facts ? *made.facts : GivenFacts{};
     facts.none = selected.none();
     facts.known = schema == declared ? common : nullptr;
+    if (facts.known) {
+        facts.selected_guard = [before, after, declared, selector = condition.selector](
+                                   hgraph::Wiring& here, const Reach& reach) {
+            const auto choose = reach ? reach(selector) : selector;
+            const auto watch = [&](const std::optional<GivenSource>& source, bool side) -> Guard {
+                if (!source) {
+                    return std::nullopt;
+                }
+                const auto part = reach ? GivenSource{reach(source->source), reached(source->facts, reach)} : *source;
+                return selected_guard(here, choose, concrete_guard(here, declared, part), side);
+            };
+            return combine_guards(here, watch(before, false), watch(after, true));
+        };
+    }
     if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
         // A nested dictionary or list has its own key space. Defer the
         // join until a read names a key, including one absent on one side.
@@ -445,10 +468,9 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
                     return;
                 }
                 const auto held = reached(source->facts, reach);
-                const hgraph::Port<Flag> choose{here, reach ? reach(selector) : selector};
+                const auto choose = reach ? reach(selector) : selector;
                 for (auto& guard : held->moving_guards(here, held->reach)) {
-                    guard.held = hgraph::wire<SelectedGuard>(here, choose, hgraph::Port<Flag>{here, guard.held}, side)
-                                     .erased();
+                    guard.held = *selected_guard(here, choose, guard.held, side);
                     guards.push_back(std::move(guard));
                 }
             };
@@ -674,6 +696,8 @@ Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const G
     const auto* schema = source.source.schema;
     if (is_other_struct(schema, declared)) {
         held = struct_wiring(schema).incomplete(wiring, source.source);
+    } else if (source.facts && source.facts->selected_guard) {
+        held = source.facts->selected_guard(wiring, source.facts->reach);
     }
     const auto add = [&](const SchemaMeta* child, const GivenSource& part) {
         held = combine_guards(wiring, held, concrete_guard(wiring, child, part));

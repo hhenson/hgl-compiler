@@ -223,7 +223,7 @@ impl Printer<'_> {
             return "0".into();
         };
         format!(
-            "::{ns}::{native}({port}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
+            "::{ns}::{native}({port}, {key}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
         )
     }
 

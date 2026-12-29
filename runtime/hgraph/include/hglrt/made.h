@@ -271,17 +271,28 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
 }
 
 namespace detail {
+template <class S, class Key>
+Guard read_guard(hgraph::Wiring& wiring, const GivenSource& collection, const hgraph::WiringPortRef& index,
+                 const Reach& reach);
+
 /// A connection that `select` wires, selected from every one of `parts`
 /// (TIME-9a.1).
-template <class V, class Select>
-hgraph::Port<V> selected_from(const GivenParts& parts, const Select& select) {
+template <class V, class S, class Key, class Select>
+hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key, const Select& select) {
     hgraph::Port<V> made = select();
     if constexpr (plain_abstract<V>) {
         SelectedStruct selected{hgraph::schema_descriptor<V>::ts_meta()};
-        for (const auto& part : parts) {
+        for (const auto& part : *collection.parts()) {
             selected.take(part.second);
         }
-        made.set_facts({.known = selected.common(), .none = selected.none()});
+        GivenFacts facts{.known = selected.common(), .none = selected.none()};
+        if (facts.known) {
+            facts.selected_guard = [parts = collection.given(), index = key.erased()](hgraph::Wiring& wiring,
+                                                                                     const Reach& reach) {
+                return read_guard<S, Key>(wiring, parts, index, reach);
+            };
+        }
+        made.set_facts(std::move(facts));
     }
     return made;
 }
@@ -300,15 +311,15 @@ hgraph::Port<V> selected_of(const hgraph::Port<S>& whole, const Select& select) 
 
 /// `xs[index]` in a graph of a growing list whose elements have a plain abstract
 /// struct in them, as [`given_entry`]. `index` is null for a live one.
-template <class V, class Select>
-hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const i64* index, IndexSource source,
-                              const Select& select) {
+template <class V, class Key, class Select>
+hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const hgraph::Port<Key>& selector,
+                              const i64* index, IndexSource source, const Select& select) {
     const auto* parts = values.parts();
     if (parts == nullptr) {
         return detail::selected_of<V>(values, select);
     }
     if (index == nullptr || moves(source, *index)) {
-        return values.facts()->open_parts ? select() : detail::selected_from<V>(*parts, select);
+        return values.facts()->open_parts ? select() : detail::selected_from<V>(values, selector, select);
     }
     if (auto given = detail::given_at(values, *index)) {
         return *given;
@@ -319,15 +330,15 @@ hgraph::Port<V> given_element(const hgraph::Port<hgraph::TSL<V>>& values, const 
 /// `book[key]` in a graph of a dictionary whose entries have a plain abstract
 /// struct in them (TIME-9a.1). `select` wires the entry that a key selects, and
 /// `source` says what it selects from. `key` is null for one that moves.
-template <class K, class V, class Select>
-hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const std::type_identity_t<K>* key,
-                            IndexSource source, const Select& select) {
+template <class K, class V, class Key, class Select>
+hgraph::Port<V> given_entry(const hgraph::Port<hgraph::TSD<K, V>>& book, const hgraph::Port<Key>& selector,
+                            const std::type_identity_t<K>* key, IndexSource source, const Select& select) {
     const auto* parts = book.parts();
     if (parts == nullptr) {
         return detail::selected_of<V>(book, select);
     }
     if (key == nullptr || source == IndexSource::moving) {
-        return book.facts()->open_parts ? select() : detail::selected_from<V>(*parts, select);
+        return book.facts()->open_parts ? select() : detail::selected_from<V>(book, selector, select);
     }
     if (auto given = detail::given_at(book, *key)) {
         return *given;
@@ -421,9 +432,9 @@ struct WritesHere {
 
 /// FN-11, IDX-7: an incomplete replacement holds back a whole collection
 /// only while it has a key and no later assignment overwrites that key.
-template <class S, class Key>
+template <class S, class Key, bool Match = false>
 struct WrittenGuard {
-    using Flag = hgraph::TS<hgraph::Bool>;
+    using Flag = StructureState;
     static constexpr auto name = "hgl.written_guard";
 
     static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
@@ -438,10 +449,44 @@ struct WrittenGuard {
             current = write_index(current, original.base().data_view().indexed_child_count());
             replacement = write_index(replacement, later.base().data_view().indexed_child_count());
         }
-        const bool held = guard.valid() && guard.value() && current && (last.value() || current != replacement);
-        publish_guard(out, held);
+        // A later write masks the same position. A live read keeps only it.
+        const bool active = current && (last.value() || ((current == replacement) == Match));
+        publish_guard(out, active ? guard_state(guard) : supplied, active && guard.modified());
     }
 };
+
+/// TIME-9a.1–3: follow the concrete fields of the live selection, even
+/// though the reader itself exposes only the declared fields.
+template <class S, class Key>
+Guard read_guard(hgraph::Wiring& wiring, const GivenSource& collection, const hgraph::WiringPortRef& index,
+                 const Reach& reach) {
+    using K = schema_value_t<Key>;
+    const auto facts = reached(collection.facts, reach);
+    const hgraph::Port<S> parent{wiring, reach ? reach(collection.source) : collection.source};
+    const hgraph::Port<Key> key{wiring, reach ? reach(index) : index};
+    Guard held;
+    for (const auto& part : *facts->parts) {
+        const auto& name = part.first;
+        if (!name.has_value()) {
+            continue;
+        }
+        if (auto child = given_at_key(wiring, facts, name.view())) {
+            auto guard = concrete_guard(wiring, collection.source.schema->element_ts(), *child);
+            const auto here = hgraph::wire<WritesHere<S, Key>>(
+                wiring, parent, key, configured<K>{name.view().template checked_as<K>()});
+            held = combine_guards(wiring, held, selected_guard(wiring, here.erased(), guard, true));
+        }
+    }
+    if (facts->moving_guards) {
+        for (const auto& guard : facts->moving_guards(wiring, facts->reach)) {
+            auto matched = hgraph::wire<WrittenGuard<S, Key, true>>(
+                wiring, hgraph::Port<S>{wiring, guard.parent}, hgraph::Port<Key>{wiring, guard.key}, parent, key,
+                hgraph::Port<StructureState>{wiring, guard.held}, false);
+            held = combine_guards(wiring, held, matched.erased());
+        }
+    }
+    return held;
+}
 
 /// TIME-9a.1: parts enumerate every source for a moving read. For a fixed
 /// read, resolve the previous writes to that key in order, then use the
@@ -492,7 +537,7 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
             guard.held = hgraph::wire<WrittenGuard<S, Key>>(
                              wiring, hgraph::Port<S>{wiring, guard.parent}, hgraph::Port<Key>{wiring, guard.key},
                              hgraph::Port<S>{wiring, parent}, hgraph::Port<Key>{wiring, key},
-                             hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, guard.held}, last)
+                             hgraph::Port<StructureState>{wiring, guard.held}, last)
                              .erased();
         };
         for (auto& guard : guards) {
@@ -569,9 +614,9 @@ hgraph::Port<detail::part_schema_t<S>> indexed_child(const hgraph::Port<S>& orig
     if constexpr (!detail::holds_abstract<S>) {
         return read();
     } else if constexpr (detail::list_schema<S>::value) {
-        return given_element(original, ordinary, source, read);
+        return given_element(original, key, ordinary, source, read);
     } else {
-        return given_entry(original, ordinary, source, read);
+        return given_entry(original, key, ordinary, source, read);
     }
 }
 

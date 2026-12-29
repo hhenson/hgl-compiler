@@ -260,16 +260,30 @@ struct MovingGuard {
     hgraph::WiringPortRef held;
 };
 
-/// FN-11: only a transition in admission can wake a call. An initial
-/// false would invent a tick on an otherwise silent input.
-inline void publish_guard(hgraph::Out<hgraph::TS<hgraph::Bool>>& out, bool held) {
-    if (held != (out.valid() && out.value().template checked_as<hgraph::Bool>())) {
-        out.set(held);
+/// FN-11 precedes FN-12. Combine by maximum so any incomplete child
+/// defers a read error until all arguments have passed admission.
+using StructureState = hgraph::TS<hgraph::Int>;
+inline constexpr hgraph::Int supplied = 0;
+inline constexpr hgraph::Int unreadable = 1;
+inline constexpr hgraph::Int incomplete = 2;
+
+template <class E>
+hgraph::Int guard_state(const E& input) {
+    return input.valid() ? input.value() : supplied;
+}
+
+/// FN-6: a tick of an active concrete field also wakes the call when
+/// the declared view and admission state both stay unchanged.
+inline void publish_guard(hgraph::Out<StructureState>& out, hgraph::Int state, bool tick) {
+    const auto previous = out.valid() ? out.value().template checked_as<hgraph::Int>() : supplied;
+    if (tick || state != previous) {
+        out.set(state);
     }
 }
 
 using Guard = std::optional<hgraph::WiringPortRef>;
 Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenSource& source);
+Guard selected_guard(hgraph::Wiring& wiring, const hgraph::WiringPortRef& selector, Guard guard, bool side);
 Guard combine_guards(hgraph::Wiring& wiring, Guard left, Guard right);
 
 /// What a graph knows of a connection beside its schema.
@@ -292,6 +306,9 @@ struct GivenFacts {
     /// TIME-9a.3: enumerate the possible producers at one key without
     /// wiring a read. An empty key asks about positions not named explicitly.
     std::function<void(const hgraph::ValueView&, std::vector<GivenSource>&)> candidates{};
+    /// FN-6, FN-11: a live read carrying only a concrete name still
+    /// follows the selected producer's ticks and completeness.
+    std::function<Guard(hgraph::Wiring&, const Reach&)> selected_guard{};
     /// FN-11: guards for writes to positions without a fixed name.
     std::function<std::vector<MovingGuard>(hgraph::Wiring&, const Reach&)> moving_guards{};
     /// A fixed read after a moving write needs the concrete fields of the

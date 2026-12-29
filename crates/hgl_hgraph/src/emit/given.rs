@@ -403,6 +403,8 @@ pub(super) struct HeldBack {
     pub(super) port: String,
     /// The statement of `eval`.
     pub(super) admission: String,
+    /// FN-12 checks that follow admission of every argument.
+    pub(super) read: String,
 }
 
 impl HeldBack {
@@ -415,19 +417,27 @@ impl HeldBack {
         indent: &str,
         given: Given,
     ) -> Self {
-        let native = match given {
-            Given::Structure => "structure_held_back_port",
-            _ => "held_back_port",
-        };
         let lib = runtime::NAMESPACE;
         let name = super::names::temporary("held_back", emitter.temporary());
         let at = emitter.source_location(at);
+        let (native, schema, held, read) = if given == Given::Structure {
+            (
+                "structure_held_back_port",
+                "Int",
+                format!("{name}.value() == ::{lib}::detail::incomplete"),
+                format!("{indent}::{lib}::check_structure_read({name}, {at});\n"),
+            )
+        } else {
+            let held = format!("{name}.value()");
+            ("held_back_port", "Bool", held, String::new())
+        };
         Self {
             parameter: format!(
-                "::hgraph::In<\"held_back_{id}\", ::hgraph::TS<::hgraph::Bool>, ::hgraph::InputValidity::Unchecked> {name}"
+                "::hgraph::In<\"held_back_{id}\", ::hgraph::TS<::hgraph::{schema}>, ::hgraph::InputValidity::Unchecked> {name}"
             ),
             port: format!("::{lib}::{native}({WIRING}, {port}, {at})"),
-            admission: format!("{indent}if ({name}.valid() && {name}.value()) return;\n"),
+            admission: format!("{indent}if ({name}.valid() && {held}) return;\n"),
+            read,
         }
     }
 }
