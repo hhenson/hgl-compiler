@@ -243,7 +243,7 @@ const STATIC: &[Check] = &[
         program: Program::Lib,
         tests: &[
             "natives::tests::every_entry_is_a_native_candidate_of_core",
-            "natives::tests::the_list_of_operations_says_which_bodies_raise",
+            "natives::tests::every_rust_body_has_one_operation",
             "natives::tenors::each_native_has_edges_and_seeded_cases",
         ],
     },

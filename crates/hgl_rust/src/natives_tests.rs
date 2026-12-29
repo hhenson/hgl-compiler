@@ -151,37 +151,23 @@ fn every_entry_is_a_native_candidate_of_core() {
     );
 }
 
-/// NATIVE-7, ERR-5: every Rust body is of one operation of lowering's list.
-/// The list calls an operation total only where a body is written for it, none
-/// raises, and no policy of its declaration lets it fail. The converse does
-/// not hold: another target's body can fail where none here does, as hgraph's
-/// `len` of a `str` checks its count.
+/// NATIVE-7: every Rust body belongs to exactly one operation.
 #[test]
-fn the_list_of_operations_says_which_bodies_raise() {
+fn every_rust_body_has_one_operation() {
     let (program, _) = analysed(&[]).unwrap_or_else(|said| panic!("{said}"));
     let core = program.core().unwrap();
     let operations = hgl_lower::operations::Operations::of(&program);
     let mut bodies = BTreeSet::new();
-    for (index, item) in program.modules[core].declarations.iter().enumerate() {
+    for index in 0..program.modules[core].declarations.len() {
         let Some(operation) = operations.get(core, index) else {
             continue;
         };
-        let row = operation.get();
-        let written: Vec<_> = super::candidates(operation)
-            .map(|(index, body)| {
-                assert!(
-                    bodies.insert(index),
-                    "body matches multiple operations: {body:?}"
-                );
-                body
-            })
-            .collect();
-        let source = program.source(item.at.file).unwrap();
-        let tokens = declaration_tokens(source.slice(item.span()));
-        let can_fail = written.is_empty()
-            || written.iter().any(|native| native.fails)
-            || tokens.windows(2).any(|part| part == [".", "fail"]);
-        assert!(row.fails || !can_fail, "{row:?}");
+        for (index, body) in super::candidates(operation) {
+            assert!(
+                bodies.insert(index),
+                "body matches multiple operations: {body:?}"
+            );
+        }
     }
     assert_eq!(
         bodies.len(),

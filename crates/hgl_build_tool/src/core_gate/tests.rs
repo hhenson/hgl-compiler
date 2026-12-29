@@ -100,6 +100,7 @@ fn every_selected_owner_and_test_has_its_own_outcome() -> Result<()> {
             status,
             &Gaps::new(),
             &mut BTreeMap::new(),
+            false,
         )
     };
     assert!(check(&cases, Some(0))?.is_empty());
@@ -150,7 +151,15 @@ fn gaps_require_the_exact_failure_and_must_still_occur() -> Result<()> {
         let known = toml::from_str(&format!("{table} = [\"{key}\"]"))?;
         let gaps = listed_cases(&known)?;
         let check = |suite, cases: &[CaseResult], exit, gaps: &Gaps| {
-            verify(suite, dir, cases, Some(exit), gaps, &mut BTreeMap::new())
+            verify(
+                suite,
+                dir,
+                cases,
+                Some(exit),
+                gaps,
+                &mut BTreeMap::new(),
+                false,
+            )
         };
         cases[index].outcome = outcome;
         let absent = check(runtime, &cases, code, &gaps)?;
@@ -191,8 +200,20 @@ fn gaps_require_the_exact_failure_and_must_still_occur() -> Result<()> {
         assert!(check(runtime, &[], 0, &gaps)?.contains(&stale));
 
         let mut found = BTreeMap::new();
-        let problems = verify(runtime, dir, &cases, Some(code), &gaps, &mut found)?;
+        let problems = verify(runtime, dir, &cases, Some(code), &gaps, &mut found, false)?;
         assert!(problems.is_empty(), "{problems:?}");
+        // Regeneration may replace unsupported entries only. Rejection
+        // failures and trace differences still need their reviewed cause.
+        let regenerated = verify(
+            runtime,
+            dir,
+            &cases,
+            Some(code),
+            &Gaps::new(),
+            &mut found,
+            true,
+        )?;
+        assert_eq!(regenerated.is_empty(), outcome == NotRun);
         if outcome == NotRun {
             assert_eq!(found[key], "eval");
         }
@@ -220,6 +241,7 @@ fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
             Some(0),
             &Gaps::new(),
             &mut BTreeMap::new(),
+            false,
         )?;
         assert!(
             problems
@@ -301,5 +323,51 @@ fn absent_reports_fail_the_gate_after_every_suite_has_run() -> Result<()> {
     let runs = fs::read_to_string(root.path().join("runner.log"))?;
     assert_eq!(runs.lines().count(), 1);
     assert!(runs.trim().ends_with("tests/conformance/runtime"));
+    Ok(())
+}
+
+/// TST-14, TST-15: valid JSON and exit zero cannot hide a missing pass
+/// during regeneration. A complete run may remove a stale unsupported row.
+#[cfg(unix)]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn regeneration_requires_complete_reports() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let runner = dir.join("runner");
+    fs::write(&runner, "#!/bin/sh\ncp \"$2/results.json\" \"$6\"\n")?;
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    let path = dir.join("unsupported_cases.toml");
+    let original = "# Header\n\nold = [\"conformance.runtime::ok\"]\n";
+    fs::write(&path, original)?;
+    let check = || check_with_list(&runner, dir, CoreTarget::Hgraph, true, None, None, &path);
+    for suite in &SUITES {
+        let directory = dir.join("tests").join(suite.module.replace('.', "/"));
+        let cases = rows(&directory, "programs")?;
+        fs::write(directory.join("results.json"), serde_json::to_vec(&cases)?)?;
+    }
+    let runtime = dir.join("tests/conformance/runtime");
+    let file = runtime.join("programs/bell.hgl");
+    let mut text = fs::read_to_string(&file)?;
+    text.push_str("test second { assert true }\n");
+    fs::write(&file, text)?;
+    assert!(!check()?);
+    assert_eq!(fs::read_to_string(&path)?, original);
+    let json = runtime.join("results.json");
+    let mut cases: Vec<CaseResult> = serde_json::from_slice(&fs::read(&json)?)?;
+    let mut second = cases[0].site.clone();
+    second.name = "second".into();
+    second.place.line = 6;
+    cases.push(CaseResult {
+        site: second,
+        kind: CaseKind::Executable,
+        outcome: Passed,
+        reason: None,
+        cause: None,
+    });
+    fs::write(json, serde_json::to_vec(&cases)?)?;
+    assert!(check()?);
+    assert!(!fs::read_to_string(path)?.contains("runtime::ok"));
     Ok(())
 }

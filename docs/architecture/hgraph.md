@@ -1037,7 +1037,8 @@ has still to correct is listed under `[differences]`, by core's issue, and
 can fail only by its trace. Any other assertion or source
 failure, a host that did not run a case, a new gap, or a listed case
 that passes, is rejected or disappears fails the check. `--write-list`
-writes the list from a run in place of checking it; read the difference
+rewrites unsupported executable entries only after every suite accounts for
+its full inventory and all other checks pass. Read the difference
 before it is committed. `--record DIR` keeps what each run of a test published,
 a file for each root ([the record of a run](runner.md#the-record-of-a-run)). `CoreTarget`
 (`crates/hgl_build_tool/src/core_target.rs`) gives each target’s word and

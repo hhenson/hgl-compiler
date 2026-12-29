@@ -1407,3 +1407,39 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
         assert_eq!(failed("    bind journal\n"), Vec::<String>::new(), "{call}");
     }
 }
+
+/// ERR-8, SVC-11: a client in restart needs the parent's bind exactly once.
+#[test]
+fn restart_clients_need_a_bind() {
+    for body in [
+        "audit(x)\n    return capture{restart: true}(price, x).value",
+        "return capture{restart: {\n        audit(x)\n        true\n    }}(price, x).value",
+    ] {
+        let check = |bind: &str| {
+            let text = format!(
+                r#"module m
+publish audit(event: i64)
+feed seen() -> i64
+fn total(events: dict<requestor_id, i64>) -> i64 {{ when modified(events) {{ return 1 }} }}
+adaptor journal serves audit, seen {{ seen = total(audit.event) }}
+fn price(x: i64) -> i64 {{ when {{ return 100 // x }} }}
+fn entry(x: i64) -> i64 {{
+    {body}
+}}
+test t {{
+{bind}    assert eval entry(x: [2]) == [50]
+}}
+"#
+            );
+            reported(&[("m.hgl", &text)], |program, diagnostics| {
+                crate::admit(program, LIMITS, diagnostics);
+            })
+        };
+        let failed = check("");
+        assert!(
+            matches!(&failed[..], [one] if one.starts_with("admission.not_bound SVC-11 `audit(x)`")),
+            "{failed:?}"
+        );
+        assert_eq!(check("    bind journal\n"), Vec::<String>::new());
+    }
+}

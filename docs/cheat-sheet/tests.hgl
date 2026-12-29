@@ -20,6 +20,13 @@ const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
 # The case report gives the module and test name separately (TST-15).
 test whole { assert 7 // 2 == 3 }
 
+const fn whole_lot(items: i64) -> bool {
+    # TST-3: only a test's own statements assert.
+    # expect-error(phase, "assert.position")
+    assert items % 2 == 0
+    return true
+}
+
 /**
 Groups items into whole lots.
 
