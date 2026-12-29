@@ -173,6 +173,7 @@ pub fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Ve
     let mut next: Vec<Type> = read.parents.clone();
     while let Some(parent) = next.pop() {
         let Type::Named {
+            widths,
             module: parent_module,
             declaration: parent_declaration,
             arguments,
@@ -192,7 +193,7 @@ pub fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Ve
             // Keep an unresolved parent visible to the caller.
             next.extend(above.parents.iter().map(|grand| {
                 program
-                    .checked_struct_type(above, arguments, grand)
+                    .checked_struct_type_in(above, arguments, widths.as_deref(), grand)
                     .unwrap_or(Type::Unknown)
             }));
         }
@@ -205,6 +206,7 @@ pub fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Ve
 /// arguments `ty` gives it (TYPE-3).
 pub fn inherits(program: &Program, ty: &Type, ancestor: &Type) -> bool {
     let Type::Named {
+        widths,
         module,
         declaration,
         arguments,
@@ -221,7 +223,7 @@ pub fn inherits(program: &Program, ty: &Type, ancestor: &Type) -> bool {
         .iter()
         .any(|parent| {
             program
-                .checked_struct_type(read, arguments, parent)
+                .checked_struct_type_in(read, arguments, widths.as_deref(), parent)
                 .is_some_and(|parent| parent == *ancestor)
         })
 }

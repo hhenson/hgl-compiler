@@ -226,12 +226,14 @@ pub(super) fn types_meet_under(
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             },
             Type::Named {
                 module: other_module,
                 declaration: other_declaration,
                 arguments: other_arguments,
+                widths: other_widths,
                 ..
             },
         ) => {
@@ -245,7 +247,8 @@ pub(super) fn types_meet_under(
             if has_pack(arguments) || has_pack(other_arguments) {
                 return true;
             }
-            arguments.len() == other_arguments.len()
+            widths == other_widths
+                && arguments.len() == other_arguments.len()
                 && arguments
                     .iter()
                     .zip(other_arguments)

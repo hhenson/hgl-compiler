@@ -136,7 +136,7 @@ mod stamps {
     node! {
         /// END-5, END-6. Read the retained designation time even after writing.
         Probe, 62, {},
-        (select: i64, a: Named<i64>, b: Named<i64>, d: Keyed<i64>) -> Ref<i64>,
+        (select: i64, a: Named<i64>, b: Named<i64>, d: Keyed<i64, i64>) -> Ref<i64>,
         |_own, out, _cx| {
             let before = out.last_modified();
             match select.value() {

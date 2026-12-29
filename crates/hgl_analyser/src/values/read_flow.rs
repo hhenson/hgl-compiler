@@ -101,14 +101,8 @@ pub(super) struct Flow {
     /// CTRL-16: the name's constant in each struct field pass and each range
     /// pass being read.
     field_passes: Vec<(Location, Argument)>,
-    /// The loops being read over a value of a generic struct parameter
-    /// (CTRL-12, GEN-10): where each binds its field value, with the
-    /// type it loops over.
-    field_items: Vec<(Location, String, Type)>,
-    /// The same loops' name bindings (CTRL-15), each with the type it
-    /// loops over and the type of its field value where it binds one:
-    /// `getattr_(other, name)` reads the field the pass names (GEN-19).
-    field_names: Vec<(LocalId, Type, Option<Type>)>,
+    /// GEN-10h: the field selected by each pending struct loop.
+    fields: Vec<FieldBinding>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     bound_packs: HashMap<LocalId, BoundPack>,
     /// Guards and chosen sides of the active declaration admission reads.
@@ -167,13 +161,41 @@ pub(super) enum StatedOf {
     Fields(Location),
 }
 
+/// CTRL-15, GEN-19b: the constant name and the optional second local
+/// select the same field type, including its finite bounds (GEN-10h).
+#[derive(Clone, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(super) struct FieldBinding {
+    /// The local holding the field name.
+    pub(super) name: LocalId,
+    /// The type of the struct being traversed.
+    pub(super) over: Type,
+    /// Identity of the field type, at the value binder or the sole name.
+    pub(super) at: Location,
+    /// How diagnostics display that type.
+    pub(super) label: String,
+    /// Types allowed by the enclosing positive bounds, if finite.
+    pub(super) choices: Option<Vec<Type>>,
+}
+
+impl FieldBinding {
+    /// The symbolic field type before a concrete pass.
+    pub(super) fn ty(&self) -> Type {
+        Type::Parameter {
+            at: self.at,
+            name: self.label.clone(),
+        }
+    }
+}
+
 /// Where the loops being read stand: [`Flow::leave_loop`] cuts back to it.
 pub(super) struct LoopMark {
     ranges: usize,
     range_domains: usize,
     pending_ranges: usize,
-    field_items: usize,
-    field_names: usize,
+    fields: usize,
+    stated_trials: Rc<[Vec<Trial>]>,
+    nothing_left: bool,
 }
 
 /// What a read asks of its flow.
@@ -298,14 +320,9 @@ impl Flow {
         &self.field_passes
     }
 
-    /// The field value each generic field loop binds (CTRL-12, GEN-10).
-    pub(super) fn field_items(&self) -> &[(Location, String, Type)] {
-        &self.field_items
-    }
-
-    /// The field name each generic field loop binds (CTRL-15, GEN-19).
-    pub(super) fn field_names(&self) -> &[(LocalId, Type, Option<Type>)] {
-        &self.field_names
+    /// Pending field bindings, outermost first.
+    pub(super) fn fields(&self) -> &[FieldBinding] {
+        &self.fields
     }
 
     /// The packs bound by `let`.
@@ -746,8 +763,10 @@ impl Flow {
             ranges: self.unrolled_range_bindings.len(),
             range_domains: self.range_domains.len(),
             pending_ranges: self.pending_ranges.len(),
-            field_items: self.field_items.len(),
-            field_names: self.field_names.len(),
+            fields: self.fields.len(),
+            // Share the outer conversion trials until a field loop replaces them.
+            stated_trials: Rc::clone(&self.stated_trials),
+            nothing_left: self.nothing_left,
         }
     }
 
@@ -780,16 +799,16 @@ impl Flow {
         self.leave_field_pass();
     }
 
-    /// Binds the field value of a loop over a generic struct: where it is
-    /// declared, its name, and the type looped over (CTRL-12, GEN-10).
-    pub(super) fn bind_field_item(&mut self, item: (Location, String, Type)) {
-        self.field_items.push(item);
+    /// Register a selection until the loop ends.
+    pub(super) fn bind_field(&mut self, field: FieldBinding) {
+        self.fields.push(field);
     }
 
-    /// Binds the field name of a loop over the generic struct `over`, with
-    /// the type of its field value where it binds one (CTRL-15, GEN-19).
-    pub(super) fn bind_field_name(&mut self, name: LocalId, over: Type, value: Option<Type>) {
-        self.field_names.push((name, over, value));
+    /// Keep the finite domain available to type checks below selection.
+    pub(super) fn set_field_choices(&mut self, choices: Vec<Type>) {
+        if let Some(field) = self.fields.last_mut() {
+            field.choices = Some(choices);
+        }
     }
 
     /// Leaves the loop entered at `outer`.
@@ -797,8 +816,9 @@ impl Flow {
         self.unrolled_range_bindings.truncate(outer.ranges);
         self.range_domains.truncate(outer.range_domains);
         self.pending_ranges.truncate(outer.pending_ranges);
-        self.field_items.truncate(outer.field_items);
-        self.field_names.truncate(outer.field_names);
+        self.fields.truncate(outer.fields);
+        self.stated_trials = outer.stated_trials;
+        self.nothing_left = outer.nothing_left;
     }
 }
 

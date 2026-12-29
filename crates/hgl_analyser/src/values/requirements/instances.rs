@@ -55,8 +55,37 @@ pub(in crate::values) struct Made {
 type Given<'a> = (&'a [Argument], &'a [hir::TypePackArgument]);
 
 impl Made {
+    /// GEN-7p: the same instance and pack bindings at every step of the path.
+    fn making_call(&self, program: &Program) -> MakingCall {
+        MakingCall::new(
+            program,
+            self.callee,
+            &self.generics,
+            &self.type_packs,
+            self.at,
+        )
+    }
+
     fn given(&self) -> Given<'_> {
         (&self.generics, &self.type_packs)
+    }
+
+    /// GEN-1a, GEN-7p: an inferred pack can be the only place the
+    /// call passes on an enclosing type, including a field (GEN-10h).
+    fn passes_arguments(&self, declared: &[Location]) -> bool {
+        passes_on(&self.generics, declared) || packs_pass_on(&self.type_packs, declared)
+    }
+
+    /// GEN-7, GEN-17: the caller's instance supplies required candidates,
+    /// generic arguments, reflected members and forwarded packs.
+    fn depends_on_caller(&self, declared: &[Location]) -> bool {
+        self.required.is_some()
+            || self.passes_arguments(declared)
+            || reflects(&self.generics, declared)
+            || self
+                .type_packs
+                .iter()
+                .any(|pack| pack.forwarded_from.is_some())
     }
 
     /// GEN-7c, ERR-9: a struct rejected with the body's own arguments
@@ -80,8 +109,15 @@ fn made_arguments<'a>(
 ) -> (Cow<'a, [Argument]>, Cow<'a, [hir::TypePackArgument]>) {
     match detail {
         Detail::Struct(read) => (
-            read.slotted(&made.generics),
-            Cow::Owned(crate::key_types::struct_packs(read, &made.generics)),
+            read.slotted_in(
+                &made.generics,
+                read.pack_widths(&made.type_packs).as_deref(),
+            ),
+            if made.type_packs.is_empty() {
+                Cow::Owned(crate::key_types::struct_packs(read, &made.generics))
+            } else {
+                Cow::Borrowed(&made.type_packs)
+            },
         ),
         _ => (
             Cow::Borrowed(&made.generics[..]),
@@ -434,7 +470,12 @@ pub(in crate::values) fn instances_hold(
             {
                 dependent_patterns.insert((index, position));
             }
+            let fields = fields::field_values(program, (index, position));
             for (call_index, call) in made.into_iter().enumerate() {
+                // GEN-10h: only the concrete field passes make instances.
+                if call.passes_arguments(&fields) {
+                    continue;
+                }
                 // FN-19 and GEN-7: in a body that forwards packs, a call
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk
@@ -459,20 +500,7 @@ pub(in crate::values) fn instances_hold(
                     && independent
                         .as_ref()
                         .is_some_and(|calls| !calls.contains(&source_call_key(program, &call)));
-                if call.required.is_some()
-                    || needs_instance
-                    || passes_on(&call.generics, &declared)
-                    // GEN-1a, GEN-7p: an inferred pack can be the only
-                    // place the call passes on an enclosing type.
-                    || packs_pass_on(&call.type_packs, &declared)
-                    // GEN-17: `Only<Ps[key]>` is told with the pack an
-                    // instance is given.
-                    || reflects(&call.generics, &declared)
-                    || call
-                        .type_packs
-                        .iter()
-                        .any(|pack| pack.forwarded_from.is_some())
-                {
+                if needs_instance || call.depends_on_caller(&declared) {
                     passed.entry((index, position)).or_default().push(call);
                 } else {
                     let checks_const_inputs = call.constants.limit.is_some()
@@ -735,7 +763,7 @@ pub(in crate::values) fn instances_hold(
                 parents: &parents,
             };
             let name_reports =
-                crate::type_values::instance_parameter_names(program, made.callee, &made.generics);
+                crate::type_values::instance_parameter_names(program, made.callee, &generics);
             if !name_reports.is_empty() {
                 let paths = chain.paths(program, &root_calls);
                 for report in name_reports {
@@ -898,14 +926,13 @@ pub(in crate::values) fn instances_hold(
                         "this destination in the generic graph is checked for this instance",
                     ),
                 ] {
-                    let elsewhere = rejected_calls.graph_reports(
+                    rejected_calls.graph_reports(
                         program,
                         &chain,
                         selecting,
-                        reports,
+                        (reports, message),
                         diagnostics,
                     );
-                    lifting::report_instance_checks(&elsewhere, &from, diagnostics, message);
                 }
             }
             if recheck_endpoints {
@@ -969,7 +996,8 @@ pub(in crate::values) fn instances_hold(
                         };
                         let judged = judging.contains(&call.callee);
                         let packs = (&map[..], &enclosing_packs);
-                        let Some(generics) = spread_arguments(&call.generics, judged, packs, place)
+                        let Some((generics, applied)) =
+                            spread_call(program, call, judged, packs, place)
                         else {
                             exhausted = true;
                             break;
@@ -1010,7 +1038,7 @@ pub(in crate::values) fn instances_hold(
                         (
                             call.callee,
                             generics,
-                            call.type_packs.clone(),
+                            applied,
                             call.answers
                                 .iter()
                                 .map(|answer| {
@@ -1028,7 +1056,12 @@ pub(in crate::values) fn instances_hold(
                     }
                 };
                 let forwarded = type_packs.iter().any(|pack| pack.forwarded_from.is_some());
-                place_packs(&mut type_packs, &map, &declared, &enclosing_packs);
+                if !matches!(
+                    program.modules[callee.0].details.get(callee.1),
+                    Some(Detail::Struct(_))
+                ) {
+                    place_packs(&mut type_packs, &map, &declared, &enclosing_packs);
+                }
                 calls.push(Resolved {
                     rejected: call.rejected,
                     callee,
@@ -1242,34 +1275,18 @@ pub(in crate::values) fn instances_hold(
                     let env = values::Env::new(program, unit, item, &empty, found)
                         .with_test_candidates(test_candidates);
                     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-                    let before = typer.results.diagnostics.len();
-                    let mut unmet = false;
-                    for (&root, call) in from.iter().zip(&root_calls) {
-                        if forwarded {
-                            check_forwarded_call(
-                                &mut typer,
-                                root,
-                                callee,
-                                (&generics, &type_packs),
-                                &laws,
-                            );
-                        } else {
-                            // GEN-7p: this call's own path to the instance
-                            // whose body or field applies the struct.
-                            let path = || {
-                                let chain = InstanceChain {
-                                    made: &made,
-                                    from: &root_calls,
-                                    parent,
-                                    parents: &parents,
-                                };
-                                chain.paths(program, [call]).pop().unwrap_or_default()
-                            };
-                            let places = (call.outermost(), at);
-                            unmet |= typer.instance_met(places, callee, &generics, &path);
-                        }
-                    }
-                    if unmet || forwarded && typer.results.diagnostics.len() != before {
+                    let chain = InstanceChain {
+                        made: &made,
+                        from: &root_calls,
+                        parent,
+                        parents: &parents,
+                    };
+                    if chain.rejects_application(
+                        &mut typer,
+                        (callee, at),
+                        (&generics, &type_packs),
+                        forwarded.then_some(&laws),
+                    ) {
                         continue;
                     }
                 }
@@ -1282,16 +1299,7 @@ pub(in crate::values) fn instances_hold(
                 if !child_calls.is_empty() && seen.insert(key) {
                     let mut caller = *link.get_or_insert_with(|| {
                         let index = parents.len();
-                        parents.push((
-                            MakingCall::new(
-                                program,
-                                made.callee,
-                                &made.generics,
-                                &made.type_packs,
-                                made.at,
-                            ),
-                            parent,
-                        ));
+                        parents.push((made.making_call(program), parent));
                         index
                     });
                     if let Some(path) = via {
@@ -1390,21 +1398,6 @@ fn left_to_passes(program: &Program, argument: &Argument) -> bool {
         Argument::Constant(constant) => unread(constant),
         Argument::Type(ty) => ty.any_part(&|_| false, &unread),
         Argument::NoResult => false,
-    }
-}
-
-/// GEN-7: check a forwarded pack before reading the callee's requirements.
-fn check_forwarded_call(
-    typer: &mut Typer<'_>,
-    at: Location,
-    callee: (usize, usize),
-    (generics, packs): Given<'_>,
-    laws: &[LawAnswer],
-) {
-    let reported = typer.results.diagnostics.len();
-    typer.check_forwarded_packs(at, callee, generics, packs);
-    if typer.results.diagnostics.len() == reported {
-        typer.pack_requires_met_with_laws(at, callee, generics, packs, laws);
     }
 }
 
@@ -1523,6 +1516,34 @@ struct InstanceChain<'a> {
 }
 
 impl InstanceChain<'_> {
+    /// GEN-7, GEN-7p: check forwarded calls and struct applications
+    /// with each root's own path to the instance making the call.
+    fn rejects_application(
+        &self,
+        typer: &mut Typer<'_>,
+        (callee, at): ((usize, usize), Location),
+        (generics, packs): Given<'_>,
+        forwarded: Option<&[LawAnswer]>,
+    ) -> bool {
+        let program = typer.env.program;
+        let mut rejected = false;
+        for call in self.from {
+            if let Some(laws) = forwarded {
+                let before = typer.results.diagnostics.len();
+                typer.check_forwarded_packs(call.at, callee, generics, packs);
+                if typer.results.diagnostics.len() == before {
+                    typer.pack_requires_met_with_laws(call.at, callee, generics, packs, laws);
+                }
+                rejected |= typer.results.diagnostics.len() != before;
+            } else {
+                let path = || self.paths(program, [call]).pop().unwrap_or_default();
+                rejected |=
+                    typer.instance_met((call.outermost(), at), callee, (generics, packs), &path);
+            }
+        }
+        rejected
+    }
+
     /// Checks inherited field agreement (TYPE-4), deltas (TYPE-16) of the
     /// terms that `judged` admits, and other written types in this instance.
     /// Returns true if any check rejects the instance.
@@ -1542,6 +1563,7 @@ impl InstanceChain<'_> {
                 program,
                 read,
                 &self.made.generics,
+                read.pack_widths(&self.made.type_packs).as_deref(),
                 &mut reports,
             );
             if self.rejects(program, &reports, diagnostics) {
@@ -1649,13 +1671,7 @@ impl InstanceChain<'_> {
         program: &Program,
         from: impl IntoIterator<Item = &'a InstanceRoot>,
     ) -> Vec<Vec<MakingCall>> {
-        let current = MakingCall::new(
-            program,
-            self.made.callee,
-            &self.made.generics,
-            &self.made.type_packs,
-            self.made.at,
-        );
+        let current = self.made.making_call(program);
         let path = making_path(current, self.parent, |index| &self.parents[index]);
         let (root, inner) = path
             .split_last()
@@ -1699,7 +1715,8 @@ fn written_type_reports(
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Diagnostics {
     let mut reports = Diagnostics::new();
-    values::sizes::instance_sizes(program, made.callee, &made.generics, &mut reports);
+    let (slotted, _) = made_arguments(&program.modules[made.callee.0].details[made.callee.1], made);
+    values::sizes::instance_sizes(program, made.callee, &slotted, &mut reports);
     if !reports.has_errors() {
         values::instance_types::instance_types(
             program,
@@ -1911,15 +1928,16 @@ struct InstanceCallRejections {
 
 impl InstanceCallRejections {
     /// GEN-7p: report graph faults that name the making instances and
-    /// leave the other checks at their graph destinations.
+    /// tell the other checks at the calls that make the instance, with
+    /// `message` at their graph destinations.
     fn graph_reports(
         &mut self,
         program: &Program,
         chain: &InstanceChain,
         selecting: &[values::candidates::Selecting],
-        reports: &Diagnostics,
+        (reports, message): (&Diagnostics, &str),
         diagnostics: &mut Diagnostics,
-    ) -> Diagnostics {
+    ) {
         let mut elsewhere = Diagnostics::new();
         for report in reports.as_slice() {
             if diagnostics.as_slice().contains(report) {
@@ -1949,7 +1967,8 @@ impl InstanceCallRejections {
                 elsewhere.emit(report.clone());
             }
         }
-        elsewhere
+        let from: Vec<_> = chain.from.iter().map(|root| root.at).collect();
+        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, told_at);
     }
 
     fn record(
@@ -2067,8 +2086,11 @@ pub(in crate::values) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    unmet_reported(diagnostics, at)
-        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs), None)
+    if !unmet_reported(diagnostics, at) {
+        return false;
+    }
+    let slots = requirement_slots(program, callee, generics, type_packs);
+    rejections::recorded_rejection(program, (callee, at), (&slots, type_packs), None)
 }
 
 /// The types of each pack in `type_packs`, by the pack's generic
@@ -2485,13 +2507,18 @@ pub(super) fn applied_in(
 ) {
     let mut found = Vec::new();
     struct_applications(ty, &mut found);
-    for (callee, generics) in found {
+    for (callee, generics, widths) in found {
         if applies_arguments(program, callee, &generics) {
             made.push(Made {
                 rejected: false,
                 callee,
+                type_packs: crate::key_types::retained_packs(
+                    program,
+                    callee,
+                    &generics,
+                    widths.as_deref(),
+                ),
                 generics,
-                type_packs: Vec::new(),
                 defaulted: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
@@ -2789,22 +2816,59 @@ fn judging_structs(
     }
 }
 
+/// GEN-10d: keep the expanded pack boundaries on a nested construction.
+fn spread_call(
+    program: &Program,
+    call: &Made,
+    judged: bool,
+    packs: (&[(Location, &Argument)], &PackTypes<'_>),
+    place: impl Fn(&Argument) -> Argument,
+) -> Option<(Vec<Argument>, Vec<hir::TypePackArgument>)> {
+    let generics = &call.generics;
+    let split = match program.modules[call.callee.0].details.get(call.callee.1) {
+        Some(Detail::Struct(read)) => read.pack_widths(&call.type_packs),
+        _ => None,
+    };
+    if !judged && split.is_none() {
+        return Some((
+            generics.iter().map(place).collect(),
+            call.type_packs.clone(),
+        ));
+    }
+    let mut lengths = Vec::new();
+    let arguments = spread_arguments(
+        generics,
+        packs,
+        place,
+        split.as_ref().and(Some(&mut lengths)),
+    )?;
+    let packs = match split {
+        Some(split) => {
+            let widths = split.expanded(lengths.into_iter(), &arguments);
+            crate::key_types::construction_packs(
+                program,
+                call.callee,
+                &arguments,
+                widths.as_deref(),
+                true,
+            )
+        }
+        None => call.type_packs.clone(),
+    };
+    Some((arguments, packs))
+}
+
 /// The `generics` that a call gives in an instance's body, each as `place`
 /// puts it there. GEN-10d: a struct's hold every type of a pack that is spread
-/// among them. Only one of [`judging_structs`], which `judged` says it is, has
-/// a condition to read them, so another keeps the pack folded: its types may
-/// name ever more of it (GEN-13). `None` where the arguments together weigh
+/// among them. `None` where the arguments together weigh
 /// more than [`WEIGHT`], told before the rest are made: a field may spread the
 /// pack many times, and each of its types may be large.
 fn spread_arguments(
     generics: &[Argument],
-    judged: bool,
     (map, enclosing): (&[(Location, &Argument)], &PackTypes<'_>),
     place: impl Fn(&Argument) -> Argument,
+    mut lengths: Option<&mut Vec<usize>>,
 ) -> Option<Vec<Argument>> {
-    if !judged {
-        return Some(generics.iter().map(place).collect());
-    }
     let mut arguments = Vec::new();
     let mut total = 0usize;
     for argument in generics {
@@ -2812,6 +2876,9 @@ fn spread_arguments(
             Some(types) => types.into_iter().map(Argument::Type).collect(),
             None => vec![argument.clone()],
         };
+        if let Some(lengths) = &mut lengths {
+            lengths.push(given.len());
+        }
         for argument in &given {
             let argument = place(argument);
             total = total.saturating_add(argument_weight(&argument));
@@ -3265,15 +3332,24 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
             module,
             declaration,
             defaulted,
+            infer_types,
             ..
-        } if let Type::Named { arguments, .. } = &expression.ty
+        } if let Type::Named {
+            arguments, widths, ..
+        } = &expression.ty
             && applies_arguments(program, (*module, *declaration), arguments) =>
         {
             made.push(Made {
                 rejected: false,
                 callee: (*module, *declaration),
                 generics: arguments.clone(),
-                type_packs: Vec::new(),
+                type_packs: crate::key_types::construction_packs(
+                    program,
+                    (*module, *declaration),
+                    arguments,
+                    widths.as_deref(),
+                    *infer_types,
+                ),
                 defaulted: defaulted.clone(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
@@ -3485,10 +3561,15 @@ mod tests {
         let spread_times = |times: usize| {
             made.set(0);
             let given = vec![spread.clone(); times];
-            spread_arguments(&given, true, (&[], &enclosing), |argument| {
-                made.set(made.get() + 1);
-                argument.clone()
-            })
+            spread_arguments(
+                &given,
+                (&[], &enclosing),
+                |argument| {
+                    made.set(made.get() + 1);
+                    argument.clone()
+                },
+                None,
+            )
         };
         assert_eq!(spread_times(49).map(|given| given.len()), Some(49));
         assert_eq!(spread_times(300), None);

@@ -78,7 +78,7 @@ fn conjuncts_reading(
 pub(super) fn conjuncts_of_spreads(
     program: &Program,
     callee: (usize, usize),
-    arguments: &[Argument],
+    arguments: (&[Argument], &[hir::TypePackArgument]),
 ) -> Vec<SourceUse> {
     let open = open_parameters(program, callee, arguments);
     if !open.contains(&true) {
@@ -163,7 +163,7 @@ impl Typer<'_> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> Vec<SourceUse> {
         let program = self.env.program;
-        let own: Vec<Location> = self.env.generic_locations();
+        let own = self.stated_for();
         let (generics, type_packs) = &arguments_by_slot(program, callee, (generics, type_packs));
         let Some((parameters, _)) = required(program, callee) else {
             return Vec::new();
