@@ -260,7 +260,8 @@ impl Flow<'_, '_> {
             };
             match &value.kind {
                 ExprKind::Call {
-                    callee: Callee::Unread | Callee::UnreadWithConnection,
+                    callee:
+                        Callee::Unread | Callee::UnreadWithConnection | Callee::UnreadWithoutResult,
                     arguments,
                     ..
                 } if self.nested_calls.iter().any(|(at, _)| *at == value.at) => {

@@ -105,7 +105,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 85
+functions_over_150 = 84
 functions_over_400 = 2
 largest_cycle = 103
 largest_cycle_without_doors = 54
@@ -247,6 +247,7 @@ results_writers = 1
 "instance" = 14
 "const_inputs" = 14
 "obligations" = 14
+"store_keys" = 14
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
@@ -256,7 +257,6 @@ results_writers = 1
 "channel_sites" = 15
 "pools" = 15
 "service_instances" = 15
-"store_keys" = 15
 # 16 Output
 "open_calls" = 16
 "monomorphise" = 16
@@ -269,9 +269,6 @@ results_writers = 1
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
 # is written by the unit that has it, to the unit it uses.
-[exceptions."const_inputs"]
-"store_keys" = 3
-
 [exceptions."constant"]
 "values/type_queries" = 1
 
