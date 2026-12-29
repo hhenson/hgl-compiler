@@ -1072,18 +1072,20 @@ impl Program {
             | ConstantValue::Field(..)
             | ConstantValue::Entry(..)
             | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            // TYPE-14: lift a named nullable before deciding whether
+            // the destination also requires a null read (ERR-12).
+            ConstantValue::Boxed(payload, value) => self
+                .declared_constant(value, at)
+                .filter(|source| matches!(&source.ty, Type::Nullable(inner) if inner == payload))
+                .map(|source| Expr {
+                    kind: ExprKind::NullableValue(Box::new(source)),
+                    ty: Type::Nullable(Box::new(Type::Scalar(Scalar::Any))),
+                    at,
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                }),
             _ => None,
         };
-        // TYPE-14: a nullable computed by a call has no known presence
-        // yet. Lift the named nullable itself at an optional box place.
-        if let Type::Nullable(inner) = ty
-            && **inner == Type::Scalar(Scalar::Any)
-            && let ConstantValue::Boxed(payload, value) = value
-            && let Some(source) = self.declared_constant(value, at)
-            && matches!(&source.ty, Type::Nullable(inner) if inner == payload)
-        {
-            return Some(ExprKind::NullableValue(Box::new(source)));
-        }
         if let Type::Nullable(payload) = ty {
             let inner = match read {
                 Some(read) if read.ty == *ty => return Some(read.kind),

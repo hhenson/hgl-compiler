@@ -744,16 +744,29 @@ impl Program {
         value: &ConstantValue,
         map: &[(Location, &Argument)],
     ) -> ConstantValue {
-        let placed = value.substituted_with_types(
+        let placed = self.project_constant(value, map, &|descriptor| {
+            self.specialize_query(descriptor, map)
+        });
+        crate::constant::fold_instance_operation(placed, self)
+    }
+
+    /// GEN-5k, TYPE-18: put the arguments in both the value and its
+    /// payload types, using the caller's resolver for type queries.
+    pub(crate) fn project_constant(
+        &self,
+        value: &ConstantValue,
+        map: &[(Location, &Argument)],
+        descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
+    ) -> ConstantValue {
+        value.substituted_with_types(
             &|at| {
                 map.iter().find_map(|(own, given)| match given {
                     Argument::Constant(given) if *own == at => Some(given.value.clone()),
                     _ => None,
                 })
             },
-            &|descriptor| self.specialize_query(descriptor, map),
-        );
-        crate::constant::fold_instance_operation(placed, self)
+            descriptor,
+        )
     }
 
     /// Specialize a type-valued generic argument in its lexical environment.

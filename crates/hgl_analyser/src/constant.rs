@@ -2277,6 +2277,25 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
     ))
 }
 
+/// EXPR-9: the first entry that supplies a type fixes the element type,
+/// with numeric widening and the nullable form for a literal null.
+pub(crate) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> {
+    let first = *known.first()?;
+    let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
+    let ty = if known.iter().all(|ty| numbers(ty))
+        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64))
+    {
+        Type::Scalar(Scalar::F64)
+    } else {
+        first.clone()
+    };
+    Some(if has_null && !matches!(ty, Type::Nullable(_)) {
+        Type::Nullable(Box::new(ty))
+    } else {
+        ty
+    })
+}
+
 /// `[a, b]`: a list of constants, or a string set in a place for one.
 fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let element = match expected {
@@ -2289,29 +2308,43 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
         _ => None,
     };
     let mut values = Vec::new();
-    let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
     for entry in written_inputs(at) {
         let read = placed_value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
-        types.push(read.ty.clone());
         values.push(match element {
             Some(element) => fit(read, Some(element), scope.program)?,
             None => {
-                parts.push(read.clone());
-                read.value
+                let value = read.value.clone();
+                parts.push(read);
+                value
             }
         });
     }
-    // A list whose elements' type is not known, `[]` or `[1, "a"]`, is
-    // still a list: no place of another shape holds it.
+    // EXPR-9, TYPE-8: infer before recording a whole list as an any.
+    // Keep the original parts for a later contextual fit (EXPR-5).
     let element = element.cloned().or_else(|| {
-        let first = types.first()?.clone()?;
-        types
+        let mut known = Vec::new();
+        let mut has_null = false;
+        for part in &parts {
+            match part.ty() {
+                Some(ty) => known.push(ty),
+                None if matches!(part.value, ConstantValue::Null) => has_null = true,
+                None => return None,
+            }
+        }
+        let inferred = sequence_element(&known, has_null)?;
+        if !has_null && known.iter().all(|ty| **ty == inferred) {
+            return Some(inferred);
+        }
+        values = parts
             .iter()
-            .all(|ty| ty.as_ref() == Some(&first))
-            .then_some(first)
+            .cloned()
+            .map(|part| fit(part, Some(&inferred), scope.program))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        Some(inferred)
     });
     Ok(Typed {
         parts,
@@ -3202,14 +3235,8 @@ pub(crate) fn combined(
     if matches!(left, V::Unevaluated) || matches!(right, V::Unevaluated) {
         return V::Unevaluated;
     }
-    // TYPE-8: two different contained types suffice even if a call
-    // computes a payload that the constant reader holds by its name.
-    if matches!(operator, Op::Equal | Op::NotEqual)
-        && matches!((left, right), (V::Boxed(..), V::Boxed(..)))
-        && left.equals(right) == Some(false)
-    {
-        return V::Bool(operator == Op::NotEqual);
-    }
+    // EXPR-6, ERR-9: even a comparison between different payload types
+    // must evaluate both operands. A lifted nullable may also be absent.
     if needs_evaluation(left) || needs_evaluation(right) {
         return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }

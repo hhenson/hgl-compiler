@@ -201,7 +201,12 @@ fn write_canonical_argument(
 /// Qualify boxed types by module and test so file order cannot change
 /// the name. An unresolved value has no canonical text.
 pub fn canonical_value(program: &Program, value: &ConstantValue) -> Option<String> {
-    value.key_with(&|ty| canonical(program, ty))
+    match value {
+        // UNIT-13: a call held by name identifies its boxed argument
+        // exactly as it does in the instance set.
+        ConstantValue::Boxed(..) => crate::instance_set::declared_text(program, value),
+        _ => value.key_with(&|ty| canonical(program, ty)),
+    }
 }
 
 #[cfg(test)]

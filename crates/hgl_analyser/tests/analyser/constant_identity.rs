@@ -525,3 +525,54 @@ fn boxing_cannot_change_a_collection_or_type_a_bare_null() {
         &["2 null.context_type"],
     );
 }
+
+/// TYPE-14, EXPR-6: the two calls may both be absent. Their payload
+/// types cannot settle the comparison before the calls run.
+#[test]
+fn lifted_calls_have_unresolved_presence() {
+    let checked = module(concat!(
+        "struct Flag<const X: bool> { v: i64 }\n",
+        "const fn number() -> i64? => null\n",
+        "const fn text_value() -> str? => null\n",
+        "const I: i64? = number()\n",
+        "const S: str? = text_value()\n",
+        "const A: any? = I\n",
+        "const B: any? = S\n",
+        "const fn probe(x: Flag<(A == B)>) -> i64 => x.v\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(argument_keys(&checked, "probe"), [None]);
+}
+
+/// GEN-2d, ERR-9: a known type difference cannot skip a failing operand.
+#[test]
+fn a_boxed_comparison_evaluates_its_default_operand() {
+    expect(
+        concat!(
+            "const S: any = \"s\"\n",
+            "const fn pick<const N: i64, const B: bool = ((1 // N) == S)>() -> bool => B\n",
+            "const fn bad() -> bool => pick<0>()\n",
+        ),
+        &["4 generic.argument_constant"],
+    );
+}
+
+/// GEN-2d, TYPE-8, EXPR-9: inferred payloads and dependent defaults
+/// give the same instance as the corresponding explicit arguments.
+#[test]
+fn inferred_boxes_have_the_explicit_instance_key() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = 1, const B: any = A> { v: i64 }\n",
+            "const fn defaults(x: W) -> W<1, 1> => x\n",
+            "struct Tag<const N: any> { v: i64 }\n",
+            "const X: any = [1, 2.0]\n",
+            "const Y: any = [1, null]\n",
+            "const F: list<f64> = [1.0, 2.0]\n",
+            "const I: list<i64?> = [1, null]\n",
+            "const fn floats(x: Tag<X>) -> Tag<F> => x\n",
+            "const fn optional(x: Tag<Y>) -> Tag<I> => x\n",
+        ),
+        &[],
+    );
+}

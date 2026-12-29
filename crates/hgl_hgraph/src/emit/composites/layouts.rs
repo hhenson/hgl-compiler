@@ -343,7 +343,7 @@ fn template_arguments(
     let bindings = read.single_arguments(arguments);
     for reflected in layout_queries(program, struct_of) {
         let applied = program.checked_layout_query(&reflected, &bindings);
-        written.push(type_tag(&applied, queries)?);
+        written.push(type_tag(program, &applied, queries)?);
     }
     Some(format!("<{}>", written.join(", ")))
 }
@@ -712,13 +712,10 @@ fn constant_argument(
             let (module, declaration) = member.of.as_ref()?.declared;
             Some(enum_member(program, module, declaration, &member.name))
         }
-        ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => {
-            type_tag(value, queries)
-        }
-        // TYPE-8: the structural tag includes the contained type.
-        ConstantValue::Boxed(..) | ConstantValue::Str(_) | ConstantValue::Duration(_) => {
-            value_tag(program, value)
-        }
+        ConstantValue::Type(_)
+        | ConstantValue::InstanceTypeQuery { .. }
+        | ConstantValue::Boxed(..) => type_tag(program, value, queries),
+        ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(program, value),
         ConstantValue::Null if matches!(kind, GenericKind::Value(ty) if is_nullable_any(ty)) => {
             value_tag(program, value)
         }
@@ -811,10 +808,19 @@ fn is_integer(program: &Program, value: &ConstantValue) -> bool {
     }
 }
 
-/// TYPE-18, FMT-5: concrete applications carry the analyser's canonical
+/// TYPE-8, TYPE-18, FMT-5: concrete applications carry the analyser's canonical
 /// identity for nominal matching and its canonical spelling for display. A
 /// generic layout forwards that same tag as an extra C++ template argument.
-fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<String> {
+fn type_tag(
+    program: &Program,
+    value: &ConstantValue,
+    queries: Option<&[ConstantValue]>,
+) -> Option<String> {
+    if matches!(value, ConstantValue::Boxed(..))
+        && let Some(tag) = value_tag(program, value)
+    {
+        return Some(tag);
+    }
     if let ConstantValue::Type(ty) = value
         && let Some(identity) = ty.identity()
     {
@@ -851,7 +857,9 @@ fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<
 /// (U+0000 is `\0`; #1667).
 fn value_tag(program: &Program, value: &ConstantValue) -> Option<String> {
     let identity = hgl_analyser::canonical::canonical_value(program, value)?;
-    let spelling = value.canonical_spelling()?;
+    let spelling = value
+        .canonical_spelling()
+        .unwrap_or_else(|| identity.clone());
     Some(format!(
         "::{}::type_tag{{{}, {}}}",
         runtime::NAMESPACE,
@@ -887,7 +895,7 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
         memo.insert(decl, Vec::new());
         let mut queries = Vec::new();
         let mut record = |query: ConstantValue| {
-            if query.key().is_none()
+            if hgl_analyser::canonical::canonical_value(program, &query).is_none()
                 && !queries
                     .iter()
                     .any(|existing: &ConstantValue| existing.same(&query) == Some(true))
@@ -906,7 +914,9 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
                     if let GenericArgument::Constant(constant) = argument
                         && matches!(
                             constant.value,
-                            ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. }
+                            ConstantValue::Type(_)
+                                | ConstantValue::InstanceTypeQuery { .. }
+                                | ConstantValue::Boxed(..)
                         )
                     {
                         record(constant.value.clone());

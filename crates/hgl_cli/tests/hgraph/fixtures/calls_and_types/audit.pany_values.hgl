@@ -272,3 +272,28 @@ test generic_box_payloads {
     assert !is_absent<BOX_S>()
     assert is_absent<NONE_I>()
 }
+
+# TYPE-14, ERR-12: lift a call before reading the required box.
+const fn missing_number() -> i64? => null
+const fn missing_text() -> str? => null
+const ABSENT_NUMBER: i64? = missing_number()
+const ABSENT_TEXT: str? = missing_text()
+const LIFTED_I: any? = ABSENT_NUMBER
+const LIFTED_S: any? = ABSENT_TEXT
+const LIFTED_PRESENT: any? = CALLED
+
+test lifted_call_boxes {
+    assert LIFTED_I == LIFTED_S
+    assert take_box<LIFTED_PRESENT>() == 7
+    assert raises("value.null") { take_box<LIFTED_I>() }
+}
+
+# TYPE-8, GEN-5k: the outer layout supplies the concrete boxed tag.
+struct TagHolder<const N: i64> { t: Tag<N> }
+
+test boxed_layout_arguments {
+    let holder = TagHolder<1>(t: Tag<1>(v: 2))
+    let called = Tag<CALLED>(v: 3)
+    assert holder.t.v == 2
+    assert called.v == 3
+}

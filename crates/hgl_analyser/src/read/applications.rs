@@ -2183,7 +2183,7 @@ impl Reader<'_> {
                 let scope = Scope {
                     program: self.program,
                     file,
-                    parameter: &|_| None,
+                    parameter: &|at| types.get(own.iter().position(|own| *own == at)?)?.clone(),
                     arguments: &[],
                     type_packs: &[],
                     constants: &self.constants,
