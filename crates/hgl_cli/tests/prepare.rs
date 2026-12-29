@@ -587,7 +587,10 @@ fn a_denied_cache_lookup_does_not_hide_old_headers() {
     fs::set_permissions(&locked, permissions).unwrap();
     assert!(!dir.join(HEADER).exists());
     assert!(!dir.join(STUB).exists());
-    assert!(text(&dot.stderr).contains("locked"), "{dot:?}");
+    assert!(
+        text(&dot.stderr).contains("cannot resolve the library cache"),
+        "{dot:?}"
+    );
     assert!(text(&output.stderr).contains("locked"), "{output:?}");
     assert!(
         text(&output.stdout).contains(&format!("unneeded   {HEADER}")),
