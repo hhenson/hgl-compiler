@@ -32,16 +32,16 @@ pub struct Reached {
 /// Every term reachable from `roots`, each once: the first time it is
 /// met, depth first, in the order of each term's edges.
 pub fn reached(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Reached> {
-    reached_short_of(body, roots, |_| false)
+    reached_short_of(body, roots, |_, _| false)
 }
 
-/// [`reached`], short of every term below a root made at a written form
-/// `stop` names: that term and all it reaches only through it are left
+/// [`reached`], short of every term below a root that `stop` names, by
+/// itself or by the written form it was made at: that term and all it reaches only through it are left
 /// out, and the walk goes on with the term's next sibling.
 fn reached_short_of(
     body: &OwnerBody,
     roots: impl IntoIterator<Item = Use>,
-    stop: impl Fn(WrittenForm) -> bool,
+    stop: impl Fn(TermId, WrittenForm) -> bool,
 ) -> Vec<Reached> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -55,7 +55,7 @@ fn reached_short_of(
         if !seen.insert(used.term) {
             continue;
         }
-        if !at_root && stop(body.origin(body.term_site(used.term)).form) {
+        if !at_root && stop(used.term, body.origin(body.term_site(used.term)).form) {
             continue;
         }
         out.push(Reached {
@@ -90,18 +90,17 @@ pub struct Written {
 /// in the order they were written. A synthetic origin (a missing child,
 /// a recovered wrapper) is left out: it is no written node.
 pub fn written(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Written> {
-    written_short_of(body, roots, |_| false)
+    written_short_of(body, roots, |_, _| false)
 }
 
-/// [`written`], short of every term below a root made at a written form
-/// `stop` names, and of what it alone reaches ([`reached_short_of`]).
+/// [`written`], short of every term below a root that `stop` names, and of what it alone reaches ([`reached_short_of`]).
 /// A named function the parser recovered inside another owner's body
 /// (TST-1) stays in that owner; a walk of the owner's own body stops at
 /// it.
 pub fn written_short_of(
     body: &OwnerBody,
     roots: impl IntoIterator<Item = Use>,
-    stop: impl Fn(WrittenForm) -> bool,
+    stop: impl Fn(TermId, WrittenForm) -> bool,
 ) -> Vec<Written> {
     let mut seen = HashSet::new();
     let mut out: Vec<Written> = reached_short_of(body, roots, stop)

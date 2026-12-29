@@ -2,7 +2,8 @@
 //! a candidate (GEN-2d, GEN-6g), and the call one of them rejects.
 
 use super::*;
-use crate::body::terms::{Operand, Predicate};
+use crate::body::Term;
+use crate::body::terms::{Head, Operand, Predicate, Primitive, TermId};
 use crate::constant::{ConstantSubstitution, NoDefault};
 use crate::substitution::Specialization;
 use crate::values::inference::generic_value_place;
@@ -53,6 +54,15 @@ pub(in crate::values) struct ReadDefault {
     /// Whether that is so whatever a call gives, and is reported where the
     /// default is declared (GEN-2d, item 8).
     declared: bool,
+}
+
+/// A piece of a default or a condition with no `&&` or `||` of its own.
+struct EvaluatedPart {
+    source: SourceUse,
+    /// The connectives below it, which are pieces of their own.
+    short_of: Vec<TermId>,
+    /// Whether it is read.
+    read: Read,
 }
 
 /// A default a call takes, and what is known of it there.
@@ -157,6 +167,19 @@ impl Typer<'_> {
         declared: &Type,
         (own, found): (&[Location], &[Option<Argument>]),
     ) -> ReadDefault {
+        self.read_default_given(default, declared, (own, found), &bindings(own, found))
+    }
+
+    /// [`Typer::read_default`] of a default whose expression names the
+    /// parameters that `given` has: the operator's, where a candidate with
+    /// parameters at `own` inherits it (GEN-6g).
+    fn read_default_given(
+        &self,
+        default: &SourceUse,
+        declared: &Type,
+        (own, found): (&[Location], &[Option<Argument>]),
+        given: &[(Location, &Argument)],
+    ) -> ReadDefault {
         let program = self.env.program;
         let dependent = names_parameter(declared);
         let place = generic_value_place(declared, own, found);
@@ -185,8 +208,7 @@ impl Typer<'_> {
             .or_else(|| read(None).filter(|_| dependent))
             .unwrap_or((ConstantValue::Unknown, false));
         let by_call = dependent || default.generic_reads(program).next().is_some();
-        let given = bindings(own, found);
-        let left_out = unvalued && self.reads_left_out(default, &value, &given);
+        let left_out = unvalued && self.reads_left_out(default, &value, given);
         // LEX-12, ERR-9: one that no call decides is reported where it is
         // declared, and says nothing more here.
         let declared = left_out && !by_call;
@@ -217,23 +239,26 @@ impl Typer<'_> {
         let program = self.env.program;
         let known = !matches!(value, ConstantValue::Unknown)
             && crate::constant::worked_out(&program.specialize_constant(value, given));
-        !known && self.part_reads_left_out(default, given)
-    }
-
-    /// [`Typer::reads_left_out`] of `part` of a default. EXPR-6: a side that
-    /// `&&` or `||` skips, or may yet skip, is not read.
-    fn part_reads_left_out(&self, part: &SourceUse, given: &[(Location, &Argument)]) -> bool {
-        let program = self.env.program;
-        let Some((skips, left, right)) = part.value_connective() else {
-            return (self.constants).reads_left_out(program, (part.owner, part.used));
+        // TYPE-18: `type(e)` does not evaluate `e`.
+        let evaluates = |node: &SourceUse| {
+            !matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::TypeQuery),
+                    ..
+                }
+            )
         };
-        if self.part_reads_left_out(&left, given) {
-            return true;
-        }
-        let left = (self.source_constant(&left, None))
-            .map(|left| program.specialize_constant(&left, given));
-        matches!(left, Ok(ConstantValue::Bool(left)) if left != skips)
-            && self.part_reads_left_out(&right, given)
+        !known
+            && (self.evaluated_parts(default, given, &evaluates).iter()).any(|part| {
+                // EXPR-6: a side that may yet be skipped says nothing.
+                part.read == Read::Yes
+                    && self.constants.reads_left_out_short_of(
+                        program,
+                        (part.source.owner, part.source.used),
+                        &part.short_of,
+                    )
+            })
     }
 
     /// The constant [`Typer::candidate_default`] comes to, of the
@@ -256,24 +281,34 @@ impl Typer<'_> {
         };
         let default = self.candidate_default(implementation, generic)?;
         let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
-        let mut read = self.read_default(&default, ty, (&own, found));
         if generic_default(self.env.program, candidate, generic).is_some() {
-            return Some(read);
+            return Some(self.read_default(&default, ty, (&own, found)));
         }
         // The operator's names its own parameters: the candidate's of the
         // same names stand for them.
         let theirs: Vec<_> = public.generics.iter().map(|theirs| theirs.at).collect();
-        let own_name = |at: Location| {
+        let own_index = |at: Location| {
             let index = theirs.iter().position(|theirs| *theirs == at)?;
             let name = &public.generics[index].name;
-            signature.generics.iter().find(|own| own.name == *name)
+            signature.generics.iter().position(|own| own.name == *name)
         };
-        let public_only = theirs
-            .iter()
-            .any(|&at| own_name(at).is_none() && read.constant.value.names_one_of(&[at]));
+        // Its source is asked: the value of one that reads a literal with no
+        // offset may name none of them (LEX-12).
+        let public_only = (default.generic_reads(self.env.program))
+            .any(|at| theirs.contains(&at) && own_index(at).is_none());
         let asked = if public_only { asked() } else { Vec::new() };
+        let stand: Vec<_> = (theirs.iter().enumerate())
+            .filter_map(|(index, &at)| {
+                let stands = match own_index(at) {
+                    Some(own) => found[own].as_ref(),
+                    None => asked.get(index),
+                };
+                Some((at, stands?))
+            })
+            .collect();
+        let mut read = self.read_default_given(&default, ty, (&own, found), &stand);
         let given = |at: Location| {
-            if let Some(own) = own_name(at) {
+            if let Some(own) = own_index(at).map(|own| &signature.generics[own]) {
                 return Some(ConstantValue::Parameter {
                     name: own.name.clone(),
                     at: own.at,
@@ -291,20 +326,6 @@ impl Typer<'_> {
             }
         };
         read.fails |= crate::constant::fails_when_given(&read.constant.value, &given);
-        if read.left_out {
-            // EXPR-6: what a known operand skips goes by what they are given.
-            let stand: Vec<_> = (theirs.iter())
-                .filter_map(|&at| {
-                    let name = &own_name(at)?.name;
-                    let index = signature
-                        .generics
-                        .iter()
-                        .position(|own| own.name == *name)?;
-                    Some((at, found[index].as_ref()?))
-                })
-                .collect();
-            read.left_out = self.reads_left_out(&default, &read.constant.value, &stand);
-        }
         read.constant.value = read.constant.value.substituted(&given);
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
@@ -567,7 +588,7 @@ impl Typer<'_> {
                     Some(false) => {}
                     None => conditions.push((body, Read::InSomeInstance)),
                 }
-            } else if value || matches!(node.term(), crate::body::Term::Ref(_)) {
+            } else if value || matches!(node.term(), Term::Ref(_)) {
                 read.extend(self.read_by_value(node, &given));
             }
             descends
@@ -591,18 +612,53 @@ impl Typer<'_> {
     ) -> Vec<(Location, Read)> {
         let program = self.env.program;
         let mut read = Vec::new();
+        for part in self.evaluated_parts(part, given, &|_| true) {
+            part.source.visit(|node| {
+                let within = !part.short_of.contains(&node.used.term);
+                if within && matches!(node.term(), Term::Ref(_)) {
+                    read.extend(node.generic_reads(program).map(|at| (at, part.read)));
+                }
+                within
+            });
+        }
+        read
+    }
+
+    /// EXPR-6: `part` divided at each `&&` and `||` in it, however deep, with
+    /// whether working `part` out reads each piece, with what is `given` for
+    /// the generic parameters. A side that a known left operand skips is left
+    /// out. Nothing is looked for below a node that `enters` refuses.
+    fn evaluated_parts(
+        &self,
+        part: &SourceUse,
+        given: &[(Location, &Argument)],
+        enters: &dyn Fn(&SourceUse) -> bool,
+    ) -> Vec<EvaluatedPart> {
+        let program = self.env.program;
+        let mut short_of = Vec::new();
         let mut connectives = Vec::new();
         part.visit(|node| {
+            if !enters(node) {
+                return false;
+            }
             let connective = node.value_connective();
             let descends = connective.is_none();
-            connectives.extend(connective);
-            if matches!(node.term(), crate::body::Term::Ref(_)) {
-                read.extend(node.generic_reads(program).map(|at| (at, Read::Yes)));
+            if let Some(connective) = connective {
+                short_of.push(node.used.term);
+                connectives.push(connective);
             }
             descends
         });
+        let mut parts = Vec::new();
+        if !short_of.contains(&part.used.term) {
+            parts.push(EvaluatedPart {
+                source: part.clone(),
+                short_of,
+                read: Read::Yes,
+            });
+        }
         for (skips, left, right) in connectives {
-            read.extend(self.read_by_value(&left, given));
+            parts.extend(self.evaluated_parts(&left, given, enters));
             let left = (self.source_constant(&left, None))
                 .map(|left| program.specialize_constant(&left, given));
             let most = match left {
@@ -610,10 +666,13 @@ impl Typer<'_> {
                 Ok(ConstantValue::Bool(_)) => Read::Yes,
                 _ => Read::InSomeInstance,
             };
-            let right = self.read_by_value(&right, given);
-            read.extend(right.into_iter().map(|(at, read)| (at, read.min(most))));
+            let right = self.evaluated_parts(&right, given, enters);
+            parts.extend(right.into_iter().map(|part| EvaluatedPart {
+                read: part.read.min(most),
+                ..part
+            }));
         }
-        read
+        parts
     }
 
     /// Whether an instance of the enclosing declaration may fail `value`,

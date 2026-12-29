@@ -53,10 +53,11 @@ struct Pending {
 /// True where the expression `root` of `owner` reads a `zoned_datetime`
 /// literal with no offset, itself or through what it names. `followed`
 /// keeps what is found, so that each of a chain of constants is looked
-/// through once.
+/// through once. The terms `short_of` below `root` are left out.
 pub(super) fn reads_left_out_offset(
     program: &Program,
     (owner, root): (OwnerId, Use),
+    mut short_of: &[TermId],
     followed: &Followed,
 ) -> bool {
     let keyed = match body_of(program, owner) {
@@ -77,8 +78,12 @@ pub(super) fn reads_left_out_offset(
         let Some(body) = body_of(program, owner) else {
             continue;
         };
+        // They are terms of the first body, that of `root`.
+        let short_of = std::mem::take(&mut short_of);
         // TYPE-18: `type(e)` does not evaluate `e`.
-        let reached = walk::written_short_of(body, [root], |form| form == WrittenForm::TypeOf);
+        let reached = walk::written_short_of(body, [root], |term, form| {
+            form == WrittenForm::TypeOf || short_of.contains(&term)
+        });
         // What a call names is followed from the call, with its arguments.
         let callees: HashSet<TermId> = (reached.iter())
             .flat_map(|written| callees_of(body, written.term))

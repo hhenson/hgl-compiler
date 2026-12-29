@@ -580,7 +580,7 @@ fn a_default_that_writes_the_literal_is_judged_as_one_that_names_it() {
     };
     let call = "const fn called() -> i64 => wide(1, a: 1)\n";
     let at_call = "m.hgl:5:29 type/generic.argument_constant GEN-8";
-    says_to_write_the_offset(&format!("{}{call}", wide(" requires size != 3")), at_call);
+    both(&format!("{}{call}", wide(" requires size != 3")), at_call);
     // Not read by the admission, so the other candidate is selected.
     assert_eq!(checked(&format!("{}{call}", wide(""))).summary(), NONE);
     says_to_write_the_offset(
@@ -646,21 +646,23 @@ fn a_labelled_generic_argument_asks_for_the_candidate_that_has_it() {
     // GEN-8: `rate` names no ordinary parameter of the operator.
     let source = |call: &str| {
         format!(
-            "operator score<const rate: f64>(x: bool) -> i64\n\
-             impl const fn score<const rate: f64 = 1.0>(x: bool) -> i64 => \
+            "operator score<T, const rate: f64>(x: T) -> i64\n\
+             impl const fn score<T, const rate: f64 = 1.0>(x: T) -> i64 => \
              @2026-09-03T09:30[Europe/London].hour\n\
-             impl const fn score(x: any) -> i64 => 2\n\
+             impl const fn score(x: bool) -> i64 => 2\n\
              const H: i64 = {call}\n\
              const fn pick<const n: i64>() -> i64 => n\n\
              const fn example() -> i64 => pick<H>()\n"
         )
     };
-    for call in ["score(true, rate: 1)", "score<1.0>(true)"] {
+    for call in ["score(true, rate: 1)", "score<bool, 1.0>(true)"] {
         says_to_write_the_offset(
             &source(call),
             "m.hgl:7:35 type/generic.argument_constant GEN-8",
         );
     }
+    // With none written, the candidate of exactly a `bool` takes the call.
+    assert_eq!(checked(&source("score(true)")).summary(), NONE);
 }
 
 #[test]
@@ -695,4 +697,72 @@ fn only_the_candidates_a_reader_sees_are_followed() {
         "{}",
         hidden.report
     );
+}
+
+#[test]
+fn an_inherited_default_goes_by_what_the_operators_parameters_are_given() {
+    // GEN-6g, GEN-2d.7: the default is the operator's, and names its
+    // parameters. The candidate declares `flag` too, or leaves it out.
+    let skipped = |guard: &str, own: &str, flag: bool| {
+        format!(
+            concat!(
+                "operator wide<T, const flag: bool, const on: bool = {}>(x: T) -> i64\n",
+                "impl const fn wide<T{}, const on: bool>(x: T) -> i64 requires on || !on => 1\n",
+                "impl const fn wide(x: i64) -> i64 => 0\n",
+                "const fn called() -> i64 => wide(1, flag: {})\n",
+            ),
+            guard, own, flag
+        )
+    };
+    for own in [", const flag: bool", ""] {
+        for guard in ["flag && hour == 9", "!(!flag || hour == 9)"] {
+            only_without_the_offset(
+                &skipped(guard, own, true),
+                &["m.hgl:7:29 type/generic.argument_constant GEN-8"],
+            );
+            only_without_the_offset(&skipped(guard, own, false), &[]);
+        }
+    }
+}
+
+#[test]
+fn a_side_that_may_be_skipped_is_judged_in_the_instance() {
+    // EXPR-6: under another operator too, `flag` decides whether the literal
+    // is read, and an instance of `outer` decides `flag`.
+    for guard in [
+        "flag || hour == 9",
+        "!(flag || hour == 9)",
+        "(flag || hour == 9) == true",
+    ] {
+        let source = |body: &str, flag: bool| {
+            format!(
+                concat!(
+                    "operator wide<T, const flag: bool>(x: T) -> i64\n",
+                    "impl const fn wide<T, const flag: bool, const on: bool = {0}>(x: T) -> i64 => 1\n",
+                    "const fn n<const flag: bool, const on: bool = {0}>() -> i64 => 1\n",
+                    "const fn outer<const F: bool>() -> i64 => {1}\n",
+                    "const fn called() -> i64 => outer<{2}>()\n",
+                ),
+                guard, body, flag
+            )
+        };
+        for body in ["wide(1, flag: F)", "n<F>()"] {
+            only_without_the_offset(&source(body, true), &[]);
+            only_without_the_offset(
+                &source(body, false),
+                &["m.hgl:8:29 type/generic.argument_constant GEN-8"],
+            );
+        }
+        // One that admission reads, where the call gives `flag`.
+        let read =
+            source("0", true).replace(">(x: T) -> i64 =>", ">(x: T) -> i64 requires on || !on =>");
+        only_without_the_offset(
+            &format!("{read}const fn skips() -> i64 => wide(1, flag: true)\n"),
+            &[],
+        );
+        says_to_write_the_offset(
+            &format!("{HOUR}{read}const fn reads() -> i64 => wide(1, flag: false)\n"),
+            "m.hgl:9:28 type/generic.argument_constant GEN-8",
+        );
+    }
 }

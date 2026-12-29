@@ -85,7 +85,7 @@ pub(super) fn selectable(
     candidates: &Candidates,
 ) -> Vec<Id> {
     let body = program.body_tree.owner(owner);
-    let given = arguments(program, (owner, body), used);
+    let given = arguments(program, (owner, body), used, operator);
     // GEN-8: the type of the constant is the output its call is asked for.
     let expected = constant_expression(body)
         .filter(|root| walk::ungrouped(body, *root).term == used.term)
@@ -224,25 +224,32 @@ fn names_generic(program: &Program, operator: Id, body: &OwnerBody, used: Use) -
     let Term::Apply { inputs, .. } = body.term(used.term) else {
         return false;
     };
-    let Some(of) = program.modules[operator.0].declarations[operator.1].owner else {
-        return false;
-    };
-    let public = &program.body_tree.owner(of).declaration;
-    let ordinary = |label: &str| {
-        (public.parameters.iter().chain(&public.configuration))
-            .any(|parameter| (parameter.name.as_ref()).is_some_and(|own| &*own.text == label))
-    };
     inputs.iter().any(|input| match &input.role {
-        Role::Labelled(label) | Role::Configuration(label) => !ordinary(&label.text),
+        Role::Labelled(label) | Role::Configuration(label) => {
+            !names_ordinary(program, operator, &label.text)
+        }
         _ => false,
     })
 }
 
-/// The type of each argument of the call `used`, with its place.
+/// Whether `label` names a parameter or an option of the operator, and no
+/// generic parameter.
+fn names_ordinary(program: &Program, operator: Id, label: &str) -> bool {
+    let Some(of) = program.modules[operator.0].declarations[operator.1].owner else {
+        return true;
+    };
+    let public = &program.body_tree.owner(of).declaration;
+    (public.parameters.iter().chain(&public.configuration))
+        .any(|parameter| (parameter.name.as_ref()).is_some_and(|own| *own.text == *label))
+}
+
+/// The type of each argument of the call `used` of `operator`, with its
+/// place. A generic argument written with a label is none of them.
 fn arguments<'b>(
     program: &Program,
     (owner, body): (OwnerId, &'b OwnerBody),
     used: Use,
+    operator: Id,
 ) -> Vec<(Place<'b>, Option<Written>)> {
     let Term::Apply { inputs, .. } = body.term(used.term) else {
         return Vec::new();
@@ -255,6 +262,7 @@ fn arguments<'b>(
                 next += 1;
                 Place::Position(next - 1)
             }
+            Role::Labelled(label) if !names_ordinary(program, operator, &label.text) => continue,
             Role::Labelled(label) => Place::Name(&label.text),
             Role::Operand(Operand::Left | Operand::Sole | Operand::Base) => Place::Position(0),
             Role::Operand(Operand::Right | Operand::Key) => Place::Position(1),

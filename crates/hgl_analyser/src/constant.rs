@@ -72,7 +72,7 @@ use hgl_value_rules as rules;
 
 use crate::body::terms::{
     Arm, CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive, Role,
-    TypeConstructor,
+    TermId, TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
@@ -184,7 +184,17 @@ impl Constants {
     /// LEX-12: whether the expression at `used` reads a `zoned_datetime`
     /// literal with no offset, itself or through what it names.
     pub(crate) fn reads_left_out(&self, program: &Program, used: (OwnerId, Use)) -> bool {
-        reads_left_out_offset(program, used, &self.left_out.borrow())
+        self.reads_left_out_short_of(program, used, &[])
+    }
+
+    /// [`Constants::reads_left_out`], short of the terms `short_of` in it.
+    pub(crate) fn reads_left_out_short_of(
+        &self,
+        program: &Program,
+        used: (OwnerId, Use),
+        short_of: &[TermId],
+    ) -> bool {
+        reads_left_out_offset(program, used, short_of, &self.left_out.borrow())
     }
 
     /// Keep a type query's checked operand type without its value or effects,
@@ -3429,24 +3439,42 @@ pub(crate) fn type_has_deferred_query(ty: &Type) -> bool {
 /// what is wrong with its expression is reported where it is declared.
 /// LEX-12: one that reads a `zoned_datetime` with no offset is none.
 pub(crate) fn worked_out(value: &ConstantValue) -> bool {
+    every_part(value, &|part| {
+        !matches!(
+            part,
+            ConstantValue::Named {
+                offset_left_out: true,
+                ..
+            }
+        )
+    })
+}
+
+/// [`worked_out`], or not so only for a constant that reads a
+/// `zoned_datetime` with no offset (LEX-12). That one has a type all the
+/// same, so `&&` and `||` may skip it (EXPR-6).
+fn worked_out_or_left_out(value: &ConstantValue) -> bool {
+    every_part(value, &|_| true)
+}
+
+/// Whether no part of `value` is without a value here, nor one that `holds`
+/// refuses.
+fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> bool {
+    let part = |value: &ConstantValue| every_part(value, holds);
     match value {
         ConstantValue::Unevaluated
-        | ConstantValue::Named {
-            offset_left_out: true,
-            ..
-        }
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
-        | ConstantValue::Constructed { from: operand, .. } => worked_out(operand),
+        | ConstantValue::Constructed { from: operand, .. } => part(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
-        | ConstantValue::RangeLength(left, right) => worked_out(left) && worked_out(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().all(worked_out),
-        _ => true,
+        | ConstantValue::RangeLength(left, right) => part(left) && part(right),
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().all(part),
+        _ => holds(value),
     }
 }
 
@@ -3825,7 +3853,7 @@ impl ConstantValue {
                 let mut waits = held;
                 // One not worked out may be of no type, and is not skipped.
                 if let Some(skips) = skipping(*operator)
-                    && worked_out(right)
+                    && worked_out_or_left_out(right)
                 {
                     match left {
                         ConstantValue::Bool(value) if value == skips => return left,
