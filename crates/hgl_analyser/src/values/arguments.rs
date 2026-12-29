@@ -2,6 +2,7 @@
 //! field of a struct (EXPR-2, TYPE-3, TYPE-5); the arguments of a call
 //! once checked, and one given to an endpoint. Part of the typing pass ([`super`]).
 
+use super::call_terms::{CallKeys, OperatorOptions, options_of};
 use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
@@ -22,7 +23,7 @@ use super::fit::{
 };
 use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
-    Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
+    Places, has_tuple_equation, infer_complete, mentions, named_value_index, revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
@@ -183,16 +184,22 @@ impl<'a> Typer<'a> {
     /// FN-19. Functions and operators use the same declaration-time
     /// spread check. Only braces can supply generics beside a dependent pack.
     pub(super) fn spread_receiver<'s>(
-        &self,
+        &mut self,
         list: &SourceUse,
         unit: &'s crate::Module,
         declaration: usize,
+        operator: Option<crate::program::OperatorRef>,
     ) -> (Option<&'s Type>, bool) {
         let Detail::Callable(signature) = &unit.details[declaration] else {
             return (None, false);
         };
+        if self.env.inputs.pack_inputs.is_some() || list.spreads().next().is_none() {
+            return (signature.result.as_ref(), false);
+        }
         let braces_only = super::dependent_packs::dependent_slot(unit, signature).is_some();
-        let spread = self.named_tuple_spread(list, signature, braces_only);
+        let options =
+            operator.map(|op| options_of(signature, &self.requirement_candidates(op, true)));
+        let spread = self.named_tuple_spread(list, signature, braces_only, options.as_ref());
         (signature.result.as_ref(), spread.is_some())
     }
 
@@ -206,6 +213,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         signature: &crate::types::Signature,
         braces_only: bool,
+        options: Option<&OperatorOptions<'_>>,
     ) -> Option<Location> {
         if self.env.inputs.pack_inputs.is_some() {
             return None;
@@ -221,20 +229,28 @@ impl<'a> Typer<'a> {
         let at = signature.generics[generic].at;
         let mut tuple = false;
         for (brace, name, value) in self.call_entries(list) {
-            // GEN-8. A named generic reserves its name without filling a slot.
-            if let Some(name) = &name
-                && (brace || !braces_only)
-                && super::inference::named_value_index(signature, name.text.as_ref(), brace)
-                    .is_some()
-            {
-                continue;
-            }
-            let slot = match name {
-                Some(name) => signature
+            let slot = match (options, name) {
+                // GEN-6, EXPR-10. A candidate-only option has no public
+                // slot. Classify it with the same precedence as expansion.
+                (Some(options), Some(name)) if brace || !braces_only => {
+                    let key = options.name_key(name.text.as_ref(), brace);
+                    match key.public_parameter(signature) {
+                        Some(index) => index,
+                        None if options.accepts_name(&key) => continue,
+                        None => return None,
+                    }
+                }
+                (None, Some(name))
+                    if (brace || !braces_only)
+                        && named_value_index(signature, name.text.as_ref(), brace).is_some() =>
+                {
+                    continue;
+                }
+                (_, Some(name)) => signature
                     .parameters
                     .iter()
                     .position(|p| p.pack.is_none() && p.name == name.text.as_ref())?,
-                None => positional.next()?.0,
+                (_, None) => positional.next()?.0,
             };
             filled[slot] = true;
             if let Type::Tuple(pattern) = &signature.parameters[slot].ty
@@ -845,7 +861,8 @@ impl<'a> Typer<'a> {
         for index in [positional_pack, named_pack].into_iter().flatten() {
             if Some(index) == named_pack
                 && let Some(signature) = signature
-                && let Some(source) = self.named_tuple_spread(list, signature, dependent.is_some())
+                && let Some(source) =
+                    self.named_tuple_spread(list, signature, dependent.is_some(), None)
             {
                 // hold_call_pack checks the type pack's bounds against
                 // the tuple. Check only the value parameter's own bounds here.

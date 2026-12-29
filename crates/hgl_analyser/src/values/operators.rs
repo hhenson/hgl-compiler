@@ -125,12 +125,15 @@ struct OperatorCall<'c, 'a> {
 
 /// Expansion settings while binding arguments.
 struct OperatorSpread<'a> {
+    named_spread: Option<Location>,
     before_spread: bool,
     supposed: Option<&'a [(SourceUse, Expr)]>,
 }
 
 /// What a named call asks of an operator before its arguments are read.
 struct PublicRequest<'c, 'a> {
+    /// The whole named pack recognized with this operator's options.
+    named_spread: Option<Location>,
     /// The call, its place as the public signature takes it.
     call: OperatorCall<'c, 'a>,
     /// The operator's value candidates.
@@ -247,7 +250,8 @@ impl<'a> Typer<'a> {
             expected,
         );
         let unit = &self.env.program.modules[operator.module];
-        let (result, named_tuple) = self.spread_receiver(list, unit, operator.declaration);
+        let (result, named_tuple) =
+            self.spread_receiver(list, unit, operator.declaration, Some(operator));
         if let Some(call) =
             self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
                 typer
@@ -321,11 +325,7 @@ impl<'a> Typer<'a> {
         // candidate is selected once the spread supplies the remaining slots.
         // FN-8, FN-18. Reflecting a callback against the written prefix
         // alone would bind its dependent pack as empty.
-        if call.before_spread
-            || (request.dependent.is_some()
-                && call.supposed.is_none()
-                && self.named_tuple_spread(list, public, true).is_some())
-        {
+        if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         self.constants_given(&given, public);
@@ -522,6 +522,11 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let unit = &program.modules[operator.module];
         let dependent = dependent_slot(unit, public);
+        let named_spread = if call.supposed.is_none() && !call.before_spread {
+            self.named_tuple_spread(list, public, dependent.is_some(), Some(&options))
+        } else {
+            None
+        };
         let dependent_pack =
             dependent.map(|index| &unit.dependent_packs[&public.parameters[index].at]);
         let candidate_evidence = dependent.is_some()
@@ -542,6 +547,7 @@ impl<'a> Typer<'a> {
             &options,
             pack.as_ref(),
             OperatorSpread {
+                named_spread,
                 before_spread: call.before_spread,
                 supposed: call.supposed,
             },
@@ -584,6 +590,7 @@ impl<'a> Typer<'a> {
             from_place(public, call.expected, &mut found);
         }
         Some(PublicRequest {
+            named_spread,
             call,
             candidates,
             reported,
@@ -1355,11 +1362,7 @@ impl<'a> Typer<'a> {
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
-            named_spread: if call.supposed.is_none() {
-                self.named_tuple_spread(list, public, request.dependent.is_some())
-            } else {
-                None
-            },
+            named_spread: request.named_spread,
             place: requested
                 .or(expected.filter(|ty| binding != PlaceBinding::Open && !no_context(ty))),
             among: output.among,
@@ -2949,6 +2952,7 @@ impl<'a> Typer<'a> {
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
         OperatorSpread {
+            named_spread,
             before_spread,
             supposed,
         }: OperatorSpread<'_>,
@@ -3222,8 +3226,7 @@ impl<'a> Typer<'a> {
                 self.check_written_out_count(list, &parameter.name, caller, captured);
             }
             if parameter.pack == Some(Pack::Named)
-                && supposed.is_none()
-                && let Some(source) = self.named_tuple_spread(list, public, dependent.is_some())
+                && let Some(source) = named_spread
             {
                 self.check_spread_bounds(list, &parameter.name, bounds, source);
                 // FN-8, FN-18. Only ordinary spreads go through name_key.

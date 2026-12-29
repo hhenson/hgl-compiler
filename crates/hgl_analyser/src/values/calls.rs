@@ -306,7 +306,7 @@ impl<'a> Typer<'a> {
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
         let unit = &self.env.program.modules[module];
-        let (result, named_tuple) = self.spread_receiver(list, unit, declaration);
+        let (result, named_tuple) = self.spread_receiver(list, unit, declaration, None);
         let reported = self.results.diagnostics.len();
         let call = self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
             let evaluating = typer.modes.take_eval();
