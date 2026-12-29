@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
+use hgl_analyser::hir::{ExprKind, Value};
 use hgl_analyser::{Detail, Program};
 use hgl_diagnostics::Diagnostics;
-use hgl_program::hir::{ExprKind, Value};
 
 use super::service_plans::{failures, reports};
 use super::{LIMITS, PASSES, declaration, program};
