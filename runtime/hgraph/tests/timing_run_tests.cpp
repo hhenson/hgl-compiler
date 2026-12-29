@@ -99,6 +99,54 @@ TEST_CASE("a node that starts as its input's producer clears lost nothing (CTRL-
           std::vector<Loss>{{start, true, true}, {start + 1us, false, false}, {start + 2us, false, false}});
 }
 
+using Bid = hgraph::TS<i64>;
+
+struct SwitchBid {
+    static constexpr auto name = "test::switch_bid";
+
+    static void eval(hgraph::In<"step", Bid> step,
+                     hgraph::In<"old", Bid, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> old,
+                     hgraph::In<"next", Bid, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> next,
+                     hgraph::Out<hgraph::REF<Bid>> out) {
+        if (step.value() == 0) {
+            out.set(old.base().reference());
+        } else if (step.value() == 2) {
+            out.set(next.base().reference());
+        }
+    }
+};
+
+struct WatchSwitchLoss {
+    static constexpr auto name = "test::watch_switch_loss";
+    static inline hglrt::InputRecord record;
+    static inline std::optional<bool> lost_on_switch;
+
+    static void eval(hgraph::In<"bid", Bid, hgraph::InputValidity::Unchecked> bid, hgraph::In<"step", Bid> step) {
+        if (step.value() == 1) {
+            // Model an interrupted pass after the old target first publishes.
+            hglrt::count_failure();
+            return;
+        }
+        const hglrt::LossWatch loss{bid, record, start};
+        if (step.value() == 2) {
+            lost_on_switch = loss.lost();
+        }
+    }
+};
+
+TEST_CASE("a switch loses a value published during a skipped evaluation (TIME-3, TIME-10, ERR-8)") {
+    WatchSwitchLoss::record = {};
+    WatchSwitchLoss::lost_on_switch.reset();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, hglrt::testing::Dense<i64>{0, 1, 2});
+        const auto old = replayed(wiring, hglrt::testing::Dense<i64>{std::nullopt, 7, 8});
+        const auto next = replayed(wiring, hglrt::testing::Dense<i64>{std::nullopt});
+        const auto switched = hgraph::wire<SwitchBid>(wiring, step, old, next).as<Bid>();
+        hgraph::wire<WatchSwitchLoss>(wiring, switched, step);
+    });
+    CHECK(WatchSwitchLoss::lost_on_switch == true);
+}
+
 using Growing = hgraph::TSL<hgraph::TS<i64>>;
 using WithList = hgraph::UnNamedTSB<hgraph::Field<"items", Growing>>;
 

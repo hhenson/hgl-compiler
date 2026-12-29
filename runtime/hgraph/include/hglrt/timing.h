@@ -54,20 +54,20 @@ bool ticked(const E& input) {
 /// read from the data it is bound to and from the binding it had before one
 /// that moved: a value cleared, a list's last value cut off, a key gone. So
 /// it is right after a cycle in which another node's failure ended the pass
-/// before the input's node (ERR-8). For a departing target that published in
-/// this cycle, `was_valid` supplies the reader's last observation (TIME-10).
-/// Returns nothing where the remaining data cannot establish a loss. A list
-/// that had no positions and was given some needs the producer's record of
-/// whether it held an empty value. `empty` supplies the fallback.
-[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty, bool was_valid);
+/// before the input's node (ERR-8). Returns nothing where the data cannot
+/// establish a loss, including when a departing target publishes in the
+/// switch cycle (TIME-10). A list that had no positions and was given some
+/// needs the producer's record of whether it held an empty value. `empty`
+/// supplies the fallback.
+[[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty);
 
 /// What a node's state keeps of an input from one evaluation to the next,
 /// for `LossWatch`.
 struct InputRecord {
     /// Whether it was valid while active as the evaluation ended.
     bool valid{false};
-    /// How many failures there had been by then, or as the node started.
-    std::uint64_t failures{failures_raised()};
+    /// The failure count for detecting skipped evaluations.
+    std::uint64_t failures{failures_interrupting_evaluation()};
 };
 
 /// Whether an active input lost its value in this evaluation (TIME-3,
@@ -92,7 +92,8 @@ class [[nodiscard]] LossWatch {
     LossWatch(const E& input, InputRecord& record, hgraph::DateTime started)
         : input_(input), record_(record), lost_(!fn_valid(input) && loses(input, record, started)) {}
     ~LossWatch() {
-        record_ = {.valid = fn_is_active(input_) && fn_valid(input_), .failures = failures_raised()};
+        record_ = {.valid = fn_is_active(input_) && fn_valid(input_),
+                   .failures = failures_interrupting_evaluation()};
     }
 
     LossWatch(const LossWatch&) = delete;
@@ -111,9 +112,9 @@ class [[nodiscard]] LossWatch {
         }
         // Use the reader's previous observation when producer evidence is
         // unavailable. After a failure that observation may be stale.
-        const bool failed = record.failures != failures_raised();
+        const bool failed = record.failures != failures_interrupting_evaluation();
         const bool empty = failed ? view.modified() : record.valid;
-        return lost_in_cycle(view, empty, record.valid).value_or(record.valid || failed);
+        return lost_in_cycle(view, empty).value_or(record.valid || failed);
     }
 
     const E& input_;

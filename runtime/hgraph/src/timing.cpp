@@ -142,7 +142,7 @@ std::optional<bool> detail::ListGrowth::was_valid(const hgraph::TSDataView& list
     return found == list_growth->lists_.end() ? std::nullopt : std::optional{found->second};
 }
 
-std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty, bool was_valid) {
+std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
     const auto now = input.evaluation_time();
     const auto endpoint = input.input_data_view();
     const auto* link = hgraph::detail::target_link_storage(endpoint);
@@ -156,7 +156,7 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty, 
         }
         // A write to the departing target does not establish that the reader
         // held it before the switch (TIME-3, TIME-10).
-        return before.last_modified_time() != now || was_valid;
+        return before.last_modified_time() == now ? std::nullopt : std::optional{true};
     }
     const auto& data = input.data_view();
     const auto* schema = input.schema();
@@ -175,7 +175,7 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty, 
         // of its own.
         std::optional<bool> lost{false};
         for (std::size_t index = 0; index < count; ++index) {
-            const auto child = lost_in_cycle(input.indexed_child_at(index), empty, was_valid);
+            const auto child = lost_in_cycle(input.indexed_child_at(index), empty);
             if (child == true) {
                 return true;
             }
