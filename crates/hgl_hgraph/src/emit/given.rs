@@ -33,7 +33,7 @@ impl Emitter<'_> {
     /// The view of `value` in a hook, where it names an endpoint, or a part of
     /// one a loop binds, whose type has a plain abstract struct in it: there
     /// is no whole value to read (TIME-9a.3).
-    pub(super) fn structure_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
+    fn structure_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
         if !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted))
             || !self.keeps_given(&value.ty)
         {
@@ -50,6 +50,23 @@ impl Emitter<'_> {
         scope.read = true;
         scope.acted = true;
         self.read_endpoint_view(scope, value)
+    }
+
+    /// TIME-7: a child with no delta passes nothing on, "and nothing fails".
+    pub(super) fn structure_delta_view(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+    ) -> Option<String> {
+        let value = match &value.kind {
+            ExprKind::CheckedChild {
+                read,
+                result: false,
+                ..
+            } => read,
+            _ => value,
+        };
+        self.structure_view(scope, value)
     }
 
     /// TIME-1, ERR-14: a collection read checks the selected child before

@@ -7,7 +7,6 @@ use crate::emit::given::local_leaf;
 use crate::emit::nodes::OUT;
 use crate::emit::{losses, nullables, windows};
 use crate::runtime;
-use hgl_analyser::hir::ExprKind;
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
 
 impl Emitter<'_> {
@@ -120,16 +119,7 @@ impl Emitter<'_> {
             ValueKind::Typed(expr) => &**expr,
             _ => return None,
         };
-        // TIME-7: a child with no delta passes nothing on, "and nothing fails".
-        let endpoint = match &endpoint.kind {
-            ExprKind::CheckedChild {
-                read,
-                result: false,
-                ..
-            } => read,
-            _ => endpoint,
-        };
-        self.structure_view(scope, endpoint)
+        self.structure_delta_view(scope, endpoint)
     }
 }
 
