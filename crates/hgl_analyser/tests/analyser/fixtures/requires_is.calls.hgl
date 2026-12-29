@@ -136,3 +136,14 @@ const fn none_left(o: Other) -> str {
     # expect-error(operator, "operator.no_candidate")
     return tied(o)
 }
+
+# GEN-17, GEN-3e, TYPE-10: each quantified key supplies its own list size.
+const fn increasing<...Ts>() -> i64
+    requires each k in arg_keys(Ts) { Ts[k] is list<i64, (k + 1)> } => 1
+
+const fn matching_sizes() -> i64 => increasing<list<i64, 1>, list<i64, 2>>()
+
+const fn wrong_second_size() -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return increasing<list<i64, 1>, list<i64, 1>>()
+}

@@ -124,40 +124,71 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// FN-9: "A value function injects none", and FN-17 gives an
-    /// anonymous function its kind from the function type it is given
-    /// to: where a `const fn` is expected its body is value code. A
-    /// value callback written in a graph therefore injects nothing, as
-    /// an anonymous function written in a node injects none: an
-    /// `inject` of its own body rejects. A nested anonymous function's
-    /// body is its own (FN-14), and is not walked here.
-    fn value_callback_injections(&mut self, function: &SourceUse) {
-        use crate::body::{
-            Term,
-            terms::{Head, Primitive},
-        };
+    /// FN-7, FN-17a: the place of the anonymous function `function` gives
+    /// it its kind, and neither kind is a node. A `const fn` (`value`) is
+    /// value code, with no state, no hooks and no capability (FN-1, FN-9).
+    /// A `fn` has "a body that is composed where the graph is built, as a
+    /// graph's is", which injects `global_state` alone. So each node-only
+    /// construct (FN-2) of its own body rejects, at its keyword.
+    ///
+    /// The phase pass judges what a node or a value function holds, and
+    /// what composition or a test holds is judged here. Composition is
+    /// where the body being read composes (a graph's, a temporal
+    /// callback's, the call an eval takes, TST-5) or the declaration read
+    /// is a graph or a stand-in for a body with no phase, a test's:
+    /// reading a value callback's body is no longer composition, so a
+    /// callback nested in another must still be judged by the body that
+    /// holds both. A nested anonymous function's body is its own (FN-14),
+    /// and is not walked here.
+    pub(super) fn callback_constructs(&mut self, function: &SourceUse, value: bool) {
+        let phase = self.env.declaration_phase();
+        if !(self.modes.graph() || matches!(phase, None | Some(Phase::Graph)))
+            || phase == Some(Phase::Node)
+            || matches!(
+                self.env.declaration.kind,
+                DeclarationKind::Function(Role::Value)
+                    | DeclarationKind::Implementation(Role::Value, _)
+                    | DeclarationKind::NativeImplementation(Role::Value)
+                    | DeclarationKind::NativeCandidateImplementation(Role::Value)
+            )
+        {
+            return;
+        }
         function.visit(|node| {
             if node != function && node.lambda() {
                 return false;
             }
-            // FN-9 checks the statement once, however many names it injects.
-            if matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Capability),
-                    ..
-                }
-            ) {
-                self.results.diagnostics.emit(error(
+            let used = node.view().own().used;
+            let Some((word, at)) =
+                crate::phases::node_only(node.body(), used, self.env.file, !value)
+            else {
+                return true;
+            };
+            let word = word.text.as_ref();
+            self.results.diagnostics.emit(if value {
+                error(
                     Category::Phase,
                     codes::NODE_IN_VALUE_FUNCTION,
-                    node.at(),
-                    "`inject` is a node's, and this anonymous function is given where a `const fn` \
-                     is expected: a value function has no capability"
-                        .to_string(),
+                    at,
+                    format!(
+                        "`{word}` is a node's, and this anonymous function is a `const fn` where \
+                         it stands: a value function has no state, no hooks and no capability"
+                    ),
                     "FN-9",
-                ));
-            }
+                )
+            } else {
+                error(
+                    Category::Phase,
+                    codes::NODE_IN_COMPOSITION,
+                    at,
+                    format!(
+                        "`{word}` is a node's, and this anonymous function is a `fn` where it \
+                         stands: its body is composed where the graph is built"
+                    ),
+                    "FN-17",
+                )
+                .with_note("a node is a declared function: give its name")
+            });
             true
         });
     }
@@ -168,30 +199,7 @@ impl<'a> Typer<'a> {
         template: &FunctionType,
         probing_role: bool,
     ) -> Option<(Callee, FunctionType)> {
-        // FN-9, FN-17: where a `const fn` is expected the anonymous
-        // function is a value function, and a value function injects
-        // none. The phase pass judges the callbacks a node or a value
-        // function holds; one written in composition is judged here.
-        // Composition is where the body being read composes (a
-        // graph's, a temporal callback's, the call an eval takes,
-        // TST-5) or the declaration read is a graph or a stand-in for
-        // a body with no phase, a test's: reading a value callback's
-        // body is no longer composition, so a callback nested in
-        // another must still be judged by the body that holds both.
-        let phase = self.env.declaration_phase();
-        if template.value
-            && (self.modes.graph() || matches!(phase, None | Some(Phase::Graph)))
-            && phase != Some(Phase::Node)
-            && !matches!(
-                self.env.declaration.kind,
-                DeclarationKind::Function(Role::Value)
-                    | DeclarationKind::Implementation(Role::Value, _)
-                    | DeclarationKind::NativeImplementation(Role::Value)
-                    | DeclarationKind::NativeCandidateImplementation(Role::Value)
-            )
-        {
-            self.value_callback_injections(node);
-        }
+        self.callback_constructs(node, template.value);
         #[cfg(test)]
         super::calls::count_anonymous_read();
         let mut parameters = self.anonymous_parameters(node);

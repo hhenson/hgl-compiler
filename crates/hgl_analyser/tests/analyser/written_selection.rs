@@ -228,6 +228,131 @@ const fn unwritten() -> i64 => pick(7)",
     assert_eq!(selected(&checked, "unwritten"), ["pick(i64)"]);
 }
 
+/// ERR-12, GEN-5k, GEN-8: when no candidate takes the nullable
+/// operand whole, its written type still permits a payload read.
+#[test]
+fn a_written_nullable_can_supply_its_payload() {
+    for (ty, literal) in [("f64", "2.0"), ("f64", "7"), ("i64", "7")] {
+        let checked = accepted(&format!(
+            "operator held<T>(x: T) -> i64
+impl const fn held(x: {ty}) -> i64 => 2
+const fn probe(q: bool, v: {ty}?) -> i64 =>
+    held<{ty}?>(if q {{ v }} else {{ {literal} }})"
+        ));
+        let ExprKind::Call { arguments, .. } = &returned(&checked, "probe").kind else {
+            panic!("expected a call");
+        };
+        assert!(matches!(arguments[0].value.kind, ExprKind::NullRead { .. }));
+    }
+}
+
+/// ERR-12, GEN-2, GEN-8: either a condition or another occurrence of U
+/// can require the payload of a written nullable argument.
+#[test]
+fn a_candidate_can_infer_the_payload_of_a_written_nullable() {
+    let checked = accepted(
+        "operator held<T>(x: T) -> i64
+impl const fn held<U>(x: U) -> i64 requires U is f64 => 2
+operator lists<T>(x: T) -> i64
+impl const fn lists<U>(x: U) -> i64 requires U is list<f64> => 2
+operator tuples<T>(x: T) -> i64
+impl const fn tuples<U>(x: U) -> i64 requires U is tuple<f64> => 2
+operator pair<T>(x: T, y: list<f64>) -> i64
+impl const fn pair<U>(x: U, y: list<U>) -> i64 => 2
+const fn number(q: bool, v: f64?) -> i64 => held<f64?>(if q { v } else { 7 })
+const fn items(q: bool, v: list<f64>?) -> i64 => lists<list<f64>?>(if q { v } else { [7] })
+const fn reversed(q: bool, v: list<f64>?) -> i64 =>
+    lists<list<f64>?>({ if q { [7] } else { v } })
+const fn product(q: bool, v: tuple<f64>?) -> i64 =>
+    tuples<tuple<f64>?>(if q { v } else { (7,) })
+const fn product_first(q: bool, v: tuple<f64>?) -> i64 =>
+    tuples<tuple<f64>?>({ if q { (7,) } else { v } })
+const fn repeated(q: bool, xs: list<f64>, v: f64?) -> i64 =>
+    pair<f64?>(if q { v } else { 7 }, xs)
+const fn literal(q: bool, v: f64?) -> i64 => pair<f64?>(if q { v } else { 7 }, [1.0])",
+    );
+    // GEN-5k, EXPR-9: [1.0] can take list<f64?>, so the whole reading wins.
+    // An existing list<f64> fixes U to f64 and requires a read (TYPE-10).
+    for (name, inferred, read) in [
+        ("number", "f64", true),
+        ("items", "list<f64>", true),
+        ("reversed", "list<f64>", true),
+        ("product", "tuple<f64>", true),
+        ("product_first", "tuple<f64>", true),
+        ("repeated", "f64", true),
+        ("literal", "f64?", false),
+    ] {
+        let ExprKind::Call {
+            callee, arguments, ..
+        } = &returned(&checked, name).kind
+        else {
+            panic!("expected a call in {name}");
+        };
+        assert_eq!(callee.generics()[0].to_string(), inferred, "{name}");
+        assert_eq!(arguments[0].value.ty.to_string(), inferred, "{name}");
+        assert_eq!(
+            matches!(arguments[0].value.kind, ExprKind::NullRead { .. }),
+            read,
+            "{name}"
+        );
+    }
+}
+
+/// GEN-8, GEN-5h, FN-8: the written element type fixes each tuple or
+/// homogeneous pack entry before a candidate can widen its literals.
+#[test]
+fn written_elements_prevent_a_second_literal_reading() {
+    for (pattern, input) in [("tuple<T>", "(7,)"), ("...list<T>", "[7]")] {
+        let candidate = pattern.replace('T', "f64");
+        let source = format!(
+            "operator real<T>(x: {pattern}) -> i64
+impl const fn real(x: {candidate}) -> i64 => 1
+const fn probe() -> i64 => real<i64>({input})"
+        );
+        let checked = module(&source);
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["operator/operator.no_candidate"],
+            "{}",
+            checked.report
+        );
+        accepted(&source.replace("real<i64>", "real<f64>"));
+    }
+}
+
+/// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
+#[test]
+fn a_written_element_still_allows_a_fixed_extent() {
+    accepted(
+        "operator sized<T>(xs: list<T>) -> i64
+impl const fn sized(xs: list<f64, 2>) -> i64 => 1
+const fn probe() -> i64 => sized<f64>([1, 2])",
+    );
+}
+
+/// GEN-5l, TYPE-10: taking the candidate's extent is exact at R5.
+/// A widening on the other argument leaves opposite preferences.
+#[test]
+fn a_candidate_extent_beats_nullable_widening_for_a_written_list() {
+    let checked = accepted(
+        "operator sized<T>(xs: list<T>) -> i64
+impl const fn sized<U>(xs: list<U, 2>) -> i64 => 1
+impl const fn sized(xs: list<f64>?) -> i64 => 2
+const fn probe() -> i64 => sized<f64>([1, 2])",
+    );
+    assert_eq!(selected(&checked, "probe"), ["sized(list<U, 2>)"]);
+
+    let checked = module(
+        "operator sized<T>(y: i64, xs: list<T>) -> i64
+impl const fn sized(y: any, xs: list<f64, 2>) -> i64 => 1
+impl const fn sized(y: i64, xs: list<f64>?) -> i64 => 2
+const fn probe() -> i64 => sized<f64>(1, [1, 2])",
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["operator/operator.ambiguous"], "{}", checked.report);
+}
+
 /// GEN-5h, GEN-6b.4: a written generic types no literal of a parameter that
 /// does not name it. The `any` takes the `i64` it is (R3).
 #[test]

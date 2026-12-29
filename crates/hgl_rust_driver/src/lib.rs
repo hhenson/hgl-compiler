@@ -184,11 +184,19 @@ fn test(
         diagnostics,
         ..
     } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
-    let prepared =
+    let mut prepared =
         hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };
+    if let Some(shown) = hgl_driver::report::checked_selection(
+        &sources,
+        &mut prepared.report,
+        selection,
+        arguments.results_json.as_deref(),
+    ) {
+        return Ok(write_record(record, &[], shown));
+    }
     // What is not written blocks tests, and is reported with each of them.
     let output = transpiled(&program, &mut Diagnostics::new());
     Ok(run_tests(
