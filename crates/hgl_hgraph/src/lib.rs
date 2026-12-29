@@ -556,13 +556,7 @@ fn transpile_with(
                 &mut *diagnostics
             };
             emit::module(
-                lowered,
-                index,
-                provides,
-                &natives,
-                positions,
-                &mut lifts,
-                reports,
+                lowered, index, provides, &natives, positions, &mut lifts, reports,
             )
         })
         .collect();
