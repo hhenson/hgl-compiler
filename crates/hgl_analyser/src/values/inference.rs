@@ -3016,7 +3016,7 @@ impl Typer<'_> {
         let found = vec![None; generics.len()];
         let own = unfound(generics, &found);
         let first = first_place((pattern, node), &own, generics, &found);
-        let selected = matches!(*first, Type::Dict { .. } | Type::Set(_)).then_some(&*first);
+        let selected = matches!(*first, Type::Dict { .. }).then_some(&*first);
         let mut value = self.read_source(node, selected.or(expected));
         if typed_by_place(node) {
             let read = std::mem::replace(&mut value.ty, Type::Unknown);

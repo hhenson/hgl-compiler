@@ -428,6 +428,36 @@ fn a_late_dictionary_key_is_reported_once() {
     }
 }
 
+/// EXPR-9, ERR-9: key validation agrees between a literal and its call,
+/// including a collection nested inside an argument.
+#[test]
+fn braced_key_faults_are_reported_once_at_calls() {
+    check(
+        "const fn table<K, V>(a: dict<K, V>) -> bool => true\n\
+         const fn nested<V>(a: list<set<V>>) -> bool => true\n\
+         operator unique_op<V>(a: set<V>) -> bool\n\
+         impl const fn unique_op<V>(a: set<V>) -> bool => true",
+        &[
+            ("1.5", "table({1: 1, chosen: 2})", &["type/key.unstable"]),
+            ("1", "table({1.5: 1, 2: chosen})", &["type/key.unstable"]),
+            ("1", "table({1: chosen, null: 2})", &["type/nullable.key"]),
+            ("1.5", "nested([{1, chosen}])", &["type/key.unstable"]),
+            ("1.5", "unique_op({1, chosen})", &["type/key.unstable"]),
+        ],
+    );
+}
+
+/// GEN-7, EXPR-9: the unplaced read can fit a bracketed member to a
+/// fixed list type supplied by a sibling once the graph settles.
+#[test]
+fn a_braced_set_can_take_its_member_type_from_a_late_entry() {
+    check(
+        "const fn fixed() -> list<i64, 2> => [1, 2]\n\
+         const fn unique<V>(a: set<V>) -> bool => true",
+        &[("fixed()", "unique({chosen, [1, 2]})", &[])],
+    );
+}
+
 /// GEN-2, EXPR-9: a list that decides last keeps no struct of its own, and is
 /// read in the type the later argument gives (#2108).
 #[test]
