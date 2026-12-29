@@ -1852,6 +1852,22 @@ fn an_annotated_application_line_owns_its_file() {
         assert_eq!(ran.cases, [format!("passed rejection {expected_id}")]);
     }
 
+    // SDOC-1, TST-12, TST-19: a comment between the annotation and the
+    // application header keeps the whole file as the rejection owner.
+    let documented_app = format!(
+        "# expect-error(module, \"application.duplicate_path\")\n/** Runs once. */\n{plain_app}"
+    );
+    let ran = run_all(&[
+        ("a.hgl", &documented_app),
+        ("b.hgl", part_a),
+        ("c.hgl", part_b),
+    ]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        ["passed rejection a.hgl:3 application examples.two_parts"]
+    );
+
     // TST-18, TST-20: a colliding application owner is still checked
     // for its own UNIT-14 `application.run_count` and declarations.
     let empty_colliding_both = concat!(

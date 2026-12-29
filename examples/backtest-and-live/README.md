@@ -300,6 +300,7 @@ store entry (`"LIVE"`), shorter length (`3s`), and faster tick interval
 (`500ms`):
 
 ```hgl
+/** Runs the shared strategy in real time. */
 application examples.backtest_and_live.live
 
 use examples.backtest_and_live::{session}

@@ -1460,6 +1460,34 @@ fn explicitly_supplied_core_examples_run_on_the_sdk() {
     );
 }
 
+/// SDOC-1 and SDOC-9: an application header's example is a runnable test.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_application_header_example_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("application-header-example");
+    let file = write(
+        &root,
+        "app.hgl",
+        concat!(
+            "/** Runs once.\n\nExamples:\n    ~~~hgl\n    assert one() == 1\n    ~~~\n*/\n",
+            "application demo.app\n",
+            "const fn one() -> i64 => 1\n",
+            "fn started() -> i64 => one()\n",
+            "eval started()\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.contains("passed   executable  demo.app::[module]#example-1"),
+        "{stdout}"
+    );
+}
+
 /// SDOC-6: an invalid documentation example cannot affect a production run,
 /// including the second parse that applies its argument override.
 #[test]
