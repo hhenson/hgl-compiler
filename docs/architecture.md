@@ -112,7 +112,9 @@ applications of one program would give different values. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
 a program report two of their own for its rejection cases
 (`hgl_driver::checked`): `annotation.invalid` (TST-12, TST-14), and
-`annotation.unmet` (TST-13), in the annotation's category.
+`annotation.unmet` (TST-13), in the annotation's category. One more,
+`denied.debug_print`, is reported only where
+[`--deny debug-print`](architecture/cli.md#checks-a-project-can-switch-on) asks for it.
 An expression that takes its type from its place is read again as
 each candidate's parameter it is tried as, and those readings nest.
 Each statement read where no expression is, each
@@ -208,7 +210,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
-| `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`'s and `hgl_manifest`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for documentation, builds, releases, fetched library trees, the lock and tests |
+| `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`'s, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for documentation, builds, releases, fetched library trees, the lock and tests |
 | `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |

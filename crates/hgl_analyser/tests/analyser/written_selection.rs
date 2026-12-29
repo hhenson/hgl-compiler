@@ -252,19 +252,14 @@ impl const fn pick(x: f64) -> i64 => 2
 const fn nested(q: bool, r: bool, v: f64?) -> i64 =>
     pick<f64?>(if q {{ v }} else {{ if r {{ {seven} }} else {{ 2.0 }} }})
 const fn null_branch(q: bool) -> i64 => pick<f64?>(if q {{ null }} else {{ {seven} }})
+const fn mixed(q: bool, v: f64?) -> i64 => pick<f64?>(if q {{ v }} else {{ {seven} }})
 const fn real(q: bool) -> i64 => pick<f64?>(if q {{ 1.0 }} else {{ {seven} }})"
         ));
         assert_eq!(selected(&checked, "nested"), ["pick(f64?)"], "{seven}");
         assert_eq!(selected(&checked, "null_branch"), ["pick(f64?)"], "{seven}");
+        assert_eq!(selected(&checked, "mixed"), ["pick(f64?)"], "{seven}");
         assert_eq!(selected(&checked, "real"), ["pick(f64)"], "{seven}");
     }
-    // What its first reading rejects is reported once.
-    let checked = module(
-        "operator pick<T>(x: T) -> i64
-impl const fn pick(x: f64?) -> i64 => 1
-const fn mixed(q: bool, v: f64?) -> i64 => pick<f64?>(if q { v } else { 7 })",
-    );
-    assert_eq!(checked.summary(), ["m.hgl:4:71 type/type.mismatch CTRL-10"]);
 }
 
 /// EXPR-5, GEN-8c: a value after the operator's name has the type the

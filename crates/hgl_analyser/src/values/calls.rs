@@ -28,7 +28,7 @@ use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::fit::{
-    display_sized_type, fixed_list_for_parameter, open, placed, unsized_at_sized_pattern, whole,
+    display_sized_type, matches_template, open, placed, unsized_at_sized_pattern, whole,
 };
 use super::held::trace_input_type;
 use super::inference::{
@@ -37,12 +37,14 @@ use super::inference::{
     tuple_pack_bindings, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, settle_type};
+use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
 use super::unification::{bare_parameter, tuple_pack_cardinality, type_pack};
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
+use crate::services::{callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -442,6 +444,9 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
+        let expected = self.binding_place(call, given, &found);
+        let call = FunctionCall { expected, ..call };
+
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
@@ -521,6 +526,45 @@ impl<'a> Typer<'a> {
             return self.rejected_function_call(call, read, computed, rejected_generics);
         }
         self.judge_function_call(call, read)
+    }
+
+    /// The place of `call`, where it can bind the result. GEN-11a, condition
+    /// 2: where the `requires` lists the type the call writes, one of `found`,
+    /// and not the value that lifting passes of it, the place binds nothing
+    /// and takes the result as an argument (FN-12).
+    ///
+    /// Where the list names a type that only the arguments say, the call is
+    /// read on trial with no place for that alone.
+    fn binding_place<'c>(
+        &mut self,
+        call: FunctionCall<'c, 'a>,
+        given: Option<&CallArguments>,
+        found: &[Option<Argument>],
+    ) -> Option<&'c Type> {
+        let place = call.expected?;
+        if !self.modes.lifts_call(call.list.at()) {
+            return Some(place);
+        }
+        let (module, declaration) = call.callee;
+        let callee = crate::program::OperatorRef {
+            module,
+            declaration,
+        };
+        let mut binding = self.place_binding(callee, call.signature, (found, found), place);
+        if binding == PlaceBinding::Waits && self.may_reread() {
+            let mark = self.mark();
+            let flags = (false, false);
+            let (kind, _) =
+                self.call_function_with(call.name, call.list, call.callee, None, given, flags);
+            self.take_back(mark, false);
+            if let ExprKind::Call { callee: read, .. } = &kind
+                && read.generics().len() == found.len()
+            {
+                let known: Vec<_> = read.generics().iter().cloned().map(Some).collect();
+                binding = self.place_binding(callee, call.signature, (found, &known), place);
+            }
+        }
+        (binding != PlaceBinding::Open).then_some(place)
     }
 
     /// FN-4, GEN-29: whether the selected member of a pair, `callee`,
@@ -718,15 +762,7 @@ impl<'a> Typer<'a> {
         } = call;
         // ERR-9: the mismatch of a braced value is the one report.
         if rejected_generics && !computed {
-            let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
-            self.generic_values(
-                name,
-                declaration,
-                &signature.generics,
-                (&read.values, &[]),
-                &[],
-                &mut read.read.found,
-            );
+            self.generic_values(name, signature, &read.values, &[], &mut read.read.found);
         }
         if computed && !read.faulty && self.results.diagnostics.len() == read.reported {
             let left = self
@@ -750,7 +786,7 @@ impl<'a> Typer<'a> {
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
-        self.finish_function_call(call, read, packs, judgement)
+        self.finish_function_call(call, read, packs, (judgement, waits))
     }
 
     /// GEN-10: whether the pack at `index` is that of a whole tuple that
@@ -931,13 +967,14 @@ impl<'a> Typer<'a> {
             && !self.env.signature.generics.is_empty()
             && !packs.known.is_empty()
             && values.iter().any(|(slot, _)| {
-                let GenericKind::Value(ty) = &generics[*slot].kind else {
-                    return false;
-                };
-                generics
+                callable_value_patterns(program, signature, *slot)
                     .iter()
-                    .zip(&*found)
-                    .any(|(generic, value)| value.is_none() && mentions(ty, &[generic.at]))
+                    .any(|ty| {
+                        generics
+                            .iter()
+                            .zip(&*found)
+                            .any(|(generic, value)| value.is_none() && mentions(ty, &[generic.at]))
+                    })
             });
         if wait_for_pack || wait_for_values {
             // GEN-2d: contextual defaults and values derived from them
@@ -949,8 +986,8 @@ impl<'a> Typer<'a> {
             }
             // GEN-13: a pending witness can still supply the place
             // of a written literal. Its retained source is read then.
-            let ready = ready_values(generics, values, found, &packs.known);
-            self.generic_values(name, callee, generics, (&ready, &[]), &packs.known, found);
+            let ready = ready_values(program, signature, values, found, &packs.known);
+            self.generic_values(name, signature, &ready, &packs.known, found);
         } else {
             self.settle_omitted_generics(call, read, packs);
         }
@@ -997,14 +1034,7 @@ impl<'a> Typer<'a> {
             let mut trial = found.clone();
             settle(self, &defaults, &mut trial);
             let open: Vec<bool> = trial.iter().map(Option::is_none).collect();
-            self.generic_values(
-                name,
-                callee,
-                generics,
-                (values, &[]),
-                &packs.known,
-                &mut trial,
-            );
+            self.generic_values(name, signature, values, &packs.known, &mut trial);
             for (index, value) in trial.into_iter().enumerate() {
                 if open[index] || values.iter().any(|(written, _)| *written == index) {
                     found[index] = value;
@@ -1050,7 +1080,15 @@ impl<'a> Typer<'a> {
         read.taken.clone_from(&defaulted);
         read.taken
             .retain(|&index| omitted.defaulted[index] || !omitted.resolved[index]);
-        self.generic_values(name, callee, generics, (&[], &defaulted), &[], found);
+        if !defaulted.is_empty() {
+            self.generic_defaults(
+                Location::new(self.env.file, name.span),
+                callee,
+                generics,
+                &defaulted,
+                found,
+            );
+        }
     }
 
     /// Checks what was inferred against the arguments and the place it
@@ -1235,7 +1273,7 @@ impl<'a> Typer<'a> {
         call: FunctionCall<'_, 'a>,
         read: ReadCall<'_>,
         packs: CallPacks,
-        judgement: Judgement,
+        (judgement, waits): (Judgement, Waits),
     ) -> (ExprKind, Type) {
         let FunctionCall {
             name,
@@ -1265,7 +1303,18 @@ impl<'a> Typer<'a> {
         );
         self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
-        let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
+        // GEN-2b, GEN-13a: a written constant that still awaits its
+        // place can change the result's type during graph replay.
+        let result = signature.result.as_ref().filter(|result| {
+            !(waits.pack || waits.values)
+                || !read.values.iter().any(|(index, _)| {
+                    callable_value_patterns(self.env.program, signature, *index)
+                        .iter()
+                        .any(|ty| inferred_value_place(signature, *index, ty))
+                        && mentions(result, &[generics[*index].at])
+                })
+        });
+        let ty = bind_result(result, &map).map_or(Type::Unknown, |result| {
             placed(
                 self.env.program.resolve_instance_type(
                     pack_types.project(result, &map).unwrap_or(Type::Unknown),
@@ -1299,9 +1348,11 @@ impl<'a> Typer<'a> {
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
         if self.modes.graph()
-            && generics.iter().any(
-                |generic| matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &own)),
-            )
+            && (0..generics.len()).any(|index| {
+                callable_value_patterns(self.env.program, signature, index)
+                    .iter()
+                    .any(|ty| mentions(ty, &own))
+            })
         {
             self.retain_read(Read::Defaults, list.at(), list.view());
         }
@@ -1656,16 +1707,13 @@ impl<'a> Typer<'a> {
             return false;
         };
         let declared = &owner.declarations[*declaration];
-        // GEN-13: recover values whose types depend on an undecided
-        // parameter, including provisional packs with filled placeholders.
-        let dependent: Vec<_> = signature
-            .generics
-            .iter()
-            .enumerate()
-            .filter_map(|(index, generic)| {
-                (found[index].is_some()
-                    && matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &undecided)))
-                .then_some(index)
+        // GEN-13: recover values that depend on an undecided type or pack.
+        let dependent: Vec<_> = (0..signature.generics.len())
+            .filter(|&index| {
+                found[index].is_some()
+                    && callable_value_patterns(self.env.program, signature, index)
+                        .iter()
+                        .any(|ty| mentions(ty, &undecided))
             })
             .collect();
         let values = if dependent.is_empty() {
@@ -1857,8 +1905,19 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
+            // FN-17, GEN-7: the source held this function to what it knew
+            // of the template. The types settled here can still differ.
+            if let (Type::Function(template), Type::Function(actual)) = (&ty, &argument.value.ty)
+                && mentions(&parameter.ty, undecided.0)
+                && !matches_template(self.env.program, template, actual)
+            {
+                self.template_mismatch(argument.value.at, template, actual);
+                argument.value.kind = ExprKind::Unread;
+                argument.value.ty = ty;
+                continue;
+            }
             if !matches!(ty, Type::Function(_))
-                && !(any_size && fixed_list_for_parameter(&ty, &argument.value.ty))
+                && !(any_size && self.fixed_list_input(&ty, listed, &argument.value))
                 && !self.lifted_window(&ty, listed, &argument.value, Takes::Parameters)
                 && !self.lifted_atomic(&ty, listed, &argument.value, Takes::Parameters)
                 && argument.value.ty != ty
@@ -2184,6 +2243,7 @@ impl<'a> Typer<'a> {
     fn replay_facts(&mut self, source: &hir::ContextualArgument) -> Vec<Fact> {
         let local = |at: &Location| self.flow.declared().get(at).copied();
         let facts = source.facts.iter().filter_map(|fact| match fact {
+            hir::ArgumentFact::Struct(at, ty) => local(at).map(|id| Fact::Struct(id, ty.clone())),
             hir::ArgumentFact::Present(at) => local(at).map(Fact::Present),
             hir::ArgumentFact::Valid(at) => local(at).map(Fact::Valid),
             hir::ArgumentFact::Success(at) => local(at).map(Fact::Success),
@@ -3253,16 +3313,9 @@ impl<'a> Typer<'a> {
             let before = missing(found);
             self.bind_by_requirement(declared, generics, packs, found);
             if let Some(values) = &mut values {
-                let ready = ready_values(generics, &mut values.supplied, found, packs);
+                let ready = ready_values(program, signature, &mut values.supplied, found, packs);
                 if !ready.is_empty() {
-                    self.generic_values(
-                        &values.name,
-                        declared,
-                        generics,
-                        (&ready, &[]),
-                        packs,
-                        found,
-                    );
+                    self.generic_values(&values.name, signature, &ready, packs, found);
                     if self.results.diagnostics.len() != reported {
                         return taken;
                     }
@@ -3285,9 +3338,11 @@ impl<'a> Typer<'a> {
             // GEN-2d, GEN-13: a sized constant can supply a size,
             // but an unsized literal needs its default before fitting.
             for (slot, source) in supplied {
-                if let GenericKind::Value(pattern) = &generics[*slot].kind {
-                    self.probe_written_value(source, pattern, generics, found);
-                }
+                let patterns: Vec<_> = callable_value_patterns(program, signature, *slot)
+                    .iter()
+                    .map(|ty| packed_value_pattern(ty, generics, packs))
+                    .collect();
+                self.probe_written_value(source, &patterns, generics, found);
             }
             if missing(found) < before {
                 continue;
@@ -3322,14 +3377,7 @@ impl<'a> Typer<'a> {
             if let Some(values) = values
                 && !values.supplied.is_empty()
             {
-                self.generic_values(
-                    &values.name,
-                    declared,
-                    generics,
-                    (&values.supplied, &[]),
-                    packs,
-                    found,
-                );
+                self.generic_values(&values.name, signature, &values.supplied, packs, found);
             }
             break;
         }
@@ -3436,7 +3484,8 @@ impl<'a> Typer<'a> {
 
 /// GEN-13: take each written value once, when its place is known.
 fn ready_values(
-    generics: &[crate::types::GenericParameter],
+    program: &Program,
+    signature: &Signature,
     supplied: &mut Vec<(usize, SourceUse)>,
     found: &[Option<Argument>],
     packs: &[hir::TypePackArgument],
@@ -3444,13 +3493,22 @@ fn ready_values(
     if supplied.is_empty() {
         return Vec::new();
     }
-    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+    let own: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .collect();
     supplied
         .extract_if(.., |(index, _)| {
-            matches!(&generics[*index].kind, GenericKind::Value(ty)
-            if whole(&generic_value_place(
-                &packed_value_pattern(ty, generics, packs), &own, found,
-            )))
+            let patterns = callable_value_patterns(program, signature, *index);
+            !patterns.is_empty()
+                && patterns.iter().all(|ty| {
+                    whole(&generic_value_place(
+                        &packed_value_pattern(ty, &signature.generics, packs),
+                        &own,
+                        found,
+                    ))
+                })
         })
         .collect()
 }
@@ -3668,6 +3726,7 @@ pub(super) fn function_pair(
                 value.get_or_insert(index);
             }
             DeclarationKind::Function(Role::Temporal)
+            | DeclarationKind::Mesh
             | DeclarationKind::Dispatch
             | DeclarationKind::NativeFunction(Role::Temporal)
             | DeclarationKind::Interface(_) => {
@@ -4007,14 +4066,16 @@ impl<'a> Typer<'a> {
                 // parameter's type as the construction resolves it: the
                 // `2` of `struct Hold<T, const fallback: T = 2>` is no
                 // `str`.
-                self.generic_values(
-                    name,
-                    declared,
-                    &read.generics,
-                    (&[], &omitted.defaults()),
-                    &[],
-                    &mut found,
-                );
+                let taken = omitted.defaults();
+                if !taken.is_empty() {
+                    self.generic_defaults(
+                        Location::new(self.env.file, name.span),
+                        declared,
+                        &read.generics,
+                        &taken,
+                        &mut found,
+                    );
+                }
                 if self.results.diagnostics.len() == before {
                     let inputs: Vec<_> = arguments
                         .iter()
@@ -4051,7 +4112,6 @@ impl<'a> Typer<'a> {
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is
                 // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
-                let taken = omitted.defaults();
                 let mut position = 0;
                 let found: Vec<Argument> = found
                     .into_iter()

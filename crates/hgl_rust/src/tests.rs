@@ -997,3 +997,44 @@ export fn fixture_unused(input: i64) -> i64 => input
     assert!(said.is_empty(), "{said:?}");
     assert!(output.crates.iter().all(|krate| krate.name != "core_"));
 }
+
+/// MESH-1: decline the ask, even when the result type is unsupported too.
+#[test]
+fn a_mesh_ask_is_declined_at_the_call() {
+    let (_, said) = module(
+        "module m
+mesh price(id: i64) -> result<i64, error>
+fn quote(id: i64) -> result<i64, error> =>
+    price(id)
+",
+    );
+    assert_eq!(said, ["4: a mesh ask"]);
+}
+
+/// MESH-1.4–5: the ask takes precedence over its enclosing graph construct.
+#[test]
+fn nested_mesh_asks_name_the_callback_or_branch_call() {
+    let source = r#"module m
+mesh price{rate: f64 = 0.0}(id: str) -> result<f64, error>
+fn quotes(ids: list<str>) -> list<result<f64, error>> => map(price, ids)
+fn adjusted(ids: list<str>) -> list<result<f64, error>> => map(price{rate: 0.02}, ids)
+fn chosen(live: bool, id: str) -> result<f64, error> =>
+    if live { price(id) } else { ok(0.0) }
+"#;
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        let _ = transpile(lowered, &mut diagnostics);
+        for ask in ["price, ids", "price{rate: 0.02}", "price(id)"] {
+            let start = source.find(ask).unwrap();
+            assert!(
+                diagnostics.as_slice().iter().any(|report| {
+                    report.code.as_str() == "target.unsupported"
+                        && report.primary.span.start as usize == start
+                        && report.message.contains("mesh")
+                }),
+                "{ask}: {:?}",
+                diagnostics.as_slice()
+            );
+        }
+    });
+}

@@ -493,6 +493,8 @@ impl<'a> Flows<'a> {
             | ExprKind::Tagged { payload: inner, .. }
             | ExprKind::TagTest { value: inner, .. }
             | ExprKind::StructTest { value: inner, .. }
+            | ExprKind::StructCast { value: inner, .. }
+            | ExprKind::CastPresence { value: inner, .. }
             | ExprKind::Payload { result: inner, .. }
             | ExprKind::ErrorPart { base: inner, .. }
             | ExprKind::Raised { result: inner, .. }

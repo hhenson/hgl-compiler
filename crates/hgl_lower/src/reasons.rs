@@ -260,6 +260,14 @@ pub const WIRE_FIELD_DEFAULT: Reason = Reason {
     issue: Some(728),
 };
 
+/// MESH-1.5: a map whose callback asks a mesh.
+pub const MAP_MESH: Reason = Reason {
+    name: "MAP_MESH",
+    text: "a mesh ask",
+    rule: Some("MESH-1"),
+    issue: None,
+};
+
 /// MAP-9: a keyed map with a const key parameter.
 pub const MAP_CONST_KEY: Reason = Reason {
     name: "MAP_CONST_KEY",
@@ -478,6 +486,7 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_CHILD,
     &WIRE_SEQUENCE,
     &WIRE_FIELD_DEFAULT,
+    &MAP_MESH,
     &MAP_CONST_KEY,
     &MAP_FUNCTION,
     &MAP_KEYS,

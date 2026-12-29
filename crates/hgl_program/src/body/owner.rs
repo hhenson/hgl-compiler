@@ -367,6 +367,8 @@ pub struct Descriptor {
     pub(crate) implementation: bool,
     /// GEN-39a: a function declared with `dispatch`.
     pub(crate) dispatch: bool,
+    /// MESH-1: a function declared with `mesh`.
+    pub(crate) mesh: bool,
     /// True for an `abstract struct` (TYPE-6).
     pub abstract_struct: bool,
     /// True for `integration_test` (TST-17).

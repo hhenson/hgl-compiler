@@ -406,7 +406,8 @@ impl Parser<'_> {
         } else {
             self.expected("`==`, `in`, `is` or `(`");
         }
-        if self.at(Arrow) {
+        // LEX-5: a blank line separates the optional result from the call.
+        if self.at(Arrow) && !self.nl() {
             self.return_type();
         }
         self.finish();

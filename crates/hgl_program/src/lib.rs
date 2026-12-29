@@ -129,8 +129,12 @@ pub mod codes {
     pub const IMPL_PACK: &str = "impl.pack";
     /// A candidate disagrees with a parameter in its operator's declaration (GEN-6).
     pub const IMPL_PARAMETER: &str = "impl.parameter";
+    /// MESH-1, MESH-10: the result must carry the standard error.
+    pub const MESH_RESULT: &str = "mesh.result";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
     pub const DISPATCH_SELECTOR: &str = "dispatch.selector";
+    /// GEN-39g: a call on a round must select a part.
+    pub const DISPATCH_RECURSIVE: &str = "dispatch.recursive";
     /// GEN-39b: only the dispatch itself may declare the default.
     pub const IMPL_DEFAULT: &str = "impl.default";
     /// GEN-39b: a dispatch takes temporal candidates only.
@@ -578,8 +582,6 @@ pub mod codes {
     pub const IMPL_INDEX: &str = "impl.index";
     /// GEN-6: a call can match two declared candidates equally.
     pub const OPERATOR_CANDIDATES_TIE: &str = "operator.candidates_tie";
-    /// A sequence literal admits list and set readings at an operator call (GEN-5).
-    pub const OPERATOR_SEQUENCE_READING: &str = "operator.sequence_reading";
 
     /// A parameter that may not be omitted follows one that may
     /// (UNIT-8).
@@ -643,6 +645,11 @@ pub mod codes {
     /// Codes local to this compiler for implementation limits and
     /// rejections without a corresponding catalogue row.
     pub mod local {
+        /// Brackets admit a list and a set or a dictionary at an operator
+        /// call. The compiler's own warning until brackets are always a list
+        /// (EXPR-9, GEN-5g, #4062, #4064).
+        pub const OPERATOR_SEQUENCE_READING: &str = "operator.sequence_reading";
+
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
@@ -744,7 +751,8 @@ pub mod codes {
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 25] = [
+        pub const ALL: [&str; 26] = [
+            OPERATOR_SEQUENCE_READING,
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
@@ -809,6 +817,18 @@ pub fn warning(
     rule: &'static str,
 ) -> Diagnostic {
     Diagnostic::warning(category, Code::Catalogued(code), at, message).with_rule(rule)
+}
+
+/// A warning of this compiler's own, which the specification's catalogue
+/// does not list: `@suppress_warning` does not take it (ERR-10).
+pub fn local_warning(
+    category: Category,
+    code: &'static str,
+    at: Location,
+    message: String,
+    rule: &'static str,
+) -> Diagnostic {
+    Diagnostic::warning(category, Code::Local(code), at, message).with_rule(rule)
 }
 
 /// Core's module as the pinned `hgl_core` declares it, built into the

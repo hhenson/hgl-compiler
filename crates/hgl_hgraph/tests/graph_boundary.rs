@@ -33,7 +33,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("statements/hooks.rs", 0, 0),
     ("calls.rs", 27, 4),
     // Includes the typed leaf for a materialized nullable generic value (GEN-8).
-    ("expressions.rs", 77, 36),
+    ("expressions.rs", 77, 34),
     ("values.rs", 2, 0),
     ("windows.rs", 25, 15),
     ("types.rs", 0, 0),
@@ -60,7 +60,8 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 42, 37),
     ("composites.rs", 60, 48),
-    ("endpoints.rs", 32, 11),
+    // TYPE-9: whole atomic outputs use the checked output reader.
+    ("endpoints.rs", 32, 12),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     ("composites/layouts.rs", 113, 63),
     // TYPE-16 starts at 9105421ef (#3585).

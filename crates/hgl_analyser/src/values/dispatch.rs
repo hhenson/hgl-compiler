@@ -1,6 +1,8 @@
 //! GEN-39c/d: choose at the program boundary, after typing. Calls keep
 //! the public signature. The program carries the choices for later passes.
 
+mod rounds;
+
 use super::fit::{is_or_inherits, known_same, parents_above};
 use super::instantiations::dispatch_arguments;
 use super::requirements::{abstract_struct, past_the_limit};
@@ -17,6 +19,7 @@ use crate::{
     Program, Role, ServiceInstances, Signature, TestCandidateScope, Type, codes, error,
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
+use petgraph::graph::NodeIndex;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Id = (usize, usize);
@@ -135,6 +138,7 @@ struct Cover<'a> {
     by_instance: HashMap<InstanceKey, usize>,
     open_binds: Vec<(Location, Id)>,
     applied: Vec<(usize, DispatchTarget)>,
+    recursive: Vec<Location>,
 }
 
 impl Cover<'_> {
@@ -255,6 +259,7 @@ impl Cover<'_> {
                 dispatch,
                 choices,
                 default,
+                rounds: Vec::new(),
             },
             missing,
             ambiguous,
@@ -266,17 +271,24 @@ impl Cover<'_> {
 /// GEN-39c.7 can require several visits to each of them.
 #[derive(Default)]
 struct Visits {
-    instances: HashMap<InstanceKey, HashSet<(Option<String>, bool)>>,
+    instances: HashMap<InstanceKey, HashMap<(Option<String>, bool), NodeIndex>>,
 }
 
 impl Visits {
-    fn enter(&mut self, key: InstanceKey, selector: Option<String>, body: bool) -> Option<bool> {
-        let fresh = self
+    fn enter(
+        &mut self,
+        key: InstanceKey,
+        selector: Option<String>,
+        body: bool,
+        next: NodeIndex,
+    ) -> Option<(NodeIndex, bool)> {
+        let node = *self
             .instances
             .entry(key)
             .or_default()
-            .insert((selector, body));
-        (self.instances.len() <= crate::INSTANCES).then_some(fresh)
+            .entry((selector, body))
+            .or_insert(next);
+        (self.instances.len() <= crate::INSTANCES).then_some((node, node == next))
     }
 }
 
@@ -287,6 +299,8 @@ struct Call {
     instance: ForwardingInstance,
     selector: Option<Type>,
     body: bool,
+    caller: Option<NodeIndex>,
+    site: Option<rounds::Site>,
 }
 
 impl Call {
@@ -304,6 +318,8 @@ impl Call {
             },
             selector: None,
             body: true,
+            caller: None,
+            site: None,
         }
     }
 
@@ -335,12 +351,15 @@ impl Call {
             instance,
             selector: given,
             body,
+            caller: None,
+            site: None,
         })
     }
 
     fn implementation(&self, program: &Program, target: &DispatchTarget) -> Self {
         let mut next = self.clone();
         next.body = true;
+        next.site = None;
         next.selector = None;
         let instance = &mut next.instance;
         if instance.declaration != target.declaration {
@@ -407,6 +426,7 @@ impl<'a> Cover<'a> {
             by_instance: HashMap::new(),
             open_binds: Vec::new(),
             applied: Vec::new(),
+            recursive: Vec::new(),
         };
         // GEN-39d.1: imports are transitive and exports are irrelevant.
         let mut pending = vec![view.0];
@@ -660,18 +680,20 @@ impl<'a> Cover<'a> {
             return Ok(());
         };
         let instance;
-        let body = if call.instance.generics.is_empty()
+        let plain;
+        let inputs = call.instance.inputs();
+        let (body, caller, sites) = if call.instance.generics.is_empty()
             && call.instance.type_packs.is_empty()
             && self.scope.is_none()
             && call.instance.functions.is_empty()
             && call.instance.constants.values.is_empty()
             && !super::has_forwarded_calls(body)
         {
-            body
+            plain = program.instance_key(id, &[], &call.instance.requirements, inputs);
+            (body, &plain, &[][..])
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
-            let inputs = call.instance.inputs();
             // A dispatch edge has no ordinary call node to supply the
             // candidate's GEN-16 answers. Read them with its own bindings.
             let declared = &module.declarations[id.1];
@@ -701,13 +723,10 @@ impl<'a> Cover<'a> {
                 self.record(result);
             }
             self.applications(instance.body());
-            instance.body()
+            let sites = instance.checked.parameter_sites.as_slice();
+            (instance.body(), instance.key(), sites)
         };
-        walk_nested_calls(&body.statements, &mut |expr| {
-            if let Some(next) = Call::read(program, expr) {
-                pending.push(next);
-            }
-        });
+        rounds::calls(program, caller, inputs.functions, sites, body, pending);
         Ok(())
     }
 
@@ -719,6 +738,7 @@ impl<'a> Cover<'a> {
     ) -> Option<BTreeSet<usize>> {
         let mut pending = roots.to_vec();
         let mut visits = HashMap::<Id, Visits>::new();
+        let mut graph = rounds::Graph::default();
         let mut reached = BTreeSet::new();
         loop {
             if let Some(id) = self.type_limit {
@@ -750,18 +770,16 @@ impl<'a> Cover<'a> {
                 .selector
                 .as_ref()
                 .and_then(|ty| crate::canonical::canonical(self.program, ty));
-            match visits
-                .entry(id)
-                .or_default()
-                .enter(key, selector, call.body)
-            {
-                None => {
-                    past_the_limit(&[at], id, self.program, diagnostics);
-                    return None;
-                }
-                Some(false) => continue,
-                Some(true) => {}
+            let visit = visits.entry(id).or_default();
+            let Some((node, fresh)) = visit.enter(key, selector, call.body, graph.next()) else {
+                past_the_limit(&[at], id, self.program, diagnostics);
+                return None;
+            };
+            graph.connect(&mut call, node, fresh);
+            if !fresh {
+                continue;
             }
+            let start = pending.len();
             if call.body {
                 if let Err((site, adaptor)) = self.follow(&call, &mut pending) {
                     past_the_limit(&[site], adaptor, self.program, diagnostics);
@@ -769,8 +787,13 @@ impl<'a> Cover<'a> {
                 }
             } else if let Some(index) = self.choose(&call, &mut pending) {
                 reached.insert(index);
+                graph.table(node, index);
+            }
+            for child in &mut pending[start..] {
+                child.caller = Some(node);
             }
         }
+        graph.finish(self);
         Some(reached)
     }
 }
@@ -878,8 +901,18 @@ fn check_view(
                     cover.tables[index].report(program, at, diagnostics);
                 }
             }
+            for site in cover.recursive {
+                diagnostics.emit(error(
+                    Category::Operator,
+                    codes::DISPATCH_RECURSIVE,
+                    site,
+                    "a dispatch on a round must take a part of the enclosing selector".into(),
+                    "GEN-39g",
+                ));
+            }
             return cover.tables.into_iter().map(|item| item.table).collect();
         }
+        cover.recursive.clear();
         cover.tables.clear();
         cover.by_instance.clear();
     }
@@ -931,11 +964,18 @@ fn selectors_do_not_consume_the_instance_budget() {
         )
     };
     let mut visits = Visits::default();
-    for n in 0..crate::INSTANCES {
-        assert_eq!(visits.enter(key(n), None, false), Some(true));
+    let mut enter = |key, selector, body, n| {
+        visits
+            .enter(key, selector, body, NodeIndex::new(n))
+            .map(|(_, fresh)| fresh)
+    };
+    let limit = crate::INSTANCES;
+    for n in 0..limit {
+        assert_eq!(enter(key(n), None, false, n), Some(true));
     }
-    assert_eq!(visits.enter(key(0), Some("A".into()), false), Some(true));
-    assert_eq!(visits.enter(key(0), None, true), Some(true));
-    assert_eq!(visits.enter(key(0), None, false), Some(false));
-    assert_eq!(visits.enter(key(crate::INSTANCES), None, false), None);
+    let concrete = Some("A".into());
+    assert_eq!(enter(key(0), concrete, false, limit), Some(true));
+    assert_eq!(enter(key(0), None, true, limit + 1), Some(true));
+    assert_eq!(enter(key(0), None, false, limit + 2), Some(false));
+    assert_eq!(enter(key(limit), None, false, limit + 2), None);
 }

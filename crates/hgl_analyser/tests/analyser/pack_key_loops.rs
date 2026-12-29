@@ -116,6 +116,40 @@ fn the_issue_example_unrolls_one_pass_per_key() {
     assert_eq!(increments, 2, "one `count += 1` per key");
 }
 
+/// GEN-17: a tuple that captures the caller's pack beside the function that
+/// names it keeps those names where the instance is made (#1976).
+#[test]
+fn a_tuple_capture_keeps_the_keys_of_a_forwarded_callback() {
+    let checked = module(concat!(
+        "const fn column_names<...Ps>(writer: const fn(...{Ps}{1:*}) -> str, cells: tuple<...Ps>) -> str {\n",
+        "    var names = \"\"\n",
+        "    for key in arg_keys(Ps) {\n",
+        "        names += format(\"{};\", key)\n",
+        "    }\n",
+        "    return names\n",
+        "}\n",
+        "const fn money_columns<...Us>(writer: const fn(...{Us}{1:*}) -> str, cells: tuple<...Us>) -> str =>\n",
+        "    column_names(writer, cells)\n",
+        "const fn write_money(currency: str, minor: i64) -> str => format(\"{} {}\", currency, minor)\n",
+        "test labels {\n",
+        "    assert money_columns(write_money, (\"GBP\", 150)) == \"currency;minor;\"\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(
+        &checked,
+        "column_names",
+        &[
+            ("currency", Type::Scalar(Scalar::Str)),
+            ("minor", Type::Scalar(Scalar::I64)),
+        ],
+    );
+    // Each pass gives `format` its pattern and the key: a name, not 0 or 1.
+    let mut keys = string_literals(&instance);
+    keys.retain(|text| text != "{};");
+    assert_eq!(keys, ["currency", "minor"]);
+}
+
 /// UNIT-2 and GEN-17: an import alias used bare rejects at the callee,
 /// even when the argument is a valid type pack and the domain is grouped.
 #[test]
@@ -258,6 +292,26 @@ fn a_failing_pass_reports_at_the_making_call() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-8, GEN-17: a key given as a generic value argument is the constant of
+/// its pass, and one of another type than the parameter rejects.
+#[test]
+fn a_key_given_as_a_generic_argument_is_held_to_its_parameter() {
+    let checked = module(concat!(
+        "const fn position<const Key: i64>() -> i64 => Key\n",
+        "fn fields(head: i64, tail: i64) -> i64 { when { return head + tail } }\n",
+        "fn wrong<...Ps>(source: fn(...{Ps}) -> i64, input: i64) -> i64 {\n",
+        "    var total = 0\n",
+        "    for key in arg_keys(Ps) { total += position<key>() }\n",
+        "    return input + total\n",
+        "}\n",
+        "fn graph(input: i64) -> i64 => wrong(fields, input)\n",
+    ));
+    assert!(!checked.findings.is_empty(), "the keys are names");
+    for finding in &checked.findings {
+        assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    }
 }
 
 /// The iterable of a pack-key loop is checked where it is written.

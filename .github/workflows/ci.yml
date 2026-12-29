@@ -186,23 +186,26 @@ jobs:
     # runtime library"). Ubuntu 26.04's image has GCC 15, which the SDK
     # needs.
     #
-    # The work is split four ways, so that it runs side by side on four
-    # runners and not one after another on one: each mode, and in each
-    # the SDK tests apart from the runtime library's tests and core's
-    # cases.
+    # The work is split, so that it runs side by side and not one after
+    # another on one runner: each mode, and in each the SDK tests apart from
+    # the runtime library's tests and core's cases. All sanitized SDK tests
+    # together need more disk than a runner has (#4033): three share them.
     name: hgraph (${{ matrix.mode }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         mode: [plain, sanitize]
         part: [sdk, runtime and core]
+        exclude:
+          - mode: sanitize
+            part: sdk
         include:
-          # The sanitized mode: the runtime library's own build option,
-          # and the flags `hgl` adds to every compile and link of the
-          # generated code and the runtime library it builds.
+          # The sanitized mode: the runtime library's own build option.
           - mode: sanitize
             runtime: -DHGLRT_SANITIZE=ON
-            flags: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined
+          - { mode: sanitize, part: sdk 1/3 }
+          - { mode: sanitize, part: sdk 2/3 }
+          - { mode: sanitize, part: sdk 3/3 }
     runs-on: ubuntu-26.04
     env:
       # The image's GCC 15, for the SDK and for the library.
@@ -212,8 +215,16 @@ jobs:
       # holds its own path, and the SDK holds the prefix's.
       HGL_HGRAPH_DEPS: ${{ github.workspace }}/.hgraph/deps
       HGL_HGRAPH_SDK: ${{ github.workspace }}/.hgraph/sdk
-      # Empty in the plain mode, which `hgl` reads as no flags.
-      HGL_CPP_FLAGS: ${{ matrix.flags }}
+      # The flags `hgl` adds to every compile and link of the generated code
+      # and the runtime library it builds. Empty in the plain mode, which
+      # `hgl` reads as no flags.
+      HGL_CPP_FLAGS: ${{ matrix.mode == 'sanitize' && '-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined' || '' }}
+      # What `hgl` builds and keeps, where the last step below shows its size.
+      HGL_NATIVE_CACHE: ${{ github.workspace }}/target/hgl-native
+      # Compiles at once for core's sanitized cases: a precaution. That job
+      # lost its runner twice for an unknown cause (#4033), and four compiles
+      # of up to 2.8 GB each would nearly fill a runner's 16 GB.
+      SANITIZED_CORE_JOBS: ${{ vars.HGL_SANITIZED_CORE_JOBS || '3' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # `hgl`, which the hgraph target's steps below build, is built with
@@ -231,7 +242,7 @@ jobs:
       # builds them saves them, from a pull request too: the key changes
       # only with the tag, the script or the image, and a pull request that
       # changes the script then builds them once and not on each push.
-      # The four jobs of a run share the key: where it is new, each
+      # The jobs of a run share the key: where it is new, each
       # builds them and the first to finish saves them.
       - id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -276,12 +287,17 @@ jobs:
       - run: cargo --version
       # The hgraph target on the SDK: the tests that build and run what it
       # writes, with fixed test threads and native build jobs per case.
-      - if: matrix.part == 'sdk'
+      - if: startsWith(matrix.part, 'sdk')
+        env:
+          PART: ${{ matrix.part }}
         run: |
           if [ -f "$RUNNER_TEMP/room.sh" ]; then . "$RUNNER_TEMP/room.sh"; fi
           jobs=$(nproc)
           cases=$((jobs < 8 ? jobs : 8))
-          scripts/check-hgraph-sdk.sh "$jobs" "$cases"
+          case "$PART" in
+            */*) scripts/check-hgraph-sdk.sh "$jobs" "$cases" --full --part "${PART#sdk }" ;;
+            *) scripts/check-hgraph-sdk.sh "$jobs" "$cases" ;;
+          esac
       # Core's cases, held to the list of those it does not run yet
       # (crates/hgl_hgraph/ci/unsupported_cases.toml) by the build tool, whose
       # own tests run first, once.
@@ -293,6 +309,7 @@ jobs:
       - if: matrix.part == 'runtime and core'
         run: |
           if [ -f "$RUNNER_TEMP/room.sh" ]; then . "$RUNNER_TEMP/room.sh"; fi
+          if [ "${{ matrix.mode }}" = sanitize ]; then export CMAKE_BUILD_PARALLEL_LEVEL="$SANITIZED_CORE_JOBS"; fi
           cargo run --locked --quiet -p hgl_build_tool -- check-core target/debug/hgl spec/hgl_core
       - name: Run Core documentation examples
         if: matrix.part == 'runtime and core' && matrix.mode == 'plain'

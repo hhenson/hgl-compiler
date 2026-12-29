@@ -400,8 +400,9 @@ impl Family for Endpoints {
                         read
                     })
                 }
-                // TIME-7: scalar writes update the output view used by the hook.
-                Role::Out if matches!(locals[*local].ty, Type::Scalar(_)) => {
+                // TIME-7, TYPE-9: scalar and atomic writes update the
+                // whole value of the output view used by the hook.
+                Role::Out if matches!(locals[*local].ty, Type::Scalar(_) | Type::Atomic(_)) => {
                     scope.read = true;
                     scope.acted = true;
                     Some(format!("::{lib}::checked_whole({OUT})"))

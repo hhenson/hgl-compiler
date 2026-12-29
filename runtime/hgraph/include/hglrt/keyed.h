@@ -155,7 +155,7 @@ struct keyed_form<S> {
     static hgraph::Value change(const arrival& value) {
         // TYPE-11: hgraph interprets an authored window delta as a push,
         // computing eviction from the receiving window's own history.
-        return hgraph::Value{value};
+        return hgraph::Value{detail::window_arrival<typename S::value_type>::value(value)};
     }
 };
 

@@ -55,10 +55,11 @@ hgl-rust: partial
 
 analyser: partial
 
+- A function, operator, type, constant or generic parameter used as an assignment root reports `binding.immutable`. The value and the rest of the body are still checked.
 - A local has the type written or its first value's; only a `var` is assigned, with a value of its type; a `var` is read only once assigned, through `if`, `switch` and loops (CTRL-11)
 - In a graph a local is a connection or an ordinary value by its first value
 - A `var` of a graph declared with no value takes the category of its first assignment
-- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment reads the place first
+- In a value function, a hook and a source an assignment names a place inside a value, `point.x = 1`, `row[0] += 1`, `book["a"] = 1`: the root is a `var`, a `state`, a `cache` or `out`, a `let`, a parameter and an iteration binding are read-only all the way down (`binding.immutable`), the value is of the place's type, and a compound assignment in value code reads the selected place after the right operand (EXPR-18)
 - A graph local's annotation checks its type. A typed binding keeps its
   initializer's value or connection category.
 - A clean by-place argument reading keeps the assignment and category it
@@ -146,7 +147,7 @@ analyser: partial
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
 - In a handler with manual validity, a leading `valid(input)` guards a read of
   that input on the right of `&&`. The reversed order reports `payload.unguarded`.
-- Configured `&&` and `||` still let the left operand guard the right in value code. Eager evaluation without that guard remains pending (#3886).
+- A configured `&&` or `||` is the call of its candidate in value code and a graph. Its left operand guards nothing in its right one, and what either tests is not proved after it (EXPR-20, ERR-12). Tests: `is_tests`, `selections`.
 
 lowering: partial
 
@@ -228,8 +229,10 @@ hgraph: partial
 - A hook can read a guarded field or tuple position of a fixed-list child, and
   a guarded nested dictionary entry through its selected child's endpoint.
   The emitter reports an unresolved tuple position defensively.
-- Left: Reports a child of a growing list at a connection-valued index in a
-  graph and other unsupported endpoint operations and projection forms.
+- A growing list's child at a connection-valued index is the same selection. An
+  index that is not valid, or is outside the list, designates no child
+  (GEN-21, TIME-10, #2171). Tests: `demo.live_list_index`.
+- Left: Reports unsupported endpoint operations and projection forms.
 
 ## EXPR-8
 
@@ -257,9 +260,10 @@ parser: done
 analyser: partial
 
 - An inferred struct keeps nested empty brackets until a sibling supplies the field type. A complete tuple key is checked at the literal even when a sibling waits for the graph instance. The instance checks newly inferred set and struct keys. A complete dictionary entry before or after a sibling can type a null inside that sibling’s nested tuples and collections. Without a place or such a sibling, the null needs a type (GEN-7, TYPE-1, TYPE-14, #3115).
+- Brackets are always a list, and a set or a dictionary stands in braces. Left: the entries below that read brackets as a set or a dictionary are the earlier rule, which the compiler follows until #4062 and #4064 (hgl_spec#699).
 - A sequence of values is a list or a set by the type expected, and with none a list of its values' one type, nullable when a `null` is among them; entries of two types, and entries that give no type, rejected
 - An inferred list with unfinished entries keeps its element type open until graph specialization can join them and widen eligible literals (EXPR-5, GEN-7).
-- Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets leave nested collection types to nonempty entries or branches beside them, in either order (#3080). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
+- Brackets given to a function's parameter or a struct's field of `set<T>` or `dict<K, V>`, at any depth of its type, are that set or dictionary, and their entries say what `T`, `K` and `V` are (GEN-2, #1317, #1318). Empty brackets, `{:}` and `{,}` leave nested collection types to nonempty entries or branches beside them, in either order (#3080, #4068). Brackets with no entries reject there too where the call is an operand, as in `in_list([]) == 1` (#729). In a generic graph brackets with an entry that settles late are read so in the instance (GEN-7, #2641). Left: an operator's candidate (#1316). Tests: `generic_arguments`, `late_arguments`.
 - Bracketed colon entries in an ordinary list abbreviate ordered tuples, including repeated first elements. A dictionary context reads each key and value as its declared type.
 - Braces give a set or dictionary its kind. Their contents and the surrounding type determine the member, key and value types. An empty set or dictionary requires these types from its context.
 - A keyed brace can construct a known concrete struct with bare field names, with the same field defaults, validation and written evaluation order as a named construction. A dictionary evaluates bare keys as expressions.
@@ -295,7 +299,7 @@ parser: done
 analyser: partial
 
 - A brace entry names a configuration parameter first, then a generic value parameter, then an ordinary parameter. Functions, named operators and symbol operators use this order. Rejects repeated and unknown entries and entries no candidate for the operands declares.
-- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The target declines a declared option of one in value code, and of a graph's link of two values. The left operand of a graph's link narrows the right one only where both stay values (EXPR-6, ERR-12, #2669). Tests: `operator_symbols`, `selections`, emit `checked_calls`. Configuration after a callable name awaits #363.
+- The configuration of `&&`, `||` and `!` is read as the named call's, in value code and a graph (#1280). The left operand of a link narrows no read in the right one (EXPR-20, ERR-12). Tests: `operator_symbols`, `selections`, emit `checked_calls`. Configuration after a callable name awaits #363.
 
 ## EXPR-11
 
@@ -320,7 +324,6 @@ analyser: partial
 analyser: partial
 
 - The configuration of `&&` and `||` is read between the operands, and that of `!` before its operand, in value code and a graph (#1280). Tests: `operator_symbols`, `selections`.
-- Configured `&&` and `||` still need eager operand checking (EXPR-20, #3886).
 
 lowering: partial
 
@@ -331,7 +334,7 @@ hgraph: partial
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
   and of eval configuration before target arguments and defaults.
-- Eager evaluation of both operands of configured `&&` and `||` in written order remains pending (EXPR-20, #3886).
+- Configured `&&` and `||` are written as the call of their candidate, which evaluates both operands (EXPR-20). Tests: emit `checked_calls`, `operator_symbols`.
 
 ## EXPR-14
 
@@ -349,7 +352,7 @@ hgraph: done
 
 analyser: done
 
-- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`)
+- In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, including through implicit nullable and result reads, or assigned in a branch selected at runtime is rejected (`binding.category`)
 
 lowering: partial
 
@@ -361,7 +364,8 @@ hgraph: partial
 - C++: a field of a struct or a constant position of a tuple of a `var`
   connection, at any depth, rebinds the `var` to a structural port of its other
   children and the assigned one (`hglrt::replaced_field`); a compound assignment
-  reads the place first, and an earlier `let` keeps what it took (#944). Whole
+  reads from the connection saved before the right operand, and an earlier
+  `let` keeps what it took (#944). Whole
   connection rebinding is under CTRL-14.
 - An element of a fixed list is replaced in the same way, at an index evaluated
   once, before the value assigned (GEN-21e); one outside the list fails as the
@@ -434,12 +438,14 @@ parser: planned
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
+- A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local in value code is checked for definite assignment after the right operand.
 - Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
 
 lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
+- A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
 - Left: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial
@@ -447,6 +453,7 @@ hgraph: partial
 - For graph compound assignments to fields and tuple positions, generated
   wiring saves the left operand's parents before the right operand can
   rebind the root (GEN-21e.3, Core IDX-7).
+- A guarded compound update of a whole atomic output publishes the new payload (TYPE-9, TIME-7).
 - One of an ordinary value evaluates its place's indices, then its right
   operand, and then reads the place, a `str` append included (`emit/calls.rs`).
 - Left: writes through list or dictionary indices and atomic fields.
@@ -455,6 +462,7 @@ hgraph: partial
 
 analyser: partial
 
+- Named calls and symbols give a keyed literal the struct type on which viable candidates agree from the other operands (GEN-5d, TYPE-5, #2265). A dictionary or set with a known type can supply that evidence. A struct used as a dictionary key leaves the literal a dictionary. Tested in `comparison_struct_literals` and `var_parameters`.
 - `==` and `!=` with a nullable operand are the call of `eq_` and `ne_` where a program declares a candidate that takes the pair whole, or the pair is no values of one type: selected as the named call is, ties reported (`operator.ambiguous`), contextual operands read as its parameters (#1748, #1749). Tests: `nullable_comparisons`, SDK `part_equality`.
 - A written `null` stands as it is only in a presence check, a `==` or `!=` with no configuration beside a value that may be null. Elsewhere it is an argument typed by the candidate's parameter, as a `T?` beside it in a configured `==` is (TYPE-14, #2303). Tests: `nullable_comparisons`.
 - Left: the other symbols, and `==` and `!=` of two values of one type where no candidate a program declares takes them, are not yet checked against this rule.
@@ -465,7 +473,7 @@ analyser: partial
 
 - Three or more operands joined by `&&` alone, or `||` alone, are one call of `all_` or `any_`, whose tie is reported in value code too (#1279). Tests: `operator_symbols`.
 - In graph composition a configured link selects its own `and_` or `or_` call. Adjacent unconfigured links can still form a chain (hgl_spec#640).
-- Value code still needs the configured call with both operands evaluated in source order (#3886).
+- In value code a configured link is that call too, with both operands evaluated (#4095).
 
 ## EXPR-21
 
@@ -499,11 +507,11 @@ analyser: planned
 
 parser: planned
 
-- Proposed: sparse delta fields use the shared sequence-of-pairs syntax, including empty brackets.
+- Proposed: the entries of a sparse delta field stand in braces, and so do its removals, including the empty `{:}` and `{,}` (EXPR-9).
 
 analyser: planned
 
-- Proposed: reads sparse delta field entries in the shared sequence-of-pairs form.
+- Proposed: reads the entries of a sparse delta field as a dictionary and its removals as a set, both in braces (EXPR-9).
 
 ## EXPR-26
 
@@ -562,15 +570,19 @@ hgraph: done
 
 ## EXPR-34
 
-parser: partial
+parser: done
 
 - Parses `x is S` at comparison precedence, checked by `a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type`.
-- The cast `x as S` at the same precedence remains pending (#3868).
+- Parses `x as S` at the same precedence, including a generic target.
 
 analyser: partial
 
 - Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
-- In the pending cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections, including an atomic struct connection, give a connection of `atomic<S?>` (condition 9, TIME-9a, #3868).
+- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868).
+
+lowering: partial
+
+- Distinguishes a cast of a plain connection, a lifted test or cast and a proved read. The target implementations remain pending (#3967, #3968).
 
 ## EXPR-35
 

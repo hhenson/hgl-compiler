@@ -13,7 +13,7 @@ analyser: done
 parser: done
 
 - Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
-- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
+- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line.
 
 analyser: done
 
@@ -165,7 +165,7 @@ hgraph: done
 
 parser: done
 
-- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word on its line, or its braces across at most one line break (LEX-10, LEX-5). `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
+- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word or its options (LEX-10, LEX-5). The name can follow the word across one line break at file scope, or follow the options across one line break at either scope. `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
 - A test's `bind` after its other statements, or with its `}` on its line, is reported (TST-3).
 - A `bind` among a module's items is read as one, which the analyser rejects.
 
@@ -518,7 +518,7 @@ analyser: done
 - No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` that remains after normalization at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578).
 - The analyser accepts a generic channel with parameter `atomic<T>?` and checks each instance after substitution. It accepts `i64` because the parameter becomes `i64?` and rejects a struct because the `atomic` remains (TYPE-9, TYPE-14, #3074). It rejects `atomic<list<T>>?` at declaration because the list stays composite.
 - A type that names type packs rejects where it is declared only when it does for every length they may have, one for each pack in the whole channel (GEN-10, GEN-30, #3055). Each instantiation a call, a `serves` or a `bind` gives is tested.
-- A symbolic pack key requires a nonempty pack wherever the member is written. For a nullable input, a struct field selecting a member by such a key needs an ordinary candidate. Forwarded arguments can supply that member. The declaration check tries positional keys consistently across fields and applications, counting from both ends. The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
+- A symbolic pack key requires a nonempty pack wherever the member is written. Only for a nullable input does a struct field selecting a member by such a key need an ordinary candidate: `Us[k]` of atomic structs alone is `channel.type`, and `delta<Us[k]>` is accepted, since a delta is ordinary. Tests: `channels::symbolic_pack_keys_need_a_selectable_member`. Forwarded arguments can supply that member. The declaration check tries positional keys consistently across fields and applications, counting from both ends. The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
 
 ## SVC-42
 

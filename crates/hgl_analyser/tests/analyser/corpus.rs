@@ -123,39 +123,24 @@ const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
 /// Named specification examples that still need pending syntax or analysis.
 const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_lifted_output",
+        "GEN-5c(5): the written type binds a candidate's result (#4070)",
+    ),
+    (
+        "hgl_spec/spec/language/generics-and-operators.md",
+        "examples.selection_sequence_reading",
+        "EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
+    ),
+    (
         "hgl_spec/spec/language/expressions-and-bindings.md",
         "examples.atomic_fields",
         "EXPR-7: field types read from an atomic struct (#3865)",
     ),
     (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.configured_values",
-        "EXPR-6, EXPR-20: configured Boolean links give no guard facts (#3886)",
-    ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.is_test",
-        "EXPR-34: the `as` cast (#3868)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.options",
         "TYPE-6: dispatch through cross-module recursive fields (#3865)",
-    ),
-    (
-        "hgl_spec/spec/language/meshes.md",
-        "examples.meshes",
-        "MESH-1: mesh declaration and asks (#3899)",
-    ),
-    (
-        "hgl_spec/spec/language/tests-and-eval.md",
-        "examples.eval_targets",
-        "TST-5: `a_mesh` needs mesh support (#3899). The dispatch tests need lowering and execution (#3846, #3848)",
-    ),
-    (
-        "hgl_spec/spec/language/source-documentation.md",
-        "examples.documented_choice",
-        "SDOC-1, SDOC-3: the documented `sum_to` mesh needs #3899. The dispatch example needs lowering and execution (#3846, #3848)",
     ),
     (
         "hgl_spec/spec/language/functions-and-phases.md",
@@ -234,11 +219,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.instantiate_requests",
-        "GEN-8a: reject an `instantiate` request that nothing admits (#2385)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
         "examples.pack_any_binds",
         "GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
     ),
@@ -261,11 +241,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_written_value",
         "GEN-5n: a value written in a type outranks a generic value parameter (#2416)",
-    ),
-    (
-        "hgl_spec/spec/language/temporal-model.md",
-        "examples.guard_paths",
-        "TIME-4: a guard passed on every path holds where the paths meet (#2291)",
     ),
     (
         "hgl_spec/spec/language/tests-and-eval.md",
@@ -293,11 +268,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
     ),
     (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.proof_paths",
-        "ERR-3, ERR-7: a test of a result proved on each path (hgl_spec#573)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_in_pass",
         "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
@@ -318,16 +288,25 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-14, TIME-9: `all_valid` of a nullable struct input (hgl_spec#610)",
     ),
     (
-        "hgl_spec/spec/language/temporal-model.md",
-        "examples.shape_held",
-        "EXPR-34, TIME-9a: the `as` cast and leaf rule, including `moved_end` and `fixed_end` (#3868, hgl_spec#617)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_operator_or",
         "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
     ),
 ];
+
+/// EXPR-34, TIME-9a: check both complete modules in the release suite,
+/// including the moving and fixed end examples in the pinned text.
+#[test]
+fn struct_casts_and_graph_shapes_match_the_pinned_examples() {
+    let samples = example_modules();
+    for name in ["examples.is_test", "examples.shape_held"] {
+        let sample = samples
+            .iter()
+            .find(|sample| header(&sample.text).0 == name)
+            .unwrap_or_else(|| panic!("missing example {name}"));
+        common::as_annotated(&format!("{name}.hgl"), &sample.text);
+    }
+}
 
 /// Removes the part from the first named line to just before the next.
 fn without_section(text: &str, start: &str, end: &str) -> String {
@@ -336,33 +315,17 @@ fn without_section(text: &str, start: &str, end: &str) -> String {
     format!("{before}{end}{after}")
 }
 
-/// TST-5, SDOC-1, SDOC-3, FN-3: check the declarations and tests that
-/// can already be analysed in the examples with pending parts.
+/// FN-3: check the invoice example apart from the pending Core sink.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn supported_parts_of_pending_examples_are_accepted() {
     let samples = example_modules();
-    let example = |module| {
-        samples
-            .iter()
-            .find(|sample| header(&sample.text).0 == module)
-            .unwrap()
-    };
-    // #3899: the dispatch and service tests need no mesh.
-    let eval = example("examples.eval_targets");
-    let eval_without_mesh = without_section(&eval.text, "\nconst fn plus(", "\nsubscribe spot_of(");
-    let eval_without_mesh =
-        without_section(&eval_without_mesh, "\ntest a_mesh {", "\ntest a_service {");
-    let documented = example("examples.documented_choice");
-    let dispatch_docs = documented.text.split_once("\nconst fn plus(").unwrap().0;
-    // hgl_core#840: `invoice_kept` alone calls the Core sink.
-    let invoice = example("examples.invoice");
+    let invoice = samples
+        .iter()
+        .find(|sample| header(&sample.text).0 == "examples.invoice")
+        .unwrap();
     let invoice_without_sink = without_section(&invoice.text, "\nfn invoice_kept(", "\nfn direct(");
-    let checked = check_broken(&[
-        (&eval.origin, &eval_without_mesh),
-        (&documented.origin, dispatch_docs),
-        (&invoice.origin, &invoice_without_sink),
-    ]);
+    let checked = check_broken(&[(&invoice.origin, &invoice_without_sink)]);
     assert!(checked.report.is_empty(), "{}", checked.report);
 }
 
@@ -502,6 +465,11 @@ fn on_analyser_stack(work: impl FnOnce() + Send + 'static) {
         .unwrap();
 }
 
+/// The finding's `category/code`, without the mark of the compiler's own.
+fn warning_code(finding: &common::Finding) -> &str {
+    finding.code.trim_start_matches("local:")
+}
+
 /// Checks that the `findings` reported on `files` (each named by `origin`)
 /// match the expected warnings from `conformance_warnings.toml` for those
 /// files, and nothing else (errors or unlisted warnings fail).
@@ -514,7 +482,7 @@ fn check_expected_warnings(files: &[(&str, &str)], findings: &[&common::Finding]
             let (at_file, line_str) = at_file.rsplit_once(':').unwrap();
             let _ = rest;
             let line: usize = line_str.parse().unwrap();
-            (*finding, at_file, line, finding.code.as_str())
+            (*finding, at_file, line, warning_code(finding))
         })
         .collect();
     for entry in &warnings {
@@ -648,10 +616,11 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
             .find(|(_, (file, name, _))| *file == path && *name == module)
         {
             met[index] += 1;
-            assert!(
-                !accepted,
-                "{path}: {module} now passes: remove its pending entry ({reason})"
-            );
+            if accepted {
+                failures.push(format!(
+                    "{path}: {module} now passes: remove its pending entry ({reason})"
+                ));
+            }
             continue;
         }
         rejections += expected.len();
@@ -819,14 +788,14 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
         let warnings: Vec<&common::Finding> = checked
             .findings
             .iter()
-            .filter(|finding| finding.code.starts_with("warning/"))
+            .filter(|finding| warning_code(finding).starts_with("warning/"))
             .collect();
         check_expected_warnings(&files, &warnings, &checked.report);
         let mut found: Vec<String> = checked
             .front_end_findings
             .iter()
             .chain(&checked.findings)
-            .filter(|finding| !finding.code.starts_with("warning/"))
+            .filter(|finding| !warning_code(finding).starts_with("warning/"))
             .map(|finding| {
                 let mut at = finding.at.rsplitn(3, ':');
                 let column = at.next().unwrap().parse().unwrap();

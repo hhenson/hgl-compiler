@@ -1,5 +1,5 @@
-//! The type of the value a connection holds, read whole or written whole
-//! in a hook: an `atomic<V>` inside it is its V, and a window that is
+//! The type of the value a connection holds, passed by lifting or read
+//! or written whole in a hook: an `atomic<V>` inside it is its V, and a window that is
 //! read the list of its values (TYPE-9, TYPE-11); and what a trace holds
 //! (TST-3). Part of the typing pass ([`super`]).
 
@@ -30,7 +30,7 @@ use crate::type_facts::stays_atomic;
 /// A `Box<atomic<Order>>` holds a `Box<Order>`, as each field, so read, is
 /// the field of one. A struct with a `delta<T>` field keeps the argument
 /// it has for T: `delta<atomic<Order>>` and `delta<Order>` are two types.
-pub(crate) fn held_type(program: &Program, ty: &Type) -> Type {
+pub fn held_type(program: &Program, ty: &Type) -> Type {
     Reading {
         program,
         purpose: Purpose::Value,
@@ -122,6 +122,52 @@ fn outside_a_delta(
     ty.any_part_within(&found, &|_| false, &|part| {
         !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
     })
+}
+
+/// EXPR-34.8: only a bare struct connection carries a build-time shape.
+pub(super) fn plain_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
+/// TIME-9a.3: follow only endpoint children. A set member, a dictionary
+/// key, an atomic payload and a window entry are already whole values.
+pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
+    let mut pending = vec![ty.clone()];
+    let mut visited = Vec::new();
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Type::Nullable(inner)
+            | Type::List { element: inner, .. }
+            | Type::Dict { value: inner, .. } => pending.push(*inner),
+            Type::Tuple(parts) => pending.extend(parts),
+            Type::Named {
+                module,
+                declaration,
+                ref arguments,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let owner = program.modules[module].declarations[declaration].typing_owner();
+                if program.body_tree.owner(owner).declaration.abstract_struct {
+                    return true;
+                }
+                if !visited.contains(&ty)
+                    && bounded_instance_key((module, declaration), arguments, &[], &[]).is_some()
+                {
+                    pending.extend(program.field_types(&ty).unwrap_or_default());
+                    visited.push(ty);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The first struct inside `ty` with a window in a field, at any depth but

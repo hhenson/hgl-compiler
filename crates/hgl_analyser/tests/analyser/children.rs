@@ -2093,6 +2093,24 @@ fn read_ancestor(w: Wrap<Quote>) -> i64 => ancestor<Quote>(w)
     )]);
 }
 
+/// EXPR-1, TIME-4: grouping and expression blocks preserve the field
+/// selected by a validity guard.
+#[test]
+fn guarded_fields_read_through_groups_and_branch_blocks() {
+    let checked = module(
+        "struct Quote { bid: i64
+    ask: i64 }
+fn grouped(quote: Quote) -> i64 {
+    when valid(quote.bid) { return (quote.bid) + 2 }
+}
+fn branch(quote: Quote, choose: bool) -> i64 {
+    when valid(quote.bid) { return if choose { 5 } else { quote.bid } }
+}
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// ERR-14, GEN-7, TIME-1, TIME-9: the alias guard admits known ancestors
 /// even when the instance still has to supply the field's position.
 #[test]

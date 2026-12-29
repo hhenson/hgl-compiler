@@ -194,18 +194,15 @@ impl<'a> Typer<'a> {
         }
         // GEN-5d: lifting passes an atomic as its payload and a window as
         // the list it reads as, and neither is a widening (TYPE-9, TYPE-11).
-        let window;
-        let actual = match argument.ty().omission_removed() {
-            Type::Atomic(payload)
-                if self.lifted_atomic(expected, true, &argument.value, Takes::Parameters) =>
-            {
-                payload
-            }
-            held if self.lifted_window(expected, true, &argument.value, Takes::Parameters) => {
-                window = window_value(held);
-                &window
-            }
-            _ => argument.ty(),
+        let held;
+        let actual = if self.lifted_atomic(expected, true, &argument.value, Takes::Parameters)
+            || self.lifted_window(expected, true, &argument.value, Takes::Parameters)
+            || self.lifted_fixed_list(expected, &argument.value)
+        {
+            held = crate::held_type(self.env.program, argument.ty().omission_removed());
+            &held
+        } else {
+            argument.ty()
         };
         // GEN-5l.3,6: a requirement witness has no literal expression.
         // Admission already verified that the integer fits this float slot.
@@ -241,13 +238,15 @@ impl<'a> Typer<'a> {
             ),
             // CTRL-10: an `if` has the one type of its branches' values,
             // and a null among them makes it a `T?`.
-            ExprKind::Block { .. } | ExprKind::If { .. } => match (&value.ty, expected) {
-                (Type::Nullable(_), Type::Nullable(expected)) => {
-                    self.branch_widening(value, expected, widening)
-                }
-                (Type::Nullable(_), _) => self.type_widening(&value.ty, expected, false),
-                _ => self.branch_widening(value, expected, widening),
-            },
+            ExprKind::Block { .. } | ExprKind::If { .. } => self
+                .type_widening(&value.ty, expected, false)
+                .or_else(|| match (&value.ty, expected) {
+                    (Type::Nullable(_), Type::Nullable(expected)) => {
+                        self.branch_widening(value, expected, widening)
+                    }
+                    (Type::Nullable(_), _) => None,
+                    _ => self.branch_widening(value, expected, widening),
+                }),
             // TYPE-7, TYPE-14: `null` and `.member` have no type to compare.
             _ => None,
         }

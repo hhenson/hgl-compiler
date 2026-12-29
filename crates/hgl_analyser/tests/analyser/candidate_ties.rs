@@ -3478,6 +3478,26 @@ fn a_nested_tie_holds_where_the_read_call_does_not_admit_its_candidate() {
     }
 }
 
+/// GEN-5 A6, GEN-13, GEN-16: the replay must fit the omitted default
+/// to the type it binds, even if another disjunct answers that reading.
+#[test]
+fn a_nested_tie_replay_checks_the_resolved_type_of_an_omitted_default() {
+    let tied = tied_or("X == str?", "X == str");
+    let via = |default_type: &str| {
+        format!(
+            "operator via<T>(t: T) -> bool\n\
+             impl const fn via<X, const fallback: {default_type} = null>(t: X) -> bool\n    \
+                 requires {tied} => true\n\
+             impl const fn via(t: str) -> bool => true\n"
+        )
+    };
+    let checked = describe_via(&via("X"), "via(A)", "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+
+    let checked = describe_via(&via("X?"), "via(A)", "str?");
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
 /// GEN-3, GEN-5 A6, GEN-16: a parameter that only the candidate's
 /// conditions bind, `K` of `K == T`, is bound by them at the read too.
 /// Read, `K` is `str` and the second disjunct answers the read without

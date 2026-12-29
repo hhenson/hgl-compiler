@@ -25,6 +25,7 @@ mod children;
 
 pub(super) use children::Slot;
 
+use hgl_analyser::EndpointShapes;
 use hgl_analyser::hir::{AnonymousFunction, Body, Expr, LocalId, ValueCategory};
 use hgl_analyser::{
     DeclarationKind, LocalKind, NamedKind, Phase, Role as CallableRole, Signature, Type,
@@ -571,6 +572,9 @@ impl Emitter<'_> {
             DeclarationKind::Interface(_) => {
                 return self.service_call(at, call).map(|name| (name, false));
             }
+            DeclarationKind::Mesh => {
+                return Some((self.missing_reason(call.site, &reasons::MESH_ASK), false));
+            }
             _ => {
                 let name = self.native_wiring_name(module, declaration);
                 if name.is_none() {
@@ -1074,6 +1078,7 @@ impl<'a> Printer<'a> {
                     runtime::NAMESPACE
                 ))
             }
+            Wired::Struct { .. } => Some(emitter.missing_reason(at, &reasons::STRUCT_TEST)),
             Wired::View { of, ty, .. } => {
                 if let Type::Nullable(inner) = ty.omission_removed()
                     && emitter.struct_widening(inner, ty, at)
@@ -1108,6 +1113,18 @@ impl<'a> Printer<'a> {
                 of, reads, other, ..
             } => emitter.read_step(scope, self, of, reads, other.as_ref()),
             Wired::Lifted { lifted, .. } => {
+                // TIME-9a.2: this printer has no representation yet for
+                // the concrete fields carried beside an abstract port.
+                if lifted
+                    .admits
+                    .iter()
+                    .flatten()
+                    .any(|arg| arg.input.has_abstract_endpoint(emitter.program))
+                {
+                    return Some(Ports::single(
+                        emitter.missing_reason(at, &reasons::STRUCT_TEST),
+                    ));
+                }
                 emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
             }
             Wired::Capture { capture, .. } => {

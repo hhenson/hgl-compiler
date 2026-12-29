@@ -149,7 +149,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "endpoint.position"),
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
-    (Category::Type, "mesh.result"), // MESH-10, pending #3899
+    (Category::Type, "mesh.result"), // MESH-10
     (Category::Type, "key.form"),    // TYPE-25, pending #3884
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
@@ -265,7 +265,7 @@ pub const EXECUTION_CODES: &[&str] = &[
     "value.write_after_invalidate", // TIME-7
     "value.no_field",               // TYPE-16i
     "enum.no_member",
-    "struct.unknown", // TIME-9a, pending #3868
+    "struct.unknown", // TIME-9a, target emission pending #3967, #3968
     "switch.unmatched",
     "impl.unmatched", // GEN-42
     "mesh.circle",    // MESH-10, pending #3903 and #3905
@@ -306,7 +306,6 @@ pub const WARNING_CODES: &[&str] = &[
     "node.no_activation",
     // GEN-6: registered with the specification pin. Emission is tracked by #466.
     "operator.candidates_tie",
-    "operator.sequence_reading",
     "requires.excluded",
     "requires.incomplete",
     "requires.unused",

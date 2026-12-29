@@ -1944,6 +1944,12 @@ fn the_full_comparison_sits_with_the_comparisons() {
 
 #[test]
 fn a_test_for_a_struct_sits_with_the_comparisons_and_takes_a_type() {
+    // EXPR-34.7: the cast binds before equality and takes a type.
+    assert_eq!(
+        statements("a as Round == b"),
+        "ExprStmt[BinaryExpr[IsExpr[NameExpr[\"a\"] \"as\" NamedType[\"Round\"]] \"==\" \
+         NameExpr[\"b\"]]]"
+    );
     // EXPR-34: "It stands at the tier of a comparison (EXPR-1). S is a type
     // written with its generic arguments".
     assert_eq!(
@@ -2872,6 +2878,35 @@ fn a_constraint_follows_the_line_rules_of_an_expression() {
     assert_eq!(
         rejected(Entry::Declarations, "fn f<T>() requires T in\n\n{i64} {}")[0],
         "- 1:24: expected a type or a value, found end of line"
+    );
+}
+
+#[test]
+fn blank_lines_separate_constraint_results_and_injected_names() {
+    // LEX-5: one break can continue either form, and parentheses ignore
+    // even a blank line in a constraint.
+    let plain = "const fn twice<T>(x: T) -> T requires add_(T, T) -> T => x + x";
+    same_tree(
+        Entry::Declarations,
+        &plain.replace(") -> T =>", ")\n-> T =>"),
+        plain,
+    );
+    accepted(
+        Entry::Declarations,
+        "const fn twice<T>(x: T) -> T requires (add_(T, T)\n\n-> T) => x + x",
+    );
+    for gap in ["\n\n", "\n# comment\n"] {
+        let text = plain.replace(") -> T =>", &format!("){gap}-> T =>"));
+        assert!(!rejected(Entry::Declarations, &text).is_empty());
+    }
+    same_tree(
+        Entry::Declarations,
+        "fn f() { inject\nclock }",
+        "fn f() { inject clock }",
+    );
+    assert!(
+        rejected(Entry::Declarations, "fn f() { inject\n\nclock }")[0]
+            .contains("expected a name, found end of line")
     );
 }
 

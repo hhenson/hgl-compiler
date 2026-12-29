@@ -11,6 +11,18 @@ use hgl_analyser::hir::{
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 
+/// EXPR-34: the single input evaluated before a test, cast or proof.
+/// A target without struct operations still visits it for diagnostics.
+pub fn struct_operand(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::StructTest { value, .. }
+        | ExprKind::StructCast { value, .. }
+        | ExprKind::CastPresence { value, .. }
+        | ExprKind::ProvedStruct(value) => Some(value),
+        _ => None,
+    }
+}
+
 /// A value and its conservative effects, including conditional operands (EXPR-2).
 #[derive(Debug, Clone)]
 pub struct Value {

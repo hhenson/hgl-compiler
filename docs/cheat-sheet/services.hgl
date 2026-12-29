@@ -1,6 +1,7 @@
 module sheet.services
 
-export feed fee() -> i64
+export feed
+fee() -> i64
 export subscribe price(symbol: str) -> i64
 export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>
 channel wire(command: str) -> i64
@@ -26,7 +27,8 @@ export adaptor office{prices: dict<str, i64>, limit: i64 = 100} serves fee, pric
 }
 
 # The whole form at its smallest.
-adaptor desk{rate: i64} serves fee { fee = rate }
+adaptor
+desk{rate: i64} serves fee { fee = rate }
 
 const fn left(outcome: result<i64, error>) -> i64 {
     if is_ok(outcome) { return outcome.value }

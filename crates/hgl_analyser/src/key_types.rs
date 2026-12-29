@@ -566,17 +566,9 @@ pub(crate) fn check_inferred_key(
         Type::Dict { key, .. } => (key.as_ref(), true),
         _ => return false,
     };
-    // A `T?` is nullable whatever its T is.
-    if !matches!(key, Type::Nullable(_))
-        && key.any_part(
-            &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
-            &|_| false,
-        )
-    {
-        return true;
-    }
-    reject_key(program, (None, key), (at, dict), diagnostics);
-    false
+    // GEN-7: a known component can already disqualify the whole key.
+    !reject_key(program, (None, key), (at, dict), diagnostics)
+        && crate::type_facts::names_parameter(key)
 }
 
 /// Checks a call's parameter and result types once its generic arguments and
@@ -930,8 +922,8 @@ pub(crate) fn struct_packs(
 
 /// The arguments a callable's `instantiate` writes, split at its pack.
 /// `slots` is the place of the parameter each argument can be given to.
-fn split_generic_arguments<'a>(
-    generics: &'a [crate::types::GenericParameter],
+pub(crate) fn split_generic_arguments<'a>(
+    generics: &[crate::types::GenericParameter],
     slots: &[usize],
     arguments: &'a [Argument],
 ) -> (

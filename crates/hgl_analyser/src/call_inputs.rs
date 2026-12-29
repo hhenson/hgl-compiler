@@ -42,17 +42,27 @@ pub(crate) fn native_collection_callback<'p, 'a>(
     name: &str,
 ) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
     let (module, declaration) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[declaration].kind,
+        DeclarationKind::NativeCandidate(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    collection_callback(program, (module, declaration), arguments, name)
+}
+
+fn collection_callback<'p, 'a>(
+    program: &'p Program,
+    (module, declaration): (usize, usize),
+    arguments: &'a [Argument],
+    name: &str,
+) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
     if Some(module) != program.core() {
         return None;
     }
     let owner = &program.modules[module];
     let declared = &owner.declarations[declaration];
-    if declared.name != name
-        || !matches!(
-            declared.kind,
-            DeclarationKind::NativeCandidate(Role::Temporal, _)
-        )
-    {
+    if declared.name != name {
         return None;
     }
     let Detail::Callable(signature) = &owner.details[declaration] else {
@@ -200,6 +210,8 @@ pub enum KeyedMapInput {
 
 /// A checked keyed map form whose callback cannot be bound by this adapter.
 pub enum KeyedMapProblem {
+    /// MESH-1.5: each member asks the mesh named at this reference.
+    MeshAsk(Location),
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
     /// A dependent argument supplies the child with a static callable.
@@ -233,6 +245,77 @@ fn deferred_map_splits_dictionary(
 fn takes(ty: &Type, given: &Type) -> bool {
     let (ty, given) = (ty.omission_removed(), given.omission_removed());
     ty == given || matches!(ty, Type::Nullable(payload) if payload.as_ref() == given)
+}
+
+// MAP-2: the same dependent pack keys select fixed and dynamic children.
+fn map_parameters(
+    parameters: &[crate::FunctionParameter],
+) -> impl Iterator<Item = (usize, &crate::FunctionParameter, PackKey)> {
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            item.declared()
+                .is_none_or(|declared| !declared.configuration)
+        })
+        .enumerate()
+        .map(|(ordinal, (parameter, item))| {
+            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
+                PackKey::Name(name.to_string())
+            });
+            (parameter, item, arg_key)
+        })
+}
+
+/// MAP-2, MAP-7: the split inputs of an anonymous fixed-position callback.
+pub(crate) struct FixedSplits<'a> {
+    /// The anonymous function supplied to core's map.
+    pub function: &'a crate::hir::AnonymousFunction,
+    /// Each child parameter and the list supplying its position.
+    pub inputs: Vec<(usize, &'a Expr)>,
+}
+
+/// GEN-39g.1: fixed-size map is written in HGL. Follow the choice made by
+/// core's at_position, leaving whole arguments and the position key alone.
+pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<FixedSplits<'a>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &expr.kind
+    else {
+        return None;
+    };
+    let (module, index) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[index].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    let (signature, _, Callee::Anonymous(function)) =
+        collection_callback(program, (module, index), arguments, "map")?
+    else {
+        return None;
+    };
+    let pack = signature
+        .parameters
+        .iter()
+        .position(|parameter| parameter.name == "args")?;
+    let mut inputs = Vec::new();
+    for (slot, item, key) in map_parameters(&function.template.parameters) {
+        if let Some(arg) = arguments
+            .iter()
+            .find(|arg| arg.parameter == Some(pack) && arg.pack.as_ref() == Some(&key))
+            && let Type::List {
+                element,
+                size: Some(_),
+            } = &arg.value.ty
+            && !takes(item.ty(), &arg.value.ty)
+            && takes(item.ty(), element)
+        {
+            inputs.push((slot, &arg.value));
+        }
+    }
+    Some(FixedSplits { function, inputs })
 }
 
 /// Bind the checked dependent pack to the selected callback's own slots.
@@ -274,6 +357,13 @@ pub fn keyed_map_call<'e>(
     }
     let (signature, callback, target) =
         native_collection_callback(program, callee, arguments, "map")?;
+    // MESH-1.5: a mapped ask needs a mesh member. Keep its site
+    // before binding the hidden arguments of an ordinary child call.
+    if let Some((module, declaration)) = target.declaration()
+        && program.modules[module].declarations[declaration].kind == DeclarationKind::Mesh
+    {
+        return Some(Err(KeyedMapProblem::MeshAsk(callback.at)));
+    }
     let position = |name: &str| {
         signature
             .parameters
@@ -326,23 +416,7 @@ pub fn keyed_map_call<'e>(
     {
         return Some(Err(KeyedMapProblem::FunctionArgument(argument.value.at)));
     }
-    // Each parameter the pack can supply, with its key there.
-    let parameters: Vec<_> = function
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            item.declared()
-                .is_none_or(|declared| !declared.configuration)
-        })
-        .enumerate()
-        .map(|(ordinal, (parameter, item))| {
-            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                PackKey::Name(name.to_string())
-            });
-            (parameter, item, arg_key)
-        })
-        .collect();
+    let parameters: Vec<_> = map_parameters(&function.parameters).collect();
     let given = |arg_key: &PackKey| {
         supplied
             .iter()

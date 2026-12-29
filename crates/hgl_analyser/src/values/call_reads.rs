@@ -24,9 +24,7 @@ use super::references::RefRead;
 use super::slots::{Slot, Takes, takes_any_size};
 use super::{Fact, Read, Typer};
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{
-    self, Callee, EndpointOperation, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
-};
+use crate::hir::{self, Callee, EndpointOperation, ExprKind, Form, Local, LocalId, ValueCategory};
 use crate::program::{Binding, DeclarationKind, InterfaceKind, OperatorRef, Role};
 use crate::types::{
     CallArguments, Detail, FunctionType, GenericKind, NamedKind, Parameter, Signature, Type,
@@ -156,6 +154,7 @@ impl PairScope {
             naming: typer.modes.naming(),
             binding_child: typer.modes.binding_child(),
             designating: typer.modes.designating(),
+            lifted_call: typer.modes.lifted_call(),
             range_bindings: typer.flow.unrolled_range_bindings().to_vec(),
             generic_bindings: typer.flow.bound().to_vec(),
             instance: typer.env.inputs.arguments.clone(),
@@ -251,6 +250,7 @@ impl PairScope {
             && self.naming == typer.modes.naming()
             && self.binding_child == typer.modes.binding_child()
             && self.designating == typer.modes.designating()
+            && self.lifted_call == typer.modes.lifted_call()
             && self.range_bindings == typer.flow.unrolled_range_bindings()
             && self.generic_bindings == typer.flow.bound()
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()
@@ -1444,9 +1444,6 @@ impl<'a> Typer<'a> {
                     "`is_active` takes a direct temporal input of the node".to_string(),
                     "TIME-9",
                 ));
-            } else if self.modes.hook() == Some(Hook::Start) {
-                let input_name = self.flow.locals()[input].name.clone();
-                self.input_lifecycle(Location::new(self.env.file, name.span), &input_name);
             }
             return (
                 ExprKind::Endpoint {

@@ -54,6 +54,8 @@ pub(super) enum ExpressionFit {
     InputPattern,
     /// TYPE-10: an unsized list parameter accepts a sized block tail.
     ListParameter,
+    /// FN-12: keep the connection until the whole argument is lifted.
+    LiftedParameter,
     /// ERR-12, TYPE-14: an intrinsic presence test needs no payload type.
     NullTest,
 }
@@ -685,6 +687,7 @@ pub(super) struct PairScope {
     pub(super) naming: Option<Location>,
     pub(super) binding_child: Option<Location>,
     pub(super) designating: Option<Location>,
+    pub(super) lifted_call: Option<Location>,
     pub(super) range_bindings: Vec<LocalId>,
     pub(super) generic_bindings: Vec<(Location, Argument)>,
     pub(super) instance: Option<InstanceArguments>,

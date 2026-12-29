@@ -128,6 +128,13 @@ impl fn label(held: atomic<label::Share>) -> str => held.id #! operator/impl.unk
 "#,
         ),
     ]);
+    // GEN-39a.4: suggest the whole concrete type at a plain connection.
+    let plain = checked
+        .findings
+        .iter()
+        .find(|f| f.code == "type/type.mismatch")
+        .unwrap();
+    assert!(plain.message.contains("atomic<Share>"));
     let candidate = checked.program.module("m").unwrap().declarations[0].kind;
     let (_, Some(target)) = candidate.candidate().unwrap() else {
         panic!("unbound candidate")
@@ -803,4 +810,252 @@ test names {
             .unwrap();
         assert!(report.message.contains(name), "{}", report.message);
     }
+}
+
+/// GEN-39g.1–3, GEN-42: a helper taking Share reaches only the terminating
+/// block. The helper taking Instrument can get back to its caller.
+#[test]
+fn rounds_in_the_pinned_fragments() {
+    let samples = spec_hgl();
+    let sample = |start: &str| {
+        samples
+            .iter()
+            .find(|s| s.text.trim_start().starts_with(start))
+            .unwrap()
+            .text
+            .as_str()
+    };
+    // The key comes from map, the indexed leg from the captured selector.
+    let basket = sample("module examples.dispatch_basket");
+    let checked = as_annotated("basket.hgl", basket);
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 2);
+
+    let parts = sample("module examples.dispatch_parts");
+    let helper = sample("test by_helper {");
+    let checked = as_annotated("parts.hgl", &format!("{parts}\n{helper}"));
+    assert_eq!(checked.findings[0].primary, "worth");
+
+    // GEN-39g.2,5: the unknown struct reaches the block even though every
+    // known struct has a candidate. FN-3 must not report a second error.
+    let block = sample("test by_block {");
+    let source = format!(
+        "module m\nabstract struct Instrument {{ id: str }}\nstruct Share : Instrument {{}}\n{block}"
+    );
+    let checked = as_annotated("m.hgl", &source);
+    assert_eq!(checked.findings[0].primary, "named");
+}
+
+/// GEN-39g.1,4: even a concrete selector requires a switch on a round.
+/// Both the let and the null test preserve the projected field.
+#[test]
+fn a_concrete_part_still_switches() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Link : Item { next: atomic<Link?> = null }
+dispatch size_of(x: atomic<Item>) -> i64
+impl fn size_of(x: atomic<Link>) -> i64 {
+    let tail = x.next
+    return if tail != null { size_of(tail) + 1 } else { 1 }
+}
+fn count_links(x: atomic<Link>) -> i64 => size_of(x)
+test links {
+    assert eval count_links(x: [Link()]) == [1]
+}
+"#,
+    )]);
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 1);
+}
+
+/// GEN-39g.2–3: a terminating ordinary condition cannot justify giving the
+/// whole selector back. A function argument counts even when ignored.
+#[test]
+fn an_alias_and_a_bare_function_do_not_show_parts() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+struct B : Item {}
+dispatch label(x: atomic<Item>) -> str
+fn ignore(f: fn(atomic<Item>) -> str) -> str => "unused"
+impl fn label(x: atomic<A>) -> str {
+    let same = x
+    return if false { label(same) } else { "a" } #! operator/dispatch.recursive GEN-39g
+}
+impl fn label(x: atomic<B>) -> str => ignore(label) #! operator/dispatch.recursive GEN-39g
+fn show(x: atomic<Item>) -> str => label(x)
+test calls {
+    assert eval show(x: [A()]) == ["a"]
+    assert eval show(x: [B()]) == ["unused"]
+}
+"#,
+    )]);
+    assert!(checked.findings.iter().all(|f| f.primary == "label"));
+}
+
+/// GEN-39g.7: an atomic collection leaves its entries and positions plain.
+#[test]
+fn advise_atomic_elements_at_collection_reads() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item {}
+dispatch label(x: atomic<Item>) -> str => "item"
+fn entry(xs: atomic<dict<str, A>>, key: str) -> str =>
+    label(xs[key]) #! type/type.mismatch EXPR-5
+fn position(xs: atomic<list<A>>, i: i64) -> str =>
+    label(xs[i]) #! type/type.mismatch EXPR-5
+"#,
+    )]);
+    for finding in checked.findings {
+        assert!(finding.message.contains("atomic<A>"), "{}", finding.message);
+    }
+}
+
+/// GEN-39g.2–3: the block's invocation of f closes the round through
+/// either a named function or the call inside an anonymous function.
+#[test]
+fn callbacks_close_rounds_through_the_default() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+dispatch d(x: atomic<Item>, f: fn(atomic<Item>) -> str) -> str => f(x)
+fn bounce(x: atomic<Item>) -> str => d(x, bounce) #! operator/dispatch.recursive GEN-39g
+fn indirect(x: atomic<Item>) -> str =>
+    d(x, fn(y: atomic<Item>) => indirect(y)) #! operator/dispatch.recursive GEN-39g
+test loop_back {
+    assert eval bounce(x: [Leaf()]) == ["leaf"]
+    assert eval indirect(x: [Leaf()]) == ["leaf"]
+}
+"#,
+    )]);
+    assert!(checked.findings.iter().all(|f| f.primary == "d"));
+}
+
+/// GEN-39g.2–3, GEN-42, FN-19: the spread binds the target during the
+/// instance read. Only the argument supplying label should be reported.
+#[test]
+fn a_reflected_spread_keeps_the_supplied_dispatch_site() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+fn relay<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)
+dispatch label(x: atomic<Item>) -> str
+impl fn label(x: atomic<Leaf>) -> str =>
+    relay(label, x) #! operator/dispatch.recursive GEN-39g
+fn show(x: atomic<Item>) -> str => label(x)
+test spread {
+    assert eval show(x: [Leaf()]) == ["leaf"]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "label");
+}
+
+/// GEN-39g.2–3, GEN-42: the invoked closure keeps its lexical selector.
+/// Even when CTRL-16 introduces f(x) only on rereading the chosen branch,
+/// the bare dispatch has just one offending site, where it is supplied.
+#[test]
+fn invoking_a_callback_does_not_add_another_dispatch_site() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Link : Item { next: atomic<Item?> = null }
+struct Leaf : Item {}
+dispatch worth(x: atomic<Item>, n: i64) -> i64 => n
+fn invoke(f: fn(i64) -> i64, n: i64) -> i64 => f(n)
+impl fn worth(x: atomic<Link>, n: i64) -> i64 =>
+    invoke(fn(i: i64) => worth(not_null(x.next), i), n)
+fn value(x: atomic<Item>, n: i64) -> i64 => worth(x, n)
+dispatch label(x: atomic<Item>) -> str => "item"
+fn apply<T>(f: fn(atomic<Item>) -> str, x: atomic<Item>, v: T) -> str =>
+    if T is i64 { f(x) } else { "unused" }
+impl fn label(x: atomic<Link>) -> str =>
+    apply(label, not_null(x.next), 1) #! operator/dispatch.recursive GEN-39g
+fn show(x: atomic<Item>) -> str => label(x)
+test calls {
+    let link = Link(next: Leaf())
+    assert eval value(x: [link], n: [1]) == [1]
+    assert eval show(x: [link]) == ["item"]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "label");
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.iter().map(|t| t.rounds.len()).sum::<usize>(), 1);
+}
+
+/// GEN-39g.1, MAP-2, MAP-7: the list is a dictionary entry. Its child
+/// contributes a part, while the second argument reaches the callback whole.
+#[test]
+fn a_fixed_map_splits_only_the_list_input() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+struct Leg { on: atomic<Item?> = null }
+struct Basket : Item { groups: atomic<dict<str, list<Leg, 2>>> }
+dispatch worth(x: atomic<Item>) -> i64 => 1
+impl fn worth(x: atomic<Basket>) -> i64 {
+    let legs = x.groups["pair"]
+    let values = map(fn(leg: Leg) => worth(not_null(leg.on)), legs)
+    let bad = map(fn(leg: Leg, root: atomic<Basket>) => worth(root), legs, x) #! operator/dispatch.recursive GEN-39g
+    return values[0] + bad[1]
+}
+fn value(x: atomic<Item>) -> i64 => worth(x)
+test groups {
+    assert eval value(x: [Leaf()]) == [1]
+}
+"#,
+    )]);
+    assert_eq!(checked.findings[0].primary, "worth");
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 1);
+}
+
+/// GEN-39e.5, GEN-39g.4: the same written call enters A from B but is
+/// on a round only in A. Only A needs the switch.
+#[test]
+fn a_round_belongs_to_one_caller_instance() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct A : Item { next: atomic<A?> = null }
+struct B : Item { next: atomic<A?> = null }
+dispatch depth(x: atomic<Item>) -> i64
+impl fn depth<T>(x: atomic<T>) -> i64 requires T in {A, B} {
+    let tail = x.next
+    return if tail != null { depth(tail) + 1 } else { 1 }
+}
+fn measure(x: atomic<Item>) -> i64 => depth(x)
+test both {
+    assert eval measure(x: [B(next: A()), A()]) == [2, 1]
+}
+"#,
+    )]);
+    let table = &checked.program.dispatch_tables[0];
+    assert_eq!(table.choices.len(), 2);
+    let [(caller, _)] = table.rounds.as_slice() else {
+        panic!("{:?}", table.rounds)
+    };
+    let (a, target) = table
+        .choices
+        .iter()
+        .find(|(ty, _)| ty.to_string() == "A")
+        .unwrap();
+    assert_eq!(caller.declaration, target.declaration);
+    let expected = hgl_analyser::instance_set::TypeKey::of(&checked.program, a);
+    assert_eq!(
+        caller.generics,
+        [hgl_analyser::instance_set::GenericArg::Type(expected)]
+    );
 }

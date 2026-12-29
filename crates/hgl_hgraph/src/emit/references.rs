@@ -15,7 +15,7 @@
 //! | `valid(pair.left)`, `modified(items[idx])`, `all_valid(pair)` of a `ref` parameter | the call written for any endpoint, which the library answers of the reference itself: nothing of the endpoint it designates is seen through it (TIME-10; `::hglrt::ReferenceChild`) |
 //! | `-> ref i64`, a `ref` result | hgraph's `REF` output, `::hgraph::Out<::hgraph::REF<...>>`; the wiring function gives it as a connection of T, `.as<::hgraph::TS<...>>()`, to which an ordinary reader is bound as hgraph binds a reader of a `REF` |
 //! | `return low` of a whole `ref` parameter | `out_.set(::hglrt::designation(low));`: what it designates as the `return` runs, which the result keeps until the node writes it again |
-//! | `return price` of an input that is no `ref` parameter | the input is given to the node again as an active `REF` input (`designated_00_`). The node keeps its choice in state (`designates_`) and mirrors the reference's binding and invalidation (`::hglrt::follow_designation`) without running a handler for that wake |
+//! | `return price` of an input that is no `ref` parameter | the input is given to the node again as an active `REF` input (`designated_00_`). The node keeps its choice in state (`designates_`) and publishes the selected binding or an empty designation (`::hglrt::designation`) without running a handler for that wake |
 //! | `return items[idx]` of a position of a fixed list of an ordinary input | each position given to the node again, `::hglrt::element_port(items, 0)`, as a `REF` input it follows as it follows an input (`designated_01_0_`); the index checked (`::hglrt::designated_position`), and the position it names published (`::hglrt::designation_of`) |
 //! | `return book[key]` of an ordinary dictionary input | a structural view of the input and the selected key in node state (`::hglrt::designate_key`); membership and binding changes refresh the designation (FN-16) |
 //! | `return pair.left` of a field of a struct input, or `return pair[1]` of a position of a tuple input | the designated field port, `::hglrt::field_port<0>(pair)`, given as a `REF` input the node follows (`designated_01_f0_`) |
@@ -416,12 +416,12 @@ impl Emitter<'_> {
                      {inner}{INDENT}::{lib}::refresh_element_designation({view}, {STATE}.modify().{view}, {OUT});\n{inner}}}\n"
                 ));
             } else {
-                // MAP-8, END-4, FN-16: when a split disappears the node
-                // wakes, but its projected REF can already be unbound with
-                // neither event flag set. Withdraw only the selected path.
+                // MAP-8, FN-16, TIME-10: a lost split can leave its REF
+                // unbound with neither event flag set. Publish an empty
+                // designation and keep following the selected path.
                 text.push_str(&format!(
                     "{inner}if ({DESIGNATES} == {place} && (::{lib}::ticked({view}) || !{view}.valid()))\n{inner}{{\n\
-                     {inner}{INDENT}::{lib}::follow_designation({view}, {OUT});\n{inner}}}\n"
+                     {inner}{INDENT}{OUT}.set(::{lib}::designation({view}));\n{inner}}}\n"
                 ));
             }
         }
@@ -608,8 +608,6 @@ impl Emitter<'_> {
         let following = followed(follow::candidates(signature, body));
         let namespace = runtime::NAMESPACE;
         let admitted = self.admitted_designation(&indent);
-        let follow =
-            |view: &str| format!("{indent}::{namespace}::follow_designation({view}, {OUT});\n");
         let Some(Designation { local, path, .. }) = follow::write(signature, body, value) else {
             self.unsupported(value.at, "a designation of this child");
             return None;
@@ -639,8 +637,9 @@ impl Emitter<'_> {
                     return None;
                 };
                 Some(format!(
-                    "{admitted}{indent}{DESIGNATES} = {place};\n{}",
-                    follow(&endpoint.follower())
+                    "{admitted}{indent}{DESIGNATES} = {place};\n\
+                     {indent}{OUT}.set(::{namespace}::designation({}));\n",
+                    endpoint.follower()
                 ))
             }
             Path::Position { extent, index } => {

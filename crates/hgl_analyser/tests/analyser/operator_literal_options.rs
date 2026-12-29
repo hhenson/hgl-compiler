@@ -441,8 +441,9 @@ test observed { assert same2<bool>(true, 1) == 1.5 }
 }
 
 /// GEN-5, EXPR-9 and WRITE-7: report exactly the ambiguous literal in
-/// a successful call. A typed input, sole viable reading or acknowledged
-/// warning needs no report.
+/// a successful call. A typed input or sole viable reading needs no report.
+/// ERR-10: the warning is the compiler's own (#4062), so it is not
+/// catalogued and naming it to `@suppress_warning` is `warning.unknown`.
 #[test]
 fn a_viable_alternate_set_warns_at_the_selected_literal() {
     let checked = common::module(concat!(
@@ -462,8 +463,10 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:8:33 warning/operator.sequence_reading GEN-5",
-            "m.hgl:8:50 warning/operator.sequence_reading GEN-5",
+            "m.hgl:8:33 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:8:50 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:11:19 name/warning.unknown ERR-10",
+            "m.hgl:12:38 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -496,8 +499,8 @@ fn exact_integer_fits_count_within_the_selected_sequence_reading() {
             [
                 "m.hgl:6:27 operator/operator.no_candidate GEN-5",
                 "m.hgl:7:39 operator/operator.no_candidate GEN-5",
-                "m.hgl:8:43 warning/operator.sequence_reading GEN-5",
-                "m.hgl:9:42 warning/operator.sequence_reading GEN-5",
+                "m.hgl:8:43 local:warning/operator.sequence_reading GEN-5",
+                "m.hgl:9:42 local:warning/operator.sequence_reading GEN-5",
             ],
             "{}",
             checked.report
@@ -517,7 +520,7 @@ fn a_disabled_set_type_fit_does_not_set_the_lists_precision() {
     let both = common::module(&[operator, exact, set, list, call].concat());
     assert_eq!(
         both.summary(),
-        ["m.hgl:6:42 warning/operator.sequence_reading GEN-5"],
+        ["m.hgl:6:42 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         both.report
     );
@@ -591,8 +594,8 @@ fn all_list_readings_dominate_crossed_ones_as_a_group() {
         assert_eq!(
             checked.summary(),
             [
-                "m.hgl:6:32 warning/operator.sequence_reading GEN-5",
-                "m.hgl:6:36 warning/operator.sequence_reading GEN-5",
+                "m.hgl:6:32 local:warning/operator.sequence_reading GEN-5",
+                "m.hgl:6:36 local:warning/operator.sequence_reading GEN-5",
             ],
             "{}",
             checked.report
@@ -631,8 +634,8 @@ fn dictionary_keys_and_values_warn_at_the_inner_literal() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:8:37 warning/operator.sequence_reading GEN-5",
-            "m.hgl:9:31 warning/operator.sequence_reading GEN-5",
+            "m.hgl:8:37 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:31 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -651,7 +654,7 @@ fn public_input_context_only_fixes_the_literals_it_types() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:65 warning/operator.sequence_reading GEN-5"],
+        ["m.hgl:5:65 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         checked.report
     );
@@ -682,10 +685,10 @@ fn brackets_given_to_an_any_are_a_list_reading() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:14:29 warning/operator.sequence_reading GEN-5",
-            "m.hgl:15:33 warning/operator.sequence_reading GEN-5",
-            "m.hgl:16:32 warning/operator.sequence_reading GEN-5",
-            "m.hgl:17:35 warning/operator.sequence_reading GEN-5",
+            "m.hgl:14:29 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:15:33 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:16:32 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:17:35 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -694,6 +697,52 @@ fn brackets_given_to_an_any_are_a_list_reading() {
         checked
             .report
             .contains("read as a list (`list<i64>`) and a set reading also fits"),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, GEN-5g: an any payload and a block tail that names a local
+/// keep the default list ahead of the competing set (#2526).
+#[test]
+fn a_default_list_survives_a_tag_or_a_local_binding() {
+    let checked = module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:any)->i64=>1\n",
+        "impl const fn pick(x:set<i64>)->i64=>2\n",
+        "operator tagged<T>(x:T)->i64\n",
+        "impl const fn tagged(x:result<any,error>)->i64=>1\n",
+        "impl const fn tagged(x:result<set<i64>,error>)->i64=>2\n",
+        "const fn payload()->i64=>tagged(ok([1]))\n",
+        "const fn local()->i64=>pick({ let n = 1\n",
+        "    [n,2] })\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:36 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:10:5 local:warning/operator.sequence_reading GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(common::selected(&checked, "local"), ["pick(any)"]);
+}
+
+/// GEN-5g, CTRL-10: the explicit tuple fixes the first list only. The
+/// second list needs the local binding from the block where it was read.
+#[test]
+fn an_explicit_tuple_keeps_the_block_default_in_its_any_slot() {
+    let checked = module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:tuple<list<i64>,any>)->i64=>1\n",
+        "impl const fn pick(x:tuple<list<i64>,set<i64>>)->i64=>2\n",
+        "const fn local()->i64=>pick<tuple<list<i64>,any>>(([1], { let j = 3\n",
+        "    [j] }))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:5 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         checked.report
     );
@@ -769,8 +818,8 @@ fn tagged_payload_choices_follow_the_candidate_result_type() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:31 warning/operator.sequence_reading GEN-5",
-            "m.hgl:6:40 warning/operator.sequence_reading GEN-5",
+            "m.hgl:6:31 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:6:40 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -795,7 +844,7 @@ fn brace_collections_compare_only_their_nested_bracketed_literals() {
         checked.summary(),
         [
             "m.hgl:5:26 operator/operator.ambiguous GEN-5",
-            "m.hgl:9:30 warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:30 local:warning/operator.sequence_reading GEN-5",
         ],
         "{}",
         checked.report
@@ -813,7 +862,7 @@ fn a_comprehension_compares_its_entry_and_leaves_the_iterable_alone() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:52 warning/operator.sequence_reading GEN-5"],
+        ["m.hgl:5:52 local:warning/operator.sequence_reading GEN-5"],
         "{}",
         checked.report
     );

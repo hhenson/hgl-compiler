@@ -361,14 +361,17 @@ impl Emitter<'_> {
         if let Some((place, written)) = &scope.read_as
             && place == value
         {
-            // EXPR-3: "A compound assignment reads its existing target",
-            // its left operand, first (EXPR-13); a read of a list's
-            // element is checked, and may fail (EXPR-7).
+            // EXPR-18: use the target bound after evaluating the right
+            // operand. Looking up a list element can fail (EXPR-7).
             scope.read = true;
             if reads_an_element(place) {
                 scope.acted = true;
             }
             return written.clone();
+        }
+        if let Some(inner) = hgl_lower::code::struct_operand(value) {
+            self.expression(scope, inner);
+            return self.missing_reason(value.at, &reasons::STRUCT_TEST);
         }
         // END-11: a part of `out`, whatever forms the way to it has.
         if let ExprKind::ChildEndpoint {
@@ -544,11 +547,6 @@ impl Emitter<'_> {
                 } else {
                     format!("(!({tested}).has_value())")
                 }
-            }
-            // EXPR-34: not written yet (hgl-compiler#2779, part 4).
-            ExprKind::StructTest { value: inner, .. } | ExprKind::ProvedStruct(inner) => {
-                self.expression(scope, inner);
-                self.missing_reason(value.at, &reasons::STRUCT_TEST)
             }
             // ERR-4: `error(message: text, code: code)`, with no context.
             // EXPR-2: the two in the order written, named arguments in

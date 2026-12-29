@@ -15,7 +15,7 @@ test traces {
 
 test assignments {
     var n = 7
-    # expect-error(operator, "operator.no_candidate")
+    # expect-error(type, "sequence.context_type")
     # expect-error(name, "name.unknown")
     # expect-error(parse, "syntax.expected_token")
     n //={zero: .fail} 2

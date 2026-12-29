@@ -647,6 +647,7 @@ name = "hgl_release_notes"
 version = "2026.12.18"
 dependencies = [
  "serde",
+ "tempfile",
  "toml",
 ]
 
