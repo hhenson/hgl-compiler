@@ -277,6 +277,21 @@ pub struct DispatchTable {
     pub rounds: Vec<(crate::InstanceKey, Location)>,
 }
 
+impl DispatchTable {
+    /// Each implementation that the table can choose, once: those of
+    /// `choices` in their order, then `default`.
+    pub fn implementations(&self) -> Vec<&DispatchTarget> {
+        let mut found: Vec<&DispatchTarget> = Vec::new();
+        let chosen = self.choices.iter().map(|(_, target)| target);
+        for target in chosen.chain(&self.default) {
+            if !found.contains(&target) {
+                found.push(target);
+            }
+        }
+        found
+    }
+}
+
 type KeyOrders = HashMap<(String, String), Vec<usize>>;
 
 /// Every module found in the files analysed, in order of module path.

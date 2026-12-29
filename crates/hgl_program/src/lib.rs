@@ -134,6 +134,8 @@ pub mod codes {
     /// GEN-40: a warning. Structs that a mesh's key does not tell apart
     /// have candidates of their own.
     pub const MESH_KEY_STRUCT: &str = "mesh.key_struct";
+    /// MESH-10: no mesh asks the called mesh in line, and it asks none.
+    pub const MESH_NO_ASK: &str = "mesh.no_ask";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
     pub const DISPATCH_SELECTOR: &str = "dispatch.selector";
     /// GEN-39g: a call on a round must select a part.

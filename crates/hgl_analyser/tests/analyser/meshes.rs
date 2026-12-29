@@ -1,7 +1,7 @@
 //! MESH-1, MESH-9 and MESH-10 at the declaration and at an ask, and the
 //! candidates of a mesh with the one that a key takes (GEN-40).
 
-use crate::common::marked;
+use crate::common::{check, marked};
 use hgl_analyser::DeclarationKind;
 
 /// MESH-1.1–2: even an unused signature must have a key and a fallible result.
@@ -891,4 +891,33 @@ impl fn by_both(what: atomic<Option>) -> result<i64, error> => ok(1)
         .report
         .matches("a candidate for a struct below the key's");
     assert_eq!(related.count(), 3, "{}", checked.report);
+}
+
+/// GEN-13d, MESH-9.5: generic arguments that change without end reject where
+/// the program is compiled, in the block and in a candidate.
+#[test]
+fn a_mesh_that_asks_for_ever_new_arguments_rejects() {
+    for implementation in [
+        "mesh quote<const N: i64>(id: str) -> result<i64, error> => quote<(N + 1)>(id)",
+        "mesh quote<const N: i64>(id: str) -> result<i64, error>\n\
+         impl fn quote<const N: i64>(id: str) -> result<i64, error> => quote<(N + 1)>(id)",
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!(
+                "module m\n{implementation}\n\
+                 fn first(id: str) -> result<i64, error> => quote<0>(id)\n\
+                 test t {{ assert eval first(id: [\"a\"]) == [_, ok(1)] }}\n"
+            ),
+        )]);
+        let found = checked.summary();
+        assert!(!found.is_empty(), "{implementation}");
+        for report in found {
+            assert!(
+                report.contains("type/generic.instance_limit"),
+                "{}",
+                checked.report
+            );
+        }
+    }
 }

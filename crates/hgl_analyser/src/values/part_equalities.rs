@@ -743,6 +743,8 @@ pub(crate) fn part_call(
         declaration,
         generics,
         type_packs,
+        defaulted,
+        operator_defaulted,
         requirements,
     } = called
     else {
@@ -772,7 +774,8 @@ pub(crate) fn part_call(
                 declaration: *declaration,
                 generics: generics.clone(),
                 type_packs: type_packs.clone(),
-                defaulted: Vec::new(),
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
                 requirements: requirements.clone(),
                 test_candidates: scope,
             },
@@ -913,7 +916,7 @@ enum Kept {
         /// Where the call is written.
         at: Location,
         /// The function or operator candidate it selected.
-        callee: Callee,
+        callee: Box<Callee>,
         /// The types of its arguments, which tell its reading from
         /// another of the site (CTRL-12).
         arguments: Vec<Type>,
@@ -1201,7 +1204,7 @@ impl<'a> Typer<'a> {
                 ..
             } => callbacks.push(Kept::Call {
                 at: expression.at,
-                callee: callee.clone(),
+                callee: Box::new(callee.clone()),
                 arguments: arguments
                     .iter()
                     .map(|argument| argument.value.ty.clone())
