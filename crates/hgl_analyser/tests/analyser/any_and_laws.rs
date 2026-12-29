@@ -1963,6 +1963,98 @@ fn a_witness_is_the_one_that_an_instance_takes() {
 }
 
 #[test]
+fn several_anys_that_take_one_entry_have_a_first() {
+    // GEN-10b.5, GEN-17a: the same `any` twice, a key that is stated, and what
+    // a filter leaves.
+    let twice = "any p in arg_keys(Ts) { s == p } && any q in arg_keys(Ts) { q == s }";
+    let tied = "any p in arg_keys(Ts) { s == p } && any q in arg_keys(Ts) { t == q } && s == t";
+    let stated = " requires \"a\" in arg_keys(Us)";
+    for (asked, bounds, stated, holds) in [
+        (twice, "{1}", stated, true),
+        (twice, "{1:*}", "", true),
+        (twice, "", "", false),
+        (tied, "{1}", stated, true),
+        // GEN-2d.2: a name of the pack comes before the default of `t`.
+        (
+            "any q in arg_keys(Ts) { t == q } && s == \"x\"",
+            "{1:*}",
+            "",
+            true,
+        ),
+        (
+            "any q in arg_keys(Ts) { t == q } && s == t",
+            "{1}",
+            stated,
+            true,
+        ),
+        (
+            "any q in arg_keys(Ts) { t == q } && s == \"x\"",
+            "",
+            "",
+            false,
+        ),
+        // Which key is first is not known.
+        (&format!("{tied} && s == \"a\""), "{2}", stated, true),
+        (&format!("{twice} && s != \"b\""), "{1}", stated, true),
+        (&format!("{twice} && s != \"a\""), "{1}", stated, false),
+    ] {
+        let source = format!(
+            "module m\nconst fn label<const s: str, const t: str = \"\", ...Ts>(xs: ...{{Ts}}) -> str requires {asked} => s\n\
+             const fn relay<...Us{bounds}>(xs: ...{{Us}}) -> str{stated} => label(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+    let one = "any i in arg_keys(Ts) { A == i } && any j in arg_keys(Ts) { j == A }";
+    let two = "any i in arg_keys(Ts) { A == i } && any j in arg_keys(Ts) { B == j }";
+    for (asked, bounds, holds) in [
+        (format!("{one} && A in {{99}}"), "{100}", true),
+        (format!("{one} && A in {{100}}"), "{100}", false),
+        (format!("{two} && A == B && A in {{99}}"), "{100}", true),
+        (
+            format!("{two} && A in {{99}} && B in {{98}} && A != B"),
+            "{100}",
+            true,
+        ),
+        (
+            format!("{two} && A in {{98, 99}} && B in {{98, 99}} && A != B"),
+            "{100}",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<const A: i64, const B: i64 = 0, ...Ts>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us{bounds}>(xs: ...Us) -> i64 => need(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+#[test]
+fn a_set_binds_only_what_each_of_its_alternatives_names() {
+    // GEN-10b.2: with a pack and without one.
+    // Another `any` may bind what the set only reads (GEN-3c.3).
+    let beside = " && any S in types(Ts) { S == list<K> }";
+    for (set, beside, holds) in [
+        ("{i64, list<K>}", "", false),
+        ("{set<K>, list<K>}", "", true),
+        ("{i64, list<K>}", beside, true),
+        ("{str, list<K>}", beside, true),
+        ("{str, set<K>}", beside, false),
+    ] {
+        for call in ["7, [1], ...xs", "7, [1]"] {
+            let source = format!(
+                "module m\nconst fn need<K, ...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ T in {set} }}{beside} => 1\n\
+                 const fn relay<...Us>(xs: ...Us) -> i64 => need({call})\n"
+            );
+            let read = check(&[("m.hgl", &source)]);
+            assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+        }
+    }
+}
+
+#[test]
 fn a_call_that_gives_a_pack_on_leaves_no_unstated_law_to_a_default() {
     // GEN-18b condition 5, GEN-8: with a `requires` or none, and once (ERR-9).
     let source = |asked: &str, stated: &str, call: &str, used: &str| {

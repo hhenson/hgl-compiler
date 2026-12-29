@@ -34,7 +34,16 @@ enum Takes {
     Never,
     /// It holds with each of these: the alternative, the parameter and its value.
     With(Vec<(usize, usize, Argument)>),
-    Untold,
+    /// It is not known to hold; the alternatives before this one do not.
+    Untold(usize),
+}
+
+/// The search of one group.
+struct Search {
+    /// The trials it has left.
+    trials: usize,
+    /// Whether a first choice, a parameter and its value, may hold.
+    judged: Vec<(usize, Argument, bool)>,
 }
 
 impl Asked<'_> {
@@ -60,9 +69,12 @@ impl Typer<'_> {
         let mut found = call.found.clone();
         let mut untold = Vec::new();
         for group in self.searched_groups(asked, call) {
-            let mut trials = TRIALS;
+            let mut search = Search {
+                trials: TRIALS,
+                judged: Vec::new(),
+            };
             let states = (&found[..], &found[..]);
-            if let Some(held) = self.witness_found(asked, call, &group, states, &mut trials) {
+            if let Some(held) = self.witness_found(asked, call, &group, states, &mut search) {
                 found = held;
             } else {
                 let told = |&slot: &usize| self.any_entry_binds(asked, call, slot);
@@ -164,7 +176,7 @@ impl Typer<'_> {
         call: &Pending,
         group: &Connected,
         (base, found): (&[Option<Argument>], &[Option<Argument>]),
-        trials: &mut usize,
+        search: &mut Search,
     ) -> Option<Vec<Option<Argument>>> {
         let mut found = found.to_vec();
         self.close(asked, call, &mut found);
@@ -178,25 +190,29 @@ impl Typer<'_> {
             return None;
         }
         if group.slots.iter().all(|&slot| found[slot].is_some()) {
-            return (self.first_for_each(asked, call, group, (base, &found), trials))
+            return (self.first_for_each(asked, call, group, (base, &found), search))
                 .then_some(found);
         }
-        // GEN-10b.1, GEN-10b.3: an `any` binds the one parameter in its body
-        // that nothing has resolved.
+        // GEN-10b.1–3: an `any` binds the one parameter in its body that nothing
+        // has resolved, and a set only one that each of its alternatives names.
         let slot = {
             let solver = self.solver(asked, &call.type_packs);
             (group.terms.iter().filter(|term| binding_any(term)))
-                .filter_map(|any| match solver.open_slots(any, &found)[..] {
-                    [slot] if group.slots.contains(&slot) => Some(slot),
-                    _ => None,
+                .filter_map(|any| {
+                    let body = any.iteration_body()?.condition_term();
+                    let open = solver.open_slots(any, &found);
+                    let &[slot] = &open[..] else { return None };
+                    let binds =
+                        group.slots.contains(&slot) && solver.can_supply_slot(any, &body, slot);
+                    binds.then_some(slot)
                 })
                 .min()?
         };
         for value in self.witnesses(asked, &call.type_packs, slot) {
-            *trials = trials.checked_sub(1)?;
+            search.trials = search.trials.checked_sub(1)?;
             let mut found = found.clone();
             found[slot] = Some(value);
-            let held = self.witness_found(asked, call, group, (base, &found), trials);
+            let held = self.witness_found(asked, call, group, (base, &found), search);
             if held.is_some() {
                 return held;
             }
@@ -206,16 +222,28 @@ impl Typer<'_> {
 
     /// GEN-3c.3, GEN-10b.5: whether `found` is the first for every `any` of
     /// `group` in each instance. Where the `any`s take different ones, an
-    /// instance binds none. One `any` alone always has a first.
+    /// instance binds none. One `any` alone always has a first, and so have those
+    /// that ask the same of one parameter.
     fn first_for_each(
         &mut self,
         asked: &Asked<'_>,
         call: &Pending,
         group: &Connected,
         (base, found): (&[Option<Argument>], &[Option<Argument>]),
-        trials: &mut usize,
+        search: &mut Search,
     ) -> bool {
-        let anys: Vec<_> = group.terms.iter().filter(|t| binding_any(t)).collect();
+        let mut anys: Vec<_> = group.terms.iter().filter(|t| binding_any(t)).collect();
+        let mut seen = Vec::new();
+        anys.retain(|any| {
+            let generics = asked.signature.generics.iter();
+            let of = |at| Some((at, self.entry_itself(any, at)?));
+            let Some(asks) = generics.map(|generic| generic.at).find_map(of) else {
+                return true;
+            };
+            let first = !seen.contains(&asks);
+            seen.push(asks);
+            first
+        });
         if anys.len() < 2 {
             return true;
         }
@@ -228,23 +256,32 @@ impl Typer<'_> {
                 let first = match taken {
                     Takes::Always(first) => Some(first),
                     Takes::Never => None,
-                    Takes::With(_) | Takes::Untold => return false,
+                    Takes::With(_) | Takes::Untold(_) => return false,
                 };
                 // What another binding takes before that would be first for it.
                 let before = match self.takes(asked, call, any, entry, &base) {
                     Takes::Never => Vec::new(),
                     Takes::With(offers) => offers,
                     Takes::Always(alternative) if first == Some(alternative) => Vec::new(),
-                    Takes::Always(_) | Takes::Untold if first == Some(0) => Vec::new(),
-                    Takes::Always(_) | Takes::Untold => return false,
+                    Takes::Untold(from) if first.is_some_and(|first| first <= from) => Vec::new(),
+                    Takes::Always(_) if first == Some(0) => Vec::new(),
+                    Takes::Always(_) | Takes::Untold(_) => return false,
                 };
                 for (alternative, slot, value) in before {
                     if first.is_some_and(|first| first <= alternative) {
                         continue;
                     }
-                    let mut other = base.clone();
-                    other[slot] = Some(value);
-                    if self.may_hold(asked, call, group, other, trials) {
+                    let judged = (search.judged.iter())
+                        .find(|(of, choice, _)| *of == slot && *choice == value)
+                        .map(|(_, _, may)| *may);
+                    let may = judged.unwrap_or_else(|| {
+                        let mut other = base.clone();
+                        other[slot] = Some(value.clone());
+                        let may = self.may_hold(asked, call, group, other, search);
+                        search.judged.push((slot, value, may));
+                        may
+                    });
+                    if may {
                         return false;
                     }
                 }
@@ -278,8 +315,10 @@ impl Typer<'_> {
             return Takes::Never;
         }
         let offers = self.solver(asked, &packs).offers(any, found);
+        let possible = offers.as_ref().and_then(|offers| offers.first_possible);
+        let from = possible.map_or(0, |(_, alternative)| alternative);
         let Some(offers) = offers.filter(|offers| offers.complete) else {
-            return Takes::Untold;
+            return Takes::Untold(from);
         };
         // An equality has one alternative. The solver offers none for a member of
         // the body's pack, which is itself all the same.
@@ -297,7 +336,7 @@ impl Typer<'_> {
             return if held == Some(true) && first {
                 Takes::Always(known.rank().1)
             } else {
-                Takes::Untold
+                Takes::Untold(from)
             };
         }
         let offered: Vec<_> = (offers.matches.into_iter())
@@ -308,7 +347,7 @@ impl Typer<'_> {
             })
             .collect();
         if offered.is_empty() {
-            return Takes::Untold;
+            return Takes::Untold(from);
         }
         Takes::With(offered)
     }
@@ -321,12 +360,8 @@ impl Typer<'_> {
         call: &Pending,
         group: &Connected,
         mut found: Vec<Option<Argument>>,
-        trials: &mut usize,
+        search: &mut Search,
     ) -> bool {
-        let Some(left) = trials.checked_sub(1) else {
-            return true;
-        };
-        *trials = left;
         self.close(asked, call, &mut found);
         let (generics, _) = said(asked.signature, &found, &call.type_packs);
         let given = (&generics[..], &call.type_packs[..]);
@@ -335,18 +370,23 @@ impl Typer<'_> {
         {
             return false;
         }
+        // Only what no settled conjunct refutes takes a trial.
+        let Some(left) = search.trials.checked_sub(1) else {
+            return true;
+        };
+        search.trials = left;
         (group.terms.iter().filter(|term| binding_any(term))).all(|any| {
             let (entries, all) = self.known_entries(asked, &call.type_packs, any);
             !all || (entries.iter()).any(|entry| {
                 let offers = match self.takes(asked, call, any, entry, &found) {
                     Takes::Never => return false,
-                    Takes::Always(_) | Takes::Untold => return true,
+                    Takes::Always(_) | Takes::Untold(_) => return true,
                     Takes::With(offers) => offers,
                 };
                 offers.into_iter().any(|(_, slot, value)| {
                     let mut found = found.clone();
                     found[slot] = Some(value);
-                    self.may_hold(asked, call, group, found, trials)
+                    self.may_hold(asked, call, group, found, search)
                 })
             })
         })
@@ -355,7 +395,8 @@ impl Typer<'_> {
     /// The entries of the pack that `any` reads which every instance has in the
     /// same place, each as a pack of its own, and whether those are all: an
     /// entry that the call writes, and a member of a pack given on below its
-    /// fewest. The name of a member is not known.
+    /// fewest. The name of a member is known only where it is the one entry of its
+    /// pack, and the body states its key.
     fn known_entries(
         &self,
         asked: &Asked<'_>,
@@ -381,17 +422,24 @@ impl Typer<'_> {
                 entries.push(one(key.clone(), ty.clone()));
                 continue;
             };
+            let given = self.given_pack(at);
+            let name = match &given.keys[..] {
+                [ConstantValue::Str(name)] if given.most == Some(1) => Some(name),
+                _ => None,
+            };
+            let told = !keys || name.is_some() || asked.counts(pack.parameter);
             let source = own.iter().find(|own| own.at == at);
-            let Some(source) = source.filter(|_| !keys || asked.counts(pack.parameter)) else {
+            let Some(source) = source.filter(|_| told) else {
                 return (entries, false);
             };
-            let given = self.given_pack(at);
             let known = given.fewest.min(TRIALS as u64);
             let named = keyed_by_name(program, at);
             for index in 0..known {
                 let of = (at, source.name.clone());
                 let member = indexed_member(of, index.cast_signed(), named, None);
-                entries.push(one(PackKey::Position(entries.len()), member));
+                let position = PackKey::Position(entries.len());
+                let key = name.map_or(position, |name| PackKey::Name(name.clone()));
+                entries.push(one(key, member));
             }
             if given.most != Some(known) {
                 return (entries, false);
@@ -518,8 +566,7 @@ impl Typer<'_> {
     }
 
     /// Whether any entry at all gives the parameter at `slot` its value, and the
-    /// pack has one: the parameter stands alone beside the name that an `any`
-    /// binds, `label == key`, and nothing else asks anything of it.
+    /// pack has one: nothing asks anything of it but that an entry is it.
     fn any_entry_binds(&self, asked: &Asked<'_>, call: &Pending, slot: usize) -> bool {
         let program = self.env.program;
         let generic = &asked.signature.generics[slot];
@@ -530,27 +577,12 @@ impl Typer<'_> {
             &mut parts,
         );
         parts.retain(|part| part.generic_reads(program).any(|at| at == generic.at));
-        let [part] = &parts[..] else { return false };
-        let local = |node: &SourceUse| -> Option<Location> {
-            node.bare_name()?;
-            match self.binding(node)? {
-                Binding::Local { at, .. } => Some(*at),
-                _ => None,
-            }
-        };
-        let read = || {
-            let (view, pack) = pack_view(part.iteration_domain()?)?;
-            let bound = part.quantifier_name()?;
-            let bound = Location::new(part.view().at().file, bound.span);
-            let body = part.iteration_body()?.condition_term();
-            let (left, right) = (body.operand(Operand::Left)?, body.operand(Operand::Right)?);
-            let sides = (local(&left.ungrouped())?, local(&right.ungrouped())?);
-            let alone = body.predicate() == Some(Predicate::Equal)
-                && (sides == (generic.at, bound) || sides == (bound, generic.at));
-            Some((view.bare_name()? == "arg_keys", local(&pack)?, alone))
-        };
-        let Some((keys, pack, true)) = read() else {
-            return false;
+        let asks: Option<Vec<_>> = (parts.iter())
+            .map(|part| self.entry_itself(part, generic.at))
+            .collect();
+        let (keys, pack) = match asks.as_deref() {
+            Some([one, others @ ..]) if others.iter().all(|other| other == one) => *one,
+            _ => return false,
         };
         let index = (asked.signature.generics.iter()).position(|generic| generic.at == pack);
         let given = (call.type_packs.iter()).find(|given| Some(given.parameter) == index);
@@ -569,6 +601,28 @@ impl Typer<'_> {
             GenericKind::Type => !keys,
             _ => false,
         };
-        part.quantifier() == Some(CollectionMode::Any) && has_entry && fits
+        has_entry && fits
+    }
+
+    /// The pack that `any` reads where it asks that some entry is the parameter
+    /// at `at` itself, `label == key`, and whether it reads the keys.
+    fn entry_itself(&self, any: &SourceUse, at: Location) -> Option<(bool, Location)> {
+        let local = |node: &SourceUse| -> Option<Location> {
+            node.bare_name()?;
+            match self.binding(node)? {
+                Binding::Local { at, .. } => Some(*at),
+                _ => None,
+            }
+        };
+        let (view, pack) = pack_view(any.iteration_domain()?)?;
+        let bound = any.quantifier_name()?;
+        let bound = Location::new(any.view().at().file, bound.span);
+        let body = any.iteration_body()?.condition_term();
+        let (left, right) = (body.operand(Operand::Left)?, body.operand(Operand::Right)?);
+        let sides = (local(&left.ungrouped())?, local(&right.ungrouped())?);
+        let itself = any.quantifier() == Some(CollectionMode::Any)
+            && body.predicate() == Some(Predicate::Equal)
+            && (sides == (at, bound) || sides == (bound, at));
+        itself.then_some((view.bare_name()? == "arg_keys", local(&pack)?))
     }
 }

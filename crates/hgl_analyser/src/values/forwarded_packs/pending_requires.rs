@@ -24,7 +24,7 @@ use crate::values::law_calls::{unstated_note, verdicts};
 use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
 use crate::values::pack_entries::spread_operands;
 use crate::values::quantifiers::positive_anys;
-use crate::values::requirements::{LawAnswer, conjoined_terms, without_empty};
+use crate::values::requirements::{LawAnswer, conjoined_terms, only_names, without_empty};
 use crate::values::shared_packs::waiting_for_part;
 use crate::values::slots::Takes;
 use crate::values::unification::{infer, infer_from_place, type_pack};
@@ -463,7 +463,18 @@ impl Typer<'_> {
                 None => found.is_some(),
             })
             .collect();
-        let known: Vec<_> = packs.iter().flatten().cloned().collect();
+        let mut known: Vec<_> = packs.iter().flatten().cloned().collect();
+        // GEN-17a: which name an entry of a pack given on has is not known, but
+        // that it is one, which no `i64` parameter takes and a `str` may.
+        for pack in &mut known {
+            if only_names(program, generics[pack.parameter].at) {
+                for key in &mut pack.keys {
+                    if matches!(key, PackKey::Position(_)) {
+                        *key = PackKey::Name(String::new());
+                    }
+                }
+            }
+        }
         // GEN-3c, GEN-10b: an equality binds one side by the other, and an `any`
         // of one, or of a set of types, by its witness. No other form binds.
         let sources = self.binding_sources(declared, generics, (&bound, &fixed), found, &known);

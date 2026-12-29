@@ -733,7 +733,7 @@ impl Witnesses<'_, '_> {
         }
     }
 
-    fn can_supply_slot(&self, any: &SourceUse, body: &SourceUse, i: usize) -> bool {
+    pub(super) fn can_supply_slot(&self, any: &SourceUse, body: &SourceUse, i: usize) -> bool {
         // GEN-3c.2–3: reading an input to a value expression
         // does not let this quantifier supply that input.
         if let Some(typer) = self.typer
