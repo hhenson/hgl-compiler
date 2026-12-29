@@ -47,6 +47,7 @@ TEST_CASE("a dictionary's entries cross apart (SVC-52, SVC-53, CSVC-46)") {
 }
 
 TEST_CASE("a withdrawn published row keeps exactly the incoming keys (SET-1, SVC-53, CSVC-46)") {
+    before.clear();
     const auto run = ran([](Wiring& wiring) {
         const auto far = services::open_publish<Publication>(wiring, fed_back, true);
         hgraph::wire<Journal<Publication>>(wiring, far, hgraph::Str{"far"});
