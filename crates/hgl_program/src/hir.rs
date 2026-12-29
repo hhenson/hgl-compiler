@@ -1302,6 +1302,8 @@ pub enum ExprKind {
         instance_name: Option<crate::types::Constant>,
         /// GEN-5: the output requested of a program candidate.
         expected: Option<Box<Type>>,
+        /// GEN-5c: the call being read for a lifted value parameter.
+        lifted_call: Option<Location>,
         /// GEN-20e: the outer projection of a plain assignment.
         writing: bool,
         /// Where the member name is written.
