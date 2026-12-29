@@ -153,6 +153,40 @@ TEST_CASE("TYPE-8, NUM-5: equality respects IEEE 754 rules inside any") {
                 any{hglrt::dict_of<str, f64>({{str{"x"}, nan}})});
 }
 
+TEST_CASE("TYPE-8, TYPE-14, GEN-5k: whole nullable boxes and optional boxes") {
+    const auto absent = any::box_nullable(std::optional<i64>{});
+    const auto present = any::box_nullable(std::optional<i64>{7});
+    REQUIRE(absent.get_if<std::optional<i64>>() != nullptr);
+    CHECK_FALSE(absent.get_if<std::optional<i64>>()->has_value());
+    CHECK(absent != any{});
+    CHECK(present != any{7});
+    CHECK(present == any::box_nullable(std::optional<i64>{7}));
+
+    const hglrt::recursive<StableCyclicA> missing;
+    const hglrt::recursive<StableCyclicA> link = StableCyclicA{};
+    const std::optional<any> empty = missing;
+    const std::optional<any> boxed = link;
+    CHECK_FALSE(empty.has_value());
+    REQUIRE(boxed.has_value());
+    CHECK(boxed->get_if<StableCyclicA>() != nullptr);
+}
+
+TEST_CASE("TYPE-8, TYPE-16g.3: implicit boxed deltas preserve optional absence") {
+    using change = hglrt::nullable_delta<any, any>;
+    const change published = i64{7};
+    const std::optional<change> update = i64{7};
+    const std::optional<change> omitted = std::optional<any>{};
+    const std::optional<change> present = std::optional<any>{false};
+    REQUIRE(published.value.has_value());
+    CHECK(*published.value == any{7});
+    REQUIRE(update.has_value());
+    CHECK(*update == published);
+    CHECK_FALSE(omitted.has_value());
+    REQUIRE(present.has_value());
+    REQUIRE(present->value.has_value());
+    CHECK(*present->value == any{false});
+}
+
 TEST_CASE("TYPE-8, TYPE-14: empty box, populated box and null any? remain distinct") {
     const any empty;
     const any empty_copy = empty;
