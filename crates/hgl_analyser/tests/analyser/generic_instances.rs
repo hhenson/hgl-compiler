@@ -700,6 +700,55 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
     assert_eq!(called(&checked, &instance("c5")), ["kind_of(i64)"]);
 }
 
+/// GEN-7b and GEN-7e: each instance selects its candidate with the
+/// aggregate operand in place (EXPR-9).
+#[test]
+fn membership_trials_fit_aggregate_operands() {
+    for literal in [r#"{"a": 1}"#, "(1,)", "[1]", r#"["a": 1]"#, "{1,}"] {
+        let checked = module(&format!(
+            r#"operator pick<T, U>(a: T, b: U) -> i64
+impl const fn pick(a: any, b: i64) -> i64 => 2
+impl const fn pick(a: any, b: str) -> i64 => 3
+const fn late<T>(t: T) -> i64 requires T in {{i64, str}} => pick({literal}, t)
+const fn whole() -> i64 => late(3)
+const fn word() -> i64 => late("s")
+"#
+        ));
+        assert!(!checked.rejected, "{literal}: {}", checked.report);
+        for (caller, candidate) in [("whole", "pick(any, i64)"), ("word", "pick(any, str)")] {
+            let instance = instance_called_by(&checked, body(&checked, caller));
+            assert_eq!(called(&checked, &instance), [candidate], "{literal}");
+        }
+    }
+}
+
+/// GEN-3b and GEN-7b: an uncalled member still needs a candidate when
+/// the operator takes a keyed dictionary.
+#[test]
+fn a_keyed_dictionary_still_requires_a_candidate_for_each_member() {
+    let checked = module(
+        r#"operator pick<T, U>(a: T, b: U) -> i64
+impl const fn pick(a: any, b: i64) -> i64 => 2
+const fn late<T>(t: T) -> i64 requires T in {i64, str} => pick({"a": 1}, t)
+const fn whole() -> i64 => late(3)
+"#,
+    );
+    assert!(checked.rejected, "{}", checked.report);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "operator/operator.no_candidate"),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("for `T` = `str`"),
+        "{}",
+        checked.report
+    );
+}
+
 /// The pinned fragments of GEN-3 and GEN-7, as written. GEN-7: "It is
 /// judged once, where it is declared, by what its `requires` states, and
 /// never again for the generic arguments a call of it gives. A call of
