@@ -218,16 +218,20 @@ fn body_of(target: &DispatchTarget, body: ChosenBody) -> Option<BodyId> {
 }
 
 /// GEN-39c, GEN-40: admission and host layout follow the same choices.
-pub(crate) fn choices(program: &Program, view: View, chosen: &[Chosen]) -> Vec<Option<BodyId>> {
-    let Some(chosen) = in_view(program, view, chosen) else {
-        return vec![None];
-    };
-    program.dispatch_tables[chosen.table]
-        .implementations()
-        .into_iter()
-        .zip(&chosen.bodies)
-        .map(|(target, &body)| body_of(target, body))
-        .collect()
+pub(crate) fn choices(
+    program: &Program,
+    view: View,
+    chosen: &[Chosen],
+) -> Option<Vec<(Id, Option<BodyId>)>> {
+    let chosen = in_view(program, view, chosen)?;
+    let targets = program.dispatch_tables[chosen.table].implementations();
+    Some(
+        targets
+            .into_iter()
+            .zip(&chosen.bodies)
+            .map(|(target, &body)| (target.declaration, body_of(target, body)))
+            .collect(),
+    )
 }
 
 impl Meshes {
@@ -310,7 +314,11 @@ impl Meshes {
         for run in &self.runs {
             let (module, None) = run.view else { continue };
             // What is not known may ask the mesh in line.
-            if run.unknown || services.refused(run.at).is_some() {
+            if run.unknown
+                || services
+                    .refused(run.at)
+                    .is_some_and(|report| report.category != Category::Build)
+            {
                 continue;
             }
             let Some(at) = entry_name(program, module) else {
@@ -455,8 +463,12 @@ impl Laying<'_> {
                 asked.clients.insert(client.instance, client.at);
             }
             let mut bodies: Vec<_> = sites.calls.iter().map(|call| call.body).collect();
-            for (_, chosen) in &sites.dispatched {
-                for body in choices(self.program, self.view, chosen) {
+            for (_, _, chosen) in &sites.dispatched {
+                let Some(targets) = choices(self.program, self.view, chosen) else {
+                    asked.unknown = true;
+                    continue;
+                };
+                for (_, body) in targets {
                     match body {
                         Some(body) => bodies.push(body),
                         None => asked.unknown = true,

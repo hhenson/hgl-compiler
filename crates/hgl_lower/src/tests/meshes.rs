@@ -846,3 +846,24 @@ test t {
         );
     }
 }
+
+/// GEN-39c, SVC-11. A dispatch needs the program's choice before we can
+/// decide whether it reaches a service. An unrelated feed requires no plan.
+#[test]
+fn a_dispatch_without_clients_leaves_no_service_plan() {
+    lowered(
+        r#"module m
+feed unused() -> i64
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+dispatch label(what: atomic<Instrument>) -> str
+impl fn label(what: atomic<Share>) -> str => what.id
+fn entry(what: atomic<Instrument>) -> str => label(what)
+test t { assert eval entry(what: [Share(id: "a")]) == ["a"] }
+"#,
+        |lowered| {
+            assert!(lowered.services.is_empty());
+            assert!(lowered.services.plans().next().is_none());
+        },
+    );
+}

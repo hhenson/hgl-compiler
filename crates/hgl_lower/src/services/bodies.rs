@@ -444,13 +444,13 @@ pub struct Sites {
     pub clients: Vec<Client>,
     /// The graphs it composes, in order.
     ///
-    /// A mesh is reached through [`Sites::asks`] alone.
+    /// Meshes and dispatches are reached through their program-specific choices.
     pub calls: Vec<GraphCall>,
     /// Its asks of meshes, in the order composed.
     pub asks: Vec<AskSite>,
     /// Of each of its calls of a dispatch, what each program chooses from
     /// (GEN-39c).
-    pub(crate) dispatched: Vec<(Location, Vec<Chosen>)>,
+    pub(crate) dispatched: Vec<(Location, Id, Vec<Chosen>)>,
     /// True where a graph that it calls has no instance, whatever that one may
     /// call. [`Sites::unmade`] has those that may call a service.
     pub(crate) calls_unmade: bool,
@@ -994,7 +994,11 @@ impl<'a, 't> Walk<'a, 't> {
         if self.interface(callee, arguments, at, Received::Each) {
             return true;
         }
-        let asked = self.chosen(callee, arguments, at);
+        // GEN-39c, GEN-40: admission must inspect the selected bodies.
+        // The public declaration's block may have been replaced.
+        if self.chosen(callee, arguments, at) {
+            return true;
+        }
         let Some(body) = self.bodies.called(callee, arguments) else {
             let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
             self.sites.calls_unmade |= unmade.is_some();
@@ -1004,12 +1008,8 @@ impl<'a, 't> Walk<'a, 't> {
             {
                 self.sites.unmade.push(unmade);
             }
-            return asked;
+            return false;
         };
-        // MESH-8: the default block may not be among the chosen bodies.
-        if asked {
-            return true;
-        }
         let call = GraphCall {
             at,
             body,
@@ -1024,7 +1024,7 @@ impl<'a, 't> Walk<'a, 't> {
     }
 
     /// Records what a call of a mesh or a dispatch chooses from (GEN-39c,
-    /// GEN-40). True for an ask of a mesh.
+    /// GEN-40). True for either kind of call.
     fn chosen(&mut self, callee: &Callee, arguments: &[Argument], at: Location) -> bool {
         let program = self.bodies.program;
         let Some(mesh) = callee.declaration() else {
@@ -1037,8 +1037,8 @@ impl<'a, 't> Walk<'a, 't> {
         }
         let chosen = self.bodies.made.chosen(program, callee, arguments);
         if kind != DeclarationKind::Mesh {
-            self.sites.dispatched.push((at, chosen));
-            return false;
+            self.sites.dispatched.push((at, mesh, chosen));
+            return true;
         }
         // MESH-9: a mesh given as a function has its path with it.
         let given = callee

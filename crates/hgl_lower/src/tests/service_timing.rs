@@ -2291,3 +2291,37 @@ fn entry(y: i64) -> i64 => read(first(y))";
         "{found:?}"
     );
 }
+
+/// MESH-10, SVC-39. Treating a temporal child as one node prevents
+/// writing this application, but does not prevent its admission.
+#[test]
+fn a_build_only_child_cycle_keeps_the_mesh_warning() {
+    let source = spied(
+        "    if on(y) { return ask(y).request + echo_sent() }
+    return 0",
+    );
+    let (items, _) = source.split_once("test t {").expect("the fixture's test");
+    let app = items.replace("module m", "application app\nuse prices::{price}")
+        + r#"
+fn entry() -> i64 {
+    price("a")
+    return client(one())
+}
+bind spy
+bind caller
+eval entry()
+"#;
+    let prices = "module prices\nexport mesh price(id: str) -> result<i64, error> => ok(1)\n";
+    let files = [("prices.hgl", prices), ("app.hgl", app.as_str())];
+    let checked = failures(&files);
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(checked[0].starts_with("mesh.no_ask MESH-10"), "{checked:?}");
+    let built = reports(&files);
+    assert!(
+        built
+            .iter()
+            .any(|line| line.starts_with("services.child_cycle")),
+        "{built:?}"
+    );
+    assert!(built.contains(&checked[0]), "{built:?}");
+}

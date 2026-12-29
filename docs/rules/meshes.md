@@ -75,6 +75,7 @@ lowering: done
 - Condition 1: `MeshRun::groups` has the joined meshes of each run, over the implementations that it lays out, the graphs that they call and the functions that they give. A group is one host.
 - Condition 2: `ServicePlan::composition` includes hosts. Direct service reads lead to the host and its sends and publications lead to their readers. Feedback breaks these dependencies.
 - Conditions 3 and 4: every implementation laid out must have its services bound. The group calls them as one adaptor. An outside ask counts as a call of a subscribe for cycle detection. Tests in `meshes`, `flow` and `service_timing`.
+- Condition 3: admission checks a selected implementation even when it has no instance. A default block that the choice replaced contributes no calls (GEN-40, SVC-11).
 
 ## MESH-9
 
@@ -102,3 +103,4 @@ diagnostics: partial
 lowering: done
 
 - `mesh.no_ask` is told at the function that a run statement takes, by `hgl check` and by a build, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known: below a graph or an adaptor with no instance, or where the run fails admission. `@suppress_warning` before that function acknowledges it (ERR-10).
+- An admitted run keeps this warning when a target cannot write the graph, for example when a cycle appears only with a temporal child treated as one node.
