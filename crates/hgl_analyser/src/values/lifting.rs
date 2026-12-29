@@ -588,11 +588,17 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
     reports
 }
 
+/// Reports each of `reports`, what an instance's graph is rejected for, at
+/// each call in `from` that makes the instance. `message` labels the place
+/// in the body. ERR-9: `told_at` says whether an existing report tells a
+/// fault at a call already, as the walk of forwarded instances may have,
+/// and it is not told there again.
 pub(super) fn report_instance_checks(
     reports: &Diagnostics,
     from: &[Location],
     diagnostics: &mut Diagnostics,
     message: &str,
+    told_at: fn(&Diagnostic, &Diagnostic, Location) -> bool,
 ) {
     for report in reports.as_slice() {
         if diagnostics.as_slice().contains(report)
@@ -601,6 +607,10 @@ pub(super) fn report_instance_checks(
             continue;
         }
         for &root in from {
+            let told = |existing: &Diagnostic| told_at(existing, report, root);
+            if diagnostics.as_slice().iter().any(told) {
+                continue;
+            }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
             if !diagnostics.as_slice().contains(&here) {
@@ -866,8 +876,20 @@ fn category_with_functions(
         ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => all(&mut entries.iter()),
         ExprKind::Pairs(entries) => all(&mut entries.iter().flat_map(|(key, value)| [key, value])),
         ExprKind::Block {
-            value: Some(value), ..
-        } => category(value),
+            statements,
+            value: Some(value),
+        } => {
+            // EXPR-17: an expanded field comprehension holds the iterable
+            // once. Its connection counts even if every entry is a name.
+            if let [Stmt::Declare { local, value: Some(receiver) }] = statements.as_slice()
+                && matches!(value.kind, ExprKind::Sequence(_))
+                && locals.get(*local).is_some_and(|local| local.name.starts_with(crate::hir::FIELD_LOOP_LOCAL_PREFIX))
+            {
+                join(category(receiver), category(value))
+            } else {
+                category(value)
+            }
+        }
         // CTRL-13: "It is a connection when its condition is one or
         // either branch's value is". CTRL-10: "A branch that returns
         // from the function gives the `if` no value and takes no
@@ -1367,17 +1389,19 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         (
             current @ Type::Named { .. },
             Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
                 arguments,
                 kind,
             },
-        ) if matches!(&*current, Type::Named { module: known, declaration: own, arguments: given, .. }
-                if (*known, *own) == (module, declaration) && given.len() != arguments.len())
+        ) if matches!(&*current, Type::Named { module: known, declaration: own, arguments: given, widths: previous, .. }
+                if (*known, *own) == (module, declaration) && (given.len() != arguments.len() || previous != &widths))
             && !whole(current) =>
         {
             let inferred = Type::Named {
+                widths,
                 name,
                 module,
                 declaration,
@@ -1395,15 +1419,18 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             },
             Type::Named {
                 module: new_module,
                 declaration: new_declaration,
                 arguments: inferred,
+                widths: new_widths,
                 ..
             },
         ) if (*module, *declaration) == (new_module, new_declaration)
+            && *widths == new_widths
             && arguments.len() == inferred.len() =>
         {
             let mut changed = false;
