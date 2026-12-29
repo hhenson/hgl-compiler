@@ -213,7 +213,7 @@ fn a_rewalk_cannot_reuse_an_exhausted_slot() {
 
 /// END-10. A later walk restores the key but the old target has ended.
 #[test]
-fn a_returning_key_leaves_its_old_value_until_the_next_cycle() {
+fn a_returning_key_leaves_its_old_value_until_an_edit_in_a_later_cycle() {
     let value = Arc::new(());
     let mut place = Stamped::never(Dict::<i64, Box<Arc<()>>>::default());
     Evaluation::new(&mut place, 1).set(1, Box::new(value.clone()));
@@ -226,6 +226,8 @@ fn a_returning_key_leaves_its_old_value_until_the_next_cycle() {
     assert!(Arc::ptr_eq(dict.place(old.slot).unwrap().inside(), &value));
     assert_eq!(Arc::strong_count(&value), 2);
     Evaluation::new(&mut place, 3).remove(7);
+    assert_eq!(Arc::strong_count(&value), 2);
+    Evaluation::new(&mut place, 3).remove(1);
     assert_eq!(Arc::strong_count(&value), 1);
 }
 
@@ -247,7 +249,7 @@ fn restoration_in_one_evaluation_updates_the_same_target() {
 /// END-10. Nothing is freed inside a cycle: the value that left stays where it
 /// was, also where the key has another slot by then.
 #[test]
-fn a_value_stays_in_an_exhausted_slot_until_the_next_cycle() {
+fn a_value_stays_in_an_exhausted_slot_until_an_edit_in_a_later_cycle() {
     let _generations = crate::trial::allow_generations(0);
     let value = Arc::new(());
     let mut place = Stamped::never(Dict::<i64, Box<Arc<()>>>::default());
@@ -256,8 +258,8 @@ fn a_value_stays_in_an_exhausted_slot_until_the_next_cycle() {
     Evaluation::new(&mut place, 2).set(1, Box::default());
     assert_eq!(place.inside().slots().count(), 2);
     assert_eq!(Arc::strong_count(&value), 2);
-    // Any edit of the next cycle drains, even of a key that is not there.
-    Evaluation::new(&mut place, 3).remove(7);
+    // The first edit of a later cycle drains the old slots.
+    Evaluation::new(&mut place, 3).set(2, Box::default());
     assert_eq!(Arc::strong_count(&value), 1);
 }
 
