@@ -14,8 +14,8 @@ use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Body, Callee, Case, Expectation, Expr, ExprKind, Form,
-    LabelValue, LocalId, Stmt, UnaryOperator, Value, ValueCategory,
+    Answer, Argument, BinaryOperator, Body, Callee, Expectation, Expr, ExprKind, Form, LocalId,
+    Stmt, UnaryOperator, Value, ValueCategory, selected_case,
 };
 use crate::instance_set::Instance;
 use crate::program_tables::ConstInputFault;
@@ -1516,9 +1516,11 @@ impl<'a> Reader<'a> {
                 } => {
                     let selector = self.read(selector, next, generics)?;
                     let selected = selected_case(&selector, cases).ok_or(Unread)?;
-                    match selected.or(default.as_deref()) {
+                    let body = selected.map(|position| &cases[position].body);
+                    match body.or(default.as_ref()) {
                         Some(body) => self.run(body, next, generics)?,
-                        None => None,
+                        // CTRL-6: `switch.unmatched`.
+                        None => return Err(self.fails()),
                     }
                 }
                 _ => return Err(Unread),
@@ -1650,28 +1652,6 @@ impl<'a> Reader<'a> {
             expression.at,
         ))
     }
-}
-
-/// CTRL-6: the statements of the case whose label is the value `selector`,
-/// `None` in the option inside where none is. `None` where the selector is of
-/// a type, or a label of a value, that is not worked out.
-fn selected_case<'c>(selector: &Expr, cases: &'c [Case]) -> Option<Option<&'c [Stmt]>> {
-    let value = match &selector.kind {
-        ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(*member)),
-        ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(*value)),
-        ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(*value)),
-        ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value.clone())),
-        // NUM-5: a NaN is no label's value.
-        ExprKind::Literal(Value::Float(value)) => LabelValue::float(*value),
-        _ => return None,
-    };
-    for case in cases {
-        let label = case.value.as_ref()?;
-        if value.as_ref() == Some(label) {
-            return Some(Some(&case.body));
-        }
-    }
-    Some(None)
 }
 
 /// `null` of the type `ty`.

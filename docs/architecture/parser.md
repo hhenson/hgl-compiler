@@ -116,6 +116,9 @@ expression.
 - No `::` is the slice's where the brackets cannot go on yet, before the
   `{` of a condition, the `(` of a run's target or the body of a function,
   nor after the name of a type that another name follows.
+- Nor is one in the step, after a `::` or a second `:`, since a slice has
+  no fourth part. `xs[::a::b]` steps by the name `a::b`, and the analyser
+  rejects an `a` that is no alias (`alias.unknown`, #3212).
 - An alias that a parameter or a local hides is still read as the alias,
   and the analyser rejects it (`alias.unknown`). `xs[a: :b]` is the slice
   whatever `a` is (#2936).

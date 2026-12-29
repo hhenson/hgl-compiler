@@ -689,3 +689,89 @@ fn a_provider_is_needed_by_what_is_called() {
         ["9 constraint/order.lot a(0)", "9 constraint/order.lot c(0)"]
     );
 }
+
+/// CTRL-6, ERR-9: a `switch` that selects no case and has no `default` fails
+/// (`switch.unmatched`), so what follows it gives the condition no value.
+#[test]
+fn a_switch_that_selects_nothing_fails() {
+    let source = concat!(
+        "const fn only(n: i64) -> i64 {\n",
+        "    switch n {\n",
+        "        case 1:\n",
+        "            return 1\n",
+        "    }\n",
+        "    return 0\n",
+        "}\n",
+        "const fn lot(n: i64) -> i64\n",
+        "    expect only(n) > 0 raises \"order.lot\"\n",
+        "    expect n < 9 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn f() -> i64 => lot(1) + lot(2) + lot(9)\n",
+    );
+    assert_eq!(found(source), ["12 constraint/order.price lot(9)"]);
+}
+
+/// NATIVE-7, TYPE-5, GEN-7: a provider asked by the default of a field left
+/// out, or by the default that one application of two selects, leaves the
+/// line without a value, in a part that its evaluation skips too.
+#[test]
+fn a_provider_is_found_in_the_defaults_left_out() {
+    let source = concat!(
+        "struct Kept { fine: bool = allowed(1) }\n",
+        "const fn asks<T>() -> bool => if T is f64 { allowed(1) } else { true }\n",
+        "const fn chosen<T>(value: T, fine: bool = asks<T>()) -> bool => fine\n",
+        "const fn a(n: i64) -> i64 expect n > 0 && Kept().fine raises \"order.lot\" => n\n",
+        "const fn b(n: i64) -> i64 expect n > 0 && Kept(fine: true).fine raises \"order.lot\" => n\n",
+        "const fn c(n: i64) -> i64\n",
+        "    expect n > 0 && chosen(1) && chosen(1.0) raises \"order.lot\"\n",
+        "=> n\n",
+        "const fn d(n: i64) -> i64 expect n > 0 && chosen(1) raises \"order.lot\" => n\n",
+        "const fn f() -> i64 => a(0) + b(0) + c(0) + d(0)\n",
+    );
+    assert_eq!(
+        found(source),
+        [
+            "10 constraint/order.lot b(0)",
+            "10 constraint/order.lot d(0)"
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7: a line that asks a provider has no value here whatever
+/// else of it is not worked out, so the line after it is judged.
+#[test]
+fn a_provider_passes_a_line_whose_argument_is_not_worked_out() {
+    let source = concat!(
+        "const fn count(n: i64) -> i64 {\n",
+        "    if n <= 0 { return 0 }\n",
+        "    return 1 + count(n - 1)\n",
+        "}\n",
+        "const fn lot(n: i64, size: i64) -> i64\n",
+        "    expect allowed(n) raises \"order.lot\"\n",
+        "    expect size > 0 raises \"order.price\"\n",
+        "=> n\n",
+        "const fn f() -> i64 => lot(count(2), 0)\n",
+    );
+    assert_eq!(found(source), ["9 constraint/order.price lot(count(2), 0)"]);
+}
+
+/// GEN-13: the instances a condition's calls ask for may never end, in a part
+/// no evaluation reaches; the check does.
+#[test]
+fn a_condition_whose_instances_never_end_is_left_to_the_run() {
+    let source = concat!(
+        "const fn grown<const N: i64>(n: i64) -> bool =>\n",
+        "    if n > 100 { grown<N + 1>(n) } else { n > 0 }\n",
+        "const fn lot(n: i64) -> i64\n",
+        "    expect grown<0>(n) raises \"order.lot\"\n",
+        "=> n\n",
+        "const fn f() -> i64 => lot(0)\n",
+    );
+    let started = std::time::Instant::now();
+    let found = found(source);
+    assert!(
+        !found.iter().any(|told| told.contains("order.lot")),
+        "{found:?}"
+    );
+    eprintln!("{found:?} in {:?}", started.elapsed());
+}

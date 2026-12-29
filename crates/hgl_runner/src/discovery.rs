@@ -14,7 +14,7 @@
 //! UNIT-2, GEN-4b, GEN-6, TIME-12), and the whole of it is analysed once
 //! and shared. The cases are checked on several threads.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -120,6 +120,9 @@ pub(crate) struct Discovery {
     /// The lexer's and parser's diagnostics outside every owner: the
     /// surviving source's.
     pub surviving_front_end: Diagnostics,
+    /// For each of `surviving_front_end`, its position among the
+    /// diagnostics [`Discovery::of`] was given. They ascend.
+    surviving_origins: Vec<usize>,
     /// Each file's text, shared by every analysis of a case.
     shared_sources: Vec<Arc<hgl_source::SourceFile>>,
     /// The stack a thread that analyses the program needs.
@@ -193,7 +196,8 @@ impl Discovery {
         // is a case's: a warning is not matched (TST-13).
         let mut front_end_of = vec![Diagnostics::new(); candidates.len()];
         let mut surviving_front_end = Diagnostics::new();
-        for diagnostic in front_end.as_slice() {
+        let mut surviving_origins = Vec::new();
+        for (origin, diagnostic) in front_end.as_slice().iter().enumerate() {
             let file = diagnostic.primary.file;
             let owner = owner_of_error(
                 &candidates,
@@ -208,7 +212,10 @@ impl Discovery {
                         front_end_of[owner].emit(diagnostic.clone());
                     }
                 }
-                _ => surviving_front_end.emit(diagnostic.clone()),
+                _ => {
+                    surviving_front_end.emit(diagnostic.clone());
+                    surviving_origins.push(origin);
+                }
             }
         }
 
@@ -232,6 +239,7 @@ impl Discovery {
             match_regions,
             front_end_of,
             surviving_front_end,
+            surviving_origins,
             shared_sources,
             stack: stack(files),
         }
@@ -251,17 +259,30 @@ impl Discovery {
                     && module.accepts_code(&expectation.code)
             })
         };
-        let mut restored: HashMap<usize, Program> = HashMap::new();
-        let mut problems = Vec::new();
-        for (owner, expectation) in &self.owned {
-            if !annotation::listed_only(expectation) || accepts(program, expectation) {
-                continue;
-            }
-            let restored = restored.entry(*owner).or_insert_with(|| {
-                analyse(&self.without(files, Some(*owner)), &mut Diagnostics::new())
-            });
-            if !accepts(restored, expectation) {
-                problems.push(Problem::at(
+        let pending: Vec<&(usize, Expectation)> = self
+            .owned
+            .iter()
+            .filter(|(_, expectation)| {
+                annotation::listed_only(expectation) && !accepts(program, expectation)
+            })
+            .collect();
+        let owners: BTreeSet<usize> = pending.iter().map(|(owner, _)| *owner).collect();
+        // One owner's program at a time: each is as large as the whole
+        // surviving source, and only its answers are kept.
+        let mut refused: HashSet<Location> = HashSet::new();
+        for owner in owners {
+            let restored = analyse(&self.without(files, Some(owner)), &mut Diagnostics::new());
+            let own = pending.iter().filter(|(of, _)| *of == owner);
+            refused.extend(
+                own.filter(|(_, expectation)| !accepts(&restored, expectation))
+                    .map(|(_, expectation)| expectation.at),
+            );
+        }
+        pending
+            .into_iter()
+            .filter(|(_, expectation)| refused.contains(&expectation.at))
+            .map(|(_, expectation)| {
+                Problem::at(
                     expectation.at,
                     format!(
                         "invalid `expect-error` annotation: `{}` is no code of the diagnostic \
@@ -269,10 +290,25 @@ impl Discovery {
                         expectation.code,
                         expectation.category.as_str()
                     ),
-                ));
-            }
-        }
-        problems
+                )
+            })
+            .collect()
+    }
+
+    /// The surviving source's diagnostics among the first `count` that
+    /// [`Discovery::of`] was given: what is left without those a caller
+    /// put after them.
+    pub fn surviving_among_first(&self, count: usize) -> Diagnostics {
+        // The origins ascend, so those to keep come first, and a binary
+        // search finds how many they are.
+        let kept = self.surviving_origins.partition_point(|&origin| {
+            #[cfg(test)]
+            ORIGIN_READS.set(ORIGIN_READS.get() + 1);
+            origin < count
+        });
+        let mut surviving = self.surviving_front_end.clone();
+        surviving.truncate(kept);
+        surviving
     }
 
     /// Step 3 of TST-13: `files` with every owner left out but `kept`.
@@ -496,6 +532,13 @@ impl Discovery {
         };
         (outcome, expected)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Origins [`Discovery::surviving_among_first`] reads to part the
+    /// surviving diagnostics.
+    pub(crate) static ORIGIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Runs `work` on `threads` threads of `stack` bytes each, and gives

@@ -17,7 +17,7 @@ use hgl_analyser::open_calls::OpenCall;
 use hgl_analyser::{
     ParsedFile, Program, analyse, analyse_for_rejections, analyse_open_calls, analyse_production,
 };
-use hgl_diagnostics::{Diagnostic, Diagnostics};
+use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
 use crate::discovery::Discovery;
@@ -97,18 +97,9 @@ pub fn check_program(
     let surviving_files = discovery.without(files, None);
     let mut surviving = match analysis {
         Analysis::Tests => discovery.surviving_front_end.clone(),
+        // SDOC-6: `read` has the examples' diagnostics after the front end's.
         Analysis::TestsWithoutExamples | Analysis::Production => {
-            let mut apart: Vec<&Diagnostic> = examples.as_slice().iter().collect();
-            let mut kept = Diagnostics::new();
-            for diagnostic in discovery.surviving_front_end.as_slice() {
-                match apart.iter().position(|of| *of == diagnostic) {
-                    Some(at) => {
-                        apart.swap_remove(at);
-                    }
-                    None => kept.emit(diagnostic.clone()),
-                }
-            }
-            kept
+            discovery.surviving_among_first(front_end.len())
         }
     };
     // The tests' view of the whole surviving source is the program
@@ -213,4 +204,114 @@ fn without_examples(files: &[ParsedFile]) -> Vec<ParsedFile> {
             file
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+
+    use super::*;
+    use crate::Outcome;
+    use crate::discovery::ORIGIN_READS;
+    use crate::test_support::Parsed;
+
+    /// What the parser says of a helper after an example's statements.
+    const LATE_HELPER: &str = "a test helper must precede the test's statements";
+
+    /// A documentation comment whose example has that error.
+    const LATE_EXAMPLE: &str = concat!(
+        "/** Example.\n\nExamples:\n    ```hgl\n",
+        "    assert true\n",
+        "    const fn late() -> bool => true\n",
+        "    ```\n*/\n",
+    );
+
+    /// [`check_program`] as a command that keeps the examples apart.
+    fn check(parsed: &Parsed, analysis: Analysis) -> Checked {
+        check_program(
+            &parsed.sources,
+            &parsed.files,
+            &parsed.front_end,
+            &parsed.examples,
+            analysis,
+        )
+    }
+
+    /// SDOC-6, TST-13: the examples' errors are parted from the surviving
+    /// source's in no more than linear work. An owner's example error
+    /// stays its case's; a surviving example's is not reported.
+    #[test]
+    fn example_errors_are_parted_in_linear_work() {
+        for count in [64, 128] {
+            let mut text = String::from("module m\n");
+            for index in 0..count {
+                text.push_str("# expect-error(type, \"type.mismatch\")\n");
+                text.push_str(LATE_EXAMPLE);
+                writeln!(text, "const fn owned_{index}() -> i64 => \"text\"").unwrap();
+            }
+            for index in 0..count {
+                text.push_str(LATE_EXAMPLE);
+                writeln!(text, "const fn kept_{index}() -> i64 => 1").unwrap();
+            }
+            let parsed = Parsed::of(&text);
+            assert!(parsed.front_end.is_empty(), "{:?}", parsed.front_end);
+            assert_eq!(parsed.examples.len(), 2 * count);
+
+            for analysis in [Analysis::Production, Analysis::TestsWithoutExamples] {
+                ORIGIN_READS.set(0);
+                let checked = check(&parsed, analysis);
+                let reads = ORIGIN_READS.get();
+                assert!((1..=count).contains(&reads), "{analysis:?}: {reads}");
+                assert!(!checked.prevented(), "{analysis:?}");
+                assert!(
+                    checked
+                        .surviving
+                        .as_slice()
+                        .iter()
+                        .all(|diagnostic| diagnostic.message != LATE_HELPER),
+                    "{analysis:?}: {:?}",
+                    checked.surviving
+                );
+                assert_eq!(checked.cases.len(), count, "{analysis:?}");
+                for case in &checked.cases {
+                    let Outcome::Failed {
+                        missing,
+                        unexpected,
+                    } = &case.outcome
+                    else {
+                        panic!("{analysis:?}: {case:?}");
+                    };
+                    assert!(missing.is_empty(), "{analysis:?}: {missing:?}");
+                    assert_eq!(unexpected.len(), 1, "{analysis:?}: {unexpected:?}");
+                    assert_eq!(unexpected[0].message, LATE_HELPER);
+                    assert_eq!(case.expected.len(), 1, "{analysis:?}: {case:?}");
+                    assert_eq!(case.expected[0].code.as_str(), "type.mismatch");
+                }
+            }
+        }
+    }
+
+    /// SDOC-6, TST-14: only the examples' errors are left out. The
+    /// surviving source's own error stays, and stops the cases.
+    #[test]
+    fn a_surviving_error_beside_an_example_error_is_kept() {
+        let parsed = Parsed::of(&format!(
+            "module m\n{LATE_EXAMPLE}const fn kept() -> str => \"a\\q\"\n"
+        ));
+        assert_eq!(parsed.front_end.len(), 1, "{:?}", parsed.front_end);
+        assert_eq!(parsed.examples.len(), 1, "{:?}", parsed.examples);
+        for analysis in [Analysis::Production, Analysis::TestsWithoutExamples] {
+            let checked = check(&parsed, analysis);
+            let surviving = checked.surviving.as_slice();
+            assert!(checked.prevented(), "{analysis:?}");
+            assert!(
+                surviving.contains(&parsed.front_end.as_slice()[0]),
+                "{analysis:?}: {surviving:?}"
+            );
+            assert!(
+                !surviving.contains(&parsed.examples.as_slice()[0]),
+                "{analysis:?}: {surviving:?}"
+            );
+        }
+    }
 }

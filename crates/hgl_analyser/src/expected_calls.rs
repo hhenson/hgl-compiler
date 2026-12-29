@@ -50,7 +50,7 @@ use crate::known_constants::{
 };
 use crate::ordinary::{self, Ask};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
-use crate::types::{Detail, Parameter, Type};
+use crate::types::{Detail, FieldRef, Parameter, Type};
 use crate::values::{
     BranchTables, CallPackInputs, InstanceRequests, MakingCall, emit_labeled_instance_report,
 };
@@ -474,12 +474,22 @@ impl Check<'_> {
                         .get(local)
                         .is_some_and(|local| local.kind == LocalKind::Parameter)
             };
-            match self.reads(&line.condition, &given, packed, parameter) {
-                Given::Open => return Line::Passes,
-                Given::Unsupported => return Line::Unsupported,
-                Given::Constant(_) => {}
+            // What leaves the line without a value here passes it over,
+            // whatever else is not worked out: a parameter given no
+            // constant, and a provider that is asked.
+            let read = self.reads(&line.condition, &given, packed, parameter);
+            if matches!(read, Given::Open) {
+                return Line::Passes;
             }
-            if !unit.accepts_code(&line.code) || provisional() {
+            let asked = self.provider(&line.condition);
+            if asked == Provider::Asked {
+                return Line::Passes;
+            }
+            if matches!(read, Given::Unsupported)
+                || asked == Provider::Unknown
+                || !unit.accepts_code(&line.code)
+                || provisional()
+            {
                 return Line::Unsupported;
             }
             let values = given
@@ -490,11 +500,6 @@ impl Check<'_> {
                     _ => None,
                 });
             let values = values.collect();
-            match provider(self.program, &line.condition) {
-                Provider::Asked => return Line::Passes,
-                Provider::Unknown => return Line::Unsupported,
-                Provider::None => {}
-            }
             match condition_value(self.program, &calls, &line.condition, &generics, values) {
                 Evaluated::Value(false) => Line::False,
                 Evaluated::Value(true) | Evaluated::None => Line::Passes,
@@ -638,12 +643,35 @@ impl Check<'_> {
             Evaluated::None => Given::Open,
             // Asked of what is written: a call that the evaluation skips
             // needs one all the same.
-            evaluated => match (provider(self.program, value), evaluated) {
+            evaluated => match (self.provider(value), evaluated) {
                 (Provider::Asked, _) => Given::Open,
                 (Provider::None, Evaluated::Value(value)) => Given::Constant(Rc::new(value)),
                 _ => Given::Unsupported,
             },
         }
+    }
+
+    /// NATIVE-7: whether the value of `written` needs a provider: it calls a
+    /// native value function or a native candidate, "itself or through a
+    /// function it calls", or reads a constant that does. Core's own are no
+    /// such call.
+    fn provider(&self, written: &Expr) -> Provider {
+        let mut scan = Scan {
+            program: self.program,
+            seen: HashSet::new(),
+            applied: HashSet::new(),
+            instances: HashSet::new(),
+            // GEN-13: none where the program's instances may never end.
+            left: if self.follows { crate::INSTANCES } else { 0 },
+            pending: vec![value_body(written)],
+            found: Provider::None,
+        };
+        while scan.found != Provider::Asked
+            && let Some(body) = scan.pending.pop()
+        {
+            crate::hir::walk_statements(&body.statements, &mut |part| scan.part(part));
+        }
+        scan.found
     }
 
     /// The faults that `call` makes and no declaration tells: those of its
@@ -723,14 +751,10 @@ impl Check<'_> {
                     }
                 }
             }
-            (ExprKind::Construct { arguments, .. }, Some(Detail::Struct(structure))) => {
-                let fields = fields_of(program, &call.ty).unwrap_or_default();
-                for (slot, (member, ty)) in fields.iter().enumerate() {
-                    if structure.members.len() == fields.len()
-                        && !given(arguments, slot)
-                        && let Some(field) = member.default
-                        && let Some(DefaultValue::Specialized(default)) =
-                            applied_field_default(program, field, &call.ty, ty)
+            (ExprKind::Construct { arguments, .. }, _) => {
+                for (slot, field, ty) in omitted_fields(program, call, arguments) {
+                    if let Some(DefaultValue::Specialized(default)) =
+                        applied_field_default(program, field, &call.ty, &ty)
                     {
                         defaults.push((slot, default.value));
                     }
@@ -849,33 +873,35 @@ fn within(inner: Location, outer: Location) -> bool {
         && inner.span.end <= outer.span.end
 }
 
-/// NATIVE-7: whether the value of `written` needs a provider: it calls a
-/// native value function or a native candidate, "itself or through a function
-/// it calls", or reads a constant that does. Core's own are no such call.
-fn provider(program: &Program, written: &Expr) -> Provider {
-    let mut scan = Scan {
-        program,
-        seen: HashSet::new(),
-        instances: HashSet::new(),
-        pending: vec![value_body(written)],
-        found: Provider::None,
-    };
-    while scan.found != Provider::Asked
-        && let Some(body) = scan.pending.pop()
-    {
-        crate::hir::walk_statements(&body.statements, &mut |part| scan.part(part));
-    }
-    scan.found
+/// TYPE-5: the fields that `made`, a constructor given `arguments`, leaves to
+/// a default: each its position, the default's place and the field's type.
+fn omitted_fields(
+    program: &Program,
+    made: &Expr,
+    arguments: &[Argument],
+) -> Vec<(usize, FieldRef, Type)> {
+    let fields = fields_of(program, &made.ty).unwrap_or_default();
+    let fields = fields.into_iter().enumerate();
+    fields
+        .filter(|(slot, _)| !arguments.iter().any(|given| given.parameter == Some(*slot)))
+        .filter_map(|(slot, (member, ty))| Some((slot, member.default?, ty)))
+        .collect()
 }
 
-/// The walk of [`provider`]: over what an evaluation can reach by what is
+/// The walk of [`Check::provider`]: over what an evaluation can reach by what is
 /// written, a part it skips among them, and no default that a call gives an
 /// argument for nor a function that is named and not called.
 struct Scan<'a> {
     program: &'a Program,
     /// What has been walked: a declaration, or the default at a slot of one.
     seen: HashSet<(Declaration, Option<usize>)>,
+    /// The defaults walked as a generic argument selects them, written out:
+    /// two applications can have two (GEN-7).
+    applied: HashSet<String>,
     instances: HashSet<InstanceKey>,
+    /// How many more instances and such defaults are followed (GEN-13). Past
+    /// them the walk does not say.
+    left: usize,
     pending: Vec<Body>,
     found: Provider,
 }
@@ -897,7 +923,48 @@ impl Scan<'_> {
             ExprKind::Call {
                 callee, arguments, ..
             } => self.call(part, callee, arguments),
+            // TYPE-5: a field left out is given its default.
+            ExprKind::Construct {
+                module,
+                declaration,
+                arguments,
+                ..
+            } => {
+                let program = self.program;
+                for (slot, field, ty) in omitted_fields(program, part, arguments) {
+                    if let Some(default) = applied_field_default(program, field, &part.ty, &ty) {
+                        self.default(((*module, *declaration), slot), default);
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// The default that `slot` of a declaration is left to, once.
+    fn default(&mut self, (called, slot): (Declaration, usize), default: DefaultValue<'_>) {
+        let new = match &default {
+            DefaultValue::Declared(_) => self.seen.insert((called, Some(slot))),
+            DefaultValue::Specialized(applied) => {
+                self.applied.insert(format!("{:?}", applied.value)) && self.allowed()
+            }
+        };
+        if new {
+            self.pending.push(value_body(&default));
+        }
+    }
+
+    /// Takes one from what is left to follow.
+    fn allowed(&mut self) -> bool {
+        match self.left.checked_sub(1) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => {
+                self.unknown();
+                false
+            }
         }
     }
 
@@ -944,6 +1011,11 @@ impl Scan<'_> {
             // a candidate answers says.
             self.answers(callee.requirements());
         } else {
+            // One more application is made only while any is left.
+            let generic = !callee.generics().is_empty() || callee.test_candidates().is_some();
+            if generic && !self.allowed() {
+                return;
+            }
             let instance = Calls(program).instance(call);
             let declared = unit.bodies.get(called.1).and_then(Option::as_ref);
             let lines = match &instance {
@@ -993,11 +1065,10 @@ impl Scan<'_> {
             if !given
                 && left
                 && parameter.pack.is_none()
-                && self.seen.insert((called, Some(slot)))
                 && let Some(LeftOut::Default(default)) =
                     left_out(self.program, callee, slot, parameter)
             {
-                self.pending.push(value_body(&default));
+                self.default((called, slot), default);
             }
         }
     }

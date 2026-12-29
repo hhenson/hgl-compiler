@@ -141,8 +141,8 @@ Only a catalogued category and code can be expected, or, under
 call that an `expect` rejects where it is compiled (FN-20). Any other code
 is invalid metadata, found once the surviving source is analysed.
 `hgl_diagnostics::catalogue` lists them, and a test compares the list
-with the pinned chapter. Every code of the lexer and the analyser is one,
-so a case can expect a name or module rejection as it can a lexical one.
+with the pinned chapter. Every code of the lexer and the analyser but a
+listed one is there, so a case can expect a name or module rejection as it can a lexical one.
 The parser's code for its own nesting limit is local and can be expected
 by no case. Nor can an error that no owner covers, such as a repeated
 documentation comment outside a file-owned case.

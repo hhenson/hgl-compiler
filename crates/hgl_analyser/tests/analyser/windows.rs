@@ -356,8 +356,8 @@ fn a_live_str_connection_window_size_is_rejected_in_either_position() {
 }
 
 /// TYPE-10, TYPE-11, EXPR-5, and OPS-1: date-tenor arithmetic preserves its
-/// `date` type, local const-call sizes and callback parameter types are
-/// checked, and a resolved operator's result type feeds TYPE-10/TYPE-11 size
+/// `date` type, a size with a call in it is rejected as that alone
+/// (UNIT-13), callback parameter types are checked, and a resolved operator's result type feeds TYPE-10/TYPE-11 size
 /// and max/min agreement checks.
 #[test]
 fn resolved_size_operator_results_and_callback_and_local_calls_are_checked() {
@@ -386,8 +386,8 @@ fn resolved_size_operator_results_and_callback_and_local_calls_are_checked() {
             "m.hgl:5:28 type/list.size TYPE-10",
             "m.hgl:5:70 type/rolling_window.size_kind TYPE-11",
             "m.hgl:6:14 type/type.mismatch EXPR-5",
-            "m.hgl:8:32 operator/operator.no_candidate OPS-1",
-            "m.hgl:9:46 operator/operator.no_candidate OPS-1",
+            "m.hgl:8:26 type/list.size TYPE-10",
+            "m.hgl:9:40 type/rolling_window.size_kind TYPE-11",
             "m.hgl:10:41 type/rolling_window.size_kind TYPE-11",
             "m.hgl:13:45 operator/operator.no_candidate OPS-1",
             "m.hgl:14:63 operator/operator.no_candidate OPS-1",
