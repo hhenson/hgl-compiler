@@ -451,43 +451,35 @@ consteval bool check_arguments() {
 template <class T>
 struct aggregate_operand : T {};
 
-// Braces can also match an unrelated list or a class constructed from
-// the fields. Recheck an ambiguous result without braces. For a derived
-// operand the fallback binds the right side exactly and loses on the
-// left. The real operator needs a derived-to-base conversion on the right.
+// A final aggregate's fields can also initialize another type (e.g. a
+// pair). Retry with actual operands so deduction sees T on both sides.
+// A by-value left operand beats marker, but the fallback binds the right
+// operand more closely than const T&. Exclude reversed candidates here.
+namespace free_lookup {
 template <class T>
-fallback operator==(marker, const aggregate_operand<T>&);
+fallback operator==(marker, T&);
 
-// A final aggregate cannot supply a derived operand. Give conversions to
-// the existing value and to marker equal rank. Neither requires building
-// a new aggregate or instantiating any default field initializers.
 template <class T>
-struct final_operand {
-    const T& value;
-    operator const T&() const { return value; }
+concept needs_check = requires(const T& lhs, T& rhs) { operator==(lhs, rhs); };
+} // namespace free_lookup
 
-    friend fallback operator==(const T&, marker) { return {}; }
-};
+template <class T>
+concept check_derived = std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T> &&
+    check_arguments<T, aggregate_operand<T>>();
 
 template <class T>
 consteval bool check_free() {
-    if constexpr (std::is_aggregate_v<T> && std::is_class_v<T> && !std::is_final_v<T>) {
-        if constexpr (check_arguments<T, aggregate_operand<T>>()) {
-            return true;
-        } else {
-            return requires(const T& lhs, const aggregate_operand<T>& rhs) {
-                { operator==(lhs, rhs) } -> std::same_as<fallback>;
-            };
-        }
+    if constexpr (check_derived<T>) {
+        return true;
     } else if constexpr (std::is_aggregate_v<T>) {
-        // Supply every reflected field, including inherited ones.
+        // A braced derived element also matches initializer_list<T>.
+        // Supply all fields to exclude that conversion. Keep synthetic
+        // arguments inside braces so they cannot become deduced types.
         return []<class Owner, class... Fields>(const std::tuple<Fields Owner::*...>&) {
             if constexpr (check_arguments<T, Fields...>()) {
                 return true;
-            } else if constexpr (sizeof...(Fields) > 1) {
-                return requires(const T& lhs, const final_operand<T>& rhs) {
-                    { operator==(lhs, rhs) } -> std::same_as<fallback>;
-                };
+            } else if constexpr (std::is_final_v<T> && sizeof...(Fields) > 1) {
+                return free_lookup::needs_check<T>;
             } else {
                 return false;
             }

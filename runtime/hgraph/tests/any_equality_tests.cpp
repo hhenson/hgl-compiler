@@ -255,6 +255,18 @@ bool operator==(ByValueOuter<std::tuple<T>> a, const ByValueOuter<std::tuple<T>>
 }
 
 template <class T>
+struct ByValueOuter<std::tuple<T, T>> final {
+    hglrt::recursive<ByValueInner<std::tuple<T, T>>> value;
+    int id{};
+};
+
+template <class T>
+bool operator==(ByValueOuter<std::tuple<T, T>> a, const ByValueOuter<std::tuple<T, T>>& b)
+    noexcept(noexcept(*a.value == *b.value)) {
+    return a.value == b.value && a.id == b.id;
+}
+
+template <class T>
 struct ByValueInner {
     hglrt::recursive<ByValueOuter<T>> back;
 };
@@ -391,6 +403,29 @@ struct OverloadedAncestor final {
     template <class U>
     bool operator==(const U& b) const noexcept(noexcept(b.other)) {
         return next == b.other;
+    }
+};
+
+struct FreeOverloads {
+    hglrt::recursive<IndirectChecked<FreeOverloads>> next;
+
+    friend bool operator==(const FreeOverloads&, const FreeOverloads&) = default;
+
+    template <class U>
+    friend bool operator==(const FreeOverloads& a, const U& b) noexcept(noexcept(b.other)) {
+        return a.next == b.other;
+    }
+};
+
+struct FinalFreeOverloads final {
+    hglrt::recursive<IndirectChecked<FinalFreeOverloads>> next;
+    int id{};
+
+    friend bool operator==(const FinalFreeOverloads&, const FinalFreeOverloads&) = default;
+
+    template <class U>
+    friend bool operator==(const FinalFreeOverloads& a, const U& b) noexcept(noexcept(b.other)) {
+        return a.next == b.other;
     }
 };
 
@@ -555,6 +590,12 @@ struct hglrt::fields<ByValueOuter<std::pair<T, T>>> {
 };
 
 template <class T>
+struct hglrt::fields<ByValueOuter<std::tuple<T, T>>> {
+    using Wrapper = ByValueOuter<std::tuple<T, T>>;
+    static constexpr auto members = std::tuple{&Wrapper::value, &Wrapper::id};
+};
+
+template <class T>
 struct hglrt::fields<ByValueInner<T>> {
     static constexpr auto members = std::tuple{&ByValueInner<T>::back};
 };
@@ -612,6 +653,16 @@ struct hglrt::fields<MemberAncestor> {
 template <>
 struct hglrt::fields<FreeAncestor> {
     static constexpr auto members = std::tuple{&FreeAncestor::next};
+};
+
+template <>
+struct hglrt::fields<FreeOverloads> {
+    static constexpr auto members = std::tuple{&FreeOverloads::next};
+};
+
+template <>
+struct hglrt::fields<FinalFreeOverloads> {
+    static constexpr auto members = std::tuple{&FinalFreeOverloads::next, &FinalFreeOverloads::id};
 };
 
 template <>
@@ -878,6 +929,10 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     using DeducedPeer = ByValueInner<std::tuple<i64>>;
     check_missing_equality(DeducedPeer{});
     check_missing_equality(ByValueOuter<std::tuple<i64>>{DeducedPeer{}});
+    // TYPE-6, TYPE-8: both operands must still deduce T on a final wrapper.
+    using FinalDeducedPeer = ByValueInner<std::tuple<i64, i64>>;
+    check_missing_equality(FinalDeducedPeer{});
+    check_missing_equality(ByValueOuter<std::tuple<i64, i64>>{FinalDeducedPeer{}, 7});
     // TYPE-6, TYPE-8: an unrelated overload cannot compare two peers,
     // and checking a peer with a final destructor must not derive from it.
     check_missing_equality(Outer<bool>{Inner<bool>{}});
@@ -944,6 +999,17 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     const auto boxed = any::box_nullable(hglrt::recursive<OverloadedAncestor>{overloaded});
     CHECK(boxed == any{boxed});
     CHECK(boxed != any::box_nullable(hglrt::recursive<OverloadedAncestor>{OverloadedAncestor{}}));
+
+    // TYPE-6, TYPE-8: the ordinary free overload wins for real operands.
+    // Neither aggregate lookup path may select the template requiring other.
+    const auto check_free_overloads = []<class T>() {
+        const T link{IndirectChecked<T>{T{}}};
+        const auto box = any::box_nullable(hglrt::recursive<T>{link});
+        CHECK(box == any{box});
+        CHECK(box != any::box_nullable(hglrt::recursive<T>{T{}}));
+    };
+    check_free_overloads.operator()<FreeOverloads>();
+    check_free_overloads.operator()<FinalFreeOverloads>();
 
     // TYPE-8: a deleted declaration wins overload resolution but cannot be called.
     check_missing_equality(DeletedAncestor{});
