@@ -1655,8 +1655,8 @@ fn settled_type(
         ExprKind::Field { base, member } => match &base.ty {
             Type::Atomic(of) => Type::atomic(program.field_types(of)?.get(*member)?.clone()),
             Type::Delta(of) => program.delta_properties(of)?.into_iter().nth(*member)?.1,
-            // TYPE-24: `is_contiguous`.
-            Type::Scalar(Scalar::Bytes) => Type::Scalar(Scalar::Bool),
+            // TYPE-2, TYPE-24: a property of a scalar.
+            Type::Scalar(scalar) => scalar.properties().get(*member)?.ty(),
             ty => {
                 let field = program.field_types(ty)?.get(*member)?.clone();
                 let held = held_type(program, &field);

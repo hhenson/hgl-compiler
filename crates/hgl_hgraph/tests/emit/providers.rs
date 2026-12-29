@@ -8,6 +8,7 @@
 // Declared here, not in `emit.rs`, which is at its length limit.
 mod buffer_pools;
 mod bytes_in_blocks;
+mod date_parts;
 
 use hgl_diagnostics::Diagnostics;
 use hgl_hgraph::provider::{

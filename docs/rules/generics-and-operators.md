@@ -572,8 +572,9 @@ analyser: partial
 - `getitem_` also reads a `str`, a `bytes` and a window (condition 7, #2935). In composition, an element read from a connection of the `T?` or the `result` of one rejects with `type.mismatch`, but where a null test has proved it (GEN-19e, condition 3). This check also runs when a generic graph has known types and only the base's category settles in the instance (GEN-7, #3194). The `?` of a window marks only that it can be left out (TYPE-14), so an element of one is read as of any window (#3211). Tests: `element_reads`.
 - A `bytes` has the one member `is_contiguous`; any other is `member.unknown` (condition 6, TYPE-24, #2824). Of a parameter whose requirement lists `bytes`, `getattr_` reads it as the dot does (GEN-7, #3082). Tests: `bytes_members`.
 - `slice(x, a, b, c)` of a tuple, or of a fixed list where one is expected, is the slice `x[a:b:c]`, with the constant option `closed`; of any other row, and of a type of a program, it and the brackets select a candidate of `slice` (GEN-19f, #2936). A type of the language is core's: a program's generic candidate is none for it, in either spelling. What is sliced is read through a nullable and a result in either order, whatever the result's error, in both spellings (GEN-19e), and a row written for S is held to what they hold. Types written, `slice<S, T>(x, a)`, are held to those the slice has (GEN-8). Tests: `slices`.
+- Each of the six types with date or clock properties has those and no other member (condition 6, TYPE-2, #2499): no candidate of a program takes the read, and another name is `member.unknown`. Of a parameter whose requirement lists such types, `getattr_` reads a property that each has (GEN-7). A property of one of them, or `is_contiguous`, read from a connection of its `T?` or `result` rejects with `type.mismatch`, but where a null test has proved it (GEN-19e, condition 3), also where only its category settles in an instance. Tests: `date_parts`.
 - For a language type with no members, a dot or a written call with a constant name asks the program's `getattr_` candidates. An unadmitted member reports `member.unknown` at its name (EXPR-7, #2267). A dot on an enum value also selects a candidate and reports `operator.no_candidate` when none admits it. Candidate selection keeps a wrapped receiver whole and uses the requested output when the receiver settles in a graph. Tested in `value_code` and illustrated in [generic-stats](../../examples/generic-stats/README.md).
-- Left: index syntax binding a program's `getitem_` candidates (#1283). A property read from a connection of a nullable, `trade.month` of a `date?`, does not reject yet (GEN-19e, condition 3, #2157).
+- Left: index syntax binding a program's `getitem_` candidates (#1283).
 
 ## GEN-20
 
@@ -582,6 +583,7 @@ analyser: partial
 - A result payload reached through a struct-proved binding and given to a `var` parameter reports only `binding.immutable` (EXPR-34, FN-15, #3079). Tests: `is_values.rejected`.
 - An assignment to a place that is never assigned rejects with `binding.immutable`: a module `const`, a field of an `error`, a part of `out` of a `ref` result, and a compound assignment to that `out`. An assignment to `.value` or `.error` of a result, or the place given to a `var` parameter, is one `binding.immutable`, and not the guard's `result.required_variant` (#1282): through a nullable read, from a module constant, from a capture, when the place settles in a graph instance, and before the exact write-back type is checked. A read in the place's own index keeps its report. A compound assignment to `out` outside a `when` reports `out.lifecycle` once.
 - An element of a `str` or a `bytes`, and in a graph one of a window, is read-only: assigning it, compound or not, or giving it to a `var` parameter is `binding.immutable` (GEN-20b, #2935). Tests: `element_reads`.
+- A date or clock property is never assigned: a write to one, compound or not, or one given to a `var` parameter is `binding.immutable`, and a name that is none is `member.unknown` (GEN-20b, TYPE-2, #2499). Tests: `date_parts`. Pinned Core declares no `setattr_`, so a written call of it is `name.unknown`.
 - Assigning a member of a type with no members, or passing it to a `var` parameter, rejects at the member name (#2267). A plain assignment asks only for a setter. Core declares no `setattr_` that writes back a value read by a candidate of `getattr_`. Tested in `value_code`.
 - Left: assignments bind `setitem_` and `setattr_` and select their candidates; a list write's option, a program candidate's read and write-back, and the places in composition.
 
@@ -729,7 +731,7 @@ analyser: planned
 
 analyser: done
 
-- Rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, a native type, a date or clock type, a `bytes` (TYPE-24, #2824), or their `T?` or `result`, with `impl.member` (#1582, #1620). Tests: `operator_symbols`, `bytes_members`.
+- Rejects a `getattr_` or `setattr_` candidate outside core declared for a struct, `error`, a native type, a date or clock type, a `bytes` (TYPE-24, #2824), or their `T?` or `result`, with `impl.member` (#1582, #1620). Tests: `operator_symbols`, `bytes_members`, `date_parts`.
 
 ## GEN-38
 

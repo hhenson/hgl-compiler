@@ -56,7 +56,8 @@ pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, NativeType, Pack,
-    Parameter, ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
+    Parameter, ReflectedPack, Scalar, ScalarProperty, Signature, StructType, TraceStyle, Type,
+    WrittenType,
 };
 
 /// The most instances of one generic declaration that one call is

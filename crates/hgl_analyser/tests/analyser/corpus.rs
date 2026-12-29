@@ -239,11 +239,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.date_parts",
-        "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.ordinary_structs",
         "TYPE-12: a struct that holds a window is no ordinary value type, and one that holds a `delta` of an atomic is (#2066)",
     ),

@@ -443,10 +443,11 @@ impl Emitter<'_> {
                     None => self.missing_reason(value.at, &reasons::DELTA_PROPERTY),
                 }
             }
-            // TYPE-24: `is_contiguous`, the one member of a `bytes`.
-            Type::Scalar(Scalar::Bytes) => {
-                let base = self.expression(scope, base);
-                super::contiguous(&base)
+            // TYPE-2, TYPE-24: a property of a scalar.
+            ty @ Type::Scalar(_) if !ty.scalar_properties().is_empty() => {
+                let read = self.expression(scope, base);
+                super::scalar_property(ty, member, &read)
+                    .unwrap_or_else(|| self.missing_reason(value.at, &reasons::VALUE_PROPERTY))
             }
             _ => self.missing_reason(value.at, &reasons::VALUE_PROPERTY),
         }

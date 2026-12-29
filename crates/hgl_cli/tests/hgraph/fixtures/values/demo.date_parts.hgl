@@ -1,0 +1,106 @@
+# The date and clock properties (TYPE-2, core's IDX-8).
+# eval-run: compiler, 10 tests: the runtime library that reads each property, and the lifted nodes that call it
+module demo.date_parts
+
+struct Trade {
+    day: date
+    settles: date?
+    at: datetime
+}
+
+const fn date_of(year: i64, month: i64, day: i64) -> i64 => (year * 100 + month) * 100 + day
+const fn clock_of(hour: i64, minute: i64, second: i64, microsecond: i64) -> i64 =>
+    ((hour * 100 + minute) * 100 + second) * 1000000 + microsecond
+
+const fn of_date(x: date) -> i64 => date_of(x.year, x.month, x.day)
+const fn of_time(x: time) -> i64 => clock_of(x.hour, x.minute, x.second, x.microsecond)
+const fn of_zoned_time(x: zoned_time) -> i64 => clock_of(x.hour, x.minute, x.second, x.microsecond)
+const fn civil_date(x: civil_datetime) -> i64 => date_of(x.year, x.month, x.day)
+const fn civil_clock(x: civil_datetime) -> i64 => clock_of(x.hour, x.minute, x.second, x.microsecond)
+const fn utc_date(x: datetime) -> i64 => date_of(x.year, x.month, x.day)
+const fn utc_clock(x: datetime) -> i64 => clock_of(x.hour, x.minute, x.second, x.microsecond)
+const fn zoned_date(x: zoned_datetime) -> i64 => date_of(x.year, x.month, x.day)
+const fn zoned_clock(x: zoned_datetime) -> i64 => clock_of(x.hour, x.minute, x.second, x.microsecond)
+const fn month_or_fail(x: date?) -> i64 => x.month
+
+const INSTANT: datetime = @2026-09-03T00:30+01:00
+const LONDON: zoned_datetime = @2026-09-03T00:30+01:00[Europe/London]
+const LEFT_OUT: zoned_datetime = @2026-09-03T00:30[Europe/London]
+const LEAP: date = @2024-02-29
+const LEAP_DAY: i64 = LEAP.day
+const fn three<const N: i64>() -> i64 => N
+
+fn month_of(trade: date) -> i64 => trade.month
+fn month_by_name(trade: date) -> i64 => getattr_(trade, "month")
+fn hour_of(at: datetime) -> i64 => at.hour
+fn london_day(at: zoned_datetime) -> i64 => at.day
+fn hour_of_a_field(trade: Trade) -> i64 => trade.at.hour
+fn hour_of_an_atomic(trade: atomic<Trade>) -> i64 => trade.at.hour
+fn proved_month(trade: date?) -> i64 => if trade != null { trade.month } else { 0 }
+fn day_in_a_hook(trade: date) -> i64 {
+    when modified(trade) { return trade.day }
+}
+
+test the_parts_as_written {
+    assert (@2024-02-29).day == 29
+    assert getattr_(@09:30:05.012, "microsecond") == 12000
+    assert of_date(@2024-02-29) == 20240229
+    assert of_time(@23:59:58.000007) == 235958000007
+    assert of_zoned_time(@09:30:05.012[Europe/London]) == 93005012000
+    assert civil_date(@2026-01-02T03:04:05.000006) == 20260102
+    assert civil_clock(@2026-01-02T03:04:05.000006) == 30405000006
+}
+
+test an_instant_is_read_in_utc {
+    assert INSTANT.day == 2 && INSTANT.hour == 23
+    assert utc_date(INSTANT) == 20260902 && utc_clock(INSTANT) == 233000000000
+}
+
+test a_zoned_datetime_is_read_in_its_zone {
+    assert LONDON.day == 3 && LONDON.hour == 0
+    assert zoned_date(LONDON) == 20260903 && zoned_clock(LONDON) == 3000000000
+    assert LEFT_OUT.day == 3 && LEFT_OUT.hour == 0
+    # A day later the clocks have gone back.
+    let later = @2026-10-24T12:00+01:00[Europe/London] + 1d
+    assert later.day == 25 && later.hour == 11
+}
+
+test the_first_and_the_last_year {
+    assert of_date(@0001-01-01) == 10101 && of_date(@9999-12-31) == 99991231
+    assert utc_date(@0001-01-01T00:00Z) == 10101 && utc_clock(@0001-01-01T00:00Z) == 0
+    assert utc_date(@9999-12-31T23:59:59.999999Z) == 99991231
+    assert utc_clock(@9999-12-31T23:59:59.999999Z) == 235959999999
+}
+
+test an_instant_before_1970 {
+    assert utc_date(@1969-12-31T23:59:58.000007Z) == 19691231
+    assert utc_clock(@1969-12-31T23:59:58.000007Z) == 235958000007
+}
+
+test a_nullable_is_read_as_its_value {
+    assert month_or_fail(@2026-05-01) == 5
+    assert raises("value.null") { let lost = month_or_fail(null) }
+}
+
+test a_constant_property_is_a_constant {
+    assert LEAP_DAY == 29
+    assert three<LEAP.day>() == 29 && three<INSTANT.hour>() == 23 && three<LONDON.day>() == 3
+}
+
+test a_connection_ticks_with_an_equal_part {
+    assert eval month_of([@2024-02-28, @2024-02-29]) == [2, 2]
+    assert eval month_by_name([@2024-02-28, _, @2024-02-29]) == [2, _, 2]
+    assert eval day_in_a_hook([@2024-02-28, @2024-02-29]) == [28, 29]
+}
+
+test a_connection_is_read_in_utc_or_its_zone {
+    assert eval hour_of([INSTANT]) == [23]
+    assert eval london_day([LONDON]) == [3]
+}
+
+test a_part_of_a_connection {
+    let trade = Trade(day: @2026-01-02, settles: null, at: INSTANT)
+    assert eval hour_of_a_field([trade]) == [23]
+    assert eval hour_of_an_atomic([trade]) == [23]
+    assert eval proved_month([@2026-05-01, null]) == [5, 0]
+}
