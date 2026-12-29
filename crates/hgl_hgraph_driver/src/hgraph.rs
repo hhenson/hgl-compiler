@@ -500,11 +500,17 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
-    let prepared =
+    let mut prepared =
         hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return super::print_report(&sources, &prepared.report, None);
     };
+    if (arguments.keep.is_none() || selection.rejections_only)
+        && let Some(shown) =
+            hgl_driver::report::checked_selection(&sources, &mut prepared.report, selection, json)
+    {
+        return write_record(record, &[], shown);
+    }
     // TST-14, TST-15: prepare_all checked every owner. Restrict only
     // registration and native links, using qualified identities even
     // when the caller gave a bare name shared by several modules.
