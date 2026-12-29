@@ -31,6 +31,26 @@ writes [a provider's header](architecture/cli.md#preparing-providers)
 LIB-15g), for value functions and native adaptors. External packages (LIB-15c, #2355) and the
 digest in `hgl.lock` (LIB-15d, #2356) are left.
 
+## The length of an entry
+
+An entry says the stage, the state, and what is left. It does not say what
+the rule means: a reading of the rule is an issue of the repository that
+owns the rule, `hgl_spec` or `hgl_core`, one for each rule. Until the rule
+says it, the entry names the issue in a line of its own:
+
+```text
+- Reading: hgl_spec#N
+```
+
+`rule_table.rs` fails an entry with more words than its rule and no such
+line. The words are those under the rule's heading, without the
+`stage: state` lines. A rule's are those of its list item and of a table
+directly after it. `docs/rule-length-exceptions.txt` names the entries that
+were longer when the check began (#1264). A name leaves it with the change
+that shortens or links its entry, and `check-lists` refuses a new one.
+`readings_link_open_issues` takes the open issues in `HGL_OPEN_RULE_ISSUES`,
+such as `hgl_spec#12 hgl_core#3`; no scheduled run supplies them yet.
+
 ## Stages
 
 | Stage | Crates | Its part |

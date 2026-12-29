@@ -74,6 +74,27 @@ time = "5m"
 parser = "lines"
 needs = ["tool:cargo", "tool:git"]
 
+# The list of rule entries longer than their rule may only shrink (#1264). Without a base,
+# as in v3's Ready, the head is compared with itself; the gate has the base.
+[[step]]
+name = "check-rule-exceptions"
+on = ["pull-request"]
+paths = ["docs/rule-length-exceptions.txt", "scripts/check-rule-exceptions.sh"]
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
+run = '''
+set -eu
+ref=${HGL_AI_BASE_SHA:-none}
+[ "$ref" != none ] || { echo 'no build base: the head is compared with itself'; ref=HEAD; }
+scripts/check-rule-exceptions.sh "$ref"
+'''
+cargo_group = "check-rule-exceptions"
+parallel_safe = true
+memory_per_job_mib = 128
+memcap_gb = 1
+time = "5m"
+parser = "lines"
+needs = ["tool:git"]
+
 [[step]]
 name = "fmt"
 run = "scripts/check-python.sh && cargo fmt --check"

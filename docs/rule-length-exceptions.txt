@@ -1,0 +1,141 @@
+# The entries of docs/rules/ that are longer than their rule and link no open issue on
+# its reading (docs/rules.md, "The length of an entry"). Only remove names: check-lists
+# refuses one that the change adds.
+# rules/units-and-names.md
+UNIT-1
+UNIT-7
+UNIT-8
+UNIT-9
+UNIT-11
+UNIT-13
+UNIT-14
+# rules/types-and-values.md
+TYPE-3
+TYPE-7
+TYPE-8
+TYPE-9
+TYPE-10
+TYPE-13
+TYPE-14
+TYPE-15
+TYPE-18
+TYPE-20
+TYPE-21
+TYPE-22
+TYPE-23
+# rules/expressions-and-bindings.md
+EXPR-1
+EXPR-2
+EXPR-3
+EXPR-4
+EXPR-5
+EXPR-6
+EXPR-7
+EXPR-15
+EXPR-17
+EXPR-25
+# rules/functions-and-phases.md
+FN-1
+FN-4
+FN-6
+FN-7
+FN-9
+FN-14
+FN-16
+FN-20
+# rules/generics-and-operators.md
+GEN-13
+GEN-31
+# rules/temporal-model.md
+TIME-4
+TIME-5
+TIME-10
+# rules/control-flow-and-sources.md
+CTRL-2
+CTRL-3
+CTRL-4
+CTRL-5
+CTRL-6
+CTRL-7
+CTRL-10
+CTRL-16
+SOURCE-1
+SOURCE-2
+SOURCE-4
+# rules/native-boundaries.md
+NATIVE-4
+NATIVE-6
+NATIVE-7
+# rules/errors-and-diagnostics.md
+ERR-2
+ERR-3
+ERR-4
+ERR-7
+ERR-9
+ERR-12
+ERR-13
+# rules/tests-and-eval.md
+TST-2
+TST-5
+TST-7
+TST-9
+TST-10
+TST-15
+# rules/program-execution.md
+RUN-1
+RUN-2
+# rules/services-and-adaptors.md
+SVC-12
+SVC-13
+SVC-27
+# rules/source-documentation.md
+SDOC-1
+SDOC-3
+SDOC-4
+SDOC-8
+# rules/core.md
+NUM-4
+NUM-6
+NUM-11
+NUM-12
+OPS-1
+OPS-2
+OPS-3
+OPS-4
+OPS-6
+OPS-13
+LIST-1
+IDX-2
+IDX-5
+TEN-1
+END-4
+CAP-1
+CAP-2
+CAP-3
+CAP-6
+CEVAL-1
+CEVAL-4
+CEVAL-5
+CRUN-3
+CRUN-5
+CRUN-7
+CRUN-8
+MAP-2
+MAP-4
+MAP-5
+MAP-6
+MAP-9
+MAP-10
+RED-1
+RED-5
+RED-6
+SET-1
+FMT-1
+FMT-3
+FMT-6
+LIFT-4
+LIFT-11
+LIFT-14
+LIFT-15
+CSVC-24
+CSVC-39

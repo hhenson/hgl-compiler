@@ -19,7 +19,7 @@ pub(super) fn markdown(text: &str) -> impl Iterator<Item = (Event<'_>, Range<usi
 }
 
 /// Markdown files directly in a directory, in stable order.
-pub(super) fn markdown_in(directory: &Path) -> Vec<PathBuf> {
+pub fn markdown_in(directory: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = fs::read_dir(directory)
         .unwrap_or_else(|err| panic!("{}: {err}", directory.display()))
         .map(|entry| entry.unwrap().path())

@@ -44,6 +44,28 @@ pub fn rules_defined() -> &'static BTreeMap<String, PathBuf> {
     &RULES
 }
 
+/// The number of words of each rule that a chapter defines: those of its list
+/// item, and of a table that directly follows it. An illustration after the
+/// item is not the rule.
+pub fn rule_words(text: &str, words: &mut BTreeMap<String, usize>) {
+    for (event, range, _) in markdown(text) {
+        if let Event::Start(Tag::Item) = event
+            && let Some(head) = text[range.clone()].strip_prefix("- **")
+            && let Some((id, _)) = head.split_once(".** ")
+            && rule_parts(id).is_some()
+        {
+            let table = text[range.end..]
+                .trim_start()
+                .lines()
+                .take_while(|line| line.starts_with('|'))
+                .flat_map(str::split_whitespace)
+                .count();
+            let item = text[range].split_whitespace().count();
+            words.insert(id.to_owned(), item + table);
+        }
+    }
+}
+
 /// Include near misses so a malformed ID cannot disappear from the table.
 fn candidate(text: &str) -> bool {
     text.split_once('-').is_some_and(|(family, rest)| {

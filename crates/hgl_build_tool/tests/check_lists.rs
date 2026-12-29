@@ -45,6 +45,40 @@ fn a_staged_pin_selects_the_checks_and_names_the_stale_checkout() -> Result<()> 
     Ok(())
 }
 
+/// #1264: a change may take a name off the list of long rule entries, and add none.
+#[test]
+fn the_list_of_long_rule_entries_only_shrinks() -> Result<()> {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/check-rule-exceptions.sh");
+    let tree = repository()?;
+    let root = tree.path();
+    let list = root.join("docs/rule-length-exceptions.txt");
+    let check = || {
+        std::process::Command::new("sh")
+            .arg(&script)
+            .arg("HEAD")
+            .current_dir(root)
+            .output()
+    };
+    git(root, &["commit", "--allow-empty", "-qm", "no list yet"]);
+    std::fs::create_dir(root.join("docs"))?;
+    std::fs::write(&list, "# a chapter\nLEX-1\nLEX-12\n")?;
+    assert!(check()?.status.success());
+    git(root, &["add", "docs"]);
+    git(root, &["commit", "-qm", "base"]);
+    assert!(check()?.status.success());
+    std::fs::write(&list, "# another comment\n\nLEX-12\n")?;
+    assert!(check()?.status.success());
+    // `LEX-2` is a part of a listed name and still new.
+    std::fs::write(&list, "LEX-12\nLEX-2\n")?;
+    let output = check()?;
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("LEX-2 is new"), "{message}");
+    assert!(!message.contains("LEX-12"), "{message}");
+    Ok(())
+}
+
 mod sources {
     //! Run the real tool in a source tree. Only Cargo and Git are stand-ins.
 

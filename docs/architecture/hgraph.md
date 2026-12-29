@@ -1074,7 +1074,9 @@ cargo run -p hgl_build_tool -- check-lists
 
 It first fails where a submodule under `spec/` is not checked out at its pin.
 It also compares `crates/hgl_analyser/layers.toml` with the one where the
-change left `origin/main`: its totals may only fall. It refuses a change below
+change left `origin/main`: its totals may only fall. It does the same for
+`docs/rule-length-exceptions.txt`, which may gain no name
+([rules](../rules.md#the-length-of-an-entry)). It refuses a change below
 the `[release]` paths of `tests.toml` outside a
 [release cut](../releases.md#cut-a-release), but for a correction of a
 published note: a new line in `docs/release-note-corrections.txt` with the
