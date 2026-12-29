@@ -118,7 +118,9 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
     check(
         "const fn f<...Ps>(a: tuple<...Ps>, b: Box<tuple<...Ps>>) -> bool => true",
         &[
-            ("1", "f((1, [chosen]), mk((1, [])))", &[]),
+            // EXPR-9: select the whole ordinary list so its type is
+            // unsized and the later empty list can take its element type.
+            ("[1]", "f((1, chosen), mk((1, [])))", &[]),
             (
                 "1",
                 "f((1, [chosen]), mk((1, if true { if true { [1] } else { [2] } })))",
@@ -130,7 +132,7 @@ fn a_settled_pack_reaches_the_argument_of_a_generic_call() {
                 "f((1, [chosen]), (mk((1, if true { if true { [1] } else { [2] } }))))",
                 &[],
             ),
-            ("1", "f((1, [chosen]), mk((1, id([]))))", &[]),
+            ("[1]", "f((1, chosen), mk((1, id([]))))", &[]),
             ("1", "f((1, [chosen]), mk((1, [\"a\"])))", MISMATCH),
         ],
     );
@@ -373,6 +375,17 @@ fn a_null_beside_a_late_value_is_kept_in_an_open_place() {
             assert_eq!(checked.summary(), NONE, "{kept}: {}", checked.report);
             let instance = instance_called_by(&checked, body(&checked, "run_it"));
             assert_settled(&instance, &kept);
+            // EXPR-9, TYPE-10: the field supplies the literal's list
+            // shape even when the connected entry settled first.
+            if payload == "L<i64?>" {
+                let mut lists = Vec::new();
+                walk_statements(&instance.statements, &mut |value| {
+                    if matches!(value.kind, hgl_analyser::hir::ExprKind::Sequence(_)) {
+                        lists.push(value.ty.to_string());
+                    }
+                });
+                assert_eq!(lists, ["list<i64?>"]);
+            }
         } else {
             let codes = checked.findings.iter().map(|finding| finding.code.as_str());
             assert!(codes.clone().next().is_some(), "{kept} as {payload}");
@@ -644,6 +657,47 @@ fn late_graph_nested_calls() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-3, GEN-7p, ERR-9: a call that a graph's instance rejects makes no
+/// instance, so its body adds no report. The call beside it is accepted,
+/// and what its body applies is told with its own path.
+#[test]
+fn late_graph_rejected_call_is_not_followed() {
+    let checked = late_graph(
+        "struct One<V> requires V == i64 { v: V }\n\
+         struct Wide<V> { one: One<V>? }\n\
+         const fn wrap_one<V>(v: V) -> One<V> requires V == i64 => One(v: v)\n\
+         const fn open_one<V>(v: V) -> bool {\n\
+             let w: Wide<V>? = null\n\
+             return true\n\
+         }\n\
+         const fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(wrap_one(x)) && open_one(x)",
+    );
+    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+    for finding in &checked.findings {
+        assert_eq!(
+            finding.code, "constraint/requires.unmet",
+            "{}",
+            checked.report
+        );
+    }
+    for (told, count) in [
+        ("the `requires` of `wrap_one` does not hold", 1),
+        ("the `requires` of `One` does not hold", 1),
+        ("makes the instance `open_one<f64>`", 1),
+        ("makes the instance `wrap_one<f64>`", 0),
+    ] {
+        assert_eq!(
+            checked.report.matches(told).count(),
+            count,
+            "{told}: {}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-2, EXPR-9: an inferred struct without a pack keeps the field
