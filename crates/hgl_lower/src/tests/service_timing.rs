@@ -2202,3 +2202,18 @@ fn a_value_that_a_call_changes_decides_no_feedback() {
         );
     }
 }
+
+/// ERR-8, SVC-39: the request in restart can close a parent connection cycle.
+#[test]
+fn restart_participates_in_connection_cycles() {
+    for (arg, cycle) in [("echo_sent()", true), ("y", false)] {
+        let body = format!(
+            "    return capture{{restart: {{\n        let ignored = ask({arg}).request\n        true\n    }}}}(price, y).value"
+        );
+        check_client(
+            &body,
+            "\nfn price(x: i64) -> i64 { when { return 100 // x } }\n",
+            cycle,
+        );
+    }
+}

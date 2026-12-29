@@ -124,6 +124,7 @@ mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
+mod traces;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
@@ -157,7 +158,7 @@ pub use dispatch::entry_name;
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
-pub(crate) use instantiations::{branches_left_out, materialize as materialize_instantiations};
+pub(crate) use instantiations::{check_branch_keys, materialize as materialize_instantiations};
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
@@ -192,7 +193,8 @@ pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;
 // A node's body and a source's: hooks, headers, admission (FN-2, TIME-3).
 mod node;
-pub(crate) use node::republished;
+mod publications;
+pub(crate) use publications::republished;
 // Omitted configuration defaults in selected operator calls (GEN-6, UNIT-8).
 mod operator_defaults;
 pub(crate) use operator_defaults::{
@@ -805,7 +807,11 @@ pub(crate) fn check(
                 let in_test = bind.test.is_some();
                 let mut stand_in = stand_in(&tree, "bind", bind.at, bind.file, bind.owner, in_test);
                 stand_in.test_owner = bind.test;
-                Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+                let env = Env {
+                    body: bind_kind(bind),
+                    ..Env::new(program, module, &stand_in, &empty, found)
+                };
+                Typer::read(env, found.selecting, diagnostics)
                     .report_calls(reports, Part::Body)
                     .record_resolved_written(&resolved_written)
                     .record_direct_anonymous(&direct)
@@ -1122,6 +1128,16 @@ pub(crate) fn reread_instance_expectations(
     )
 }
 
+/// The kind of body `bind` is read as: one of a test's own statements, or
+/// an application's (SVC-11 item 2).
+fn bind_kind(bind: &crate::program::BindStatement) -> BodyKind {
+    if bind.test.is_some() {
+        BodyKind::TestBind
+    } else {
+        BodyKind::Ordinary
+    }
+}
+
 /// The `bind` at `position` of [`crate::Module::binds`], of a generic
 /// adaptor it writes no arguments for, read again as though it wrote
 /// `generics` (SVC-3b item 5): each option with the type its parameter
@@ -1170,8 +1186,12 @@ pub(crate) fn applied_bind(
         selecting: &selecting,
     };
     let before = diagnostics.len();
-    let mut body = Typer::new(program, unit, &declared, &empty, found, diagnostics)
-        .bind_statement_for(Some(generics))?;
+    let env = Env {
+        body: bind_kind(bind),
+        ..Env::new(program, unit, &declared, &empty, found)
+    };
+    let mut body =
+        Typer::read(env, found.selecting, diagnostics).bind_statement_for(Some(generics))?;
     lifting::record(program, &mut body, false);
     (diagnostics.len() == before).then_some(body)
 }
@@ -1777,7 +1797,11 @@ fn direct_bodies(
     ) {
         forwarded_packs::walk_nested_calls(statements, &mut |value| {
             if let ExprKind::Call {
-                callee: Callee::Unread | Callee::UnreadWithConnection | Callee::DeferredPackCall,
+                callee:
+                    Callee::Unread
+                    | Callee::UnreadWithConnection
+                    | Callee::UnreadWithoutResult
+                    | Callee::DeferredPackCall,
                 ..
             } = &value.kind
                 && let Some(readings) = direct_at.get(&value.at)
