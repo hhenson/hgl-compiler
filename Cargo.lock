@@ -498,7 +498,6 @@ dependencies = [
 name = "hgl_engine"
 version = "2026.12.18"
 dependencies = [
- "hgl_test_paths",
  "hgl_value_rules",
  "libc",
  "rustix",
