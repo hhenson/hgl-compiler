@@ -1,4 +1,5 @@
 module examples.configured_values
+# eval-run: compiler, 3 tests: hgraph emits configured links as ordered calls in value code, graph conditions and node handlers
 
 # EXPR-20, EXPR-6, ERR-3. The specification's value example.
 impl const fn and_{flip: bool}(lhs: bool, rhs: bool) -> bool {

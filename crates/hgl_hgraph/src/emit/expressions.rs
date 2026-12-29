@@ -392,6 +392,15 @@ impl Emitter<'_> {
             }
             return written;
         }
+        if let Some((at, operator)) = hgl_lower::code::pending_logic_link(value) {
+            return self.missing_reason(
+                at,
+                reasons::with(
+                    &reasons::CONFIGURED_LINK,
+                    &[&operator.symbol(), &operator.identity()],
+                ),
+            );
+        }
         match &value.kind {
             // FMT-3: lowering leaves formatted text as it is written.
             ExprKind::Call {
@@ -637,19 +646,6 @@ impl Emitter<'_> {
                 declaration,
                 value: from,
             } => self.enum_from(scope, value, (*module, *declaration), from),
-            // EXPR-20: a pending selection has no lowered call to identify it.
-            ExprKind::DeferredBinary {
-                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
-                configuration,
-                at,
-                ..
-            } if !configuration.is_empty() => self.missing_reason(
-                *at,
-                reasons::with(
-                    &reasons::CONFIGURED_LINK,
-                    &[&operator.symbol(), &operator.identity()],
-                ),
-            ),
             _ => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
         }
     }
