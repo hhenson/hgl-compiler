@@ -9,16 +9,103 @@ use crate::values::inference::{failing_default, generic_value_place};
 use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
 use crate::values::requirements::{contains_location, tests_its_body};
 
-/// GEN-5, EXPR-5: the default's requested result reaches its tails and
-/// literal entries, but an operator's arguments have their own places.
-fn takes_default_result(default: &SourceUse, operation: &SourceUse) -> bool {
+/// GEN-5, EXPR-5: follow only the part of the requested result that
+/// reaches this operation. A sibling's place may already be fixed.
+fn takes_default_result(
+    program: &Program,
+    default: &SourceUse,
+    expected: &Type,
+    operation: &SourceUse,
+) -> bool {
+    if !names_parameter(expected) || !contains_location(default.at(), operation.at()) {
+        return false;
+    }
     branch_has_tail(default, |tail| {
-        tail.used.term == operation.used.term
-            || (tail.view().aggregate().is_some()
-                && tail.parts().any(|part| {
-                    contains_location(part.at(), operation.at())
-                        && takes_default_result(&part, operation)
-                }))
+        if tail.used.term == operation.used.term {
+            return true;
+        }
+        if tail.view().aggregate().is_some() {
+            return tail.view().entries().enumerate().any(|(index, entry)| {
+                let place: &Type = match not_null(Some(expected)) {
+                    Some(Type::Tuple(types)) => types.get(index).unwrap_or(expected),
+                    Some(Type::List { element, .. } | Type::Set(element)) => element,
+                    Some(Type::Dict { key, value }) if tail.view().pair() => {
+                        if index == 0 {
+                            key
+                        } else {
+                            value
+                        }
+                    }
+                    _ => expected,
+                };
+                takes_default_result(program, &entry.retain(), place, operation)
+            });
+        }
+        call_passes_result(program, tail, expected, operation)
+    })
+}
+
+/// GEN-2: a function infers from its result before reading arguments.
+/// For `pass<U>(v: U) -> U`, the requested U also selects a call in v.
+fn call_passes_result(
+    program: &Program,
+    call: &SourceUse,
+    expected: &Type,
+    operation: &SourceUse,
+) -> bool {
+    let Some(callee) = call.callee() else {
+        return false;
+    };
+    let Some(Binding::Declarations {
+        module,
+        declarations,
+    }) = program.binding_of(callee.owner, callee.used)
+    else {
+        return false;
+    };
+    let argument = call
+        .view()
+        .arguments()
+        .enumerate()
+        .find(|(_, (_, argument))| contains_location(argument.at(), operation.at()))
+        .map(|(position, (label, value))| {
+            let key = label.map_or(Key::Position(position), |label| {
+                Key::Name(label.text.as_ref().to_string())
+            });
+            (key, value.retain())
+        });
+    let Some((key, argument)) = argument.or_else(|| {
+        call.configuration()
+            .find(|(_, value)| contains_location(value.at(), operation.at()))
+            .map(|(label, value)| (Key::Configuration(label.text.as_ref().to_string()), value))
+    }) else {
+        return false;
+    };
+    let written = call
+        .view()
+        .inputs()
+        .iter()
+        .filter(|input| input.role == crate::body::terms::Role::Generic)
+        .count();
+    declarations.iter().any(|&index| {
+        let Detail::Callable(signature) = &program.modules[*module].details[index] else {
+            return false;
+        };
+        let (Some(result), Some(slot)) = (&signature.result, key.public_parameter(signature))
+        else {
+            return false;
+        };
+        let generics = &signature.generics;
+        let mut found = vec![None; generics.len()];
+        // A written argument already owns its slot. Only dependencies
+        // introduced by the requested result are relevant here.
+        for slot in signature.written_generics().into_iter().take(written) {
+            found[slot] = Some(Argument::Type(Type::Unknown));
+        }
+        infer_from_place(result, expected, false, generics, &mut found);
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let place = generic_value_place(&signature.parameters[slot].ty, &own, &found);
+        takes_default_result(program, &argument, &place, operation)
     })
 }
 
@@ -42,7 +129,7 @@ pub(in crate::values) fn settled_operator_error(
         .filter(|node| contains_location(node.at(), report.primary) && node.may_select_operator())
         .min_by_key(|node| node.span().len());
     let operand = operation.as_ref().unwrap_or(default);
-    if names_parameter(expected) && takes_default_result(default, operand) {
+    if takes_default_result(program, default, expected, operand) {
         return false;
     }
     !reads_open_value(program, generics, operand)

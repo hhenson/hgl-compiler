@@ -1960,6 +1960,7 @@ pub(crate) fn written_type(
                                 return None;
                             }
                             Some(Type::Named {
+                                widths: None,
                                 name: declared.name.clone(),
                                 module: *module,
                                 declaration,
@@ -2056,6 +2057,7 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
 /// The enum declared as `declaration` of `module`, as a type.
 pub(crate) fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
     Type::Named {
+        widths: None,
         name: program.modules[module].declarations[declaration]
             .name
             .clone(),

@@ -227,6 +227,27 @@ fn a_configuration_default_makes_its_calls_only_where_it_is_left_out() {
     );
 }
 
+/// FN-17, FN-18, UNIT-8, GEN-7l: invoking a named callback uses its
+/// configuration default with the callback's generic arguments.
+#[test]
+fn a_named_callback_makes_the_calls_of_its_configuration_default() {
+    let checked = module(concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "const fn pick<const K: i64>() -> Side => Side(K)\n",
+        "const fn take<const K: i64>{s: Side = pick<K>()}() -> Side => s\n",
+        "const fn apply(f: const fn() -> Side) -> Side => f()\n",
+        "const fn bad() -> Side => apply(take<7>)\n",
+        "const fn good() -> Side => apply(take<1>)\n",
+        "const fn given() -> Side => take<7>{s: .buy}()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:33 name/member.unknown TYPE-7"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10, UNIT-8, GEN-7l: a default whose parameter's type spreads a pack
 /// is judged with the types the call gives the pack, an empty one too.
 #[test]
@@ -662,23 +683,37 @@ fn a_default_can_take_its_operator_result_from_the_call() {
         "operator make<T>() -> T\n",
         "impl const fn make() -> i64 => 1\n",
         "impl const fn make() -> str => \"x\"\n",
-        "const fn n<T, const x: T = make()>() -> T => x\n",
+        "const fn pass<U>(v: U) -> U => v\n",
     );
-    let checked = module(&format!(
-        "{header}const fn integer() -> i64 => n<i64>()\n\
+    for expression in [
+        "make()",
+        "pass(make())",
+        "pass(pass(make()))",
+        "pass(v: make())",
+    ] {
+        let header = format!("{header}const fn n<T, const x: T = {expression}>() -> T => x\n");
+        let checked = module(&format!(
+            "{header}const fn integer() -> i64 => n<i64>()\n\
          const fn text() -> str => n<str>()\n\
          const fn given() -> bool => n<bool, true>()\n"
-    ));
-    assert!(checked.summary().is_empty(), "{}", checked.report);
+        ));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
 
-    let bad = module(&format!("{header}const fn bad() -> bool => n<bool>()\n"));
-    assert!(
-        bad.findings.iter().any(|finding| {
-            finding.at.starts_with("m.hgl:6:") && finding.code == "operator/operator.no_candidate"
-        }),
-        "{}",
-        bad.report
-    );
+        let bad = module(&format!("{header}const fn bad() -> bool => n<bool>()\n"));
+        assert!(
+            bad.findings.iter().any(|finding| {
+                finding.at.starts_with("m.hgl:7:")
+                    && finding.code == "operator/operator.no_candidate"
+            }),
+            "{}",
+            bad.report
+        );
+    }
+
+    let fixed = module(&format!(
+        "{header}const fn n<T, const x: T, const p: tuple<T, i64> = (x, make())>() -> bool => true\n"
+    ));
+    assert!(fixed.summary().is_empty(), "{}", fixed.report);
 
     let child = module("const fn n<T, const x: T = (1 + \"a\") == 2>() -> T => x\n");
     assert!(
@@ -688,6 +723,34 @@ fn a_default_can_take_its_operator_result_from_the_call() {
         "{}",
         child.report
     );
+}
+
+/// GEN-8, EXPR-8: only the first tuple entry needs the call's type.
+#[test]
+fn a_fixed_tuple_entry_is_checked_at_the_declaration() {
+    let header =
+        "const fn n<T, const x: T, const p: tuple<T, bool> = (x, 1 == \"a\")>() -> bool => true\n";
+    for calls in [
+        "",
+        concat!(
+            "const fn first() -> bool => n<i64, 1>()\n",
+            "const fn second() -> bool => n<str, \"s\">()\n",
+        ),
+    ] {
+        let checked = module(&format!("{header}{calls}"));
+        let mut errors = checked
+            .findings
+            .iter()
+            .filter(|finding| finding.code == "operator/operator.no_candidate");
+        assert!(
+            errors.next().is_some_and(|finding| {
+                finding.primary == "==" && finding.at.starts_with("m.hgl:2:")
+            }),
+            "{}",
+            checked.report
+        );
+        assert!(errors.next().is_none(), "{}", checked.report);
+    }
 }
 
 /// ERR-9, GEN-8: a concrete comparison fails at its declaration once,

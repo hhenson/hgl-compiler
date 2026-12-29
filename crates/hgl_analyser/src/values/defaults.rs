@@ -96,7 +96,26 @@ pub(super) fn header_constants<'a>(
         (value, diagnostics)
     };
     for (index, written, ty) in numbers.chain(generics) {
-        let (value, diagnostics) = read(written, Some(ty).filter(|ty| !names_parameter(ty)));
+        // EXPR-8, EXPR-9: keep fixed entry places for overload selection
+        // even when another entry still needs a type from the call.
+        let partial;
+        let place = if !names_parameter(ty) {
+            Some(ty)
+        } else if matches!(
+            super::fit::not_null(Some(ty)),
+            Some(Type::Tuple(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+        ) {
+            let own: Vec<_> = signature
+                .generics
+                .iter()
+                .map(|generic| generic.at)
+                .collect();
+            partial = super::inference::generic_value_place(ty, &own, &vec![None; own.len()]);
+            Some(&partial)
+        } else {
+            None
+        };
+        let (value, diagnostics) = read(written, place);
         if diagnostics.has_errors() && declaration.kind != DeclarationKind::Enum {
             let default = written.retain();
             for report in diagnostics.as_slice() {
@@ -665,7 +684,18 @@ impl Program {
         arguments: &[Argument],
         expected: &Type,
     ) -> Option<DefaultExpr> {
-        self.read_field_default(field, arguments, expected, &mut Diagnostics::new())
+        self.specialize_field_default_in(field, arguments, None, expected)
+    }
+
+    /// UNIT-7, GEN-10d: specialize a default in its inferred application.
+    pub fn specialize_field_default_in(
+        &self,
+        field: FieldRef,
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+        expected: &Type,
+    ) -> Option<DefaultExpr> {
+        self.read_field_default(field, arguments, widths, expected, &mut Diagnostics::new())
     }
 }
 
