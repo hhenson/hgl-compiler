@@ -8,10 +8,11 @@ use std::collections::hash_map::Entry;
 use super::Written;
 use super::constants::FieldDefaults;
 use super::written::OperandUses;
+use crate::body::terms::Operand;
 use crate::declared::MemberTypes;
-use crate::hir::{Expr, ExprKind};
+use crate::hir::{DefaultExpr, Expr, ExprKind};
 use crate::types::{Argument, FieldRef};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 use std::rc::Rc;
 
 use super::Typer;
@@ -39,6 +40,9 @@ enum KeyValue {
 #[derive(Default)]
 pub(super) struct KeyPool {
     records: HashMap<String, i64>,
+    /// The defaults read for a key, by the struct applied (TYPE-5). A module
+    /// has none of its own before its bodies are read.
+    defaults: HashMap<(FieldRef, String), Option<Rc<DefaultExpr>>>,
 }
 
 // A declaration may be referenced twice at every level. Keep the graph
@@ -75,6 +79,18 @@ fn projected_leaf(value: &ConstantValue) -> ConstantValue {
             ConstantValue::Tuple(values.iter().map(projected_leaf).collect())
         }
         _ => value.clone(),
+    }
+}
+
+/// TYPE-8: whether a folded constant of type `ty` still says what each `any`
+/// in it contains. A tuple or a list has only the values of its entries, and
+/// an `any` read from a field or an entry only its value.
+fn keeps_contents(contained: Option<&str>, value: &ConstantValue, ty: &Type) -> bool {
+    let any = Type::Scalar(Scalar::Any);
+    if matches!(value, ConstantValue::Tuple(_) | ConstantValue::List(_)) {
+        !ty.any_part(&|part| *part == any, &|_| false)
+    } else {
+        contained.is_none() || contained != any.identity().as_deref()
     }
 }
 
@@ -332,9 +348,45 @@ impl Typer<'_> {
             ExprKind::Literal(value) => Some(Rc::new(KeyValue::Leaf(value.clone().into()))),
             _ => {
                 let (contained, value) = self.key_scalar(source?, &expr.ty, state)?;
+                if !keeps_contents(contained.as_deref(), &value, &expr.ty) {
+                    return self.key_member(expr, source, next, state);
+                }
                 crate::constant::worked_out(&value)
                     .then(|| boxed(contained, Rc::new(KeyValue::Leaf(value))))
             }
+        }
+    }
+
+    /// TYPE-8: a field or an entry of a constant, taken from the constant
+    /// itself, which has the type that an `any` in it contains.
+    fn key_member(
+        &self,
+        expr: &Expr,
+        source: Option<Written<'_>>,
+        depth: usize,
+        state: &mut KeyRead<'_>,
+    ) -> Option<Rc<KeyValue>> {
+        let (ExprKind::Field { base, .. } | ExprKind::Index { base, .. }) = &expr.kind else {
+            return None;
+        };
+        let source = source?.ungrouped();
+        let base = self.key_value(base, source.operand(Operand::Base), depth, state)?;
+        match (&expr.kind, base.as_ref()) {
+            (ExprKind::Field { member, .. }, KeyValue::Record(_, fields, _)) => {
+                fields.get(*member).map(|(_, value)| value.clone())
+            }
+            (
+                ExprKind::Index { index, .. },
+                KeyValue::Tuple(items) | KeyValue::Sequence(Type::List { .. }, items),
+            ) => {
+                let (_, index) =
+                    self.key_scalar(source.operand(Operand::Key)?, &index.ty, state)?;
+                let ConstantValue::Int(index) = index else {
+                    return None;
+                };
+                items.get(usize::try_from(index).ok()?).cloned()
+            }
+            _ => None,
         }
     }
 
@@ -493,11 +545,31 @@ impl Typer<'_> {
             let contained = read.contained_at(expected);
             if let Ok(value) = crate::constant::fit(read, Some(expected), program)
                 && crate::constant::worked_out(&value)
+                && keeps_contents(contained.as_deref(), &value, expected)
             {
                 return Some(boxed(contained, Rc::new(KeyValue::Leaf(value))));
             }
         }
-        let value = program.declared_field_default(default)?;
+        let read;
+        let value = match program.declared_field_default(default) {
+            Some(value) if applied.is_empty() => value,
+            _ if self.env.inputs.key_default => return None,
+            _ => {
+                let key = (default, crate::canonical::canonical(program, structure)?);
+                read = (state.pool.defaults.entry(key))
+                    .or_insert_with(|| {
+                        // The declaration's own read records and reports.
+                        let _apart = program.read_apart();
+                        let mut silent = Diagnostics::new();
+                        program
+                            .applied_field_default(default, &applied, expected, true, &mut silent)
+                            .filter(|_| !silent.has_errors())
+                            .map(Rc::new)
+                    })
+                    .clone()?;
+                &read
+            }
+        };
         let previous = state.initializer.replace((default, applied));
         let result = self.key_at(&value.value, Some(node), expected, depth, state);
         state.initializer = previous;

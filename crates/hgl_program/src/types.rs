@@ -1655,7 +1655,7 @@ pub struct Member {
 
 /// A field a struct writes, by where it is: one of the struct's own
 /// `fields`, a `name = value` among them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldRef {
     /// The position of the struct's module in `Program::modules`.
     pub module: usize,

@@ -13,24 +13,26 @@ use crate::body::{Slot, walk};
 use crate::constant::ConstantSubstitution;
 use crate::declared::same_type;
 use crate::layout_queries::LayoutChecks;
+use crate::substitution::Specialization;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use super::Typer;
+use super::env::{Env, InstanceInputs};
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
 use super::operands::{Read, SourceUse, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
+use super::{PackInputs, PackTypes, Typer};
 use crate::constant::{Constants, Fault, Refused, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
-    Parameter, Scalar, Type,
+    Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -601,6 +603,76 @@ impl Program {
             .get(field.declaration)?
             .get(field.field)?
             .as_ref()
+    }
+
+    /// TYPE-5 and UNIT-7: the default of `field` read in its struct's lexical
+    /// scope with `arguments` in place, as a value of `expected`. Where it is
+    /// read for a constant key (`key_default`), the keys in it read no further
+    /// default so.
+    pub(crate) fn applied_field_default(
+        &self,
+        field: FieldRef,
+        arguments: &[Argument],
+        expected: &Type,
+        key_default: bool,
+        diagnostics: &mut Diagnostics,
+    ) -> Option<DefaultExpr> {
+        let owner = self.modules.get(field.module)?;
+        let declared = owner.declarations.get(field.declaration)?;
+        let Detail::Struct(read) = owner.details.get(field.declaration)? else {
+            return None;
+        };
+        let member = read.fields.get(field.field)?;
+        let initialized = field_initializer(self, declared, member)?;
+        let map = read.single_arguments(arguments);
+        let type_packs = crate::key_types::struct_packs(read, arguments);
+        let packs = PackTypes::new(&read.generics, &type_packs);
+        // GEN-13: the type of a generic value parameter can name another.
+        let mut signature = Signature::of_struct(read);
+        for generic in &mut signature.generics {
+            if let GenericKind::Value(ty) = &mut generic.kind {
+                *ty = substitute_within(ty, &map);
+            }
+        }
+        let active = !map.is_empty() || !type_packs.is_empty();
+        let project = |ty: &Type| {
+            self.resolve_instance_type(
+                packs
+                    .project(ty, &map)
+                    .unwrap_or_else(|_| substitute_within(ty, &map)),
+            )
+        };
+        super::tables::field_default(owner, initialized, active, &map, project, |defaults| {
+            let env = Env {
+                inputs: InstanceInputs {
+                    arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+                    pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
+                        values: &[],
+                        types: &packs,
+                    }),
+                    key_default,
+                    ..Default::default()
+                },
+                ..Env::new(self, owner, declared, &signature, defaults)
+            };
+            let mut typer = Typer::from_env(env, defaults.selecting, diagnostics);
+            // UNIT-8: read as the declaration reads it, as a value of
+            // what the field's type publishes (TYPE-9, TYPE-11).
+            let published = parameter_default_type(expected, member.null_default);
+            let value = typer.expression_use(initialized, Some(published));
+            let place = format!("the field `{}`", member.name);
+            let value = typer.fit_default(value, expected, published, &place);
+            // UNIT-8 and ERR-9: an argument can make evaluation of the cold
+            // default fail when the generic declaration alone could not tell.
+            if !typer.results.diagnostics.has_errors()
+                && typer
+                    .typed_field_initializer(initialized, published, &signature.generics, &map)
+                    .is_ok_and(|constant| constant.evaluation_failed())
+            {
+                typer.report_failed_default(value.at, &member.name);
+            }
+            Some(typer.take_default(value))
+        })
     }
 
     /// The arguments of the struct that writes this default, following only

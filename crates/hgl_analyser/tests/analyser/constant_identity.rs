@@ -558,6 +558,142 @@ struct Bond {{
     }
 }
 
+/// EXPR-9, TYPE-8, TYPE-25: a composite default is the same key as its value
+/// written out, and each `any` in it keeps the type that it contains. So does
+/// one read from a field or an entry of a constant.
+#[test]
+fn projected_composite_defaults_compare_what_their_boxes_contain() {
+    let header = r#"const NONE_I: i64? = null
+const NONE_S: str? = null
+const PAIR: tuple<any, i64> = (NONE_I, 0)
+struct Box { v: any }
+const BOX_I: Box = Box(v: NONE_I)
+const BOX_S: Box = Box(v: NONE_S)
+struct Held { p: tuple<any, i64> }
+const HELD_I: Held = Held(p: (NONE_I, 0))
+const HELD_S: Held = Held(p: (NONE_S, 0))
+const DEEP_S: tuple<tuple<any, i64>, i64> = ((NONE_S, 0), 1)
+struct Pair { id: tuple<any, i64> = (NONE_I, 0) }
+struct Named { id: tuple<any, i64> = PAIR }
+struct Items { id: list<any> = [NONE_I, 1] }
+struct Members { id: set<any> = {NONE_I, 1} }
+struct Entries { id: dict<str, any> = {"a": NONE_I} }
+struct Whole { id: any = PAIR }
+struct Read { id: any = BOX_I.v }
+struct Inner { id: Box = Box(v: NONE_I) }
+struct Outcome { id: result<any, str> = ok(NONE_I) }
+struct Applied<T, const N: i64> { id: tuple<any, list<T>, i64> = (NONE_I, [], N) }
+struct Plain { id: set<i64> = {1, 2} }
+"#;
+    // The struct, the value of a second key, and whether it is the default.
+    let cases = [
+        ("Pair", "(NONE_I, 0)", true),
+        ("Pair", "(NONE_S, 0)", false),
+        ("Pair", "PAIR", true),
+        ("Pair", "HELD_I.p", true),
+        ("Pair", "HELD_S.p", false),
+        ("Pair", "DEEP_S[0]", false),
+        ("Pair", "(BOX_I.v, 0)", true),
+        ("Pair", "(BOX_S.v, 0)", false),
+        ("Named", "(NONE_I, 0)", true),
+        ("Named", "(NONE_S, 0)", false),
+        ("Items", "[NONE_I, 1]", true),
+        ("Items", "[NONE_S, 1]", false),
+        ("Members", "{1, NONE_I}", true),
+        ("Members", "{1, NONE_S}", false),
+        ("Entries", "{\"a\": NONE_I}", true),
+        ("Entries", "{\"a\": NONE_S}", false),
+        ("Whole", "PAIR", true),
+        ("Whole", "HELD_S.p", false),
+        ("Read", "NONE_I", true),
+        ("Read", "BOX_S.v", false),
+        ("Inner", "Box(v: NONE_I)", true),
+        ("Inner", "Box(v: NONE_S)", false),
+        ("Outcome", "ok(NONE_I)", true),
+        ("Outcome", "ok(NONE_S)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 3)", true),
+        ("Applied<str, 3>", "(NONE_S, [], 3)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 4)", false),
+        ("Plain", "{2, 1}", true),
+        ("Plain", "{2, 3}", false),
+    ];
+    let mut source = header.to_string();
+    // `module m` is the first line of what is checked.
+    let mut expected = Vec::new();
+    for (index, (of, second, repeated)) in cases.into_iter().enumerate() {
+        let line = source.lines().count() + 2;
+        source.push_str(&format!(
+            "const fn f{index}() -> dict<{of} with key {{.id}}, i64> => \
+             {{{of}(): 1, {of}(id: {second}): 2}}\n"
+        ));
+        if repeated {
+            expected.push(format!("{line} dict.duplicate_key"));
+        }
+    }
+    let line = source.lines().count() + 2;
+    for removed in ["NONE_I", "NONE_S"] {
+        source.push_str(&format!(
+            "const fn change_{removed}() -> delta<set<Pair with key {{.id}}>> => \
+             delta<set<Pair with key {{.id}}>>(added: [Pair()], removed: [Pair(id: ({removed}, 0))])\n"
+        ));
+    }
+    expected.push(format!("{line} delta.overlap"));
+    // A default can hold keys that read defaults of their own.
+    let line = source.lines().count() + 2;
+    source.push_str(
+        "struct Outer { keys: set<Pair with key {.id}> = {Pair(), Pair(id: (NONE_I, 0))} }\n",
+    );
+    expected.push(format!("{line} set.duplicate_member"));
+    let expected: Vec<_> = expected.iter().map(String::as_str).collect();
+    expect(&source, &expected);
+}
+
+/// UNIT-7, TYPE-5: a default of another module's struct, or of its parent, is
+/// read in that module's scope with the arguments applied.
+#[test]
+fn projected_composite_defaults_of_an_imported_struct_are_compared() {
+    let defaults = r#"module a
+export const NONE_I: i64? = null
+export const NONE_S: str? = null
+export struct Pair { id: tuple<any, i64> = (NONE_I, 0) }
+export struct Applied<T, const N: i64> { id: tuple<any, list<T>, i64> = (NONE_I, [], N) }
+export struct Items<T> { id: list<T> = [] }
+export struct Members<T> { id: set<T> = [] }
+export abstract struct Base<T> { id: tuple<any, list<T>> = (NONE_I, []) }
+export struct Child: Base<i64> { }
+"#;
+    let mut source =
+        "module m\nuse a::{NONE_I, NONE_S, Pair, Applied, Items, Members, Child}\n".to_string();
+    let mut expected = Vec::new();
+    for (index, (of, second, repeated)) in [
+        ("Pair", "(NONE_I, 0)", true),
+        ("Pair", "(NONE_S, 0)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 3)", true),
+        ("Applied<str, 3>", "(NONE_S, [], 3)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 4)", false),
+        ("Items<any>", "[]", true),
+        ("Items<any>", "[1]", false),
+        ("Members<any>", "[]", true),
+        ("Members<any>", "[1]", false),
+        ("Child", "(NONE_I, [])", true),
+        ("Child", "(NONE_S, [])", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = source.lines().count() + 1;
+        source.push_str(&format!(
+            "const fn f{index}() -> dict<{of} with key {{.id}}, i64> => \
+             {{{of}(): 1, {of}(id: {second}): 2}}\n"
+        ));
+        if repeated {
+            expected.push(format!("{line} dict.duplicate_key"));
+        }
+    }
+    let checked = check(&[("a.hgl", defaults), ("m.hgl", &source)]);
+    assert_eq!(found(&checked), expected, "{source}\n{}", checked.report);
+}
+
 #[test]
 fn projected_keys_preserve_unordered_collections_and_result_arms() {
     expect(
