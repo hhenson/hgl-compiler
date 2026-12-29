@@ -8,7 +8,7 @@ use super::{
     strip_null_where_resolved,
 };
 use crate::body::terms::Predicate;
-use crate::constant::ConstantSubstitution;
+use crate::constant::{ConstantSubstitution, QueryType};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
@@ -20,7 +20,7 @@ use crate::values::inference::mentions;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::read_flow::nullable_payload;
-use crate::values::{Fact, SourceUse, operands::ungrouped};
+use crate::values::{Fact, SourceUse, Written, operands::ungrouped};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 
@@ -40,6 +40,29 @@ impl Typer<'_> {
             return (read, true);
         }
         (Cow::Borrowed(ty), present)
+    }
+
+    /// TYPE-18: read a cold operand with the types visible to the body.
+    pub(in crate::values) fn type_query_operand(&mut self, query: &SourceUse) -> (Type, QueryType) {
+        self.type_query_operand_with(query, |typer, local| typer.local_read_type(local).0)
+    }
+
+    /// TYPE-18: remember the cold operands in a written expression.
+    pub(in crate::values) fn remember_type_queries_in(&mut self, node: &SourceUse) {
+        self.remember_type_queries_with(node, |typer, local| typer.local_read_type(local).0);
+    }
+
+    /// TYPE-18, GEN-8: evaluate a deferred constant in the body's lexical scope.
+    pub(in crate::values) fn resolve_deferred_constant(
+        &mut self,
+        expr_at: Location,
+        written: Option<Written<'_>>,
+        expected: Option<&Type>,
+        place: Option<&str>,
+    ) -> ConstantValue {
+        self.resolve_deferred_constant_with(expr_at, written, expected, place, |typer, local| {
+            typer.local_read_type(local).0
+        })
     }
 
     /// TYPE-9, TYPE-14, GEN-7d: a generic input whose admitted shapes are
