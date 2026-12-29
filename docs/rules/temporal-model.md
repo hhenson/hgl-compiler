@@ -107,7 +107,9 @@ hgraph: partial
   switch between entries with no value. A node with an `expect` line that reads
   an input, or a handler with no `modified` selector, leaves such an evaluation
   before either runs, unless an input it subscribes to lost its value
-  (CTRL-2, FN-20, TIME-10, #2053, #2089).
+  (CTRL-2, FN-20, TIME-10, #2053, #2089). So does one whose `modified` selector
+  names an input a hook can passivate, or stands after another condition: a
+  passive publication is no wake, and the condition could fail (END-5, #2852).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no

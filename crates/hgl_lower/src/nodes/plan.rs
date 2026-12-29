@@ -3,8 +3,8 @@
 //! Each hook keeps its code and the position of its typed source (#3002, #3296).
 
 use hgl_analyser::hir::{
-    Body, EndpointOperation, Expectation, Expectations, Expr, ExprKind, Header, Hook, LocalId,
-    Stmt, walk_statements,
+    Body, Callee, EndpointOperation, Expectation, Expectations, Expr, ExprKind, Header, Hook,
+    LocalId, Stmt, walk_statements,
 };
 use hgl_analyser::{DeclarationKind, Injectable, LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
@@ -107,6 +107,9 @@ pub struct Input {
     pub active: bool,
     /// Some hook calls activate on it (END-5).
     pub switched: bool,
+    /// Some hook calls passivate on it (END-5), so that it can publish in an
+    /// evaluation it did not wake (TIME-3).
+    pub paused: bool,
     /// What the node requires before any handler or evaluation check.
     pub required: Demand,
     /// Infallible conversions at this reader (ERR-15).
@@ -571,7 +574,8 @@ impl Node {
                 line: line.clone(),
             })
             .collect();
-        let switched = activated_inputs(&inputs, body);
+        let switched = changed_inputs(&inputs, body, EndpointOperation::Activate);
+        let paused = changed_inputs(&inputs, body, EndpointOperation::Passivate);
         // TIME-4. Only executable handlers contribute to either aggregate.
         let inputs = inputs
             .into_iter()
@@ -590,6 +594,7 @@ impl Node {
                     reference: parameter.reference,
                     active: handlers.iter().any(|handler| handler.subscribes(local)),
                     switched: switched.contains(&local),
+                    paused: paused.contains(&local),
                     required: if required {
                         Demand::Valid
                     } else {
@@ -704,18 +709,63 @@ impl Handler {
     }
 }
 
-/// Those of a node's temporal inputs `inputs` that a hook of `body` makes
-/// active with `activate` (END-5).
-fn activated_inputs(inputs: &[usize], body: &Body) -> Vec<usize> {
+/// Those of a node's temporal inputs `inputs` whose activity a hook of `body`
+/// changes with `operation`, `activate` or `passivate` (END-5). An anonymous
+/// function numbers its locals apart from the node's: where one holds the
+/// operation, every input counts.
+fn changed_inputs(inputs: &[usize], body: &Body, operation: EndpointOperation) -> Vec<usize> {
     let mut found = Vec::new();
     walk_statements(&body.statements, &mut |value| {
         if let ExprKind::Endpoint {
-            operation: EndpointOperation::Activate,
+            operation: asked,
             inputs: named,
         } = &value.kind
+            && *asked == operation
         {
             found.extend_from_slice(named.as_deref().unwrap_or(inputs));
+        } else if anonymous_body(value)
+            .is_some_and(|inner| changes_activity(&inner.statements, operation))
+        {
+            found.extend_from_slice(inputs);
         }
     });
     found
+}
+
+/// Whether `statements`, or an anonymous function in them, hold `operation`,
+/// `activate` or `passivate` (END-5, FN-14).
+pub fn changes_activity(statements: &[Stmt], operation: EndpointOperation) -> bool {
+    let mut found = false;
+    walk_statements(statements, &mut |value| {
+        found = found
+            || match &value.kind {
+                ExprKind::Endpoint {
+                    operation: asked, ..
+                }
+                | ExprKind::PackedEndpoint {
+                    operation: asked, ..
+                }
+                // An anonymous function asks a captured input so.
+                | ExprKind::ChildEndpoint {
+                    operation: asked, ..
+                } => *asked == operation,
+                _ => anonymous_body(value)
+                    .is_some_and(|inner| changes_activity(&inner.statements, operation)),
+            };
+    });
+    found
+}
+
+/// The body of the anonymous function that `value` calls or gives to a call,
+/// which a walk of the enclosing statements does not enter (FN-14, FN-17).
+fn anonymous_body(value: &Expr) -> Option<&Body> {
+    let callee = match &value.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        _ => return None,
+    };
+    match callee {
+        Callee::Anonymous(function) => Some(&function.body),
+        _ => None,
+    }
 }
