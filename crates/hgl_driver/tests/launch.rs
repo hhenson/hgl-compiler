@@ -36,7 +36,11 @@ fn runnable(name: &str) -> TestCase {
     }
 }
 
-fn scripted_host(directory: &Path, script: &str, check: impl FnOnce(&mut Host, &Mutex<Vec<String>>)) {
+fn scripted_host(
+    directory: &Path,
+    script: &str,
+    check: impl FnOnce(&mut Host, &Mutex<Vec<String>>),
+) {
     let path = directory.join("host");
     executable::publish_executable(&path, script.as_bytes(), fs::Permissions::from_mode(0o700));
     let written = Mutex::new(Vec::new());
