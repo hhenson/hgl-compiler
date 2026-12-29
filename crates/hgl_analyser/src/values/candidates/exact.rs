@@ -19,7 +19,6 @@ impl<'a> Typer<'a> {
         given: &[Given],
         widening: bool,
     ) -> Specific {
-        let (left_chosen, right_chosen) = (left, right);
         given.iter().zip(&left.bound).zip(&right.bound).fold(
             Specific::Same,
             |order, ((argument, &left_place), &right_place)| {
@@ -44,10 +43,7 @@ impl<'a> Typer<'a> {
                     // is outranks one that has it wired into an atomic; two
                     // that wire it rank by what their atomics hold.
                     let wired = |expected| self.wired_atomic(expected, &argument.value);
-                    let widens = |chosen: &Chosen, place, expected| {
-                        let widened = self.argument_widening(argument, expected, widening)?;
-                        Some(widened || omits_delta_mark(chosen, place, expected))
-                    };
+                    let widens = |expected| self.argument_widening(argument, expected, widening);
                     let lifted = |exact, parent| self.lifted_over_parent(argument, exact, parent);
                     match (wired(left), wired(right)) {
                         (None, Some(_)) => Specific::More,
@@ -55,14 +51,12 @@ impl<'a> Typer<'a> {
                         (held_left, held_right) => {
                             let left_payload = held_left.as_ref().unwrap_or(left);
                             let right_payload = held_right.as_ref().unwrap_or(right);
-                            let outer = match widening_order(
-                                widens(left_chosen, left_place, left_payload),
-                                widens(right_chosen, right_place, right_payload),
-                            ) {
-                                Specific::Same if lifted(left, right) => Specific::More,
-                                Specific::Same if lifted(right, left) => Specific::Less,
-                                outer => outer,
-                            };
+                            let outer =
+                                match widening_order(widens(left_payload), widens(right_payload)) {
+                                    Specific::Same if lifted(left, right) => Specific::More,
+                                    Specific::Same if lifted(right, left) => Specific::Less,
+                                    outer => outer,
+                                };
                             outer.and(self.aggregate_entry_match(
                                 &argument.value,
                                 argument.node.as_ref().map(SourceUse::view),
@@ -299,18 +293,6 @@ impl<'a> Typer<'a> {
             || self.widens(actual, expected))
         .then_some(true)
     }
-}
-
-/// TYPE-16a, TYPE-16g.3: true where `chosen` declares a `delta<T?>` at `place`
-/// and its T makes that `?` a mark of omission, so that it takes `taken`, the
-/// delta of T alone. A `delta<V>` is a value there as it is of the delta of any
-/// other nullable, widened, whatever T is.
-fn omits_delta_mark(chosen: &Chosen, place: Place, taken: &Type) -> bool {
-    let of_nullable =
-        |ty: &Type| matches!(ty, Type::Delta(of) if matches!(**of, Type::Nullable(_)));
-    matches!(taken, Type::Delta(_))
-        && !of_nullable(taken)
-        && argument_place_type(chosen.declared, &chosen.type_packs, place).is_some_and(of_nullable)
 }
 
 /// GEN-5l: the exact place outranks a widening of the same operand.

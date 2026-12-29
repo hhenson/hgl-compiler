@@ -11,8 +11,8 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::{
-    Builder, Call, Held, Input, Operand, Output, Step, Unwritten, Wire, Wired, anonymous_arguments,
-    anonymous_signature, reader_operand,
+    Ask, Builder, Call, Held, Input, Operand, Output, Step, Unwritten, Wire, Wired,
+    anonymous_arguments, anonymous_signature, reader_operand,
 };
 use crate::body::{GraphBody, Lowering};
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
@@ -74,14 +74,21 @@ impl Builder<'_, '_> {
                 // be wired here. Leave other natives (including MAP-6 packs)
                 // to the target to diagnose at the call, before binding slots.
                 let kind = &program.modules[module].declarations[declaration].kind;
-                // MESH-1: retain the ask as a call. Its default block is not
-                // an ordinary graph instance, even for a generic mesh.
+                // MESH-1: an ask names the mesh and no body of it, not even its
+                // default block. What it chooses from is with the ask.
                 if *kind == DeclarationKind::Mesh {
+                    signature = interface_signature(
+                        program,
+                        (module, declaration),
+                        callee.generics(),
+                        callee.type_packs(),
+                    )
+                    .ok_or_else(unknown)?;
                     return self.call_with(
                         expr,
                         held,
                         callee,
-                        &declared.parameters,
+                        &signature.parameters,
                         arguments,
                         None,
                     );
@@ -359,6 +366,24 @@ impl Builder<'_, '_> {
                 self.omitted(at, callee, declared, parameter, &mut order)
             };
             inputs[index] = Some(Input::new(index, parameter, from, None));
+        }
+        if kind == Some(DeclarationKind::Mesh) {
+            // MESH-1, condition 1: the key is the one parameter in parentheses.
+            let mut inputs: Vec<_> = inputs.into_iter().flatten().collect();
+            let key = inputs
+                .iter()
+                .position(|input| !parameters[input.parameter].configuration)
+                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_CALL))?;
+            let ask = Ask {
+                callee: callee.clone(),
+                site: expr.at,
+                key: inputs.remove(key),
+                options: inputs,
+                path,
+                chosen: site.instances.chosen(program, callee, arguments),
+            };
+            let ask = Box::new(ask);
+            return Ok(self.push(at, Wired::Ask { ask }, &expr.ty, order.sequenced()));
         }
         let call = Call {
             callee: callee.clone(),

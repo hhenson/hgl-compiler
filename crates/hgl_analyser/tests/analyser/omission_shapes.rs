@@ -272,51 +272,27 @@ fn f{index}(xs: list<atomic<Saved<i64>>, 2>?) -> bool => need{index}(xs) #! type
     marked(&[("m.hgl", &source)]);
 }
 
-/// GEN-5l, TYPE-16g.3: a `delta<V>` is widened to a candidate's `delta<T?>`
-/// whatever V is, so a candidate that takes it as it is comes first. Where V is
-/// no ordinary value the `?` is no part of the delta (TYPE-16a), and the
-/// candidate for a nullable's delta has no `value` to read.
+/// GEN-7, TYPE-16a: `.value` of a written `delta<T?>` outside a hook is judged
+/// again where T makes the `?` a mark of omission.
 #[test]
-fn a_delta_that_drops_the_mark_ranks_as_a_widening() {
-    let shared = r#"module m
-operator text<T>(value: T) -> str
-impl const fn text<T>(value: delta<T?>) -> str
-    requires text(delta<T>) -> str => if value.value != null { "value" } else { "null" }
-impl const fn text<T>(value: T) -> str => "whole"
-const fn each<K, V>(values: dict<K, V>) -> str requires text(V) -> str {
-    for key, value in values { return text(value) }
-    return ""
-}
-"#;
-    let mut source = shared.to_string();
-    for (index, ty) in [
-        "list<atomic<list<i64>>>",
-        "list<rolling_window<i64, 2>>",
-        "dict<i64, atomic<list<i64>>>",
-        "tuple<i64, rolling_window<i64, 2>>",
-        "list<i64>",
-        "list<i64>?",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        source.push_str(&format!(
-            "const fn direct{index}(x: delta<{ty}>) -> str => text(x)\n\
-             const fn nested{index}(x: dict<i64, delta<{ty}>>) -> str => each(x)\n"
-        ));
-    }
-    marked(&[("m.hgl", &source)]);
-
-    // Alone, the candidate still takes both, and GEN-7 judges its instance.
-    let alone = r#"module m
-operator held<T>(value: T) -> bool
-impl const fn held<T>(value: delta<T?>) -> bool => value.value != null
-const fn ordinary(x: delta<list<i64>>) -> bool => held(x)
-const fn live(x: delta<list<atomic<list<i64>>>>) -> bool => held(x) #! name/member.unknown TYPE-16
+fn an_instance_judges_the_value_of_a_written_delta() {
+    let source = r#"module m
 const fn body<T>(c: delta<T?>) -> bool => c.value != null
 const fn plain(x: delta<list<i64>?>) -> bool => body(x)
-const fn nested(x: delta<dict<i64, rolling_window<i64, 2>>>) -> bool => body(x) #! name/member.unknown TYPE-16
-const fn drops(x: delta<list<atomic<list<i64>>>>) -> bool => body<list<atomic<list<i64>>>>(x) #! name/member.unknown TYPE-16
+const fn number(x: delta<i64?>) -> bool => body(x)
+const fn arrival(x: i64) -> bool => body<rolling_window<i64, 2>>(x) #! name/member.unknown EXPR-7
+const fn whole(x: list<i64>) -> bool => body<atomic<list<i64>>>(x) #! name/member.unknown EXPR-7
 "#;
-    marked(&[("m.hgl", alone)]);
+    marked(&[("m.hgl", source)]);
+}
+
+/// FMT-5, #1137: the text of a delta whose members are deltas of a list of
+/// atomics or windows.
+#[test]
+fn the_text_of_a_nested_delta_of_connections_checks() {
+    let source = r#"module m
+const fn atomics(x: delta<list<list<atomic<list<i64>>>>>) -> str => convert<str>(x)
+const fn windows(x: delta<dict<str, list<rolling_window<i64, 2>>>>) -> str => convert<str>(x)
+"#;
+    marked(&[("m.hgl", source)]);
 }
