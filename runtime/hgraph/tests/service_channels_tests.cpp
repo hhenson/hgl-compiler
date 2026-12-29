@@ -225,27 +225,12 @@ TEST_CASE("under `conflate` deltas merge into the net change (SVC-16, CSVC-11, E
     CHECK(books<Form::conflate>({11, -22}, {0, _, 1}) == Ran{{"2: heard { 2: 2 }"}, 3});
 }
 
-/// `books` of a `conflate` that says its form before the run, as the compiler has it.
-Ran newest_book(const Dense<i64>& assigned, const Dense<i64>& on) {
-    return run<void, Book>(
-        [&](Wiring& wiring, const auto&) {
-            services::serve_channel<void, Book>(wiring, wire,
-                                                hgraph::wire<Books>(wiring, replayed(wiring, assigned)));
-        },
-        [&](Wiring& wiring, const auto&) {
-            hglrt::channels::receives(wire, Form::conflate);
-            const auto selector = replayed(wiring, on);
-            say(wiring, "heard",
-                selected<CallsWith<Form::conflate, void, Book>, Book>(wiring, selector, selector));
-        });
-}
-
 TEST_CASE("deltas that merge as they arrive come to the same net change (CSVC-11, CSVC-12, END-5)") {
-    CHECK(newest_book({11, 22, 13}, {0, _, _, _, 1}) == Ran{{"4: heard { 1: 3 2: 2 }"}, 4});
+    CHECK(books<Form::conflate>({11, 22, 13}, {0, _, _, _, 1}, true) == Ran{{"4: heard { 1: 3 2: 2 }"}, 4});
     // A key that is removed and set again.
-    CHECK(newest_book({11, -22, 13}, {0, _, _, _, 1}) == Ran{{"4: heard { 1: 3 2: 2 }"}, 4});
+    CHECK(books<Form::conflate>({11, -22, 13}, {0, _, _, _, 1}, true) == Ran{{"4: heard { 1: 3 2: 2 }"}, 4});
     // The one made in the cycle of the take waits beside those taken.
-    CHECK(newest_book({11, -22, 13}, {0, _, 1}) == Ran{{"2: heard { 2: 2 }", "3: heard { 1: 3 }"}, 4});
+    CHECK(books<Form::conflate>({11, -22, 13}, {0, _, 1}, true) == Ran{{"2: heard { 2: 2 }", "3: heard { 1: 3 }"}, 4});
 }
 
 } // namespace
