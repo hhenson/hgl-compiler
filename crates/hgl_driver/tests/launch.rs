@@ -7,6 +7,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::EXIT_REJECTED;
@@ -35,13 +36,14 @@ fn runnable(name: &str) -> TestCase {
     }
 }
 
-fn scripted_host(directory: &Path, script: &str, check: impl FnOnce(&Host, &Mutex<Vec<String>>)) {
+fn scripted_host(directory: &Path, script: &str, check: impl FnOnce(&mut Host, &Mutex<Vec<String>>)) {
     let path = directory.join("host");
     executable::publish_executable(&path, script.as_bytes(), fs::Permissions::from_mode(0o700));
     let written = Mutex::new(Vec::new());
-    let host = Host {
+    let mut host = Host {
         directory,
         executable: &|_| path.clone(),
+        enforces_time_limits: false,
         libraries: None,
         jobs: Some("1"),
         written: &|paths| {
@@ -51,7 +53,43 @@ fn scripted_host(directory: &Path, script: &str, check: impl FnOnce(&Host, &Mute
                 .extend(paths.iter().map(ToString::to_string))
         },
     };
-    check(&host, &written);
+    check(&mut host, &written);
+}
+
+/// TST-17: the host receives the limit and reports the running HGL statement.
+#[test]
+fn a_host_timeout_names_the_running_statement() {
+    let directory = tempfile::tempdir().unwrap();
+    scripted_host(
+        directory.path(),
+        r#"#!/bin/sh
+case "$2" in
+    demo::limited@50000)
+        printf 'start 0\nfailed 0 52 timed out\n' > "$1"
+        exit 3
+        ;;
+    demo::plain)
+        printf 'start 0\npassed 0\n' > "$1"
+        ;;
+    *) exit 2 ;;
+esac
+"#,
+        |host, _| {
+            host.enforces_time_limits = true;
+            let mut limited = runnable("limited");
+            let Action::Run(test) = &mut limited.action else {
+                panic!("expected a runnable test");
+            };
+            test.timeout = Some(Duration::from_millis(50));
+            let plain = runnable("plain");
+            let outcomes = run_cases(&[&limited, &plain], Ok(host), false);
+            assert_eq!(
+                outcomes[0].0,
+                CaseOutcome::Failed("demo.hgl:9:5: timed out".into())
+            );
+            assert_eq!(outcomes[1].0, CaseOutcome::Passed);
+        },
+    );
 }
 
 #[test]
@@ -130,6 +168,7 @@ fn with_missing_executable(directory: &Path, check: impl FnOnce(&Host)) {
     let host = Host {
         directory,
         executable: &|_| directory.join("missing-host"),
+        enforces_time_limits: false,
         libraries: None,
         jobs: Some("1"),
         written: &|paths| panic!("a host that never launched wrote {paths:?}"),

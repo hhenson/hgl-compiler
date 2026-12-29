@@ -72,6 +72,13 @@ echo "start 0" > "$1"
 exec 3> "$EVENTS" 4< "$RELEASE"
 echo "start $2" >&3
 case "$2" in
+    a::held@50000)
+        echo "failed 0 0 timed out: it was still running after its limit of 50ms" >> "$1"
+        exit 3
+        ;;
+    a::held|a::held@*|a::plain@*)
+        exit 2
+        ;;
     *::held*)
         read -r line <&4
         echo "released $2" >&3
@@ -219,7 +226,7 @@ fn stopping_hgl_alone_reaps_running_tests() {
     );
     for (signal, reuse) in [("-INT", ""), ("-TERM", "yes")] {
         let (mut hosts, driver) = Hosts::spawn(root, command(root).env("EXPECT_REUSE", reuse));
-        hosts.started(&["a::held", "b::held_limited"]);
+        hosts.started(&["a::held", "b::held_limited@60000000"]);
         let lock = File::open(root.join("build/.hgl-lock")).unwrap();
         assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
         stop(driver, signal);
@@ -246,13 +253,12 @@ fn a_timeout_is_local_to_one_launch() {
         integration_test finishes { assert true }\n",
     );
     let record = root.join("record");
-    // Kept to the end, so that the held host is not released.
     let (_hosts, driver) = Hosts::spawn(root, command(root).arg("--record").arg(&record));
     let output = driver.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stdout = common::text(&output.stdout);
     assert!(
-        stdout.contains("timed out: it was still running after its limit of 0.05s"),
+        stdout.contains("timed out: it was still running after its limit of 50ms"),
         "{stdout}"
     );
     assert!(stdout.contains("2 passed, 1 failed, 0 not run"), "{stdout}");
