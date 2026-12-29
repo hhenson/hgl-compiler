@@ -1818,15 +1818,30 @@ eval present(values: [1])
 /// the parent field is null. Its native dependency follows that registration.
 #[test]
 fn a_generic_leaf_registration_keeps_its_view_and_provider() {
-    for test_only in [true, false] {
-        let leaf = "struct Round<T> : Shape<T> { stream: Held }";
+    for (test_only, inherited) in [(true, false), (false, false), (false, true)] {
+        let leaf = if inherited {
+            "struct Round<T> : Shape<T> { extra: i64 }"
+        } else {
+            "struct Round<T> : Shape<T> { stream: Held }"
+        };
         let declaration = if test_only {
             format!("test {{\n    {leaf}\n}}")
         } else {
             leaf.to_string()
         };
-        let cases =
-            format!("module cases\nuse base::{{Shape}}\nuse held::{{Held}}\n{declaration}\n");
+        let leaf_import = if inherited { "" } else { "use held::{Held}\n" };
+        let cases = format!("module cases\nuse base::{{Shape}}\n{leaf_import}{declaration}\n");
+        let argument = if inherited { "Held" } else { "i64" };
+        let held_import = if inherited { "use held::{Held}\n" } else { "" };
+        let local_test_type = if test_only {
+            "test { struct Spare { item: Shape<i64>? = null } }\n"
+        } else {
+            ""
+        };
+        let consumer = format!(
+            "module consumer\nuse base::{{Shape}}\n{held_import}\
+             export struct Probe {{ item: Shape<{argument}>? = null }}\n{local_test_type}"
+        );
         let (sources, program, mut diagnostics) = analysed(&[
             (
                 "base.hgl",
@@ -1841,11 +1856,11 @@ fn a_generic_leaf_registration_keeps_its_view_and_provider() {
                 "module held\nuse wires::{Wire}\nexport struct Held { wire: Wire }\n",
             ),
             ("cases.hgl", &cases),
+            ("consumer.hgl", &consumer),
             (
-                "consumer.hgl",
-                r#"module consumer
-use base::{Shape}
-export struct Probe { item: Shape<i64>? = null }
+                "suite.hgl",
+                r#"module suite
+use consumer::{Probe}
 test check_shape { assert Probe().item == null }
 "#,
             ),
@@ -1875,7 +1890,11 @@ eval present(probe: Probe())
         );
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         assert!(output.applications[0].blocked.is_none());
-        let registration = "Round_hgl<::hgraph::Int>>::value_meta()";
+        let registration = if inherited {
+            "Round_hgl<::hgl::held_hgl::m_::Held_hgl>>::value_meta()"
+        } else {
+            "Round_hgl<::hgraph::Int>>::value_meta()"
+        };
         let file = |path: &str| {
             &output
                 .files
@@ -1895,12 +1914,16 @@ eval present(probe: Probe())
             !test_only,
             "{production}"
         );
+        assert!(!output
+            .files
+            .iter()
+            .any(|file| file.path == "modules/test-leaves-consumer.h"));
         assert_eq!(output.providers[0].provider.module, "wires");
         assert_eq!(output.executables[0].providers, [0]);
         if test_only {
             assert!(output.applications[0].providers.is_empty());
-            assert!(file("modules/test-mod-consumer.cpp").contains("test-leaves-consumer.h"));
-            assert!(file("modules/test-leaves-consumer.h").contains(registration));
+            assert!(file("modules/test-mod-suite.cpp").contains("test-leaves-suite.h"));
+            assert!(file("modules/test-leaves-suite.h").contains(registration));
         } else {
             assert_eq!(output.applications[0].providers, [0]);
         }

@@ -35,9 +35,9 @@ hgraph: partial
   registered state among them. Generic instances retain the
   test candidates that answer their requirements (GEN-16). Calls within a test get separate instance identities so their candidate scope cannot change production.
 - A mixed build's production and test objects share their module declaration
-  header. Applied generic leaf registrations that only tests need go in
-  a header included by test objects. The emitter has defensive reports for
-  a missing test block and a return in a test.
+  header. Test objects include their own applied generic leaf registrations
+  when needed, including those reached through another module. The emitter
+  has defensive reports for a missing test block and a return in a test.
 
 ## TST-3
 
@@ -52,7 +52,7 @@ analyser: partial
 - Outside the call an `eval` or a `run` takes its statements are value code, with `assert` among them: a call of a node, a graph or a source is `call.role` (the code proposed), an operator selects among all its candidates and one that selects a temporal candidate is `call.role` too (GEN-5), a `const` parameter takes any value, and nothing is lifted; the call an `eval` or a `run` takes is read as composition is
 - An eval of a target with a result is a trace of the result's type, bound with `let` and compared; a trace, or a value that holds one, stored in a field or given to a temporal function is `trace.escape`; one given to a `const fn` is the list of its publications there (TST-16)
 - A `var` declared with an `eval` or `run` trace reports `trace.variable` at its name.
-- Left: an `assert` in a block outside a test's own statements is not reported as `assert.position`, the code proposed (#2310).
+- An `assert` outside a test's own statements is `assert.position`, the code proposed, at the word: in a function, a helper or an anonymous function of a test among them, in a declaration's expression, in an `instantiate` item, and in an application. What it holds is not read. A block in an option of a test's `bind` is among the test's own statements, and an `assert` there is typed as any is (SVC-11 item 2)
 - Left: `trace.escape` for elements, entries and values held as `any` (#2394).
 
 hgl-rust: partial
@@ -278,6 +278,8 @@ hgraph: partial
 runner: done
 
 - The runner reports each case’s identity, kind and outcome in text and optionally in JSON (`--results-json FILE`).
+  It publishes the completed report at a new path. Core suite and documentation
+  checks compare the reported locations with the selected source cases.
 - A test is run by the executor the run is given, and is not run with none
 - The driver preserves complete case outcomes from an interrupted host and
   explains each failure or skipped case in a mixed report.
@@ -338,7 +340,7 @@ runner: done
 
 - A test with a run that fails admission (RUN-2) is not run, and is given the report.
 - An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects integration tests and their cases alongside declaration-owned cases.
-- A host-clock timeout stops and fails that test alone. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
+- A host-clock timeout stops and fails that test alone. The runner reaps its executable without waiting for helpers to close stderr. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
 
 ## TST-18
@@ -375,6 +377,6 @@ runner: done
 
 ## TST-22
 
-analyser: planned
+analyser: done
 
-- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position` (#2310).
+- Proposed: an `assert` in a block outside a test's own statements has the code `assert.position`, at the word
