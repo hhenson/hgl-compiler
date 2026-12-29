@@ -185,9 +185,10 @@ impl<'a> Typer<'a> {
                         let operand = if operands.len() == arguments.len() {
                             Some(operands[index])
                         } else {
-                            operands.iter().copied().find(|operand| {
-                                operand.ungrouped().at() == field.value.at
-                            })
+                            operands
+                                .iter()
+                                .copied()
+                                .find(|operand| operand.ungrouped().at() == field.value.at)
                         };
                         let places = field
                             .parameter
