@@ -18,6 +18,15 @@ fn assignment_through_runs_on_the_sdk() {
         source.push_str(line.strip_prefix("  ").unwrap_or(line));
         source.push('\n');
     }
+    source.push_str(
+        r#"
+test nullable_receiver_paths {
+    assert raises("value.null") { let lost = deep(null) }
+    assert raises("value.null") { let lost = deep(Holder(inner: null, rows: [P(x: 1)])) }
+    assert filled(P(x: 10)).x == 4
+}
+"#,
+    );
     let root = scratch("assignment-through");
     write(&root, "examples.assignment_through.hgl", &source);
     super::fixtures::run(&root, false);
