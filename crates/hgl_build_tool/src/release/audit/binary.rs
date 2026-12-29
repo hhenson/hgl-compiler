@@ -41,8 +41,6 @@ static SECTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*\[\s*\d+\]\s+(\S+)").expect("ELF section name"));
 static BUILD_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Build ID: ([0-9a-f]+)").expect("ELF build ID"));
-static DEBUG_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\s*\[\s*0\]\s+(\S+)$").expect("ELF debug link"));
 static UUID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"UUID: ([0-9A-F-]+)").expect("Mach-O UUID"));
 
@@ -195,26 +193,107 @@ pub(super) fn build_id(binary: &Path) -> Result<String> {
     Ok(found[1].to_string())
 }
 
-pub(super) fn debug_link(binary: &Path) -> Result<Option<String>> {
-    // The section ends in a binary CRC, not a string.
-    let dump = output(
-        Command::new("readelf")
-            .arg("--string-dump=.gnu_debuglink")
-            .arg(binary),
+// Keep objcopy's output separate so section inspection cannot modify the input.
+fn section_bytes(file: &Path, section: &str, scratch: &Path) -> Result<Option<Vec<u8>>> {
+    let dump = scratch.join("section");
+    let copied = scratch.join("copy");
+    let mut option = std::ffi::OsString::from(format!("{section}="));
+    option.push(&dump);
+    output(
+        Command::new("objcopy")
+            .arg("--dump-section")
+            .arg(option)
+            .arg(file)
+            .arg(copied),
     )?;
-    Ok(DEBUG_LINK
-        .captures(&String::from_utf8_lossy(&dump.stdout))
-        .map(|found| found[1].to_string()))
+    match fs::read(dump) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
-/// Report missing debug information or the wrong source mapping.
+pub(super) fn debug_link(binary: &Path) -> Result<Option<String>> {
+    let scratch = tempfile::tempdir()?;
+    let Some(bytes) = section_bytes(binary, ".gnu_debuglink", scratch.path())? else {
+        return Ok(None);
+    };
+    let incomplete = || {
+        format!(
+            "{} has an invalid or incomplete .gnu_debuglink",
+            binary.display()
+        )
+    };
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or_else(incomplete)?;
+    let crc = (end + 1).next_multiple_of(4);
+    if bytes.len() != crc + 4 || bytes[end..crc].iter().any(|&byte| byte != 0) {
+        return Err(incomplete().into());
+    }
+    let name = std::str::from_utf8(&bytes[..end]).map_err(|_| incomplete())?;
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err(incomplete().into());
+    }
+    Ok(Some(name.to_string()))
+}
+
+// Linux releases are little-endian ELF. Walk the initial lengths and
+// validate the unit headers before accepting a mapped source string.
+fn complete_debug_units(mut bytes: &[u8]) -> Option<()> {
+    if bytes.is_empty() {
+        return None;
+    }
+    while !bytes.is_empty() {
+        let initial = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+        let (length, prefix, offset_width): (u64, usize, usize) = match initial {
+            0xffffffff => (
+                u64::from_le_bytes(bytes.get(4..12)?.try_into().ok()?),
+                12,
+                8,
+            ),
+            0xfffffff0..=0xfffffffe => return None,
+            _ => (u64::from(initial), 4, 4),
+        };
+        let end = prefix.checked_add(usize::try_from(length).ok()?)?;
+        let unit = bytes.get(prefix..end)?;
+        let version = u16::from_le_bytes(unit.get(..2)?.try_into().ok()?);
+        let header = match version {
+            2..=4 => 3 + offset_width,
+            5 => {
+                4 + offset_width
+                    + match *unit.get(2)? {
+                        1 | 3 => 0,                // Compilation or partial unit.
+                        2 | 6 => 8 + offset_width, // Type signature and offset.
+                        4 | 5 => 8,                // Split unit identifier.
+                        _ => return None,
+                    }
+            }
+            _ => return None,
+        };
+        if unit.len() <= header {
+            return None;
+        }
+        bytes = &bytes[end..];
+    }
+    Some(())
+}
+
+/// Report missing or truncated debug information or the wrong source mapping.
 pub(super) fn elf_debug_problems(file: &Path, relative: &Path) -> Result<Vec<String>> {
     let label = relative.display();
-    let sections = command("readelf", &["--section-headers", "--wide"], file)?;
-    if !sections.contains(".debug_info") {
-        return Ok(vec![format!("{label} has no debug information")]);
+    let scratch = tempfile::tempdir()?;
+    let plain = scratch.path().join("plain");
+    let data = debug_bytes(file)?;
+    fs::write(&plain, &data)?;
+    let info = section_bytes(&plain, ".debug_info", scratch.path())?;
+    if info.as_deref().and_then(complete_debug_units).is_none() {
+        return Ok(vec![format!(
+            "{label} has missing or incomplete debug information"
+        )]);
     }
-    if !contains(&debug_bytes(file)?, b"/hgl-release/") {
+    if !contains(&data, b"/hgl-release/") {
         return Ok(vec![format!("{label} names no source under /hgl-release/")]);
     }
     Ok(Vec::new())
@@ -269,4 +348,105 @@ pub(super) fn dsym_problems(bundle: &Path, root: &Path) -> Result<Vec<String>> {
 
 fn contains(bytes: &[u8], needle: &[u8]) -> bool {
     bytes.windows(needle.len()).any(|window| window == needle)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_symbol_records_reject_truncation() -> Result<()> {
+    for tool in ["cc", "objcopy"] {
+        if !Command::new(tool)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            return Ok(());
+        }
+    }
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(
+        root.join("sample.c"),
+        "int twice(int x) { return x + x; }\n",
+    )?;
+    let library = root.join("sample.so");
+    let symbols = root.join("sample.so.debug");
+    output(
+        Command::new("cc")
+            .args(["-g", "-shared", "-fPIC", "-Wl,--build-id"])
+            .arg(format!("-ffile-prefix-map={}=/hgl-release", root.display()))
+            .args(["sample.c", "-o"])
+            .arg(&library)
+            .current_dir(&root),
+    )?;
+    output(
+        Command::new("objcopy")
+            .arg("--only-keep-debug")
+            .arg(&library)
+            .arg(&symbols),
+    )?;
+    output(
+        Command::new("objcopy")
+            .args(["--compress-debug-sections=zlib", "sample.so.debug"])
+            .current_dir(&root),
+    )?;
+    output(
+        Command::new("objcopy")
+            .args([
+                "--strip-debug",
+                "--add-gnu-debuglink=sample.so.debug",
+                "sample.so",
+            ])
+            .current_dir(&root),
+    )?;
+    assert_eq!(debug_link(&library)?.as_deref(), Some("sample.so.debug"));
+    assert_eq!(build_id(&library)?, build_id(&symbols)?);
+    assert!(elf_debug_problems(&symbols, Path::new("sample.so.debug"))?.is_empty());
+
+    let scratch = tempfile::tempdir()?;
+    let mut link = section_bytes(&library, ".gnu_debuglink", scratch.path())?.unwrap();
+    link.truncate(link.len() - 4);
+    fs::write(root.join("link"), link)?;
+    let bad_link = root.join("bad-link.so");
+    output(
+        Command::new("objcopy")
+            .args([
+                "--update-section",
+                ".gnu_debuglink=link",
+                "sample.so",
+                "bad-link.so",
+            ])
+            .current_dir(&root),
+    )?;
+    assert_eq!(build_id(&bad_link)?, build_id(&library)?);
+    assert!(
+        debug_link(&bad_link)
+            .unwrap_err()
+            .to_string()
+            .contains("incomplete .gnu_debuglink")
+    );
+
+    let plain = root.join("plain");
+    fs::write(&plain, debug_bytes(&symbols)?)?;
+    let scratch = tempfile::tempdir()?;
+    let info = section_bytes(&plain, ".debug_info", scratch.path())?.unwrap();
+    fs::write(root.join("info"), &info[..2])?;
+    output(
+        Command::new("objcopy")
+            .args([
+                "--update-section",
+                ".debug_info=info",
+                "plain",
+                "bad-info.so",
+            ])
+            .current_dir(&root),
+    )?;
+    let broken = root.join("bad-info.so");
+    assert!(contains(&fs::read(&broken)?, b"/hgl-release/"));
+    let problems = elf_debug_problems(&broken, Path::new("bad-info.so"))?;
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("incomplete debug information"))
+    );
+    Ok(())
 }
