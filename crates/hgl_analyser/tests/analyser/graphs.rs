@@ -448,10 +448,10 @@ fn a_place_assigned_in_a_graph_rebinds_its_var() {
     assert_eq!(places, 3);
 }
 
-/// EXPR-15 and CTRL-14: an implicit nullable or result read still
-/// selects the write with every index along the place.
+/// EXPR-15 and CTRL-14: a write through a nullable checks every index
+/// along the place. GEN-20g: a result payload is read-only at either index.
 #[test]
-fn projected_writes_check_indices_below_implicit_reads() {
+fn projected_writes_check_nullable_indices_and_reject_result_payloads() {
     let checked = module(concat!(
         "struct Point { x: f64 }\n",
         "const fn maybe() -> list<Point?> => [Point(x: 1.0)]\n",
@@ -470,7 +470,8 @@ fn projected_writes_check_indices_below_implicit_reads() {
         checked.summary(),
         [
             "m.hgl:8:19 type/binding.category CTRL-14",
-            "m.hgl:11:17 type/binding.category CTRL-14",
+            "m.hgl:10:5 name/binding.immutable GEN-20g",
+            "m.hgl:11:5 name/binding.immutable GEN-20g",
         ],
         "{}",
         checked.report
