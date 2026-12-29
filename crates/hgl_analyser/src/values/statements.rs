@@ -798,6 +798,43 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Read the initializer in the positions granted by the local binding.
+    fn local_initializer(
+        &mut self,
+        value: &SourceUse,
+        annotation: Option<&Type>,
+        binds_child: bool,
+        binds_capture: bool,
+    ) -> Expr {
+        let initializer = Some(value.ungrouped().at());
+        let binding = if binds_child {
+            initializer
+        } else {
+            self.modes.binding_child()
+        };
+        // FN-7: a local with no written type still takes an anonymous
+        // function (#2445). One with a type takes a value of it.
+        let holding_function = if annotation.is_none() {
+            initializer
+        } else {
+            self.modes.holding_function()
+        };
+        let holding_capture = initializer
+            .filter(|_| binds_capture)
+            .map(CapturePlace::Call);
+        let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
+            typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
+                typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
+                    typer.expression(value, annotation)
+                })
+            })
+        });
+        match annotation {
+            Some(annotation) => self.fit(value, annotation, "the type written for it"),
+            None => value,
+        }
+    }
+
     /// EXPR-3: "Initialization fixes a binding's value/connection
     /// category and type; an annotation checks that category rather
     /// than changing it ... An uninitialized typed var supplies no value
@@ -828,33 +865,7 @@ impl<'a> Typer<'a> {
         let reports_before = self.results.diagnostics.len();
         let written = binder.default.and_then(|v| node.child(v));
         let value = written.as_ref().map(|value| {
-            let initializer = Some(value.ungrouped().at());
-            let binding = if binds_child {
-                initializer
-            } else {
-                self.modes.binding_child()
-            };
-            // FN-7: a local with no written type still takes an anonymous
-            // function (#2445). One with a type takes a value of it.
-            let holding_function = if annotation.is_none() {
-                Some(value.ungrouped().at())
-            } else {
-                self.modes.holding_function()
-            };
-            let holding_capture = initializer
-                .filter(|_| binds_capture)
-                .map(CapturePlace::Call);
-            let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
-                typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
-                    typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
-                        typer.expression(value, annotation.as_ref())
-                    })
-                })
-            });
-            match &annotation {
-                Some(annotation) => self.fit(value, annotation, "the type written for it"),
-                None => value,
-            }
+            self.local_initializer(value, annotation.as_ref(), binds_child, binds_capture)
         });
         // ERR-14: an inferred `let` captures the selected endpoint.
         // Its initializer evaluates the receiver and index, and every
