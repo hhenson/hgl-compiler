@@ -472,7 +472,9 @@ impl<'a> Typer<'a> {
                 let typer = typer.borrow();
                 read_requirement(&typer, owner, call, written, (parameters, &map))
             }?;
-            let kept = trial.member_reads.filter(|member| member.needs(call, &read));
+            let kept = trial
+                .member_reads
+                .filter(|member| member.needs(call, &read));
             let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
