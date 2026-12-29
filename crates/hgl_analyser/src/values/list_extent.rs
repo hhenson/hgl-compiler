@@ -181,7 +181,8 @@ impl Extent {
         }
     }
 
-    /// A removal may clear the value at this position (TYPE-16h).
+    /// A removal may clear a value at this position. An unset position
+    /// keeps its tracked extent (TYPE-16h.6).
     pub(super) fn may_remove(&mut self, at: i64) {
         if let Some(part) = self.parts.get(&at).filter(|part| part.may_hold_value) {
             self.put(at, part.join(&Extent::empty()));
