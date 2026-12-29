@@ -105,6 +105,11 @@ fn watch_deferred<T>(a: i64, const input: T) -> i64 {
     return capture(sink, combine(a, chosen)).value
 }
 
+fn watch_deferred_plain<T>(a: i64, const input: T) -> i64 {
+    let chosen = if capture_predicate(input) { 7 }
+    return sink(combine(a, chosen))
+}
+
 fn watch_deferred_literal<T>(tick: i64, const input: T) -> i64 {
     let chosen = if capture_predicate(input) { 7 }
     return capture(sink_on, tick, combine(1, chosen)).value
@@ -121,12 +126,14 @@ fn watch_deferred_direct<T>(a: i64, const input: T) -> i64 {
 }
 
 fn run_deferred(a: i64) -> i64 => watch_deferred(a, "s")
+fn run_deferred_plain(a: i64) -> i64 => watch_deferred_plain(a, "s")
 fn run_deferred_literal(tick: i64) -> i64 => watch_deferred_literal(tick, "s")
 fn run_deferred_required(a: i64) -> i64 => watch_deferred_required(a, "s")
 fn run_deferred_direct(a: i64) -> i64 => watch_deferred_direct(a, "s")
 
 test replayed_capture_operands {
     assert eval run_deferred([3]) == [37]
+    assert eval run_deferred_plain([3]) == [37]
     assert eval run_deferred_literal([3]) == [17]
     assert eval run_deferred_required([3]) == [37]
     assert eval run_deferred_direct([3]) == [37]

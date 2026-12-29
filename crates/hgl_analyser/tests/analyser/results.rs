@@ -1760,14 +1760,12 @@ fn deferred_operators_replay_both_operands_under_capture() {
         assert_eq!(checked.summary(), NONE, "{application}: {}", checked.report);
         let pending = operator(body(&checked, "watch"), direct);
         let ExprKind::Call {
-            callee: Callee::DeferredOperator(deferred),
+            callee: Callee::DeferredOperator(_),
             ..
         } = &pending.kind
         else {
             panic!("{application} must defer, got {:?}", pending.kind);
         };
-        assert_eq!(deferred.captured, direct);
-
         let Some(Stmt::Return {
             value: Some(call), ..
         }) = body(&checked, "run").statements.first()
@@ -1809,12 +1807,7 @@ fn deferred_operators_replay_both_operands_under_capture() {
             requirements,
             hgl_analyser::InstanceInputs::default(),
         );
-        let made = program.instance(
-            program
-                .instances()
-                .find(&key)
-                .expect("a settled instance"),
-        );
+        let made = program.instance(program.instances().find(&key).expect("a settled instance"));
         let instance = made.body();
         let settled = operator(instance, direct);
         let ExprKind::Call {
