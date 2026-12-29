@@ -71,15 +71,19 @@ pub(super) fn widens_constructor_fields(original: &Expr, fitted: &Expr) -> bool 
     match (&original.kind, &fitted.kind) {
         (ExprKind::Tuple(original), ExprKind::Tuple(fitted))
         | (ExprKind::Sequence(original), ExprKind::Sequence(fitted)) => {
-            return original.iter().zip(fitted).any(|(original, fitted)| {
-                widens_constructor_fields(original, fitted)
-            });
+            return original
+                .iter()
+                .zip(fitted)
+                .any(|(original, fitted)| widens_constructor_fields(original, fitted));
         }
         (ExprKind::Pairs(original), ExprKind::Pairs(fitted)) => {
-            return original.iter().zip(fitted).any(|((key, value), (new_key, new_value))| {
-                widens_constructor_fields(key, new_key)
-                    || widens_constructor_fields(value, new_value)
-            });
+            return original
+                .iter()
+                .zip(fitted)
+                .any(|((key, value), (new_key, new_value))| {
+                    widens_constructor_fields(key, new_key)
+                        || widens_constructor_fields(value, new_value)
+                });
         }
         _ => {}
     }
@@ -159,7 +163,9 @@ fn retain_float_entries(
         return literal;
     }
     if let ExprKind::Construct {
-        module, declaration, ..
+        module,
+        declaration,
+        ..
     } = aggregates[0].kind
     {
         return retain_float_fields(program, (module, declaration), &aggregates, types, widest);
@@ -190,11 +196,9 @@ fn retain_float_entries(
             });
             // Collecting options stops at the first `None`.
             let entries: Option<Vec<_>> = entries.collect();
-            types
-                .zip(entries)
-                .is_some_and(|(types, entries)| {
-                    retain_float_entries(program, entries, &types, widest)
-                })
+            types.zip(entries).is_some_and(|(types, entries)| {
+                retain_float_entries(program, entries, &types, widest)
+            })
         });
     }
     let extent = match not_null(Some(types[0])) {

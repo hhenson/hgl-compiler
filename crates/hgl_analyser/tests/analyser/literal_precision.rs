@@ -260,14 +260,20 @@ fn calls(x: i64) -> str {
                 ExprKind::Call {
                     callee:
                         Callee::Candidate {
-                            module, declaration, ..
+                            module,
+                            declaration,
+                            ..
                         },
                     ..
                 },
             ..
         }) = node
         {
-            roles.push(checked.program.modules[*module].declarations[*declaration].kind.role());
+            roles.push(
+                checked.program.modules[*module].declarations[*declaration]
+                    .kind
+                    .role(),
+            );
         }
     });
     assert_eq!(roles, [Some(Role::Value), Some(Role::Value)]);

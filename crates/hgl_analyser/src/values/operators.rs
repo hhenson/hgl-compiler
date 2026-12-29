@@ -2569,7 +2569,8 @@ impl<'a> Typer<'a> {
             && matches!(
                 value.kind,
                 ExprKind::Construct {
-                    infer_types: true, ..
+                    infer_types: true,
+                    ..
                 }
             );
         // GEN-2, GEN-5: a nested call whose result nothing but its place
