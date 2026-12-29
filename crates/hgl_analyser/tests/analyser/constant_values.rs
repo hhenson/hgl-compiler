@@ -1704,7 +1704,11 @@ fn a_nullable_constant_is_a_value_of_its_nullable_type() {
 fn keyed_keyword_fields_keep_their_constant_values() {
     expect(
         concat!(
-            "struct Limits { if: i64 = 99, return: i64?, max: i64 }\n",
+            "struct Limits {\n",
+            "    if: i64 = 99\n",
+            "    return: i64?\n",
+            "    max: i64\n",
+            "}\n",
             "const C: Limits = {if: 1, return: 7, max: 2}\n",
             "struct IntBox<const N: i64> { v: i64 }\n",
             "struct OptBox<const N: i64?> { v: i64 }\n",

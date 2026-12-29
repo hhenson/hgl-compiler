@@ -205,7 +205,10 @@ fn a_struct_that_holds_it_is_unknown_and_its_other_parts_are_not() {
 #[test]
 fn a_keyed_keyword_field_can_override_a_default_without_an_offset() {
     let given = concat!(
-        "struct Quote { if: zoned_datetime = @2026-09-03T09:30[Europe/London], width: i64 }\n",
+        "struct Quote {\n",
+        "    if: zoned_datetime = @2026-09-03T09:30[Europe/London]\n",
+        "    width: i64\n",
+        "}\n",
         "const fn f<const Q: Quote>() -> i64 => 1\n",
     );
     let read = "const fn g() -> i64 => f<q>()\n";
@@ -215,7 +218,7 @@ fn a_keyed_keyword_field_can_override_a_default_without_an_offset() {
     assert_eq!(checked(&supplied).summary(), NONE, "{supplied}");
     says_to_write_the_offset(
         &format!("{given}const q: Quote = {{width: 4}}\n{read}"),
-        "m.hgl:5:26 type/generic.argument_constant GEN-8",
+        "m.hgl:8:26 type/generic.argument_constant GEN-8",
     );
 }
 
