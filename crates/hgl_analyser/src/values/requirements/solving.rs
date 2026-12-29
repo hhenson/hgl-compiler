@@ -105,6 +105,38 @@ impl MemberReads<'_> {
     }
 }
 
+/// GEN-2d, EXPR-6: the parts of a quantified requirement reached
+/// during evaluation, including reads an instance might skip.
+#[derive(Default)]
+pub(in crate::values) struct PredicateReads {
+    pub(in crate::values) leaves: RefCell<Vec<PredicateRead>>,
+    pub(super) conditional: Cell<bool>,
+}
+
+/// GEN-10a: value connectives within a predicate use the bindings of
+/// the pass that reached it, including any enclosing quantifiers.
+pub(in crate::values) struct PredicateRead {
+    pub(in crate::values) node: SourceUse,
+    pub(in crate::values) conditional: bool,
+    pub(in crate::values) bindings: Vec<(Location, Argument)>,
+}
+
+impl PredicateReads {
+    /// GEN-17: a representative key cannot decide a value expression.
+    pub(super) fn record(&self, node: &SourceUse, keys: &[ConstraintKey<'_>]) {
+        let bindings = keys
+            .iter()
+            .filter(|key| key.exact)
+            .map(|key| (key.at, key.argument.clone()))
+            .collect();
+        self.leaves.borrow_mut().push(PredicateRead {
+            node: node.clone(),
+            conditional: self.conditional.get(),
+            bindings,
+        });
+    }
+}
+
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
@@ -277,40 +309,30 @@ impl<'a> Typer<'a> {
             .and_then(|(_, held, _)| held)
     }
 
-    /// GEN-10a, EXPR-6: replay a quantifier with its bound types and
-    /// keys to find the predicates admission actually reads (GEN-2d).
-    pub(in crate::values) fn quantified_reads(
-        &mut self,
-        callee: (usize, usize),
-        generics: (&[Argument], &[hir::TypePackArgument]),
-        (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
-        part: &SourceUse,
-    ) -> Vec<(SourceUse, bool)> {
-        let reads = PredicateReads::default();
-        let trial = TrialFacts {
-            reads: Some(&reads),
-            laws,
-            options,
-            part: Some(part),
-            supplied_packs: true,
-            ..TrialFacts::default()
-        };
-        let mark = self.mark();
-        let _ = self.requires_for_trial(callee, generics, None, trial);
-        self.take_back(mark, false);
-        reads.leaves.into_inner()
-    }
-
     /// Whether `part`, one part of the `requires` of `callee`, holds with
     /// the generic arguments given.
     pub(in crate::values) fn condition_part_holds(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
-        (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
+        facts: (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
         part: &SourceUse,
     ) -> Option<bool> {
+        self.condition_part_with_reads(callee, generics, facts, part, None)
+    }
+
+    /// GEN-2d, GEN-10a: the same trial can trace the predicates reached
+    /// with each bound entry for a default read check.
+    pub(in crate::values) fn condition_part_with_reads(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
+        part: &SourceUse,
+        reads: Option<&PredicateReads>,
+    ) -> Option<bool> {
         let trial = TrialFacts {
+            reads,
             laws,
             options,
             part: Some(part),

@@ -54,7 +54,7 @@ pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
 use pack_keys::StatedPack;
 pub(super) use solving::{
-    strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
+    PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
 pub(super) use stated::{abstract_struct, matching_condition, matching_requirement};
 pub(super) use unmatched::Incomplete;
@@ -4207,14 +4207,6 @@ pub(super) struct GuardFacts {
 type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
-/// GEN-2d, EXPR-6: predicates reached while judging a quantifier,
-/// paired with whether an unresolved operand could skip them.
-#[derive(Default)]
-struct PredicateReads {
-    leaves: RefCell<Vec<(SourceUse, bool)>>,
-    conditional: Cell<bool>,
-}
-
 /// EXPR-6, GEN-10a: the solver can inspect a later operand or pack
 /// entry to settle the verdict even when an instance might skip it.
 fn after_unresolved(
@@ -5086,10 +5078,7 @@ fn holds_subtree(
             Some(Predicate::And | Predicate::Or | Predicate::Not)
         )
     {
-        reads
-            .leaves
-            .borrow_mut()
-            .push((node.clone(), reads.conditional.get()));
+        reads.record(node, keys);
     }
     match node.predicate() {
         Some(Predicate::Not) => {
@@ -5121,6 +5110,10 @@ fn holds_subtree(
             // is in either category, which a struct of either kind known
             // only as that answers where neither side alone is told.
             if let Some((left, categories)) = category_disjunction(node) {
+                // GEN-2d: the shortcut reads the shared operand once.
+                if let Some(reads) = scope.and_then(|scope| scope.reads) {
+                    reads.record(&left, keys);
+                }
                 return category_membership(&left, categories, of, scope, keys);
             }
             // Recovery can leave either side missing. The first written

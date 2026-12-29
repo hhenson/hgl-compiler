@@ -51,6 +51,24 @@ fn standalone_instantiation_deduplicates_grouped_type_queries() {
     }
 }
 
+/// GEN-5, GEN-6, GEN-8d: the candidate gives the nullable success,
+/// so its U is the payload's element type.
+#[test]
+fn a_nullable_success_binds_inside_the_requested_result() {
+    let checked = module(concat!(
+        "operator op<T>(x: T) -> result<T?, error>\n",
+        "impl const fn op<U>(x: U) -> U? => x\n",
+        "instantiate op<i64>\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let requests = &checked.modules()[0].instantiation_requests;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].generics,
+        [Argument::Type(Type::Scalar(Scalar::I64))]
+    );
+}
+
 /// Generic argument values in request order, retaining non-integer
 /// positions so that a later default cannot shift into one of them.
 fn requested_values(module: &hgl_analyser::Module) -> Vec<Vec<Option<i64>>> {

@@ -1224,7 +1224,18 @@ fn bind_candidate_generics(
     // 2. GEN-5: match the requested output before the inputs. What it
     // leaves open is the inputs' to say, and so is whether a candidate that
     // gives a `U` for a declared `T?` has the `T` or the `T?` for it (GEN-2).
-    let result = cand_sig.result.as_ref().zip(request.result.as_ref());
+    // GEN-6: match a nullable success against the payload. Otherwise
+    // unification strips the candidate's nullable and binds its inner
+    // parameter to the entire fallible result.
+    let result =
+        cand_sig
+            .result
+            .as_ref()
+            .zip(request.result.as_ref())
+            .map(|(pattern, requested)| match (pattern, requested) {
+                (Type::Nullable(_), Type::Result { value, .. }) => (pattern, value.as_ref()),
+                _ => (pattern, requested),
+            });
     if let Some((cand_res, req_res)) = result
         // Only a bare parameter could bind the wrapper itself. A
         // structured pattern already selects the payload (GEN-6).

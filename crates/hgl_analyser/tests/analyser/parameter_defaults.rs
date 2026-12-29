@@ -1172,6 +1172,27 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
         (plain.to_string(), candidate("", "a == 0"), None),
         (public("b != 1 || a == 0"), simple.clone(), rejects),
         (public("a == 0 || b != 1"), simple.clone(), None),
+        // GEN-6g: the public-only default is read before the
+        // candidate's own guard refuses it.
+        (
+            public("b != 1 || a == 0"),
+            "impl const fn wide<T, const a: i64>(x: T) -> i64 requires a != 0 => 1\n".to_string(),
+            rejects,
+        ),
+        // GEN-5 A6: a public refusal still needs its left operand.
+        (
+            public("b != 1 && a != 0"),
+            "impl const fn wide<T, const a: i64, const b: i64>(x: T) -> i64 => b\n".to_string(),
+            rejects,
+        ),
+        (public("b != 1 && T in {str}"), simple.clone(), rejects),
+        // EXPR-6: the public guard skips both the right operand
+        // and the candidate guard, even though both mention b.
+        (
+            public("a != 0 && b != 1"),
+            candidate("", "b != 1"),
+            Some("m.hgl:5:24 operator/operator.no_candidate GEN-5"),
+        ),
     ] {
         let checked = module(&format!(
             "{operator}{candidate}{}{}",
@@ -1323,6 +1344,41 @@ fn a_quantified_guard_reads_defaults_with_the_bound_type() {
             checked.summary(),
             Vec::from_iter(expected),
             "{quantifier} {arguments}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2d, GEN-10a, EXPR-6: value expressions use the pass's key.
+/// GEN-3: merged category alternatives still read the shared type.
+#[test]
+fn quantified_defaults_follow_value_and_category_operands() {
+    let fails = Some("m.hgl:6:27 type/generic.argument_constant GEN-8");
+    for (condition, expected) in [
+        (
+            "each k in arg_keys(Us) { true == (k != 0 || b == 1) }",
+            fails,
+        ),
+        (
+            "each k in arg_keys(Us) { true == (k == 0 || b == 1) }",
+            None,
+        ),
+        (
+            "each U in types(Us) { Box<b> in struct || Box<b> in abstract struct }",
+            fails,
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Box<const n: i64> {{ value: i64 }}\n\
+             operator wide<T, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
+             impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires ({condition}) || a == 0 => b\n\
+             impl const fn wide<const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
+             const fn used() -> i64 => wide(1, 2, a: 0)\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            Vec::from_iter(expected),
+            "{condition}: {}",
             checked.report
         );
     }

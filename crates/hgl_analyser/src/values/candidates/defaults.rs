@@ -8,7 +8,7 @@ use crate::substitution::Specialization;
 use crate::values::inference::{failing_default, generic_value_place};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use crate::values::requirements::tests_its_body;
+use crate::values::requirements::{PredicateReads, tests_its_body};
 
 /// Reads a candidate's default and whether it fails under the current bindings.
 pub(super) type CandidateDefault<'a> =
@@ -571,13 +571,14 @@ impl Typer<'_> {
         &mut self,
         trial: &CandidateTrial<'_>,
         said: Option<&[Option<Argument>]>,
+        candidate_guard: bool,
     ) -> Vec<(Location, Read)> {
         let program = self.env.program;
         let declared = |(module, declaration): (usize, usize)| {
             &program.modules[module].declarations[declaration]
         };
         let mut read = Vec::new();
-        if let Some(condition) = declared(trial.candidate).requirement(program) {
+        if candidate_guard && let Some(condition) = declared(trial.candidate).requirement(program) {
             let (laws, options) = self.candidate_condition_facts(trial, &condition);
             read = self.read_by_requirement(
                 trial.candidate,
@@ -662,15 +663,26 @@ impl Typer<'_> {
             } else if let Some(body) = body {
                 match tests_its_body(program, own, generics, node) {
                     Some(true) => {
-                        for (leaf, conditional) in
-                            self.quantified_reads(callee, generics, facts, node)
-                        {
-                            let most = if conditional {
+                        let trace = PredicateReads::default();
+                        let mark = self.mark();
+                        let _ = self.condition_part_with_reads(
+                            callee,
+                            generics,
+                            facts,
+                            node,
+                            Some(&trace),
+                        );
+                        self.take_back(mark, false);
+                        for leaf in trace.leaves.into_inner() {
+                            let most = if leaf.conditional {
                                 Read::InSomeInstance
                             } else {
                                 Read::Yes
                             };
-                            let values = self.read_by_value(&leaf, &given);
+                            let mut bound = given.clone();
+                            bound
+                                .extend(leaf.bindings.iter().map(|(at, argument)| (*at, argument)));
+                            let values = self.read_by_value(&leaf.node, &bound);
                             read.extend(values.into_iter().map(|(at, read)| (at, read.min(most))));
                         }
                     }
