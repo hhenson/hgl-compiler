@@ -220,17 +220,23 @@ fn a_generic_relay_keeps_its_declared_input_type() {
 }
 
 /// GEN-7q.1,5, TIME-7: rereading for a constant argument keeps the
-/// declared type parameter inside a nullable input or a list child.
+/// declared type parameter inside a nullable input.
 #[test]
-fn generic_payloads_remain_relays_on_reread() {
+fn a_nullable_generic_input_remains_a_relay_on_reread() {
     assert_eq!(
         rejected(
-            "fn relay<T>(a: T?, const k: i64) -> T? {\n inject out\n when {\n\
+            "fn relay<T>(const k: i64, a: T?) -> T? {\n inject out\n when {\n\
              invalidate(out)\n return a\n }\n}\n\
-             fn call_relay(x: i64?) -> i64? => relay<i64>(x, 1)\n"
+             fn call_relay(x: i64?) -> i64? => relay<i64>(1, x)\n"
         ),
         [0; 0]
     );
+}
+
+/// GEN-7q.5, TIME-7, ERR-14: a generic list child keeps its declared
+/// type on reread, including through an inferred binding.
+#[test]
+fn a_generic_list_child_remains_a_relay_on_reread() {
     for relay in ["return xs[0]", "let held = xs[0]\nreturn held"] {
         assert_eq!(
             rejected(&format!(
