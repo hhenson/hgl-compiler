@@ -44,20 +44,18 @@ use crate::types::Detail;
 use crate::{codes, error};
 
 /// Fills in [`crate::Module::phases`], and which declarations are
-/// sources, for every module of the program.
-pub(crate) fn classify(program: &mut Program, store: &BodyStore) {
-    for module in &mut program.modules {
-        module.phases = module
-            .declarations
-            .iter()
-            .map(|declaration| phase_of(store, declaration))
-            .collect();
-        module.sources = module
-            .declarations
-            .iter()
-            .map(|declaration| source(store, declaration))
-            .collect();
-    }
+/// sources, for the given module.
+pub(crate) fn classify(module: &mut Module, store: &BodyStore) {
+    module.phases = module
+        .declarations
+        .iter()
+        .map(|declaration| phase_of(store, declaration))
+        .collect();
+    module.sources = module
+        .declarations
+        .iter()
+        .map(|declaration| source(store, declaration))
+        .collect();
 }
 
 /// What a temporal HGL body or native implementation contract describes.

@@ -55,7 +55,20 @@ use crate::{
 /// [`Module::decisions`] and their forms by term, and adding to
 /// [`Module::prelude_names`].
 pub fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+    resolve_except(program, store, diagnostics, None);
+}
+
+/// Resolve all modules except the one with an installed core scope.
+pub fn resolve_except(
+    program: &mut Program,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
+    resolved: Option<usize>,
+) {
     for index in 0..program.modules.len() {
+        if Some(index) == resolved {
+            continue;
+        }
         // A module is made from at least one file.
         let Some(first) = program.modules[index].files.first() else {
             continue;

@@ -28,61 +28,59 @@ use crate::body::walk::{extras, own, reached, roots, written};
 use crate::body::{
     BodyStore, ForbiddenWord, OwnerBody, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
 };
-use crate::program::{DeclarationKind, Program, Role as CallableRole};
+use crate::program::{DeclarationKind, Module, Role as CallableRole};
 use crate::{codes, error};
 
-/// Checks every declaration of the program.
-pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
-    for module in &program.modules {
-        for declaration in &module.declarations {
-            let file = module.files[declaration.file].file;
-            // Each declaration a module lists has an owner (#1438).
-            let Some(owner) = declaration.owner else {
-                continue;
-            };
-            let body = store.owner(owner);
-            if matches!(
-                body.declaration.role,
-                OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction
-            ) {
-                packs(body, file, diagnostics);
-            }
-            configuration_parameters(body, file, diagnostics);
-            if let DeclarationKind::NativeImplementation(role)
-            | DeclarationKind::NativeCandidateImplementation(role) = declaration.kind
-            {
-                hooks(body, file, role, diagnostics);
-            }
-            integer_range(body, roots(body), file, diagnostics);
-            cardinalities(body, file, diagnostics);
+/// Checks every declaration of the given module.
+pub(crate) fn check(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) {
+    for declaration in &module.declarations {
+        let file = module.files[declaration.file].file;
+        // Each declaration a module lists has an owner (#1438).
+        let Some(owner) = declaration.owner else {
+            continue;
+        };
+        let body = store.owner(owner);
+        if matches!(
+            body.declaration.role,
+            OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction
+        ) {
+            packs(body, file, diagnostics);
         }
-        for test in &module.tests {
-            let file = module.files[test.file].file;
-            let body = store.owner(test.owner);
-            // The test's statements: its block's.
-            integer_range(body, body.root(Slot::Body), file, diagnostics);
+        configuration_parameters(body, file, diagnostics);
+        if let DeclarationKind::NativeImplementation(role)
+        | DeclarationKind::NativeCandidateImplementation(role) = declaration.kind
+        {
+            hooks(body, file, role, diagnostics);
         }
-        for (file, owner) in &module.instantiations {
-            let body = store.owner(*owner);
-            let file = module.files[*file].file;
-            integer_range(body, roots(body), file, diagnostics);
-        }
-        // RUN-1: an application's run statement is read as a test's
-        // block is, and its literals are held to the same.
-        if let Some(run) = &module.run {
-            let body = store.owner(run.owner);
-            let file = module.files[run.file].file;
-            integer_range(body, roots(body), file, diagnostics);
-        }
-        // UNIT-14: and so are the statements that set its store.
-        let statements = module.store.iter().map(|store| (store.owner, store.file));
-        // SVC-11: and what a `bind` gives.
-        let binds = module.binds.iter().map(|bind| (bind.owner, bind.file));
-        for (owner, file) in statements.chain(binds) {
-            let body = store.owner(owner);
-            let file = module.files[file].file;
-            integer_range(body, roots(body), file, diagnostics);
-        }
+        integer_range(body, roots(body), file, diagnostics);
+        cardinalities(body, file, diagnostics);
+    }
+    for test in &module.tests {
+        let file = module.files[test.file].file;
+        let body = store.owner(test.owner);
+        // The test's statements: its block's.
+        integer_range(body, body.root(Slot::Body), file, diagnostics);
+    }
+    for (file, owner) in &module.instantiations {
+        let body = store.owner(*owner);
+        let file = module.files[*file].file;
+        integer_range(body, roots(body), file, diagnostics);
+    }
+    // RUN-1: an application's run statement is read as a test's
+    // block is, and its literals are held to the same.
+    if let Some(run) = &module.run {
+        let body = store.owner(run.owner);
+        let file = module.files[run.file].file;
+        integer_range(body, roots(body), file, diagnostics);
+    }
+    // UNIT-14: and so are the statements that set its store.
+    let statements = module.store.iter().map(|store| (store.owner, store.file));
+    // SVC-11: and what a `bind` gives.
+    let binds = module.binds.iter().map(|bind| (bind.owner, bind.file));
+    for (owner, file) in statements.chain(binds) {
+        let body = store.owner(owner);
+        let file = module.files[file].file;
+        integer_range(body, roots(body), file, diagnostics);
     }
 }
 
