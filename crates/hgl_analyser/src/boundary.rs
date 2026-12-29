@@ -1197,7 +1197,8 @@ fn exact_span_reads(stream: &[Token]) -> Vec<(usize, &'static str)> {
 
 /// Struct patterns that bind a published lexical table field (#1615): both
 /// named (`Module { bindings: table, .. }`) and shorthand (`Module { bindings, .. }`),
-/// including borrowed and nested patterns and `matches!`. Producer buffer
+/// including borrowed and nested patterns, `matches!` under any name a `use`
+/// gives it, and the left side of an assignment. Producer buffer
 /// destructures in `read.rs` (`Reader`) and `resolve.rs` (`Resolver`), and
 /// `EnumOf { written, .. }` (an enum's written name, not a table), stay legal.
 fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
@@ -1237,12 +1238,68 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         }
     }
 
+    /// The names `matches!` has: its own and those a `use ... as` gives it.
+    struct MatchesNames(Vec<String>);
+
+    impl<'ast> Visit<'ast> for MatchesNames {
+        fn visit_use_rename(&mut self, rename: &'ast syn::UseRename) {
+            if rename.ident.unraw() == "matches" {
+                self.0.push(rename.rename.unraw().to_string());
+            }
+        }
+    }
+
     struct PatternFinder<'a> {
         file: &'a str,
+        matches: Vec<String>,
         found: Vec<(usize, &'static str)>,
     }
 
     impl PatternFinder<'_> {
+        /// Whether `name` is `matches`, or what a `use` calls it.
+        fn is_matches(&self, name: &syn::Ident) -> bool {
+            let name = name.unraw().to_string();
+            self.matches.contains(&name)
+        }
+
+        /// A field that a struct pattern, or the struct on the left of an
+        /// assignment, takes out.
+        fn field(&mut self, path: &syn::Path, member: &syn::Member) {
+            if let syn::Member::Named(ident) = member {
+                let word = ident.unraw().to_string();
+                if let Some(&table) = FORBIDDEN_TABLES.iter().find(|&&item| item == word)
+                    && !allowed_struct_field(self.file, path, table)
+                {
+                    self.found.push((ident.span().start().line, table));
+                }
+            }
+        }
+
+        /// The left side of an assignment: `Module { bindings: t, .. } = m`
+        /// takes a table out, and is written as an expression.
+        fn assigned(&mut self, target: &syn::Expr) {
+            match target {
+                syn::Expr::Struct(target) => {
+                    for field in &target.fields {
+                        self.field(&target.path, &field.member);
+                        self.assigned(&field.expr);
+                    }
+                }
+                syn::Expr::Tuple(target) => {
+                    target.elems.iter().for_each(|each| self.assigned(each));
+                }
+                syn::Expr::Array(target) => {
+                    target.elems.iter().for_each(|each| self.assigned(each));
+                }
+                // `Some(target)`: a tuple struct's fields.
+                syn::Expr::Call(target) => {
+                    target.args.iter().for_each(|each| self.assigned(each));
+                }
+                syn::Expr::Paren(target) => self.assigned(&target.expr),
+                _ => {}
+            }
+        }
+
         /// Parse `matches!(expr, pat [if guard])` and visit its expression,
         /// pattern and guard so none can hide a struct pattern (#1615).
         fn visit_matches_tokens(&mut self, tokens: proc_macro2::TokenStream) {
@@ -1302,7 +1359,7 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
             let mut trees = tokens.into_iter().peekable();
             while let Some(tree) = trees.next() {
                 match tree {
-                    TokenTree::Ident(ident) if ident.unraw() == "matches" => {
+                    TokenTree::Ident(ident) if self.is_matches(&ident) => {
                         let bang =
                             matches!(trees.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!');
                         if bang {
@@ -1333,16 +1390,14 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     impl<'ast> Visit<'ast> for PatternFinder<'_> {
         fn visit_pat_struct(&mut self, pat: &'ast syn::PatStruct) {
             for field in &pat.fields {
-                if let syn::Member::Named(ident) = &field.member {
-                    let word = ident.unraw().to_string();
-                    if let Some(&table) = FORBIDDEN_TABLES.iter().find(|&&item| item == word)
-                        && !allowed_struct_field(self.file, &pat.path, table)
-                    {
-                        self.found.push((ident.span().start().line, table));
-                    }
-                }
+                self.field(&pat.path, &field.member);
             }
             visit::visit_pat_struct(self, pat);
+        }
+
+        fn visit_expr_assign(&mut self, assignment: &'ast syn::ExprAssign) {
+            self.assigned(&assignment.left);
+            visit::visit_expr_assign(self, assignment);
         }
 
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -1350,7 +1405,7 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
                 .path
                 .segments
                 .last()
-                .is_some_and(|segment| segment.ident.unraw() == "matches");
+                .is_some_and(|segment| self.is_matches(&segment.ident));
             if is_matches {
                 self.visit_matches_tokens(mac.tokens.clone());
             } else {
@@ -1365,8 +1420,11 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     let parsed = syn::parse_file(text)
         .or_else(|_| syn::parse_file(&format!("fn _snippet() {{{text}\n}}")))
         .unwrap_or_else(|error| panic!("{file} does not parse as Rust: {error}"));
+    let mut names = MatchesNames(vec!["matches".to_string()]);
+    names.visit_file(&parsed);
     let mut finder = PatternFinder {
         file,
+        matches: names.0,
         found: Vec::new(),
     };
     finder.visit_file(&parsed);
@@ -1977,6 +2035,10 @@ mod tests {
                 "let _ = matches!(flag, true if { let Module { TABLE: t, .. } = module; t.is_empty() });",
                 "custom_macro!(tag => std::matches!(module, Module { TABLE: t, .. }));",
                 "custom_macro!(tag => { let Module { TABLE: t, .. } = module; t.is_empty() });",
+                "use std::matches as selected; let _ = selected!(r, Ok(Module { TABLE: t, .. }) if t.is_empty());",
+                "use std::{matches as selected}; debug_assert!(selected!(r, Ok(Module { TABLE: t, .. })));",
+                "let t; Module { TABLE: t, .. } = r.unwrap(); let _ = t.is_empty();",
+                "let (a, t); (a, Some(Module { TABLE: t, .. })) = r; let _ = t.is_empty();",
             ] {
                 let text = pattern.replace("TABLE", table);
                 assert_eq!(violations(&text), [(1, *table)], "{text}");
@@ -1988,6 +2050,15 @@ mod tests {
             ),
             [(1, "bindings"), (1, "calls")]
         );
+        // Making a value takes no table out of one, on the right of an
+        // assignment too.
+        for made in [
+            "let m = Module { bindings: t };",
+            "m = Module { bindings: t };",
+            "m.at(Module { bindings: t }).x = 1;",
+        ] {
+            assert!(violations(made).is_empty(), "{made}");
+        }
         // Producer buffer destructures stay legal only in their own files.
         assert!(
             violations_in(
