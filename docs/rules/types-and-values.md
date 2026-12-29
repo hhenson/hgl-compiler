@@ -234,8 +234,11 @@ analyser: partial
   whole to `any` (GEN-5k). A written `null` needs a nullable place (TYPE-14).
 - A box has a known type for iteration, result tests and error propagation
   (CTRL-12, ERR-3, ERR-5). Constant arguments cannot narrow a box. Reading
-  an absent `any?` into a constant box fails at its declaration (UNIT-13).
-  Duplicate constant keys compare the contained types too (EXPR-9).
+  an absent `any?` into a required box fails at the constant declaration,
+  default or generic argument that reads it (UNIT-13, UNIT-8, GEN-8).
+  Constant arithmetic and ordering cannot use a box's numeric payload.
+  Constant equality distinguishes absence from a boxed typed null and
+  compares contained types, as do duplicate key checks (EXPR-9).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting

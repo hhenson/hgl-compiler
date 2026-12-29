@@ -258,9 +258,42 @@ impl Typed {
         self.ty.as_ref()
     }
 
-    /// TYPE-8: the type that participates in equality at a boxed place.
-    pub(crate) fn contained_type(&self) -> Option<String> {
-        self.boxed.clone().or_else(|| self.ty()?.identity())
+    /// TYPE-8, TYPE-14: lifting a box preserves its contents. At an
+    /// optional place an absent value has no contained type, whereas
+    /// a present box can itself hold a typed null.
+    pub(crate) fn contained_at(&self, place: &Type) -> Option<String> {
+        if non_null(place) != &Type::Scalar(Scalar::Any) {
+            return None;
+        }
+        self.boxed.clone().or_else(|| match (place, self.ty()?) {
+            (Type::Nullable(_), Type::Nullable(payload)) => {
+                if matches!(self.value, ConstantValue::Null) {
+                    None
+                } else {
+                    payload.identity()
+                }
+            }
+            (_, ty) => ty.identity(),
+        })
+    }
+
+    fn is_box(&self) -> bool {
+        self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
+    }
+
+    /// ERR-12: the implicit read fails here. Only a reference to an
+    /// already failed declaration should suppress a report (ERR-9).
+    fn read_at(mut self, expected: Option<&Type>) -> Self {
+        if expected == Some(&Type::Scalar(Scalar::Any))
+            && self.is_box()
+            && matches!(self.ty, Some(Type::Nullable(_)))
+            && matches!(self.value, ConstantValue::Null)
+            && self.boxed.is_none()
+        {
+            self.failed = true;
+            self.value = ConstantValue::Unevaluated;
+        }
+        self
     }
 
     /// True for a known evaluation failure (ERR-9).
@@ -541,7 +574,13 @@ pub(crate) fn typed(
     scope: &Scope,
 ) -> Result<Typed, Fault> {
     let expected = expected.filter(|expected| !unknown(expected));
-    value(at(scope.program, used)?, expected, scope)
+    placed_value(at(scope.program, used)?, expected, scope)
+}
+
+/// Apply ERR-12 at the destination. Inside parentheses, `value` uses
+/// the non-null type as a hint even when the destination is optional.
+fn placed_value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    value(at, expected, scope).map(|read| read.read_at(expected))
 }
 
 /// `read` as a value of `expected`, the type its place expects
@@ -564,14 +603,10 @@ pub(crate) fn fit(
     // TYPE-8, ERR-12: a typed nullable is itself a value to box.
     // Only an optional box needs a payload read at this destination.
     if *expected == Type::Scalar(Scalar::Any) {
-        if matches!(read.value, ConstantValue::Null) && read.boxed.is_none() {
-            match &read.ty {
-                Some(Type::Nullable(inner)) if **inner == *expected => return Err(Fault::Failed),
-                None => return Err(Fault::Mismatch(None)),
-                _ => {}
-            }
+        if matches!(read.value, ConstantValue::Null) && read.ty.is_none() {
+            return Err(Fault::Mismatch(None));
         }
-        return Ok(read.value);
+        return Ok(read.read_at(Some(expected)).value);
     }
     // EXPR-5: even a box containing a null cannot narrow to a
     // concrete nullable. Check the declared type before the value.
@@ -1774,18 +1809,13 @@ fn constant_expression(
         return Ok(read);
     }
     // Its own expression is read from its top.
-    let read = value(expression, ty.as_ref(), &inner);
+    let read = placed_value(expression, ty.as_ref(), &inner);
     // TYPE-8: keep a box's contents through aliases, including a box
     // that holds a typed null and is itself lifted into an optional.
-    let boxed = read.as_ref().ok().and_then(|read| match ty.as_ref()? {
-        Type::Scalar(Scalar::Any) => read.contained_type(),
-        Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any) => match read.ty()? {
-            Type::Nullable(_) if matches!(read.value, ConstantValue::Null) => read.boxed.clone(),
-            Type::Nullable(payload) => read.boxed.clone().or_else(|| payload.identity()),
-            _ => read.contained_type(),
-        },
-        _ => None,
-    });
+    let boxed = read
+        .as_ref()
+        .ok()
+        .and_then(|read| read.contained_at(ty.as_ref()?));
     match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
@@ -1809,7 +1839,6 @@ fn constant_expression(
                 boxed,
                 ..Typed::of(value, ty)
             }),
-            Err(Fault::Failed) => Err(Fault::Failed),
             Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
@@ -2259,7 +2288,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     let mut parts = Vec::new();
     let mut failed = false;
     for entry in written_inputs(at) {
-        let read = value(at.to(entry.value), element, scope)?;
+        let read = placed_value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
         types.push(read.ty.clone());
         values.push(match element {
@@ -2354,7 +2383,7 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     let mut failed = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
-        let read = value(*entry, element, scope)?;
+        let read = placed_value(*entry, element, scope)?;
         failed |= read.failed;
         types.push(read.ty.clone());
         if element.is_none() {
@@ -2498,7 +2527,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": `-` and `!` take no `T?`, a `const A: i64? = 1` among them.
-    if nullable(&read) {
+    if nullable(&read) || read.is_box() {
         return Ok(Typed::invalid_operation());
     }
     if operator == UnaryOperator::Not && has_deferred_type_query(&read.value) {
@@ -2683,7 +2712,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // among them, but `==` and `!=`, which compare two of a `T?`; "A T
     // is a value where a `T?` is expected", and so is `null`.
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
-    if !equality && (nullable(&left) || nullable(&right)) {
+    if !equality && (nullable(&left) || nullable(&right) || left.is_box() || right.is_box()) {
         return Ok(Typed::invalid_operation());
     }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
@@ -2748,7 +2777,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
     let ty = binary_type(operator, left.ty.as_ref(), right.ty.as_ref());
     // NUM-1, OPS-1: distinguish incompatible scalar operands such as
     // 1 + "x" from a deferred operation on a type we do not yet know.
-    let scalar = |read: &Typed| matches!(read.ty, Some(Type::Scalar(s)) if s != Scalar::Any);
+    let scalar = |read: &Typed| matches!(read.ty, Some(Type::Scalar(_)));
     let invalid_operands = left.invalid_operands
         || right.invalid_operands
         || (arithmetic && ty.is_none() && scalar(&left) && scalar(&right));
@@ -2827,14 +2856,24 @@ fn equated(
     }
     // TYPE-8: comparing the unboxed constants alone would equate
     // distinct nullable types and apply mixed numeric comparison.
-    if (left.ty == Some(Type::Scalar(Scalar::Any)) || right.ty == Some(Type::Scalar(Scalar::Any)))
-        && let (Some(a), Some(b)) = (left.contained_type(), right.contained_type())
-        && a != b
-    {
-        return Err(Box::new(Typed::scalar(
-            ConstantValue::Bool(operator == BinaryOperator::NotEqual),
-            Scalar::Bool,
-        )));
+    if left.is_box() || right.is_box() {
+        let required = Type::Scalar(Scalar::Any);
+        let place = [left.ty(), right.ty()]
+            .into_iter()
+            .flatten()
+            .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
+            .unwrap_or(&required);
+        let a = left.contained_at(place);
+        let b = right.contained_at(place);
+        let known = |read: &Typed, contained: &Option<String>| {
+            contained.is_some() || matches!(read.value, ConstantValue::Null)
+        };
+        if known(&left, &a) && known(&right, &b) && a != b {
+            return Err(Box::new(Typed::scalar(
+                ConstantValue::Bool(operator == BinaryOperator::NotEqual),
+                Scalar::Bool,
+            )));
+        }
     }
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's

@@ -8,7 +8,7 @@ use super::Written;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use crate::types::{ConstantValue, Scalar, Type};
+use crate::types::{ConstantValue, Type};
 use crate::{codes, error};
 
 impl Typer<'_> {
@@ -31,11 +31,7 @@ impl Typer<'_> {
             let Ok(read) = self.typed_value(node, expected) else {
                 continue;
             };
-            let contained = if *ty == Type::Scalar(Scalar::Any) {
-                read.contained_type()
-            } else {
-                None
-            };
+            let contained = read.contained_at(ty);
             let Ok(value) = crate::constant::fit(read, expected, self.env.program) else {
                 continue;
             };

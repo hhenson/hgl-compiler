@@ -2345,6 +2345,66 @@ fn a_box_is_a_known_type_in_operations_and_constants() {
     }
 }
 
+/// ERR-12, UNIT-8, GEN-8: MISSING is valid. Reading its payload fails.
+#[test]
+fn absent_boxes_fail_at_each_required_constant_read() {
+    for source in [
+        "const fn take<const N: any>() -> any => N\nconst fn bad() -> any => take<MISSING>()",
+        "const fn take<const N: any>() -> any => N\nconst fn bad() -> any => take(N: MISSING)",
+        "const fn pick<const N: any = MISSING>() -> any => N",
+        "const fn pick(x: any = MISSING) -> any => x",
+        "struct Holder { x: any = MISSING }",
+    ] {
+        let checked = module(&format!("const MISSING: any? = null\n{source}\n"));
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == "type/constant.failure"),
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-8, EXPR-5: a numeric payload does not supply numeric operators.
+#[test]
+fn constant_operators_do_not_read_through_a_box() {
+    for source in [
+        "struct Holder { xs: list<i64, A + 1> }",
+        "enum E { a = A + 1 }",
+        "const fn pick<const N: i64>() -> i64 => N\nconst fn bad() -> i64 => pick<A + 1>()",
+        "const fn pick<const N: bool>() -> bool => N\nconst fn bad() -> bool => pick<(A < 2)>()",
+        "const fn pick<const N: any>() -> any => N\nconst fn bad() -> any => pick<-A>()",
+    ] {
+        let checked = module(&format!("const A: any = 1\n{source}\n"));
+        assert!(checked.rejected, "{source}\n{}", checked.report);
+    }
+}
+
+/// TYPE-14 still rejects the key type. EXPR-9 and EXPR-22 should not
+/// also report distinct values as duplicates during recovery.
+#[test]
+fn distinct_optional_boxes_do_not_add_duplicate_reports() {
+    let checked = module(concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const BOX_I: any = NONE_I\n",
+        "const BOX_S: any = NONE_S\n",
+        "const fn members() -> set<any?> => {BOX_I, BOX_S, null}\n",
+        "const fn mapping() -> dict<any?, i64> => {BOX_I: 1, BOX_S: 2, null: 3}\n",
+    ));
+    assert!(checked.rejected, "{}", checked.report);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code == "type/nullable.key"),
+        "{}",
+        checked.report
+    );
+}
+
 /// FN-1, TYPE-12: an atomic parameter is not an ordinary value.
 /// GEN-6g, UNIT-8: a required any cannot inherit a literal null.
 #[test]
