@@ -16,6 +16,7 @@ use crate::hir::{
 };
 use crate::instance_set::{InstanceKey, called_or_referenced, walk_nested_calls};
 use crate::pack_types::PackTypes;
+use crate::program_tables::Demand;
 use crate::services::signature_of;
 use crate::{
     Argument, Binding, DeclarationKind, Detail, DispatchTable, DispatchTarget, Module, NamedKind,
@@ -324,6 +325,30 @@ pub fn dispatch_choices(
         });
     }
     found
+}
+
+/// GEN-39g: name a caller by the body lowering writes. TIME-12 store
+/// proofs belong to the checked instance, but a slot read only for that
+/// proof does not specialize the graph. Other const inputs can also carry
+/// a proof, so decide by the caller's demand.
+pub fn dispatch_caller(program: &Program, id: Id, instance: Option<&InstanceKey>) -> InstanceKey {
+    let Some(instance) = instance else {
+        let inputs = crate::InstanceInputs {
+            pack_inputs: Some(&[]),
+            ..Default::default()
+        };
+        return program.instance_key(id, &[], &[], inputs);
+    };
+    debug_assert_eq!(instance.declaration, id);
+    let mut caller = instance.clone();
+    // A dispatch can also pass a slot its chosen implementation never reads.
+    let demands = program.const_demands.get(&id);
+    caller.constants.retain(|entry| {
+        demands
+            .and_then(|slots| slots.get(&entry.slot))
+            .is_some_and(|demand| *demand != Demand::StoreKey)
+    });
+    caller
 }
 
 /// GEN-39g: how one call of a dispatch stands to the rounds of a program.
@@ -1037,7 +1062,6 @@ impl<'a> Cover<'a> {
             return Ok(());
         };
         let instance;
-        let plain;
         let inputs = call.instance.inputs();
         let (body, caller, sites) = if call.instance.generics.is_empty()
             && call.instance.type_packs.is_empty()
@@ -1046,8 +1070,7 @@ impl<'a> Cover<'a> {
             && call.instance.constants.values.is_empty()
             && !super::has_forwarded_calls(body)
         {
-            plain = program.instance_key(id, &[], &call.instance.requirements, inputs);
-            (body, &plain, &[][..])
+            (body, dispatch_caller(program, id, None), &[][..])
         } else {
             // CTRL-16: use the checked instance, whose type tests have
             // already discarded branches that do not compose.
@@ -1073,9 +1096,10 @@ impl<'a> Cover<'a> {
             }
             self.applications(instance.body());
             let sites = instance.checked.parameter_sites.as_slice();
-            (instance.body(), instance.key(), sites)
+            let caller = dispatch_caller(program, id, Some(instance.key()));
+            (instance.body(), caller, sites)
         };
-        rounds::calls(program, caller, inputs.functions, sites, body, pending);
+        rounds::calls(program, &caller, inputs.functions, sites, body, pending);
         Ok(())
     }
 

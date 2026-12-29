@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use hgl_analyser::{DispatchRound, InstanceInputs, InstanceKey, Program, dispatch_round};
+use hgl_analyser::{DispatchRound, InstanceKey, Program, dispatch_caller, dispatch_round};
 
 use crate::body::Lowering;
 use crate::instances::Instances;
@@ -28,14 +28,11 @@ use crate::wire::Call;
 /// The key by which the analyser names `body` as a caller.
 fn caller(program: &Program, instances: &Instances, body: BodyId) -> Option<InstanceKey> {
     match body {
-        BodyId::Instance(position) => instances.at(position).map(|made| made.key().clone()),
-        BodyId::Declared(id) => {
-            let inputs = InstanceInputs {
-                pack_inputs: Some(&[]),
-                ..InstanceInputs::default()
-            };
-            Some(program.instance_key(id, &[], &[], inputs))
+        BodyId::Instance(position) => {
+            let key = instances.at(position)?.key();
+            Some(dispatch_caller(program, key.declaration, Some(key)))
         }
+        BodyId::Declared(id) => Some(dispatch_caller(program, id, None)),
     }
 }
 

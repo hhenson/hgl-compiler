@@ -52,7 +52,7 @@ fn graph<'a>(lowered: &'a Lowered, name: &str) -> &'a Graph {
     body(lowered, (module, index))
 }
 
-/// The graph of the candidate whose first parameter is an `atomic` of `taken`.
+/// The graph of the candidate whose selector is an `atomic` of `taken`.
 fn candidate<'a>(lowered: &'a Lowered, taken: &str) -> &'a Graph {
     let module = unit(lowered.program);
     let declared = &lowered.program.modules[module];
@@ -63,7 +63,8 @@ fn candidate<'a>(lowered: &'a Lowered, taken: &str) -> &'a Graph {
                 declared.declarations[index].kind,
                 DeclarationKind::Implementation(..)
             ) && matches!(&declared.details[index], Detail::Callable(signature)
-                if signature.parameters[0].ty.to_string() == taken)
+                if signature.positional_parameters().next()
+                    .is_some_and(|(_, parameter)| parameter.ty.to_string() == taken))
         })
         .expect("the candidate");
     body(lowered, (module, index))
@@ -265,6 +266,61 @@ test parts {
         assert_eq!(printed.matches(" switch on a round in [").count(), 2);
         assert_eq!(printed.matches(" switch entering a round in [").count(), 1);
         assert_eq!(printed.matches(" plain in [").count(), 1);
+    });
+}
+
+/// GEN-39g.3–4, 6, TIME-12: a fixed store key is checked in each caller,
+/// but neither a declared body nor a generic instance specializes on it.
+#[test]
+fn a_fixed_store_key_preserves_the_entry_and_the_round() {
+    let source = r#"
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn mark(const key: str, spot: f64) -> f64 {
+    inject global_state
+    when valid(spot) {
+        put(global_state, key, spot)
+        return spot
+    }
+}
+dispatch worth{const key: str = "worth"}(what: atomic<Instrument>, spot: f64) -> f64 {
+    return mark(key, spot)
+}
+impl fn worth{const key: str}(what: atomic<Note>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return worth{key: key}(inner, mark(key, spot)) - 1.0
+}
+fn book{const key: str = "worth"}(what: atomic<Note>, spot: f64) -> f64 =>
+    worth{key: key}(what, mark(key, spot))
+fn priced<T>{const key: str = "worth"}(what: atomic<T>, spot: f64) -> f64
+    requires T == Note => worth{key: key}(what, mark(key, spot))
+test parts {
+    assert eval book(what: [Note(id: "a")], spot: [5.0]) == [5.0]
+    assert eval priced<Note>(what: [Note(id: "b")], spot: [6.0]) == [6.0]
+}
+"#;
+    with_lowered(source, |lowered| {
+        let module = unit(lowered.program);
+        let program = (module, Some(0));
+        let priced = declaration(&lowered.program.modules[module], "priced");
+        let [made] = lowered.instances.declared(module, priced) else {
+            panic!("one instance of priced");
+        };
+        let body = lowered.graphs.body(BodyId::Instance(made.position()));
+        let body = body.expect("a graph").as_ref().expect("a lowered graph");
+        for caller in [graph(lowered, "book"), &body.graph] {
+            let entry = dispatched(lowered, caller);
+            let entry = entry.plan(program).expect("the call into the round");
+            assert_eq!(entry.enters, [program]);
+            assert!(entry.rounds.is_empty());
+            assert!(entry.plain(program).is_some());
+        }
+
+        let inner = dispatched(lowered, candidate(lowered, "Note"));
+        let inner = inner.plan(program).expect("the call on the round");
+        assert_eq!(inner.rounds, [program]);
+        assert!(inner.enters.is_empty());
+        assert!(!inner.chooses && inner.arms.len() == 1);
+        assert!(inner.plain(program).is_none());
     });
 }
 
