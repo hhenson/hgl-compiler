@@ -401,6 +401,7 @@ pub fn infer_struct_from_parent(
         return None;
     }
     let ty = Type::Named {
+        widths: None,
         module: unit,
         declaration: index,
         kind: crate::NamedKind::Struct,

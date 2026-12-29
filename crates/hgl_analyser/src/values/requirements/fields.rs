@@ -3,13 +3,18 @@
 //! it is written, and which requirements its `each` makes known in a
 //! loop over the struct's fields.
 
+use super::{Categories, CategorySubject, category_facts};
+use crate::body::TokenSite;
+use crate::body::terms::CollectionMode;
 use crate::declared::MemberTypes;
-use crate::values::SourceUse;
+use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
+use crate::values::{SourceUse, Typer};
+use hgl_diagnostics::Location;
 
 use crate::FIELD_TYPES;
 use crate::hir;
-use crate::program::{Binding, DeclarationKind, Program};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, Type};
 
 /// The view name and the type's name in a `field_types(S)` form, the
@@ -37,6 +42,7 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
             module,
             declaration,
             kind: NamedKind::Struct,
+            widths,
             arguments,
             ..
         } => {
@@ -46,7 +52,11 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
             };
             // A type pack takes the arguments its neighbours leave
             // (GEN-10): `Packed<i64, bool>` gives `Ts` both.
-            Some(Some(program.specialized_members(read, arguments)?))
+            Some(Some(program.specialized_members(
+                read,
+                arguments,
+                widths.as_deref(),
+            )?))
         }
         _ => Some(None),
     }
@@ -99,6 +109,7 @@ pub(in crate::values) fn named_subject(program: &Program, name: &SourceUse) -> O
             _ => return None,
         };
         Some(Type::Named {
+            widths: None,
             name: declared.name.clone(),
             module: *module,
             declaration,
@@ -160,4 +171,122 @@ pub(in crate::values) fn tests_its_body(
         }
     }
     (!possible).then_some(false)
+}
+
+/// Where the loops of a body bind their names. A type parameter declared at
+/// one is the field value of a loop over an `S` (GEN-10h), which stands for
+/// a type of its own until an instance reads the loop.
+pub(super) fn field_values(program: &Program, owner: (usize, usize)) -> Vec<Location> {
+    if !program.generic_field_loops.contains(&owner) {
+        return Vec::new();
+    }
+    let Some(Some(body)) = program.modules[owner.0].bodies.get(owner.1) else {
+        return Vec::new();
+    };
+    body.locals
+        .iter()
+        .filter(|local| local.kind == LocalKind::Iteration)
+        .map(|local| local.at)
+        .collect()
+}
+
+/// GEN-10h: a condition on a selected field, with its lexical binder.
+pub(super) struct FieldCondition {
+    /// The type name introduced by the universal quantifier.
+    pub(super) name: TokenSite,
+    /// A predicate that holds for every field.
+    pub(super) term: SourceUse,
+}
+
+impl FieldCondition {
+    /// Identity of the bound type, independent of spelling.
+    pub(super) fn at(&self) -> Location {
+        Location::new(self.term.view().at().file, self.name.span)
+    }
+}
+
+impl Typer<'_> {
+    /// GEN-10: `node` as an `each` over `field_types(S)`, `S` bound to the
+    /// generic parameter declared at `subject`: where its name is bound,
+    /// and its body.
+    pub(super) fn field_quantifier(
+        &self,
+        node: &SourceUse,
+        subject: Location,
+    ) -> Option<(TokenSite, SourceUse)> {
+        if node.quantifier() != Some(CollectionMode::All) {
+            return None;
+        }
+        let (_, name) = node.iteration_domain().and_then(field_view)?;
+        // The parameter the name is bound to, however it is spelled:
+        // `s::Row` names no generic parameter `Row`.
+        let over_subject = matches!(self.binding(&name), Some(Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        }) if *at == subject);
+        let bound = node.quantifier_name().filter(|_| over_subject)?;
+        Some((bound.clone(), node.iteration_body()?))
+    }
+
+    /// GEN-10h: use the same polarity and alternative rules outside
+    /// and inside the quantifier. Compare facts by their resolved binders.
+    pub(super) fn field_conditions(
+        &self,
+        condition: &SourceUse,
+        subject: Location,
+    ) -> Vec<FieldCondition> {
+        let same = |a: &FieldCondition, b: &FieldCondition| self.same_field_condition(a, b);
+        Self::guarantees(
+            condition,
+            true,
+            &|term| {
+                let Some((name, body)) = self.field_quantifier(term, subject) else {
+                    return Vec::new();
+                };
+                Self::guarantees(
+                    &body,
+                    true,
+                    &|term| {
+                        vec![FieldCondition {
+                            name: name.clone(),
+                            term: term.clone(),
+                        }]
+                    },
+                    &same,
+                )
+            },
+            &same,
+        )
+    }
+
+    /// Whether `ty`, the field value of a loop over an `S`, is in one of
+    /// `asked`, by what each `each` over the fields of `S` states of its
+    /// name (GEN-10h).
+    pub(super) fn field_category(&self, ty: &Type, asked: Categories) -> Option<bool> {
+        let Type::Parameter { at: field, .. } = ty else {
+            return None;
+        };
+        let binding = self
+            .flow
+            .fields()
+            .iter()
+            .find(|binding| binding.at == *field)?;
+        let Type::Parameter { at: subject, .. } = &binding.over else {
+            return None;
+        };
+        let program = self.env.program;
+        let condition = self.env.declaration.written_condition(program)?;
+        let mut facts = Vec::new();
+        for fact in self.field_conditions(&condition, *subject) {
+            let subject = CategorySubject::Parameter(fact.at());
+            facts.extend(category_facts(
+                &fact.term,
+                program,
+                self.env.file,
+                subject,
+                true,
+            ));
+        }
+        asked.told_by(&facts)
+    }
 }

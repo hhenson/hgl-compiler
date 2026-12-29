@@ -3,16 +3,15 @@
 //! read the list of its values (TYPE-9, TYPE-11); and what a trace holds
 //! (TST-3). Part of the typing pass ([`super`]).
 
-use crate::declared::names_parameter;
+use crate::declared::{MemberTypes, names_parameter};
 use crate::hir;
 use crate::hir::{ExprKind, ValueCategory};
 use crate::layout_queries::LayoutChecks;
-use crate::types::{
-    Argument, Detail, GenericKind, GenericParameter, NamedKind, Scalar, Signature, StructType, Type,
-};
+use crate::types::{Argument, Detail, NamedKind, Scalar, Signature, StructType, Type};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
@@ -123,14 +122,20 @@ fn outside_a_delta(
         if test(part) {
             return true;
         }
-        let (Some((id, read)), Type::Named { arguments, .. }) = (declared(program, part), part)
+        let (
+            Some((id, read)),
+            Type::Named {
+                arguments, widths, ..
+            },
+        ) = (declared(program, part), part)
         else {
             return false;
         };
         arguments.iter().enumerate().any(|(index, argument)| {
             matches!(argument, Argument::Type(given)
                 if outside_a_delta(program, given, test, has))
-                && parameter_of(&read.generics, arguments.len(), index)
+                && read
+                    .slot_in(index, arguments.len(), widths.as_deref())
                     .is_none_or(|parameter| has((id, parameter)))
         })
     };
@@ -201,12 +206,17 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
         purpose: Purpose::OrdinaryFields,
     }
     .value(ty);
-    written_struct_with_a_window(program, &held)
+    written_struct_with_a_window(program, &held, &HashSet::new())
 }
 
 /// TYPE-12: finds a window in a struct's instantiated fields before
-/// converting a connection to its held value.
-pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
+/// converting a connection to its held value. Fields already rejected for
+/// recursion are excluded from projection.
+pub(crate) fn written_struct_with_a_window(
+    program: &Program,
+    ty: &Type,
+    recursive_fields: &HashSet<Location>,
+) -> Option<Type> {
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
     let structs = RefCell::new(Vec::new());
@@ -239,6 +249,7 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
             module,
             declaration,
             arguments,
+            widths,
             ..
         } = &structure
         else {
@@ -249,8 +260,32 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
         {
             continue;
         }
-        let fields = program.field_types(&structure).unwrap_or_default();
-        if fields.iter().any(&window_in) {
+        let Some((_, read)) = declared(program, &structure) else {
+            continue;
+        };
+        let has_window = if read
+            .members
+            .iter()
+            .any(|member| recursive_fields.contains(&member.at))
+        {
+            // Avoid projecting a rejected recursive field even once. Its
+            // computed arguments may grow before the next instance check.
+            read.members
+                .iter()
+                .enumerate()
+                .filter(|(_, member)| !recursive_fields.contains(&member.at))
+                .filter_map(|(index, _)| {
+                    program.specialized_member(read, arguments, widths.as_deref(), index)
+                })
+                .any(|field| window_in(&field))
+        } else {
+            program
+                .field_types(&structure)
+                .iter()
+                .flatten()
+                .any(&window_in)
+        };
+        if has_window {
             return Some(structure);
         }
     }
@@ -306,7 +341,10 @@ impl Reading<'_> {
         let Some((id, read)) = declared(self.program, &ty) else {
             return ty;
         };
-        if let Type::Named { arguments, .. } = &mut ty {
+        if let Type::Named {
+            arguments, widths, ..
+        } = &mut ty
+        {
             let count = arguments.len();
             for (index, argument) in arguments.iter_mut().enumerate() {
                 let Argument::Type(given) = argument else {
@@ -314,7 +352,7 @@ impl Reading<'_> {
                 };
                 let held = self.value(given);
                 if held != *given
-                    && let Some(parameter) = parameter_of(&read.generics, count, index)
+                    && let Some(parameter) = read.slot_in(index, count, widths.as_deref())
                     && (matches!(self.purpose, Purpose::OrdinaryFields)
                         || !in_a_delta(self.program, (id, parameter)))
                 {
@@ -352,25 +390,6 @@ fn structure(program: &Program, (module, declaration): Id) -> Option<&StructType
     }
 }
 
-/// The position of the generic parameter that takes argument `index` of
-/// `count`: place for place, a type pack the ones its neighbours leave
-/// (GEN-2, GEN-10).
-fn parameter_of(generics: &[GenericParameter], count: usize, index: usize) -> Option<usize> {
-    let pack = generics
-        .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    let Some(pack) = pack.filter(|pack| index >= *pack) else {
-        return (index < generics.len()).then_some(index);
-    };
-    let after = generics.len() - pack - 1;
-    let from_end = count - index;
-    Some(if from_end <= after {
-        generics.len() - from_end
-    } else {
-        pack
-    })
-}
-
 /// Whether a part of a type names the generic parameter declared at `at`.
 fn names_at(at: Location) -> impl Fn(&Type) -> bool {
     move |part| match part {
@@ -404,12 +423,14 @@ fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
                 return names(of);
             }
             if let Some((id, read)) = declared(program, part)
-                && let Type::Named { arguments, .. } = part
+                && let Type::Named {
+                    arguments, widths, ..
+                } = part
             {
                 for (index, argument) in arguments.iter().enumerate() {
                     if let Argument::Type(given) = argument
                         && names(given)
-                        && let Some(taken) = parameter_of(&read.generics, arguments.len(), index)
+                        && let Some(taken) = read.slot_in(index, arguments.len(), widths.as_deref())
                         && !seen.borrow().contains(&(id, taken))
                     {
                         seen.borrow_mut().push((id, taken));
