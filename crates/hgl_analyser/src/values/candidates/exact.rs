@@ -303,7 +303,8 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .map(SourceUse::view)
                 .is_some_and(writes_member);
-        if argument.by_place || member {
+        // GEN-5l, TYPE-10: a candidate-supplied extent is exact at R5.
+        if argument.by_place || member || argument.takes_extent(expected) {
             return self.placed_widening(&argument.value, expected, widening, member);
         }
         // GEN-5d: lifting passes an atomic as its payload and a window as

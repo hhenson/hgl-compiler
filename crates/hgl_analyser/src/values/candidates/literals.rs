@@ -11,6 +11,25 @@ use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
 use crate::values::shared_packs::dictionary_entries;
 
+/// A contextual read may widen an integer literal at any depth (EXPR-5).
+/// The constant reader decides whether each expression fits the new type.
+/// Other parts keep their resolved values, including an implied enum member
+/// whose nominal identity was resolved at the public parameter.
+pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantValue) -> bool {
+    match (public, fitted) {
+        (ConstantValue::Int(_), ConstantValue::Float(_)) => true,
+        (ConstantValue::List(public), ConstantValue::List(fitted))
+        | (ConstantValue::Tuple(public), ConstantValue::Tuple(fitted)) => {
+            public.len() == fitted.len()
+                && public
+                    .iter()
+                    .zip(fitted)
+                    .all(|(public, fitted)| widens_default_literals(public, fitted))
+        }
+        _ => public.same(fitted) == Some(true),
+    }
+}
+
 /// True when an integer literal was widened among the entries of a
 /// sequence or a tuple written out, or the arguments of a constructor or a
 /// function's call that takes its generic arguments from its place, at any
