@@ -8,7 +8,9 @@ use crate::body::{BodyStore, Slot, Term, Use};
 use crate::declare::NativeCompletions;
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Signature, Type,
+};
 use crate::{codes, error};
 
 /// GEN-3 operands read by the shared requirement reader. The signature
@@ -527,10 +529,18 @@ fn constraint<'a>(
     };
     let (position, operand) = match (slot(left), slot(right)) {
         (Some(a), Some(b)) => {
-            // GEN-3c.4, UNIT-13: a value can be NaN, so N == N can
-            // restrict a call even though a type always equals itself.
-            if equal && a == b && matches!(signature.generics[a].kind, GenericKind::Type) {
-                return Some(Constraint::Unrestricted);
+            if equal && a == b {
+                // GEN-3c.4 uses ordinary equality. These scalar domains
+                // have the same equality as in the requirement solver.
+                match &signature.generics[a].kind {
+                    GenericKind::Type
+                    | GenericKind::Value(Type::Scalar(
+                        Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration,
+                    )) => return Some(Constraint::Unrestricted),
+                    // UNIT-13: NaN fails even its own equality.
+                    GenericKind::Value(Type::Scalar(Scalar::F64)) => {}
+                    _ => return None,
+                }
             }
             return Some(Constraint::Pair(a.min(b), a.max(b), equal));
         }

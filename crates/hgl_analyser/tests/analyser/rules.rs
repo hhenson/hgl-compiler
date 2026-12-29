@@ -1322,9 +1322,10 @@ fn native_parts_match_dependent_constraints() {
 }
 
 /// NATIVE-2, GEN-3c: equality can bind the result type while membership
-/// tests an already resolved subject. GEN-3c.4 and UNIT-13: NaN fails N == N.
+/// tests an already resolved subject. GEN-3c.4 and UNIT-13: every integer
+/// equals itself, but NaN fails N == N.
 #[test]
-fn native_parts_preserve_binding_and_float_equality() {
+fn native_parts_preserve_binding_and_self_equality() {
     let checked = check(&[
         (
             "interface.hgl",
@@ -1336,6 +1337,8 @@ fn native_parts_preserve_binding_and_float_equality() {
                 "native const fn unrestricted<const N: f64>() -> i64\n",
                 "native const fn repeated<const N: f64>() -> i64 requires N == N\n",
                 "native const fn reflexive<T>(x: T) -> T requires T == T\n",
+                "native const fn integer<const N: i64>() -> i64 requires N == N\n",
+                "native const fn unbounded<const N: i64>() -> i64\n",
             ),
         ),
         (
@@ -1348,6 +1351,8 @@ fn native_parts_preserve_binding_and_float_equality() {
                 "native const fn unrestricted<const M: f64>() -> i64 requires M == M {}\n",
                 "native const fn repeated<const M: f64>() -> i64 requires M == M {}\n",
                 "native const fn reflexive<A>(x: A) -> A {}\n",
+                "native const fn integer<const M: i64>() -> i64 {}\n",
+                "native const fn unbounded<const M: i64>() -> i64 requires M == M {}\n",
             ),
         ),
     ]);
