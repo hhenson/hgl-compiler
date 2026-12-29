@@ -11,20 +11,6 @@ use hgl_analyser::hir::{
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 
-/// EXPR-20: identify a configured Boolean link whose candidate is still
-/// pending, so a target can point to the operator even without a lowered call.
-pub fn pending_logic_link(value: &Expr) -> Option<(Location, BinaryOperator)> {
-    match &value.kind {
-        ExprKind::DeferredBinary {
-            operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
-            configuration,
-            at,
-            ..
-        } if !configuration.is_empty() => Some((*at, *operator)),
-        _ => None,
-    }
-}
-
 /// EXPR-34: the single input evaluated before a test, cast or proof.
 /// A target without struct operations still visits it for diagnostics.
 pub fn struct_operand(value: &Expr) -> Option<&Expr> {

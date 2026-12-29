@@ -57,7 +57,6 @@ catalogue! {
     TRACE_CELL = "a trace of `{}`", Some("TST-5"), None;
     ENUM_MEMBER = "this member", Some("TYPE-7"), None;
     VALUE_EXPRESSION = "this expression", None, None;
-    CONFIGURED_LINK = "the configured `{}` link (try calling `{}` by name with the same settings)", Some("EXPR-20"), None;
     TUPLE_POSITION = "a tuple's position that is no literal", Some("EXPR-7"), None;
     ELEMENT_READ = "this read of an element", Some("EXPR-7"), None;
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;

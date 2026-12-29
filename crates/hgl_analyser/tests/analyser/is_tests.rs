@@ -346,6 +346,18 @@ fn a_configured_link_proves_nothing_in_its_right_operand() {
     );
 }
 
+/// EXPR-20, ERR-3, EXPR-34, TIME-4: a configured link proves no result
+/// variant, struct or input validity on the right or in the selected branch.
+#[test]
+fn configured_values_require_independent_guards() {
+    as_annotated(
+        "examples.configured_values.hgl",
+        include_str!(
+            "../../../hgl_cli/tests/hgraph/fixtures/full/graph/examples.configured_values.hgl"
+        ),
+    );
+}
+
 /// TYPE-18, GEN-8: a request's type can itself contain a cold Boolean query.
 #[test]
 fn deferred_queries_resolve_inside_request_types() {

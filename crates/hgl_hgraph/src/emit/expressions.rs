@@ -392,15 +392,6 @@ impl Emitter<'_> {
             }
             return written;
         }
-        if let Some((at, operator)) = hgl_lower::code::pending_logic_link(value) {
-            return self.missing_reason(
-                at,
-                reasons::with(
-                    &reasons::CONFIGURED_LINK,
-                    &[&operator.symbol(), &operator.identity()],
-                ),
-            );
-        }
         match &value.kind {
             // FMT-3: lowering leaves formatted text as it is written.
             ExprKind::Call {
