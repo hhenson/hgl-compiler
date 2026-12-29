@@ -690,7 +690,9 @@ impl Program {
         ty: &Type,
     ) -> Option<Type> {
         let binding = MemberBinding::of(read, arguments, widths)?;
-        (!splits_pack(read, arguments, &|at| self.is_type_pack(at)))
+        // GEN-10d: an inferred split already assigns every forwarded
+        // sequence to its pack. Only a flat application can straddle slots.
+        (widths.is_some() || !splits_pack(read, arguments, &|at| self.is_type_pack(at)))
             .then(|| self.placed(&binding, ty))
     }
 
@@ -2390,12 +2392,13 @@ pub(crate) fn instance_field_agreements(
     program: &Program,
     read: &StructType,
     arguments: &[Argument],
+    widths: Option<&[usize]>,
     diagnostics: &mut Diagnostics,
 ) {
     if read.field_agreements.is_empty() {
         return;
     }
-    let Some(binding) = MemberBinding::of(read, arguments, None) else {
+    let Some(binding) = MemberBinding::of(read, arguments, widths) else {
         return;
     };
     for agreement in &read.field_agreements {

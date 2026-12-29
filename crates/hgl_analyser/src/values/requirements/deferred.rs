@@ -25,13 +25,14 @@ impl<'a> Typer<'a> {
         (module, declaration): (usize, usize),
         name: &str,
         arguments: &[Argument],
+        widths: Option<&[usize]>,
     ) -> Vec<Argument> {
         let read = match self.env.program.modules[module].details.get(declaration) {
             Some(Detail::Struct(read)) => Some(read),
             _ => None,
         };
         let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-        for (index, argument) in arguments.iter().enumerate() {
+        for argument in arguments {
             let next = match argument {
                 Argument::Type(inner) => {
                     Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
@@ -40,11 +41,10 @@ impl<'a> Typer<'a> {
                 Argument::Constant(constant)
                     if crate::constant::has_deferred_type_query(&constant.value) =>
                 {
-                    let count = arguments.len();
-                    let map = read.map_or(Vec::new(), |read| {
-                        read.first_arguments(&resolved_args, count)
-                    });
-                    let (expected, place) = match read.and_then(|read| read.taker(index, count)) {
+                    let (generic, map) = read
+                        .map(|read| read.query_slot(&resolved_args, arguments.len(), widths))
+                        .unwrap_or_default();
+                    let (expected, place) = match generic {
                         Some(generic) => {
                             let expected = match &generic.kind {
                                 GenericKind::Value(pattern) => {
@@ -120,6 +120,7 @@ impl<'a> Typer<'a> {
                     (*module, *declaration),
                     name,
                     arguments,
+                    widths.as_deref(),
                 ),
                 kind: *kind,
             },

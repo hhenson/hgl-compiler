@@ -175,9 +175,27 @@ pub(super) fn arguments_by_slot<'g>(
     callee: (usize, usize),
     (generics, type_packs): (&'g [Argument], &'g [TypePackArgument]),
 ) -> (Cow<'g, [Argument]>, Cow<'g, [TypePackArgument]>) {
-    let Some(read) = packed_struct(program, callee).filter(|_| type_packs.is_empty()) else {
+    let Some(read) = packed_struct(program, callee) else {
         return (Cow::Borrowed(generics), Cow::Borrowed(type_packs));
     };
+    if !type_packs.is_empty() {
+        // Trial arguments already have a placeholder for each pack.
+        // A construction retains its flat list alongside the split.
+        if generics.len() == read.generics.len()
+            && type_packs.iter().all(|pack| {
+                matches!(
+                    generics.get(pack.parameter),
+                    Some(Argument::Type(Type::Unknown))
+                )
+            })
+        {
+            return (Cow::Borrowed(generics), Cow::Borrowed(type_packs));
+        }
+        return (
+            read.slotted_in(generics, read.pack_widths(type_packs).as_deref()),
+            Cow::Owned(type_packs.to_vec()),
+        );
+    }
     let unknown = Argument::Type(Type::Unknown);
     let settled = Settled::of(program, read, generics);
     let given = settled.fixed.iter();

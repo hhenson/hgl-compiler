@@ -1294,6 +1294,7 @@ fn public_witness_requires_holds(
         (&[], &[]),
         &[],
         None,
+        None,
     );
     let kept = typer.take_back(mark, false);
     if !kept {

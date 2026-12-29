@@ -1194,6 +1194,127 @@ fn later_struct_pack_keeps_its_own_width() {
     assert_eq!(faults(text), NONE);
 }
 
+/// GEN-10d: a single forwarded parameter in the later pack can still
+/// expand to zero or several types at the making call.
+#[test]
+fn a_forwarded_later_pack_keeps_its_boundary() {
+    use hgl_analyser::Type;
+    let checked = common::module(
+        "struct S<...As, ...Ps> {
+            left: tuple<...As>
+            right: tuple<...Ps>
+        }
+        const fn make<...Us>(u: tuple<...Us>) -> tuple<bool> {
+            let s = S(left: (true,), right: u)
+            return s.left
+        }
+        const fn caller() -> bool {
+            let empty = make(())
+            let wide = make((1, 1.5))
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let local = common::body(&checked, "make")
+        .locals
+        .iter()
+        .find(|local| local.name == "s")
+        .unwrap();
+    let Type::Named { widths, .. } = &local.ty else {
+        panic!("expected the inferred struct")
+    };
+    assert_eq!(widths.as_deref(), Some(&[1, 1][..]));
+}
+
+/// GEN-10d, TYPE-1: the list belongs to the second pack, outside the key.
+#[test]
+fn a_key_uses_only_the_pack_in_its_field() {
+    let checked = common::module(
+        "struct S<...As, ...Ps> {
+            left: dict<tuple<...As>, i64>
+            a: list<tuple<...As, ...Ps>>
+        }
+        const fn direct() -> bool {
+            let s = S(left: [(true,): 1], a: [(true, [1], 1.5)])
+            let keys: dict<tuple<bool>, i64> = s.left
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// UNIT-7, TYPE-5, GEN-10d: a default inherited through an ordinary
+/// parameter between two packs uses that parameter's actual argument.
+#[test]
+fn an_inherited_default_uses_the_slot_between_packs() {
+    let checked = common::module(
+        "abstract struct Base<T> { copy: T = 1 }
+        struct S<...As, T, ...Ps> : Base<T> {
+            left: tuple<...As>
+            middle: T
+            right: tuple<...Ps>
+        }
+        const fn direct() -> bool {
+            let s = S(left: (true,), middle: 2, right: (false, 1.5))
+            let copied: i64 = s.copy
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// TYPE-9, TYPE-16, GEN-10d: an atomic in the second pack belongs to
+/// the delta even when it is not the last argument.
+#[test]
+fn held_values_use_the_pack_that_owns_each_argument() {
+    use hgl_analyser::hir::TypePackArgument;
+    use hgl_analyser::{Argument, Detail, NamedKind, Scalar, Type, held_type};
+
+    let checked = common::module(
+        "struct S<...As, ...Ps> {
+            first: tuple<...As>
+            changes: delta<tuple<...Ps>>
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let program = &checked.program;
+    let module = program.module_index("m").unwrap();
+    let unit = &program.modules[module];
+    let declaration = unit
+        .declarations
+        .iter()
+        .position(|d| d.name == "S")
+        .unwrap();
+    let Detail::Struct(read) = &unit.details[declaration] else {
+        panic!("expected S")
+    };
+    let payload = Type::Tuple(vec![Type::Scalar(Scalar::Bool)]);
+    let atomic = Type::atomic(payload.clone());
+    let packs = [
+        TypePackArgument::positional(0, vec![atomic.clone()]),
+        TypePackArgument::positional(1, vec![atomic.clone(), atomic.clone()]),
+    ];
+    let ty = Type::Named {
+        module,
+        declaration,
+        name: "S".into(),
+        kind: NamedKind::Struct,
+        arguments: vec![Argument::Type(atomic.clone()); 3],
+        widths: read.pack_widths(&packs),
+    };
+    let Type::Named { arguments, .. } = held_type(program, &ty) else {
+        panic!("expected S")
+    };
+    assert_eq!(
+        arguments,
+        [
+            Argument::Type(payload),
+            Argument::Type(atomic.clone()),
+            Argument::Type(atomic)
+        ]
+    );
+}
+
 /// Each text of `clean` reports nothing, and each of `faulty` just what is
 /// beside it, both after `declared`.
 #[track_caller]

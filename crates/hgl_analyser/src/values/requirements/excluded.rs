@@ -288,31 +288,36 @@ fn made_always(program: &Program, (module, position): Declared) -> Vec<Reached> 
         if let ExprKind::Construct { .. } = &expression.kind
             && outside(expression.at)
         {
-            apply(&expression.ty, &mut found);
+            apply(program, &expression.ty, &mut found);
         }
     });
     let owner = declaration.typing_owner();
     let branches = crate::values::tables::unjudged_branches(program, owner);
     for (at, ty) in program.owner_types(owner, branches) {
         if outside(at) {
-            apply(ty, &mut found);
+            apply(program, ty, &mut found);
         }
     }
     found
 }
 
 /// The generic structs that `ty` applies.
-fn apply(ty: &Type, found: &mut Vec<Reached>) {
+fn apply(program: &Program, ty: &Type, found: &mut Vec<Reached>) {
     let mut applied = Vec::new();
     struct_applications(ty, &mut applied);
     found.extend(
         applied
             .into_iter()
-            .filter(|(_, generics)| !generics.is_empty())
-            .map(|(callee, generics)| Reached {
+            .filter(|(_, generics, _)| !generics.is_empty())
+            .map(|(callee, generics, widths)| Reached {
                 callee,
+                type_packs: crate::key_types::retained_packs(
+                    program,
+                    callee,
+                    &generics,
+                    widths.as_deref(),
+                ),
                 generics,
-                type_packs: Vec::new(),
             }),
     );
 }

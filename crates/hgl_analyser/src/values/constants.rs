@@ -623,7 +623,7 @@ impl Program {
         &self,
         field: FieldRef,
         structure: &Type,
-    ) -> Option<Vec<Argument>> {
+    ) -> Option<(Vec<Argument>, Option<crate::types::StructWidths>)> {
         let mut current = structure.clone();
         let mut budget = crate::INSTANCES;
         // A cycle of inheritance, which has been reported, ends here.
@@ -633,13 +633,14 @@ impl Program {
                 module,
                 declaration,
                 arguments,
+                widths,
                 ..
             } = current
             else {
                 return None;
             };
             if (module, declaration) == (field.module, field.declaration) {
-                return Some(arguments);
+                return Some((arguments, widths));
             }
             if !seen.insert((module, declaration)) {
                 return None;
@@ -648,13 +649,16 @@ impl Program {
                 return None;
             };
             budget = budget.checked_sub(1)?;
-            let bindings = read.single_arguments(&arguments);
+
             // The last parent whose members take this default gives it. A
             // parent that gives another default, or none, does not.
-            let supplier = read.parents.iter().rev().find(|parent| {
+            let mut parents = read.parents.iter().rev().filter_map(|parent| {
+                self.checked_struct_type_in(read, &arguments, widths.as_deref(), parent)
+            });
+            let supplier = parents.find(|parent| {
                 let Type::Named {
                     module, declaration, ..
-                } = self.checked_layout_type(parent, &bindings)
+                } = *parent
                 else {
                     return false;
                 };
@@ -665,7 +669,7 @@ impl Program {
                         matches!(detail, Detail::Struct(read) if read.members.iter().any(|member| member.default == Some(field)))
                     })
             })?;
-            current = self.checked_layout_type(supplier, &bindings);
+            current = supplier;
         }
     }
 }
@@ -1036,6 +1040,25 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether a part of `ty` is of a pack, whose types no finite domain of
+    /// an ordinary parameter supplies (GEN-10, GEN-17).
+    pub(super) fn names_a_pack(&self, ty: &Type) -> bool {
+        let packs: Vec<_> = (self.env.signature.generics.iter())
+            .filter(|parameter| matches!(parameter.kind, GenericKind::Pack { .. }))
+            .map(|parameter| parameter.at)
+            .collect();
+        mentions(ty, &packs)
+            || ty.any_part(
+                &|part| match part {
+                    Type::PackMember { .. } | Type::Expansion { .. } => true,
+                    // GEN-17: no part of `const fn(...{Ps})` is Ps.
+                    Type::Function(function) => function.named_pack.is_some(),
+                    _ => false,
+                },
+                &|_| false,
+            )
+    }
+
     /// A relation that names the known members of one generic parameter.
     pub(super) fn stated_membership(
         &self,
@@ -1058,25 +1081,12 @@ impl<'a> Typer<'a> {
         // A set can name other ordinary parameters, alone or in a type
         // written with them, `list<U>`. Its alternatives are supplied by
         // those parameters' own finite domains (GEN-3, GEN-7).
-        let packs: Vec<_> = (self.env.signature.generics.iter())
-            .filter(|parameter| matches!(parameter.kind, GenericKind::Pack { .. }))
-            .map(|parameter| parameter.at)
-            .collect();
-        let of_a_pack = |ty: &Type| {
-            mentions(ty, &packs)
-                || ty.any_part(
-                    &|part| match part {
-                        Type::PackMember { .. } | Type::Expansion { .. } => true,
-                        // GEN-17: no part of `const fn(...{Ps})` is Ps.
-                        Type::Function(function) => function.named_pack.is_some(),
-                        _ => false,
-                    },
-                    &|_| false,
-                )
-        };
+        // GEN-3e.3: `T is S` names S as its one member. The caller tells
+        // whether a struct that inherits from it is another.
+        let is = dependent_types && relation.predicate() == Some(Predicate::Is);
         let type_at = |node: &SourceUse| -> Option<Type> {
             let ty = self.env.written_of(node.owner, node.used)?;
-            let ordinary = dependent_types && within && !of_a_pack(ty);
+            let ordinary = dependent_types && (within || is) && !self.names_a_pack(ty);
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
         let equal = relation.predicate() == Some(Predicate::Equal);
@@ -1085,7 +1095,7 @@ impl<'a> Typer<'a> {
                 .parts()
                 .map(|member| type_at(&member).map(Argument::Type))
                 .collect::<Option<Vec<_>>>()?,
-            GenericKind::Type | GenericKind::Plain if equal => {
+            GenericKind::Type | GenericKind::Plain if equal || is => {
                 vec![Argument::Type(type_at(&right)?)]
             }
             GenericKind::Value(ty) if within => right

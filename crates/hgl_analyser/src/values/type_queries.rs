@@ -860,7 +860,7 @@ fn resolve_type_declared(
                 _ => None,
             };
             let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-            for (index, argument) in arguments.iter().enumerate() {
+            for argument in arguments {
                 let next = match argument {
                     Argument::Type(inner) => Argument::Type(resolve_type_declared(
                         program,
@@ -870,12 +870,12 @@ fn resolve_type_declared(
                     )),
                     Argument::NoResult => Argument::NoResult,
                     Argument::Constant(constant) if has_deferred_type_query(&constant.value) => {
-                        let count = arguments.len();
-                        let map = read.map_or(Vec::new(), |read| {
-                            read.first_arguments(&resolved_args, count)
-                        });
-                        let (expected, place) = match read.and_then(|read| read.taker(index, count))
-                        {
+                        let (generic, map) = read
+                            .map(|read| {
+                                read.query_slot(&resolved_args, arguments.len(), widths.as_deref())
+                            })
+                            .unwrap_or_default();
+                        let (expected, place) = match generic {
                             Some(generic) => {
                                 let expected = match &generic.kind {
                                     GenericKind::Value(pattern) => {

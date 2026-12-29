@@ -27,9 +27,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{
-    display_sized_type, matches_template, open, placed, unsized_at_sized_pattern, whole,
-};
+use super::fit::{display_sized_type, open, placed, unsized_at_sized_pattern, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
@@ -1909,7 +1907,7 @@ impl<'a> Typer<'a> {
             // of the template. The types settled here can still differ.
             if let (Type::Function(template), Type::Function(actual)) = (&ty, &argument.value.ty)
                 && mentions(&parameter.ty, undecided.0)
-                && !matches_template(self.env.program, template, actual)
+                && !self.fits_template(template, actual)
             {
                 self.template_mismatch(argument.value.at, template, actual);
                 argument.value.kind = ExprKind::Unread;
@@ -4117,14 +4115,17 @@ impl<'a> Typer<'a> {
                 // GEN-10d: a flat list gives every pack after the first
                 // one argument. Keep the actual widths when that would
                 // change the inferred split, including an empty later pack.
-                let mut packs = read.generics.iter().enumerate().filter(|(_, g)| is_pack(g));
-                packs.next();
-                if packs.any(|(slot, _)| {
-                    type_packs
-                        .iter()
-                        .any(|p| p.parameter == slot && p.types.len() != 1)
-                }) {
-                    widths = Some(vec![1; read.generics.len()].into_boxed_slice());
+                if let Some(first) = read.generics.iter().position(is_pack)
+                    && type_packs.iter().any(|pack| {
+                        pack.parameter > first
+                            && match pack.types.as_slice() {
+                                [Type::Parameter { at, .. }] => program.is_type_pack(*at),
+                                [ty] => matches!(ty, Type::Expansion { .. }),
+                                _ => true,
+                            }
+                    })
+                {
+                    widths = read.pack_widths(&type_packs);
                 }
                 let mut position = 0;
                 let found: Vec<Argument> = found
@@ -4145,9 +4146,6 @@ impl<'a> Typer<'a> {
                         if taken.contains(&index) {
                             defaulted.push(position);
                         }
-                        if let Some(widths) = &mut widths {
-                            widths[index] = given.len();
-                        }
                         position += given.len();
                         given
                     })
@@ -4164,7 +4162,9 @@ impl<'a> Typer<'a> {
         // where something else was reported of the construction
         // (ERR-9).
         if let Type::Named {
-            arguments: applied, ..
+            arguments: applied,
+            widths,
+            ..
         } = &ty
             && self.results.diagnostics.len() == before
         {
@@ -4182,7 +4182,7 @@ impl<'a> Typer<'a> {
             }
             let checked_from = self.results.diagnostics.len();
             self.with_defaulted((module, declaration), &defaulted, |typer| {
-                typer.requires_met(at, (module, declaration), applied);
+                typer.struct_requires_met(at, (module, declaration), applied, widths.as_deref());
             });
             self.defer_provisional_use(
                 (list, at),

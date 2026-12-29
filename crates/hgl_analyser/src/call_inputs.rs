@@ -840,9 +840,9 @@ pub fn applied_field_default<'p>(
     if !program.reads_field_default_per_application(field) {
         return Some(DefaultValue::Declared(default));
     }
-    let arguments = program.field_arguments(field, structure)?;
+    let (arguments, widths) = program.field_arguments(field, structure)?;
     program
-        .specialize_field_default(field, &arguments, expected)
+        .specialize_field_default_in(field, &arguments, widths.as_deref(), expected)
         .map(|value| DefaultValue::Specialized(Box::new(value)))
 }
 

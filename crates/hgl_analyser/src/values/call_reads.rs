@@ -544,7 +544,7 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
     ) -> (ExprKind, Type) {
         let call = self.env.program.operand_use(list.owner, list.used);
-        if let Some(read) = self.constant_member_read(call, name, found, generics) {
+        if let Some(read) = self.constant_member_read(call, name, found, generics, expected) {
             return read;
         }
         if let Some(read) = self.written_index_read(call, name, found, generics) {

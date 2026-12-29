@@ -919,7 +919,21 @@ pub(crate) fn struct_packs(
     applied_packs(read, arguments, None)
 }
 
-fn applied_packs(
+/// The packs of an inferred struct whose flat arguments alone lose the split.
+pub(crate) fn retained_packs(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<crate::hir::TypePackArgument> {
+    match (widths, &program.modules[module].details[declaration]) {
+        (Some(_), Detail::Struct(read)) => applied_packs(read, arguments, widths),
+        _ => Vec::new(),
+    }
+}
+
+/// GEN-10d: each pack gets its own range, including an empty one.
+pub(crate) fn applied_packs(
     read: &StructType,
     arguments: &[Argument],
     widths: Option<&[usize]>,
@@ -963,11 +977,13 @@ pub(crate) fn split_generic_arguments<'a>(
     (map, type_packs)
 }
 
+type AppliedKey = (String, Option<crate::types::StructWidths>);
+
 /// Each application needs checking once, even if some arguments are still
 /// symbolic. A different argument can already decide a key (TYPE-1, TYPE-14).
 #[derive(Default)]
 struct KeyWalk {
-    seen: HashMap<(usize, usize), HashSet<String>>,
+    seen: HashMap<(usize, usize), HashSet<AppliedKey>>,
     path: Vec<((usize, usize), String)>,
 }
 
@@ -1012,7 +1028,7 @@ impl KeyWalk {
         // application once, including a recursive return to the root.
         if let Some(key) = crate::instance_set::bounded_instance_key(id, arguments, &[], &[]) {
             let instances = self.seen.entry(id).or_default();
-            if !instances.insert(key) {
+            if !instances.insert((key, widths.clone())) {
                 return None;
             }
             if instances.len() > crate::INSTANCES {

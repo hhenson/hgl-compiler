@@ -168,18 +168,20 @@ pub(crate) fn substitute(
             };
             // GEN-10d: a forwarded expansion can change the width of
             // its own pack without moving any types into a sibling.
-            let mut widths = widths.clone();
-            let arguments = if let Some(counts) = &mut widths {
-                let mut remaining = arguments.iter();
+            let (arguments, widths) = if let Some(widths) = widths {
                 let mut placed = Vec::new();
-                for count in counts.iter_mut() {
-                    let start = placed.len();
-                    placed.extend(remaining.by_ref().take(*count).flat_map(expand));
-                    *count = placed.len() - start;
-                }
-                placed
+                let lengths = arguments
+                    .iter()
+                    .map(|argument| {
+                        let start = placed.len();
+                        placed.extend(expand(argument));
+                        placed.len() - start
+                    })
+                    .collect::<Vec<_>>();
+                let widths = widths.expanded(lengths.into_iter(), &placed);
+                (placed, widths)
             } else {
-                arguments.iter().flat_map(expand).collect()
+                (arguments.iter().flat_map(expand).collect(), None)
             };
             Type::Named {
                 widths,
@@ -920,4 +922,57 @@ fn substituted_weight(
         | Type::ErrorContext
         | Type::Unknown => 1,
     }
+}
+
+/// GEN-10d: expanding the last slot can introduce a split or restore
+/// the flat application's canonical identity.
+#[test]
+fn substitution_recounts_and_normalizes_a_forwarded_pack() {
+    use crate::types::{NamedKind, Scalar, StructWidths};
+    use hgl_source::{SourceMap, Span};
+    let mut sources = SourceMap::new();
+    let file = sources.add("m.hgl", "Us").unwrap();
+    let at = Location::new(file, Span::new(0, 2));
+    let forwarded = Type::Parameter {
+        name: "Us".into(),
+        at,
+    };
+    let boolean = Type::Scalar(Scalar::Bool);
+    let integer = Type::Scalar(Scalar::I64);
+    let named = |widths, types: Vec<Type>| Type::Named {
+        name: "S".into(),
+        module: 0,
+        declaration: 0,
+        kind: NamedKind::Struct,
+        arguments: types.into_iter().map(Argument::Type).collect(),
+        widths,
+    };
+    let split = |last| Some(StructWidths::inferred(0, Box::new([1, last])));
+    let project = |ty: &Type, types: Vec<Type>| {
+        substitute_with_packs(
+            ty,
+            &[],
+            &|_, _, _| None,
+            &|source| (source == at).then(|| types.clone()),
+            1,
+        )
+    };
+    let single = named(split(1), vec![boolean.clone(), forwarded.clone()]);
+    assert_eq!(
+        project(&single, vec![]),
+        named(split(0), vec![boolean.clone()])
+    );
+    let pair = vec![integer.clone(), boolean.clone()];
+    assert_eq!(
+        project(&single, pair),
+        named(
+            split(2),
+            vec![boolean.clone(), integer.clone(), boolean.clone()]
+        )
+    );
+    let prefixed = named(split(2), vec![boolean.clone(), integer.clone(), forwarded]);
+    let flat = named(None, vec![boolean, integer]);
+    let result = project(&prefixed, vec![]);
+    assert_eq!(result, flat);
+    assert_eq!(result.identity(), flat.identity());
 }

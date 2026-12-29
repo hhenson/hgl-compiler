@@ -310,7 +310,7 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
-        for (struct_, arguments) in &found {
+        for (struct_, arguments, widths) in &found {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -320,8 +320,25 @@ impl<'a> Typer<'a> {
             });
             self.struct_forwards_fit(at, *struct_, arguments);
             if !deferred && required(self.env.program, *struct_).is_some() {
-                self.requires_met(at, *struct_, arguments);
+                self.struct_requires_met(at, *struct_, arguments, widths.as_deref());
             }
+        }
+    }
+
+    /// GEN-3, GEN-10d: supply separate pack bindings where the arguments
+    /// alone would give a different struct application.
+    pub(super) fn struct_requires_met(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+    ) {
+        let packs = crate::key_types::retained_packs(self.env.program, callee, arguments, widths);
+        if packs.is_empty() {
+            self.requires_met(at, callee, arguments);
+        } else {
+            self.pack_requires_met(at, callee, arguments, &packs);
         }
     }
 
@@ -4162,6 +4179,17 @@ fn required(
 /// call gives it, a default included (GEN-6).
 pub(super) type CandidateOption = (String, Type, ConstantValue);
 
+/// GEN-15b, GEN-16f: inputs to a guard that may need another reading
+/// if its candidate ties after ranking.
+pub(super) struct GuardFacts {
+    /// GEN-18 answers from the static callbacks.
+    pub(super) laws: Vec<(crate::body::Site, Option<bool>)>,
+    /// GEN-7c parts supplied by the caller's requirements.
+    pub(super) stated: Vec<crate::body::Site>,
+    /// GEN-6 option values, including defaults.
+    pub(super) options: Vec<CandidateOption>,
+}
+
 type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
@@ -4282,7 +4310,7 @@ fn requires_holds(
     // GEN-10d: a struct's application writes its pack's types among the
     // other arguments.
     let slotted = match declared_in.details.get(declaration) {
-        Some(Detail::Struct(read)) => read.slotted(generics),
+        Some(Detail::Struct(read)) if place.type_packs.is_empty() => read.slotted(generics),
         _ => Cow::Borrowed(generics),
     };
     let generics = slotted.as_ref();
@@ -4749,19 +4777,26 @@ pub(super) fn untold_with_reason(
     )
 }
 
-/// Every struct a type applies, at any depth, with the generic
-/// arguments it gives it: none for a struct that takes none.
-fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>)>) {
+/// Struct identity, flat arguments and inferred pack boundaries.
+type StructApplication = (
+    (usize, usize),
+    Vec<Argument>,
+    Option<crate::types::StructWidths>,
+);
+
+/// Every struct a type applies, including those within its arguments.
+fn struct_applications(ty: &Type, found: &mut Vec<StructApplication>) {
     match ty {
         Type::Named {
             module,
             declaration,
             arguments,
+            widths,
             kind,
             ..
         } => {
             if *kind == NamedKind::Struct {
-                found.push(((*module, *declaration), arguments.clone()));
+                found.push(((*module, *declaration), arguments.clone(), widths.clone()));
             }
             for argument in arguments {
                 if let Argument::Type(argument) = argument {

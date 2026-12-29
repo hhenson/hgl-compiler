@@ -79,8 +79,15 @@ fn made_arguments<'a>(
 ) -> (Cow<'a, [Argument]>, Cow<'a, [hir::TypePackArgument]>) {
     match detail {
         Detail::Struct(read) => (
-            read.slotted(&made.generics),
-            Cow::Owned(crate::key_types::struct_packs(read, &made.generics)),
+            read.slotted_in(
+                &made.generics,
+                read.pack_widths(&made.type_packs).as_deref(),
+            ),
+            if made.type_packs.is_empty() {
+                Cow::Owned(crate::key_types::struct_packs(read, &made.generics))
+            } else {
+                Cow::Borrowed(&made.type_packs)
+            },
         ),
         _ => (
             Cow::Borrowed(&made.generics[..]),
@@ -103,7 +110,7 @@ use crate::INSTANCES;
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
     for body in module.statement_bodies() {
-        made_in(program, None, body, given);
+        made_in(program, module, None, body, given);
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -334,7 +341,7 @@ pub(in crate::values) fn instances_hold(
                 } else {
                     body
                 };
-                made_in(program, Some((index, position)), roots, &mut made);
+                made_in(program, module, Some(position), roots, &mut made);
                 forwarding = values::has_forwarded_calls(body);
                 if has_generic_value_label(body) {
                     generic_value_labels.insert((index, position));
@@ -343,7 +350,7 @@ pub(in crate::values) fn instances_hold(
             let body_calls = made.len();
             let independent = source.body((index, position)).map(|body| {
                 let mut calls = Vec::new();
-                made_in(program, Some((index, position)), body, &mut calls);
+                made_in(program, module, Some(position), body, &mut calls);
                 calls
                     .iter()
                     .map(|call| source_call_key(program, call))
@@ -644,7 +651,7 @@ pub(in crate::values) fn instances_hold(
         // How many instances of each declaration this one has made.
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
-        while let Some((made, parent, making)) = waiting.pop_front() {
+        'instances: while let Some((made, parent, making)) = waiting.pop_front() {
             // TIME-12: source locations shared by other instances do not erase
             // the fixed store inputs of this making call. The guard restores
             // the outer context on every exit from this iteration.
@@ -732,7 +739,7 @@ pub(in crate::values) fn instances_hold(
                 parents: &parents,
             };
             let name_reports =
-                crate::type_values::instance_parameter_names(program, made.callee, &made.generics);
+                crate::type_values::instance_parameter_names(program, made.callee, &generics);
             if !name_reports.is_empty() {
                 let paths = chain.paths(program, &root_calls);
                 for report in name_reports {
@@ -875,7 +882,7 @@ pub(in crate::values) fn instances_hold(
             if (recheck_told || recheck_resultless) && !recheck_graph && !recheck_endpoints {
                 let paths = chain.paths(program, &root_calls);
                 for report in body_reports.as_slice() {
-                    if recheck_told && diagnostics.as_slice().contains(report) {
+                    if recheck_told && body_already_reported(diagnostics, report) {
                         continue;
                     }
                     emit_instance_report(report.clone(), &paths, diagnostics);
@@ -930,22 +937,7 @@ pub(in crate::values) fn instances_hold(
             // What each call of the instance calls, with what it gives
             // the callee's generic parameters and what answers the
             // callee's requirements there, and where it is written.
-            let mut calls: Vec<Resolved> = instance_calls
-                .into_iter()
-                .map(|call| Resolved {
-                    rejected: call.rejected,
-                    callee: call.callee,
-                    generics: call.generics,
-                    type_packs: call.type_packs,
-                    constants: call.constants,
-                    forwarded: false,
-                    laws: Vec::new(),
-                    answers: call.answers,
-                    test_candidates: call.test_candidates,
-                    at: call.at,
-                    via: call.via,
-                })
-                .collect();
+            let mut calls: Vec<Resolved> = instance_calls.into_iter().map(Resolved::from).collect();
             for call in inner.iter().filter(|call| !replaced.contains(&call.at)) {
                 // A call of an operation the body requires is a call of
                 // the candidate this instance's caller answers it with
@@ -969,6 +961,7 @@ pub(in crate::values) fn instances_hold(
                         _ => continue,
                     },
                     None => {
+                        let failures = crate::declared::size_failures();
                         let place = |argument: &Argument| {
                             if let Argument::Type(ty) = argument
                                 && let Some(ty) = project_members(ty, &map, &enclosing_packs)
@@ -979,11 +972,15 @@ pub(in crate::values) fn instances_hold(
                         };
                         let judged = judging.contains(&call.callee);
                         let packs = (&map[..], &enclosing_packs);
-                        let Some(generics) = spread_arguments(&call.generics, judged, packs, place)
+                        let Some((generics, applied)) =
+                            spread_call(program, call, judged, packs, place)
                         else {
                             exhausted = true;
                             break;
                         };
+                        if substitution_exceeded(program, call, failures, &from, diagnostics) {
+                            break 'instances;
+                        }
                         // ERR-9: "Failure during argument evaluation
                         // precedes later admission checks."
                         // One fault is reported once where an instance
@@ -1017,7 +1014,7 @@ pub(in crate::values) fn instances_hold(
                         (
                             call.callee,
                             generics,
-                            call.type_packs.clone(),
+                            applied,
                             call.answers
                                 .iter()
                                 .map(|answer| {
@@ -1035,7 +1032,12 @@ pub(in crate::values) fn instances_hold(
                     }
                 };
                 let forwarded = type_packs.iter().any(|pack| pack.forwarded_from.is_some());
-                place_packs(&mut type_packs, &map, &declared, &enclosing_packs);
+                if !matches!(
+                    program.modules[callee.0].details.get(callee.1),
+                    Some(Detail::Struct(_))
+                ) {
+                    place_packs(&mut type_packs, &map, &declared, &enclosing_packs);
+                }
                 calls.push(Resolved {
                     rejected: call.rejected,
                     callee,
@@ -1130,8 +1132,8 @@ pub(in crate::values) fn instances_hold(
                     }
                     match typer.select_at_instance(call, instance, &enclosing_packs, None) {
                         AtInstance::Selected(chosen, given, _) => {
-                            let (module, declaration, generics) =
-                                (chosen.module, chosen.declaration, chosen.generics.clone());
+                            let callee = (chosen.module, chosen.declaration);
+                            let (generics, test) = (chosen.generics.clone(), chosen.test.clone());
                             let type_packs = chosen.type_packs.clone();
                             // What the call is held to once its candidate
                             // is selected (`Typer::called`): a `var`
@@ -1162,10 +1164,10 @@ pub(in crate::values) fn instances_hold(
                             if fails {
                                 continue;
                             }
-                            let answers = typer.answers(module, declaration, &generics);
+                            let answers = typer.answers_for(test.as_deref(), callee, &generics);
                             calls.push(Resolved {
                                 rejected: false,
-                                callee: (module, declaration),
+                                callee,
                                 generics,
                                 type_packs,
                                 constants,
@@ -1468,6 +1470,7 @@ impl InstanceChain<'_> {
                 program,
                 read,
                 &self.made.generics,
+                read.pack_widths(&self.made.type_packs).as_deref(),
                 &mut reports,
             );
             if self.rejects(program, &reports, diagnostics) {
@@ -1602,6 +1605,19 @@ impl InstanceChain<'_> {
     }
 }
 
+/// GEN-7 D1: rereading a rejected list literal can put the concrete
+/// count in the message. Match that TYPE-10 mismatch by its location.
+fn body_already_reported(diagnostics: &Diagnostics, report: &Diagnostic) -> bool {
+    if report.rule != Some("TYPE-10") || report.code != Code::Catalogued(codes::TYPE_MISMATCH) {
+        return diagnostics.as_slice().contains(report);
+    }
+    diagnostics.as_slice().iter().any(|existing| {
+        existing.rule == report.rule
+            && existing.code == report.code
+            && existing.primary == report.primary
+    })
+}
+
 /// What is wrong with the types the body writes in the instance `made`:
 /// the sizes they have there (TYPE-10, TYPE-11), or else whether they are
 /// types there (GEN-7 I10, I11). `project` puts the instance's arguments
@@ -1612,7 +1628,8 @@ fn written_type_reports(
     project: impl Fn(&Type) -> Option<Type>,
 ) -> Diagnostics {
     let mut reports = Diagnostics::new();
-    values::sizes::instance_sizes(program, made.callee, &made.generics, &mut reports);
+    let (slotted, _) = made_arguments(&program.modules[made.callee.0].details[made.callee.1], made);
+    values::sizes::instance_sizes(program, made.callee, &slotted, &mut reports);
     if !reports.has_errors() {
         values::instance_types::instance_types(
             program,
@@ -2181,6 +2198,24 @@ struct Resolved {
     via: Option<Rc<MakingPath>>,
 }
 
+impl From<Made> for Resolved {
+    fn from(call: Made) -> Self {
+        Self {
+            rejected: call.rejected,
+            callee: call.callee,
+            generics: call.generics,
+            type_packs: call.type_packs,
+            constants: call.constants,
+            forwarded: false,
+            laws: Vec::new(),
+            answers: call.answers,
+            test_candidates: call.test_candidates,
+            at: call.at,
+            via: call.via,
+        }
+    }
+}
+
 /// The constants in `argument`, a generic argument a call in a generic
 /// body gives, that the body works out from its own generic parameters,
 /// declared at `declared`: `M * 2`, `-M`, `[M, 1]`, and one in a type,
@@ -2376,13 +2411,18 @@ pub(super) fn applied_in(
 ) {
     let mut found = Vec::new();
     struct_applications(ty, &mut found);
-    for (callee, generics) in found {
+    for (callee, generics, widths) in found {
         if applies_arguments(program, callee, &generics) {
             made.push(Made {
                 rejected: false,
                 callee,
+                type_packs: crate::key_types::retained_packs(
+                    program,
+                    callee,
+                    &generics,
+                    widths.as_deref(),
+                ),
                 generics,
-                type_packs: Vec::new(),
                 defaulted: Vec::new(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
@@ -2500,6 +2540,34 @@ pub(super) fn packs_pass_on(packs: &[hir::TypePackArgument], declared: &[Locatio
         .iter()
         .flat_map(hir::TypePackArgument::types_with_prefix)
         .any(|ty| mentions(ty, declared))
+}
+
+/// GEN-13d: a substitution past the type-size bound yields Unknown.
+/// It cannot serve as a stable instance key for a growing argument.
+fn substitution_exceeded(
+    program: &Program,
+    call: &Made,
+    failures: u64,
+    from: &[Location],
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    // Struct expansion has its own bounds and diagnostics for recursive
+    // fields and inherited types (TYPE-4, TYPE-6). A truncated type there
+    // does not establish an unbounded chain of function instances.
+    if crate::declared::size_failures() != failures
+        && matches!(
+            &program.modules[call.callee.0].details[call.callee.1],
+            Detail::Callable(_)
+        )
+    {
+        instance_limit(
+            from,
+            "the generic arguments this call makes exceed the type-size bound".to_string(),
+            diagnostics,
+        );
+        return true;
+    }
+    false
 }
 
 /// GEN-17b: resolve `Ps[key]` anywhere in an argument type before
@@ -2643,22 +2711,53 @@ fn judging_structs(
     }
 }
 
+/// GEN-10d: keep the expanded pack boundaries on a nested construction.
+fn spread_call(
+    program: &Program,
+    call: &Made,
+    judged: bool,
+    packs: (&[(Location, &Argument)], &PackTypes<'_>),
+    place: impl Fn(&Argument) -> Argument,
+) -> Option<(Vec<Argument>, Vec<hir::TypePackArgument>)> {
+    let generics = &call.generics;
+    let split = match program.modules[call.callee.0].details.get(call.callee.1) {
+        Some(Detail::Struct(read)) => read.pack_widths(&call.type_packs),
+        _ => None,
+    };
+    if !judged && split.is_none() {
+        return Some((
+            generics.iter().map(place).collect(),
+            call.type_packs.clone(),
+        ));
+    }
+    let mut lengths = Vec::new();
+    let arguments = spread_arguments(
+        generics,
+        packs,
+        place,
+        split.as_ref().and(Some(&mut lengths)),
+    )?;
+    let packs = match split {
+        Some(split) => {
+            let widths = split.expanded(lengths.into_iter(), &arguments);
+            crate::key_types::retained_packs(program, call.callee, &arguments, widths.as_deref())
+        }
+        None => call.type_packs.clone(),
+    };
+    Some((arguments, packs))
+}
+
 /// The `generics` that a call gives in an instance's body, each as `place`
 /// puts it there. GEN-10d: a struct's hold every type of a pack that is spread
-/// among them. Only one of [`judging_structs`], which `judged` says it is, has
-/// a condition to read them, so another keeps the pack folded: its types may
-/// name ever more of it (GEN-13). `None` where the arguments together weigh
+/// among them. `None` where the arguments together weigh
 /// more than [`WEIGHT`], told before the rest are made: a field may spread the
 /// pack many times, and each of its types may be large.
 fn spread_arguments(
     generics: &[Argument],
-    judged: bool,
     (map, enclosing): (&[(Location, &Argument)], &PackTypes<'_>),
     place: impl Fn(&Argument) -> Argument,
+    mut lengths: Option<&mut Vec<usize>>,
 ) -> Option<Vec<Argument>> {
-    if !judged {
-        return Some(generics.iter().map(place).collect());
-    }
     let mut arguments = Vec::new();
     let mut total = 0usize;
     for argument in generics {
@@ -2666,6 +2765,9 @@ fn spread_arguments(
             Some(types) => types.into_iter().map(Argument::Type).collect(),
             None => vec![argument.clone()],
         };
+        if let Some(lengths) = &mut lengths {
+            lengths.push(given.len());
+        }
         for argument in &given {
             let argument = place(argument);
             total = total.saturating_add(argument_weight(&argument));
@@ -2721,22 +2823,22 @@ pub(super) fn given_in(
 /// The calls a body makes at any depth, with its lexical callback laws.
 fn made_in(
     program: &Program,
-    caller: Option<(usize, usize)>,
+    module: &crate::Module,
+    caller: Option<usize>,
     body: &hir::Body,
     made: &mut Vec<Made>,
 ) {
-    let caller = caller.and_then(|(module, declaration)| {
-        let unit = &program.modules[module];
-        let Detail::Callable(signature) = &unit.details[declaration] else {
+    let caller = caller.and_then(|position| {
+        let Detail::Callable(signature) = &module.details[position] else {
             return None;
         };
         Some(LexicalLaws {
-            module: unit,
-            declaration: &unit.declarations[declaration],
+            module,
+            declaration: &module.declarations[position],
             signature,
         })
     });
-    crate::instance_set::walk_body_calls(body, &mut |expression| {
+    let mut visit = |expression: &Expr| {
         let first = made.len();
         made_at(program, expression, made);
         let ExprKind::Call { arguments, .. } = &expression.kind else {
@@ -2753,7 +2855,32 @@ fn made_in(
                 });
             }
         }
-    });
+    };
+    // FN-7, GEN-13d: a let-bound anonymous function has a checked
+    // body but no callee in the HIR. Follow those bodies too, including
+    // nested bindings, once per initializer in this enclosing body.
+    // Tests have no lexical caller, but keep initializers in their module.
+    if module.direct_anonymous.is_empty() {
+        crate::instance_set::walk_body_calls(body, &mut visit);
+        return;
+    };
+    let mut pending = vec![body.statements.as_slice()];
+    let mut seen = HashSet::new();
+    while let Some(statements) = pending.pop() {
+        crate::instance_set::walk_nested_calls(statements, &mut |expression| {
+            if matches!(expression.kind, ExprKind::Unread) && seen.insert(expression.at) {
+                for kept in &module.direct_anonymous {
+                    if kept.at == expression.at {
+                        pending.push(kept.statements.as_slice());
+                    }
+                }
+            } else if called_or_referenced(expression).is_some()
+                || matches!(expression.kind, ExprKind::Construct { .. })
+            {
+                visit(expression);
+            }
+        });
+    }
 }
 
 /// True where a generic graph deferred a tail `switch` return-coverage
@@ -3095,14 +3222,21 @@ fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
             declaration,
             defaulted,
             ..
-        } if let Type::Named { arguments, .. } = &expression.ty
+        } if let Type::Named {
+            arguments, widths, ..
+        } = &expression.ty
             && applies_arguments(program, (*module, *declaration), arguments) =>
         {
             made.push(Made {
                 rejected: false,
                 callee: (*module, *declaration),
                 generics: arguments.clone(),
-                type_packs: Vec::new(),
+                type_packs: crate::key_types::retained_packs(
+                    program,
+                    (*module, *declaration),
+                    arguments,
+                    widths.as_deref(),
+                ),
                 defaulted: defaulted.clone(),
                 constants: ConstArguments::default(),
                 answers: Vec::new(),
@@ -3303,10 +3437,15 @@ mod tests {
         let spread_times = |times: usize| {
             made.set(0);
             let given = vec![spread.clone(); times];
-            spread_arguments(&given, true, (&[], &enclosing), |argument| {
-                made.set(made.get() + 1);
-                argument.clone()
-            })
+            spread_arguments(
+                &given,
+                (&[], &enclosing),
+                |argument| {
+                    made.set(made.get() + 1);
+                    argument.clone()
+                },
+                None,
+            )
         };
         assert_eq!(spread_times(49).map(|given| given.len()), Some(49));
         assert_eq!(spread_times(300), None);

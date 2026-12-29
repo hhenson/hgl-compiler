@@ -1,0 +1,26 @@
+module sheet.bounded_conversions
+
+# GEN-7d, GEN-3e, FN-17. A value and a function fit as each type left does.
+abstract struct Reading<A> { value: A }
+struct Sample<T> : Reading<T> { label: str }
+struct Stamp<A> { at: A }
+
+const fn as_number<T>(x: T) -> i64 requires T is i64 => x
+const fn as_reading<T>(x: Sample<T>) -> Reading<i64> requires T in {i64, str} && T != str => x
+const fn stamp_of(s: Stamp<i64>) -> i64 => s.at
+const fn applied<U>(s: Stamp<U>, act: const fn(Stamp<U>) -> i64) -> i64 => act(s)
+const fn stamped<T>(s: Stamp<T>) -> i64 requires T in {i64} => applied(s, stamp_of)
+
+test bounded_conversions {
+    assert as_number(3) == 3
+    assert as_reading(Sample(value: 4, label: "a")).value == 4
+    assert stamped(Stamp(at: 5)) == 5
+}
+
+# GEN-3b. A `Sample<str>` is no `Reading<i64>`.
+# expect-error(type, "type.mismatch")
+const fn mixed<T>(x: Sample<T>) -> Reading<i64> requires T in {i64, str} => x
+
+# GEN-3b. The `Stamp<str>` of one listed type does not fit `stamp_of`.
+# expect-error(type, "type.mismatch")
+const fn unmatched<T>(s: Stamp<T>) -> i64 requires T in {i64, str} => applied(s, stamp_of)
