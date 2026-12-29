@@ -411,6 +411,20 @@ inline constexpr bool equality_reaches = trait_reach<true>(
     &trait_node_holder<eq_tag, From>::value,
     [](const trait_node& node) { return node.id == trait_type_id<To>(); });
 
+// TYPE-6, TYPE-8: look for a member name without selecting an overload.
+// If T declares operator==, lookup through the two bases is ambiguous.
+// This defers both ordinary members with dependent exception specifications
+// and member templates that would accept the probe as their operand.
+struct equality_member_fallback {
+    bool operator==(const equality_member_fallback&) const = default;
+};
+
+template <class T>
+struct equality_member_probe : T, equality_member_fallback {};
+
+template <class T>
+concept no_equality_member = requires { &equality_member_probe<T>::operator==; };
+
 // TYPE-6, TYPE-8: in a cycle neither end can always be checked first.
 // Give a normal T == T and a fallback equally good conversions of the
 // right operand. Ambiguity leaves the real operator unselected, so its
@@ -429,10 +443,27 @@ struct equality_probe {
 };
 
 template <class T>
-concept needs_equality_check = requires(const T& lhs, const equality_probe<T>& rhs) {
-    fields<T>::members;
-    { operator==(lhs, rhs) } -> std::same_as<typename equality_probe<T>::fallback>;
-};
+consteval bool needs_equality_check() {
+    if constexpr (!requires { fields<T>::members; }) {
+        return false;
+    } else if constexpr (std::is_class_v<T> && !std::is_final_v<T>) {
+        if constexpr (!no_equality_member<T>) {
+            return false;
+        } else {
+            return requires(const T& lhs, const equality_probe<T>& rhs) {
+                { operator==(lhs, rhs) } -> std::same_as<typename equality_probe<T>::fallback>;
+            };
+        }
+    } else if constexpr (requires(const T& lhs) { lhs.template operator==<>(lhs); }) {
+        // A final class cannot be a probe base. Check deduced members with
+        // real operands before allowing ordinary members into overload resolution.
+        return false;
+    } else {
+        return requires(const T& lhs, const equality_probe<T>& rhs) {
+            { lhs == rhs } -> std::same_as<typename equality_probe<T>::fallback>;
+        };
+    }
+}
 
 // A deleted operator also makes the probe ambiguous. Keep the ordering
 // from a specialization to its stored arguments for that case.
@@ -477,11 +508,12 @@ struct trait_node_holder<eq_dependency_tag<Owner, CheckPeers>, T> {
             return trait_base<eq_operator_tag, T>::value;
         } else if constexpr (equality_argument<Owner, T>::value) {
             return equality_operator_ready<T, CheckPeers>();
-        } else if constexpr (CheckPeers && !std::same_as<Owner, T> && needs_equality_check<T>) {
-            return equality_operator_ready<T, false>();
-        } else {
-            return true;
+        } else if constexpr (CheckPeers && !std::same_as<Owner, T>) {
+            if constexpr (needs_equality_check<T>()) {
+                return equality_operator_ready<T, false>();
+            }
         }
+        return true;
     }();
 
     static constexpr std::span<const trait_node* const> children() {

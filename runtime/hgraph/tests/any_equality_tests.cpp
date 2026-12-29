@@ -134,6 +134,23 @@ struct Inner {
     hglrt::recursive<Outer<T>> back;
 };
 
+template <class T>
+struct MemberInner;
+
+template <class T>
+struct MemberOuter {
+    hglrt::recursive<MemberInner<T>> value;
+
+    bool operator==(const MemberOuter& b) const noexcept(noexcept(*value == *b.value)) {
+        return value == b.value;
+    }
+};
+
+template <class T>
+struct MemberInner final {
+    hglrt::recursive<MemberOuter<T>> back;
+};
+
 // TYPE-6: deduction needs two Inner operands. T itself is never stored.
 template <class T>
     requires std::same_as<T, NoEqual>
@@ -328,6 +345,16 @@ struct hglrt::fields<Outer<T>> {
 template <class T>
 struct hglrt::fields<Inner<T>> {
     static constexpr auto members = std::tuple{&Inner<T>::back};
+};
+
+template <class T>
+struct hglrt::fields<MemberOuter<T>> {
+    static constexpr auto members = std::tuple{&MemberOuter<T>::value};
+};
+
+template <class T>
+struct hglrt::fields<MemberInner<T>> {
+    static constexpr auto members = std::tuple{&MemberInner<T>::back};
 };
 
 template <class T>
@@ -601,6 +628,10 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     // from the arguments altogether. Enter through the dependent operator.
     check_missing_equality(ValueFirst<1, P>{P{}});
     check_missing_equality(Outer<i64>{});
+    // TYPE-6, TYPE-8: an ordinary member also needs the peer's operator.
+    // Entering through the peer must not select the member first.
+    check_missing_equality(MemberInner<i64>{});
+    check_missing_equality(MemberOuter<i64>{MemberInner<i64>{}});
     const any comparable = Outer<NoEqual>{Inner<NoEqual>{}};
     CHECK(comparable == any{comparable});
     CHECK(comparable != any{Outer<NoEqual>{}});
