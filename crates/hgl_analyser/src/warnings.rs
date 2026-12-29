@@ -16,7 +16,7 @@ use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role a
 use crate::body::walk::Edge;
 use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
 use crate::hir;
-use crate::program::{Module, Program, WarningRead};
+use crate::program::{Program, WarningRead};
 use crate::resolve::{suppresses_warning, visit_anonymous, warn_hidden_callables, warning_strings};
 use crate::{codes, error, warning};
 
@@ -25,6 +25,7 @@ use crate::{codes, error, warning};
 pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     let errors = Rejections::collect(program, diagnostics);
     warn_hidden_callables(program, store, &errors.sites, diagnostics);
+    let void = void_functions(program);
     for module in &program.modules {
         let functions = module
             .declarations
@@ -38,7 +39,6 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             .map(|statement| (statement.file, statement.owner));
         let binds = module.binds.iter().map(|bind| (bind.file, bind.owner));
         let run = module.run.iter().map(|run| (run.file, run.owner));
-        let void = void_functions(module);
         let owners = functions
             .chain(tests)
             .chain(store_statements)
@@ -194,16 +194,18 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
     }
 }
 
-/// The anonymous functions of a module that the typing pass read, by where
+/// The anonymous functions that the typing pass read, by where
 /// each is written, with whether each gives no result (FN-7, FN-17): the
 /// parameter one is given to says so, and not its text. One read more than
 /// once gives none only where no reading has a result.
-fn void_functions(module: &Module) -> HashMap<Location, bool> {
+fn void_functions(program: &Program) -> HashMap<Location, bool> {
     let mut void = HashMap::new();
     // TYPE-18: only the query's type remains in the surrounding expression.
-    for read in module.warning_reads.take() {
-        if let WarningRead::Callback { at, void: dropped } = read {
-            *void.entry(at).or_insert(true) &= dropped;
+    for module in &program.modules {
+        for read in module.warning_reads.take() {
+            if let WarningRead::Callback { at, void: dropped } = read {
+                *void.entry(at).or_insert(true) &= dropped;
+            }
         }
     }
     let mut read = |expr: &hir::Expr| {
@@ -211,25 +213,31 @@ fn void_functions(module: &Module) -> HashMap<Location, bool> {
             *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
         });
     };
-    for body in module
-        .bodies
-        .iter()
-        .flatten()
-        .chain(module.statement_bodies())
-    {
-        hir::walk_statements(&body.statements, &mut read);
-    }
-    for expected in &module.expectations {
-        for line in &expected.lines {
-            line.condition.walk(&mut read);
+    for module in &program.modules {
+        for body in module
+            .bodies
+            .iter()
+            .flatten()
+            .chain(module.statement_bodies())
+        {
+            hir::walk_statements(&body.statements, &mut read);
+        }
+        for expected in &module.expectations {
+            for line in &expected.lines {
+                line.condition.walk(&mut read);
+            }
+        }
+        let defaults = module.defaults.iter().flatten().flatten();
+        for written in defaults.chain(module.constants.iter().flatten()) {
+            written.value.walk(&mut read);
+        }
+        if let Some(run) = &module.run_body {
+            run.call.walk(&mut read);
         }
     }
-    let defaults = module.defaults.iter().flatten().flatten();
-    for written in defaults.chain(module.constants.iter().flatten()) {
-        written.value.walk(&mut read);
-    }
-    if let Some(run) = &module.run_body {
-        run.call.walk(&mut read);
+    // GEN-7: a selected branch can be typed only in a concrete instance.
+    for instance in program.instances().instances() {
+        hir::walk_statements(&instance.body().statements, &mut read);
     }
     void
 }
