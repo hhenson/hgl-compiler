@@ -19,6 +19,16 @@ impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
 impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
     sample.factor * magnitude(not_null(sample.source_reading))
 
+# MESH-1, GEN-40. The type of the key chooses who writes a row's heading.
+mesh heading<T>(row: T) -> result<str, error> => ok("batch")
+impl fn heading(row: str) -> result<str, error> => ok(row)
+
+/** The heading of a book's row is its name. The candidate for `str` gives it. */
+fn book_heading(book: str) -> result<str, error> => heading(book)
+
+/** A numbered batch has no candidate, so the block gives its heading. */
+fn batch_heading(number: i64) -> result<str, error> => heading(number)
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
@@ -455,4 +465,20 @@ test audits_only_the_chosen_amount_field {
     let after = Money(currency: "GBP", minor: 250)
     assert amount_field_changed<"minor">(before, after)
     assert !amount_field_changed<"currency">(before, after)
+}
+
+/** Whether the cells of an audit row are filled in, whatever their types. */
+operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
+
+/** Apply a check to the cells of an amount's audit row. */
+const fn row_passes(check: const fn(tuple<str, i64>) -> bool, row: AuditRow<str, i64>) -> bool =>
+    check(audit_cells(row.cells))
+
+test an_audit_row_passes_a_check_of_its_cells {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let unnamed = Money(currency: "", minor: 250)
+    assert row_passes(complete<str, i64>, audit_row(before, after))
+    assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
 }

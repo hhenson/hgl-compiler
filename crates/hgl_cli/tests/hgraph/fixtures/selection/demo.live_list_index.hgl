@@ -1,0 +1,79 @@
+module demo.live_list_index
+
+# eval-run: compiler, 12 tests: the hgraph selector of a growing list's child at a connected index #2171
+# EXPR-7, GEN-21a, GEN-21b, TIME-10, IDX-6: the index is resolved against the current
+# length. One that is not valid, or is outside the list, selects nothing.
+
+fn at(xs: list<i64>, i: i64) -> i64 => xs[i]
+fn routed(xs: list<i64>, route: dict<i64, i64>) -> i64 => xs[route[1]]
+fn fixed(xs: list<i64, 2>, i: i64) -> i64 => xs[i]
+fn last(xs: list<i64>) -> i64 => xs[-1]
+fn cell(rows: list<list<i64>>, i: i64, j: i64) -> i64 => rows[i][j]
+
+fn status(step: i64, ref x: i64) -> tuple<bool, bool> {
+    when modified(step) && valid(step) { return (valid(x), modified(x)) }
+}
+
+fn watch(step: i64, xs: list<i64>, route: dict<i64, i64>) -> tuple<bool, bool> =>
+    status(step, xs[route[1]])
+fn watch_at(step: i64, xs: list<i64>, i: i64) -> tuple<bool, bool> => status(step, xs[i])
+
+# A new index can name the position already selected, which is no tick. An
+# equal value at another position is one.
+test keep_then_move { assert eval at([[7, 7]], [0, -2, 1, -1]) == [7, _, 7, _] }
+
+# A negative index moves with the end of the list, and does not tick itself.
+test shrink {
+    assert eval at([[7, 8], delta<list<i64>>(size_modified: 1), [], [9]], [-1]) == [8, 7, _, 9]
+}
+
+test withdraw {
+    assert eval routed([[7], [8], [9], _], [{1: 0}, {:}, _, {1: 0}]) == [7, _, _, 9]
+}
+
+test fixed_control { assert eval fixed([[7, 7]], [0, -2, 1, -1]) == [7, _, 7, _] }
+
+test constant_control {
+    assert eval last([[7, 8], delta<list<i64>>(size_modified: 1), [], [9]]) == [8, 7, _, 9]
+}
+
+# TYPE-16: a position grown over and given nothing is there, with no value.
+test sparse_growth {
+    let grown = delta<list<i64>>(updated: [3: 9])
+    let filled = delta<list<i64>>(updated: [1: 5])
+    assert eval at([[7], grown, filled], [1]) == [_, _, 5]
+    assert eval at([[7], grown, filled], [-1]) == [7, 9, _]
+}
+
+test the_list_and_the_index_together {
+    assert eval at([[7, 8], [1, 2]], [0, 1]) == [7, 2]
+}
+
+# GEN-21a: the index ticks and still selects the same child. The child's own
+# publication reaches the reader, and the designation does not tick.
+test the_same_position_publishes {
+    let other = delta<list<i64>>(updated: [1: 9])
+    assert eval at([[7, 8], [9, 8]], [0, -2]) == [7, 9]
+    assert eval at([[7, 8], other], [0, -2]) == [7, _]
+    assert eval watch_at([0, 1], [[7, 8], [9, 8]], [0, -2]) == [(true, true), (true, false)]
+}
+
+test the_index_after_the_list {
+    assert eval at([[7], _], [_, 0]) == [_, 7]
+}
+
+# GEN-21a, GEN-21b: outside a growing list the read is not valid, and does not fail.
+test outside_the_list {
+    assert eval at([[7], _, _, [7, 8, 9]], [0, 2, -3, _]) == [7, _, _, 7]
+}
+
+test a_row_and_its_cell {
+    assert eval cell([[[1, 2], [3, 4]]], [0, 1, _], [0, _, -1]) == [1, 3, 4]
+}
+
+# A passive ref sees the empty designation once. An index outside the list
+# keeps it empty.
+test empty_selection {
+    assert eval watch([0, 1, 2, 3], [[7]], [{1: 0}, {:}, {1: 2}, {1: 0}]) ==
+        [(true, true), (true, true), (true, false), (true, true)]
+}

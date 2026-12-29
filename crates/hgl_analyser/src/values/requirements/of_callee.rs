@@ -2,8 +2,8 @@
 //! that a generic body leaves to field passes or operator selection.
 
 use super::{
-    LawAnswer, TrialFacts, conjoined_terms, named_operator, packs_pass_on, passes_on, reflects,
-    required,
+    LawAnswer, TrialFacts, arguments_by_slot, conjoined_terms, named_operator, open_parameters,
+    packs_pass_on, passes_on, reflects, required,
 };
 use crate::body::{Site, terms::Predicate};
 use crate::hir;
@@ -45,6 +45,45 @@ pub(super) fn operator_conjuncts(program: &Program, callee: (usize, usize)) -> V
     conjuncts
 }
 
+/// The conjuncts of the `requires` of `callee` that read one of its generic
+/// parameters for whose position `reads` says so.
+fn conjuncts_reading(
+    program: &Program,
+    callee: (usize, usize),
+    reads: impl Fn(usize) -> bool,
+) -> Vec<SourceUse> {
+    let Some((parameters, condition)) = required(program, callee) else {
+        return Vec::new();
+    };
+    let mut conjuncts = Vec::new();
+    conjoined_terms(
+        &condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut conjuncts,
+    );
+    let read = |at: Location| {
+        let index = parameters.iter().position(|generic| generic.at == at);
+        index.is_some_and(&reads)
+    };
+    conjuncts.retain(|conjunct| conjunct.generic_reads(program).any(read));
+    conjuncts
+}
+
+/// GEN-7c.5, GEN-10d: the conjuncts of the `requires` of `callee`, a struct
+/// applied to `arguments`, that read a parameter which a pack spread among them
+/// leaves open. Those are judged in each instance, and the body proves the rest.
+pub(super) fn conjuncts_of_spreads(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &[Argument],
+) -> Vec<SourceUse> {
+    let open = open_parameters(program, callee, arguments);
+    if !open.contains(&true) {
+        return Vec::new();
+    }
+    conjuncts_reading(program, callee, |index| open[index])
+}
+
 impl Typer<'_> {
     /// GEN-7c.5: a field name can decide a constant argument or a
     /// constant nested in a type. A projected pack member is still a type
@@ -59,9 +98,7 @@ impl Typer<'_> {
             return Vec::new();
         }
         let program = self.env.program;
-        let Some((parameters, condition)) = required(program, callee) else {
-            return Vec::new();
-        };
+        let (generics, packs) = &arguments_by_slot(program, callee, (generics, packs));
         let names_field = |ty: &Type| {
             ty.any_part_within(
                 &|_| false,
@@ -69,26 +106,13 @@ impl Typer<'_> {
                 &|part| !matches!(part, Type::PackMember { .. }),
             )
         };
-        let decided = |at: Location| {
-            let Some(index) = parameters.iter().position(|generic| generic.at == at) else {
-                return false;
-            };
-            match generics.get(index) {
-                Some(Argument::Constant(constant)) if constant.value.names_one_of(&pending) => true,
-                Some(Argument::Type(ty)) if names_field(ty) => true,
-                _ => packs.iter().any(|pack| {
-                    pack.parameter == index && pack.types_with_prefix().any(names_field)
-                }),
-            }
-        };
-        let mut conjuncts = Vec::new();
-        conjoined_terms(
-            &condition,
-            &|node| node.predicate() != Some(Predicate::And),
-            &mut conjuncts,
-        );
-        conjuncts.retain(|conjunct| conjunct.generic_reads(program).any(decided));
-        conjuncts
+        conjuncts_reading(program, callee, |index| match generics.get(index) {
+            Some(Argument::Constant(constant)) if constant.value.names_one_of(&pending) => true,
+            Some(Argument::Type(ty)) if names_field(ty) => true,
+            _ => packs
+                .iter()
+                .any(|pack| pack.parameter == index && pack.types_with_prefix().any(names_field)),
+        })
     }
 
     /// GEN-7c, condition 6: the conjuncts of the `requires` of `callee` that
@@ -102,6 +126,7 @@ impl Typer<'_> {
     ) -> Vec<SourceUse> {
         let program = self.env.program;
         let own = self.stated_for();
+        let (generics, type_packs) = &arguments_by_slot(program, callee, (generics, type_packs));
         let Some((parameters, _)) = required(program, callee) else {
             return Vec::new();
         };

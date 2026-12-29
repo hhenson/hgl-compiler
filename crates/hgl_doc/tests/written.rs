@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use hgl_analyser::written::{WrittenSlice, WrittenView};
+use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
 use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_lexer::lex;
@@ -143,7 +143,23 @@ fn check_declaration(
     node: &SyntaxNode,
     counts: &mut Counts,
 ) {
-    let view = decl.written(program);
+    let mut view = decl.written(program);
+    // #2004: the other view differs only in the names it leaves out.
+    let mut unclassified = decl.written_unclassified(program);
+    let names = |view: &mut written::Declaration| -> Vec<_> {
+        std::iter::once(&mut view.item)
+            .chain(view.members.iter_mut().map(|member| &mut member.item))
+            .map(|item| std::mem::take(&mut item.names))
+            .collect()
+    };
+    assert!(names(&mut unclassified).iter().all(Vec::is_empty));
+    let classified = names(&mut view);
+    assert_eq!(view, unclassified);
+    let items = std::iter::once(&mut view.item)
+        .chain(view.members.iter_mut().map(|member| &mut member.item));
+    for (item, names) in items.zip(classified) {
+        item.names = names;
+    }
     let slice = |span| decl.written_slice(program, span).unwrap();
     check_item(node, decl.at.span, &view.item, slice);
     let span = |kind| child(node, kind).map(|child| child.span());
@@ -350,7 +366,11 @@ fn check_inputs(program: &Program, parsed: &[ParsedFile]) -> Counts {
         for test in &module.tests {
             let node = &nodes[&Location::new(test.at.file, test.span())];
             let binding = TestDecl::cast(node.clone()).unwrap().name().unwrap().span();
-            check_item(node, binding, &test.written(program).item, |span| {
+            let mut item = test.written_unclassified(program).item;
+            assert!(item.names.is_empty());
+            item.names = test.written(program).item.names;
+            assert_eq!(item, test.written(program).item);
+            check_item(node, binding, &item, |span| {
                 test.written_slice(program, span).unwrap()
             });
             counts.tests += 1;

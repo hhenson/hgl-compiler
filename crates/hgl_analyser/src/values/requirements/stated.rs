@@ -7,9 +7,10 @@
 //! be given where an S is expected (GEN-7d).
 
 use super::fields::FieldCondition;
+use super::options::written_options;
 use super::{
     Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
-    forwarded_parameter, guaranteed_member, identity, pack_view, required,
+    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
     strip_null_where_resolved,
 };
 use crate::body::Site;
@@ -84,6 +85,46 @@ pub(in crate::values) fn matching_condition(
                     && same(&b, &c)
         }
     }
+}
+
+/// GEN-16, GEN-40: two requirements of one operator as they are written, with
+/// the same inputs, options and result. [`Typer::same_condition`] compares
+/// what a body and its callee are given instead.
+pub(in crate::values) fn matching_requirement(
+    program: &Program,
+    left: &SourceUse,
+    right: &SourceUse,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let inputs = |call: &SourceUse| call.requirement_operands().collect::<Vec<_>>();
+    let options = |call: &SourceUse| {
+        let mut options = written_options(call);
+        options.sort_by(|(a, _), (b, _)| a.text.cmp(&b.text));
+        options
+    };
+    let named = named_operator(program, left);
+    let (left_inputs, right_inputs) = (inputs(left), inputs(right));
+    let (left_options, right_options) = (options(left), options(right));
+    named.is_some()
+        && named == named_operator(program, right)
+        && left_inputs.len() == right_inputs.len()
+        && left_inputs
+            .iter()
+            .zip(&right_inputs)
+            .all(|(a, b)| matching_term(a, b, term))
+        && left_options.len() == right_options.len()
+        && left_options
+            .iter()
+            .zip(&right_options)
+            .all(|((name, a), (other, b))| name.text == other.text && matching_term(a, b, term))
+        && match (
+            left.operand(Operand::Result),
+            right.operand(Operand::Result),
+        ) {
+            (Some(a), Some(b)) => matching_term(&a, &b, term),
+            (None, None) => true,
+            _ => false,
+        }
 }
 
 /// Sets match member by member. Categories do not depend on bindings.
@@ -280,7 +321,7 @@ impl Typer<'_> {
                 continue;
             };
             for fact in self.field_conditions(&condition, *subject) {
-                if super::declared_condition(
+                if super::declared_condition_with_field(
                     &scope,
                     own,
                     &arguments,
@@ -306,6 +347,8 @@ impl Typer<'_> {
     ) -> Vec<Site> {
         let program = self.env.program;
         let mut stated = Vec::new();
+        let slots = super::arguments_by_slot(program, callee, (generics, type_packs));
+        let (generics, type_packs) = (&*slots.0, &*slots.1);
         let (Some((parameters, _)), Some(own)) = (
             required(program, callee),
             self.env.declaration.written_condition(program),

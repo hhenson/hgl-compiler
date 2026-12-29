@@ -119,6 +119,7 @@ fn opened() -> str => format{sample: 1}("open {engine_time:%H:%M}")
 fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
 
 fn watched(a: i64, beat: bool) -> i64 {
+    # `hgl check --deny debug-print` rejects this call: `denied.debug_print`.
     debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)
     return a
 }
@@ -131,6 +132,18 @@ test formats {
     assert eval{start: @2026-01-05T09:30:00Z} opened() == ["open 09:30"]
     assert eval on_beat(a: [1, 2], beat: [_, true]) == [_, "2"]
     assert eval watched(a: [1], beat: [true]) == [1]
+}
+
+# Core's `and_` takes no option, so the module declares a candidate with one.
+impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool => if lenient { lhs || rhs } else { lhs && rhs }
+const fn fair(live: bool, bid: i64, size: i64) -> bool => live &&{lenient: true} (bid // size > 1)
+
+test a_link_with_an_option {
+    assert fair(true, 1, 1)
+    assert fair(false, 4, 2)
+    assert !fair(false, 1, 1)
+    # Both sides are evaluated, so nothing on the left protects the division.
+    assert raises("numeric.division_by_zero") { fair(true, 1, 0) }
 }
 
 const fn scaled{by: i64 = 2}(n: i64) -> i64 => n * by

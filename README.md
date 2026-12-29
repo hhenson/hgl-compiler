@@ -171,7 +171,9 @@ its modules, declarations, imports, names and written types; `--modules`
 lists what it found. Editors can use `--json` for codes, severity, UTF-16
 ranges and related locations; `--open-calls` lists the calls of a library
 that a program's own candidates could redirect or that the analyser cannot settle.
-It exits with status 1 when the list has findings. Core's module, which every program has and every
+It exits with status 1 when the list has findings. `--deny debug-print`, on `check`,
+`test`, `run`, `emit` and `build`, rejects each call of core's `debug_print`, so that
+a project can keep it out of production code. Core's module, which every program has and every
 module uses with no `use`, is the one `hgl` is built with unless the
 roots hold a `module core` of their own. It types the bodies of value
 functions, nodes, sources, graphs and tests and checks their phases and

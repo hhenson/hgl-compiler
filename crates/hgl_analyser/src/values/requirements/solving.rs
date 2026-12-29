@@ -88,6 +88,23 @@ pub(super) struct MemberReads<'a> {
     reads: &'a RefCell<Vec<(SourceUse, Read)>>,
 }
 
+impl MemberReads<'_> {
+    /// GEN-10: keep each required site once per operand and result type
+    /// combination, even if several quantified passes give the same read.
+    fn needs_read(&self, call: &SourceUse, (_, operands, result, _): &Read) -> bool {
+        let site = call.site();
+        self.sites.contains(&site)
+            && !self.reads.borrow().iter().any(|(at, (_, kept, arrow, _))| {
+                at.site() == site
+                    && arrow == result
+                    && kept
+                        .iter()
+                        .map(|(_, ty)| ty)
+                        .eq(operands.iter().map(|(_, ty)| ty))
+            })
+    }
+}
+
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
@@ -316,13 +333,16 @@ impl<'a> Typer<'a> {
         trial: TrialFacts<'_>,
     ) -> Option<(SourceUse, Option<bool>, Option<Unvalued>)> {
         let program = self.env.program;
+        let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
+        let supplied_packs = trial.supplied_packs || matches!(applied, Cow::Owned(_));
+        let (generics, type_packs) = (&*generics, &*applied);
         let (parameters, condition) = required(program, owner)?;
         let condition = trial.part.cloned().unwrap_or(condition);
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
         // As `admits_call` supplies them, for a condition that does not
         // come through it whole.
-        let packs = (trial.supplied_packs && !type_packs.is_empty())
+        let packs = (supplied_packs && !type_packs.is_empty())
             .then(|| PackTypes::new(parameters, type_packs));
         // What a constant the condition compares with comes to, read
         // where the declaration is written (`crate::constant`). The
@@ -392,25 +412,9 @@ impl<'a> Typer<'a> {
                 let typer = typer.borrow();
                 read_requirement(&typer, owner, call, written, (parameters, &map))
             }?;
-            let (_, operands, result, _) = &read;
-            // GEN-10: a read at a site required of every member is kept,
-            // once however often the condition's reading comes to it.
-            let kept = trial.member_reads.filter(|member| {
-                let site = call.site();
-                member.sites.contains(&site)
-                    && !member
-                        .reads
-                        .borrow()
-                        .iter()
-                        .any(|(at, (_, kept, arrow, _))| {
-                            at.site() == site
-                                && arrow == result
-                                && kept
-                                    .iter()
-                                    .map(|(_, ty)| ty)
-                                    .eq(operands.iter().map(|(_, ty)| ty))
-                        })
-            });
+            let kept = trial
+                .member_reads
+                .filter(|member| member.needs_read(call, &read));
             let retained = kept.map(|_| read.clone());
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
@@ -1667,6 +1671,7 @@ impl<'a> Typer<'a> {
             place: asked.as_ref(),
             among,
             explicit_result: false,
+            lifted: None,
             callback: None,
         };
         // FMT-5's conversion is a call, as a named one is: its own test

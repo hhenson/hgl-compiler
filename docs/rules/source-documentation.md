@@ -16,7 +16,7 @@ parser: partial
 
 docs: done
 
-- With `--private` (SDOC-10, ERR-16), `hgl doc` publishes each code of a module's or application's `errors` block with its attached comment in JSON (`errorCodes`, `schemaVersion: 2`) and HTML (#1301)
+- With `--private` (SDOC-10, ERR-16), `hgl doc` publishes each code of a module's or application's `errors` block with its attached comment in JSON (`errorCodes`) and HTML (#1301). `docs/documentation.md` gives the model's `schemaVersion`
 
 ## SDOC-2
 
@@ -51,7 +51,7 @@ docs: done
 
 - Projects written signatures, reference sites, interface annotations and attached comments from the analysed declarations
 - JSON and HTML keep interfaces, candidates and members distinct, with their own signatures, comments and source parts
-- The JSON path does not split signatures into display parts, the one thing it saved (#1521); the analyser still classifies each header's name sites for it, which is left to #2004
+- The JSON path neither splits signatures into display parts (#1521) nor classifies the name sites of a header (#2004); HTML does both
 - HTML signatures include block initializers of constants and fields
 - HTML parameter tables show argument modes and pack marks
 - HTML shows a candidate's implementing module and lists its contribution on that module's page; the full article stays with the owning operator
