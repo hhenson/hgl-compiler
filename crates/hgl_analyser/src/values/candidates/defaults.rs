@@ -24,7 +24,7 @@ pub(in crate::values) struct TakenDefault {
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
-    required: bool,
+    pub(super) required: bool,
     /// Whether an instance of the enclosing declaration may fail one, and
     /// whether the candidate's admission reads such a one.
     left: bool,
@@ -650,7 +650,8 @@ impl Typer<'_> {
         let mut read = Vec::new();
         let mut conditions = Vec::new();
         part.visit(|node| {
-            // What the body of a quantifier joins is judged as here.
+            // GEN-10a: judge a known domain with each entry bound.
+            // An unresolved domain leaves the body to the instance.
             let joined = matches!(node.predicate(), Some(Predicate::And | Predicate::Or))
                 && node.predicate_pair().is_some();
             let value = !joined && node.value_connective().is_some();
@@ -660,7 +661,19 @@ impl Typer<'_> {
                 conditions.push((node.clone(), Read::Yes));
             } else if let Some(body) = body {
                 match tests_its_body(program, own, generics, node) {
-                    Some(true) => conditions.push((body, Read::Yes)),
+                    Some(true) => {
+                        for (leaf, conditional) in
+                            self.quantified_reads(callee, generics, facts, node)
+                        {
+                            let most = if conditional {
+                                Read::InSomeInstance
+                            } else {
+                                Read::Yes
+                            };
+                            let values = self.read_by_value(&leaf, &given);
+                            read.extend(values.into_iter().map(|(at, read)| (at, read.min(most))));
+                        }
+                    }
                     Some(false) => {}
                     None => conditions.push((body, Read::InSomeInstance)),
                 }
@@ -890,6 +903,9 @@ impl<'s> Admissions<'s> {
     /// instance may yet drop that candidate, where `pending`. Any other
     /// default is required only of the candidate selected.
     fn required_failure(&mut self, pending: bool) -> Option<Chosen<'s>> {
+        if let Some(refused) = self.refused_default.take() {
+            return Some(*refused);
+        }
         let fails =
             |chosen: &Chosen<'_>| chosen.default.failed.is_some() && chosen.default.required;
         if let Some(at) = self.known.iter().position(|(_, chosen)| fails(chosen)) {

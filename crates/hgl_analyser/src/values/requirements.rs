@@ -1115,6 +1115,7 @@ impl<'a> Typer<'a> {
             &arguments,
             condition,
             &Told {
+                reads: None,
                 stated: &[],
                 value_types: &[],
                 used_value_type: None,
@@ -4206,9 +4207,34 @@ pub(super) struct GuardFacts {
 type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
+/// GEN-2d, EXPR-6: predicates reached while judging a quantifier,
+/// paired with whether an unresolved operand could skip them.
+#[derive(Default)]
+struct PredicateReads {
+    leaves: RefCell<Vec<(SourceUse, bool)>>,
+    conditional: Cell<bool>,
+}
+
+/// EXPR-6, GEN-10a: the solver can inspect a later operand or pack
+/// entry to settle the verdict even when an instance might skip it.
+fn after_unresolved(
+    scope: Option<&PackScope<'_>>,
+    unresolved: bool,
+    evaluate: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    let Some(reads) = scope.and_then(|scope| scope.reads).filter(|_| unresolved) else {
+        return evaluate();
+    };
+    let earlier = reads.conditional.replace(true);
+    let held = evaluate();
+    reads.conditional.set(earlier);
+    held
+}
+
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
 struct Told<'t> {
+    reads: Option<&'t PredicateReads>,
     /// GEN-7c: the parts of the condition the caller states too.
     stated: &'t [crate::body::Site],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
@@ -4269,6 +4295,7 @@ pub(super) fn declared_condition(
         arguments,
         condition,
         &Told {
+            reads: None,
             stated: &[],
             value_types: &[],
             used_value_type: None,
@@ -4517,6 +4544,7 @@ fn requires_holds(
             open_alternatives: place.open_alternatives,
         },
         Some(&PackScope {
+            reads: place.reads,
             file,
             pack: &pack,
             annotation: &keyed_type,
@@ -4910,6 +4938,7 @@ type ScopedConstant<'a> = dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantVa
 
 /// The known packs and written types of a declaration being specialized.
 struct PackScope<'a> {
+    reads: Option<&'a PredicateReads>,
     file: FileId,
     pack: &'a PackView<'a>,
     annotation: &'a KeyedType<'a>,
@@ -5047,6 +5076,21 @@ fn holds_subtree(
     {
         return Some(true);
     }
+    // GEN-10a: only this pass knows which side the bound entry
+    // selects. Record leaves so a skipped subtree contributes no read.
+    if let Some(scope) = scope
+        && let Some(reads) = scope.reads
+        && node.quantifier().is_none()
+        && !matches!(
+            node.predicate(),
+            Some(Predicate::And | Predicate::Or | Predicate::Not)
+        )
+    {
+        reads
+            .leaves
+            .borrow_mut()
+            .push((node.clone(), reads.conditional.get()));
+    }
     match node.predicate() {
         Some(Predicate::Not) => {
             holds_with_packs(&node.operand(Operand::Sole)?, of, scope, keys).map(|held| !held)
@@ -5089,7 +5133,10 @@ fn holds_subtree(
             if left == Some(!both) {
                 return left;
             }
-            let right = holds_with_packs(&sides.next()?, of, scope, keys);
+            let right = sides.next()?;
+            let right = after_unresolved(scope, left.is_none(), || {
+                holds_with_packs(&right, of, scope, keys)
+            });
             match (left, right) {
                 (Some(left), Some(right)) if both => Some(left && right),
                 (Some(left), Some(right)) => Some(left || right),
@@ -5407,7 +5454,9 @@ fn each_holds(
         };
         let mut held = Some(!existential);
         for ty in &types {
-            match type_pass(&body, of, scope, keys, (bound, ty), None) {
+            match after_unresolved(Some(scope), held.is_none(), || {
+                type_pass(&body, of, scope, keys, (bound, ty), None)
+            }) {
                 Some(value) if value == existential => return Some(value),
                 Some(_) => {}
                 None => held = None,
@@ -5486,7 +5535,9 @@ fn each_holds(
                 annotation: &written,
                 ..*of
             };
-            let checked = holds_with_packs(&body, &here, Some(scope), &nested);
+            let checked = after_unresolved(Some(scope), held.is_none(), || {
+                holds_with_packs(&body, &here, Some(scope), &nested)
+            });
             nested.pop();
             match checked {
                 Some(value) if value == existential => return Some(value),
@@ -5503,11 +5554,14 @@ fn each_holds(
             continue;
         }
         let entry = pack_at.map(|pack| (pack, position));
-        match type_pass(&body, of, scope, keys, (bound, ty), entry) {
+        let optional = source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0);
+        match after_unresolved(Some(scope), held.is_none() || optional, || {
+            type_pass(&body, of, scope, keys, (bound, ty), entry)
+        }) {
             Some(value) if value == existential => {
                 // A decisive any-true or each-false answer needs an
                 // actual element. A symbolic pack may still be empty.
-                if source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0) {
+                if optional {
                     held = None;
                 } else {
                     return Some(value);

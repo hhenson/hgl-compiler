@@ -1226,14 +1226,10 @@ fn bind_candidate_generics(
     // gives a `U` for a declared `T?` has the `T` or the `T?` for it (GEN-2).
     let result = cand_sig.result.as_ref().zip(request.result.as_ref());
     if let Some((cand_res, req_res)) = result
-        && !matches!(
-            (req_res, cand_res),
-            (Type::Nullable(_), pattern) if !matches!(pattern, Type::Nullable(_))
-        )
-        && !matches!(
-            (req_res, cand_res),
-            (Type::Result { .. }, pattern) if !matches!(pattern, Type::Result { .. })
-        )
+        // Only a bare parameter could bind the wrapper itself. A
+        // structured pattern already selects the payload (GEN-6).
+        && !(matches!(cand_res, Type::Parameter { .. })
+            && matches!(req_res, Type::Nullable(_) | Type::Result { .. }))
     {
         infer_requested(cand_res, req_res, &cand_sig.generics, open, &mut found);
         for slot in &mut found {

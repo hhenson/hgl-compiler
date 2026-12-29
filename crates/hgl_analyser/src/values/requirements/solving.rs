@@ -108,6 +108,8 @@ impl MemberReads<'_> {
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
+    /// GEN-2d: trace the predicates a quantified condition reaches.
+    pub(super) reads: Option<&'a PredicateReads>,
     /// GEN-15b: leave a direct repeat untold when checking if a guard needs it.
     pub(super) without: Option<&'a Testing>,
     /// GEN-18 answers supplied by the call's static function arguments.
@@ -273,6 +275,30 @@ impl<'a> Typer<'a> {
             .then_some(verdict)
             .flatten()
             .and_then(|(_, held, _)| held)
+    }
+
+    /// GEN-10a, EXPR-6: replay a quantifier with its bound types and
+    /// keys to find the predicates admission actually reads (GEN-2d).
+    pub(in crate::values) fn quantified_reads(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        (laws, options): (&[(crate::body::Site, Option<bool>)], &[CandidateOption]),
+        part: &SourceUse,
+    ) -> Vec<(SourceUse, bool)> {
+        let reads = PredicateReads::default();
+        let trial = TrialFacts {
+            reads: Some(&reads),
+            laws,
+            options,
+            part: Some(part),
+            supplied_packs: true,
+            ..TrialFacts::default()
+        };
+        let mark = self.mark();
+        let _ = self.requires_for_trial(callee, generics, None, trial);
+        self.take_back(mark, false);
+        reads.leaves.into_inner()
     }
 
     /// Whether `part`, one part of the `requires` of `callee`, holds with
@@ -489,6 +515,7 @@ impl<'a> Typer<'a> {
             generics,
             &condition,
             &Told {
+                reads: trial.reads,
                 stated: trial.stated,
                 value_types: trial.value_types,
                 used_value_type: trial.used_value_type,

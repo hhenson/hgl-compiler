@@ -151,6 +151,8 @@ enum ResultBinding {
 
 #[derive(Default)]
 struct Admissions<'s> {
+    /// GEN-2d.7: a default read before a false guard refused a candidate.
+    refused_default: Option<Box<Chosen<'s>>>,
     known: Vec<(Vec<usize>, Chosen<'s>)>,
     possible: Vec<(usize, Chosen<'s>)>,
     untold: bool,
@@ -197,6 +199,9 @@ fn fewest(left: Option<usize>, right: Option<usize>) -> Option<usize> {
 impl<'s> Admissions<'s> {
     /// Keep each candidate's best arrangement across inference passes.
     fn include(&mut self, next: Self) {
+        if self.refused_default.is_none() {
+            self.refused_default = next.refused_default;
+        }
         for (reads, candidate) in next.known {
             let earlier = self.known.iter_mut().find(|(_, earlier)| {
                 (earlier.module, earlier.declaration) == (candidate.module, candidate.declaration)
@@ -1162,7 +1167,18 @@ impl<'a> Typer<'a> {
                         continue;
                     };
                     let possible = matches!(admits, Admits::Unknown(_));
+                    let refused = matches!(admits, Admits::No | Admits::Guarded);
                     let (reads, mut chosen) = self.chosen_reading(&reading, &tried, taken, admits);
+                    // GEN-2d.7: even a false condition may have needed a
+                    // failing default before reaching its verdict. Keep
+                    // only that failure for required_default.
+                    if refused {
+                        self.leave_default(&chosen, false);
+                        if chosen.default.required && admitted.refused_default.is_none() {
+                            admitted.refused_default = Some(Box::new(chosen));
+                        }
+                        continue;
+                    }
                     chosen.guard = guard;
                     trials.keep_reading(possible, reads, chosen);
                 }
@@ -1496,7 +1512,8 @@ impl<'a> Typer<'a> {
         Some(())
     }
 
-    /// Whether the call admits a candidate as `taken` (GEN-5). `None` where
+    /// Whether the call admits a candidate as `taken` (GEN-5). A refusal
+    /// with defaults is returned for its reads alone (GEN-2d). `None` where
     /// it does not, or where it is not told and never will be: `admitted`
     /// and the reading's options keep what that says of the group, and a
     /// tie the operator refused has `trials` start again with the parameter
@@ -1613,7 +1630,10 @@ impl<'a> Typer<'a> {
             if ties.keep_refused_whole(kept_whole) {
                 trials.restart();
             }
-            return None;
+            // GEN-2d, EXPR-6: check what the guard read after A1–A5
+            // fit, even when a later operand settled it as false.
+            return (!matches!(admits, Admits::Misfit) && !taken.defaulted.is_empty())
+                .then_some(admits);
         }
         // GEN-8c, GEN-17b.5, ERR-9: keep the public failure with this reading
         // until admission determines whether the call needs it.

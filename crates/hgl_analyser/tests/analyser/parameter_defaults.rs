@@ -1161,6 +1161,9 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
             rejects,
         ),
         (plain.to_string(), candidate("", "a == 0 || b != 1"), None),
+        // EXPR-6: a false right operand cannot undo a left read.
+        (plain.to_string(), candidate("", "b != 1 && a != 0"), rejects),
+        (plain.to_string(), candidate("", "a != 0 && b != 1"), None),
         (
             plain.to_string(),
             candidate("", "!(a != 0 && b == 1)"),
@@ -1296,21 +1299,55 @@ fn a_quantifier_over_no_element_reads_no_default() {
     }
 }
 
-/// GEN-10a: the same where the operator's `requires` holds the quantifier.
+/// GEN-10a, GEN-2d, EXPR-6: test each bound type before deciding
+/// whether the right operand reads a default. A decisive earlier
+/// element can skip a later one.
 #[test]
-fn an_operators_quantifier_over_no_element_reads_no_default() {
-    for quantifier in ["each", "any"] {
+fn a_quantified_guard_reads_defaults_with_the_bound_type() {
+    let fails = Some("m.hgl:5:27 type/generic.argument_constant GEN-8");
+    for (quantifier, arguments, expected) in [
+        ("each", "2", fails),
+        ("each", "true", None),
+        ("each", "true, 2", None),
+        ("any", "2", fails),
+        ("any", "true", None),
+        ("any", "true, 2", fails),
+    ] {
         let checked = module(&format!(
-            "operator wide<T, const a: i64, ...Us, const b: i64>(x: T, r: ...Us) -> i64 requires ({quantifier} U in types(Us) {{ b == 1 }}) || a == 0\n\
-             impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 => b\n\
-             impl const fn wide<const a: i64, ...Us, const b: i64 = 2>(x: i64, r: ...Us) -> i64 => x\n\
-             const fn used() -> i64 => wide(1, a: 0)\n",
+            "operator wide<T, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
+             impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires ({quantifier} U in types(Us) {{ U in {{i64}} && b == 1 }}) || a == 0 => b\n\
+             impl const fn wide<const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
+             const fn used() -> i64 => wide(1, {arguments}, a: 0)\n",
         ));
-        assert!(
-            checked.summary().is_empty(),
-            "{quantifier}: {}",
+        assert_eq!(
+            checked.summary(),
+            Vec::from_iter(expected),
+            "{quantifier} {arguments}: {}",
             checked.report
         );
+    }
+}
+
+/// GEN-10a, GEN-2d: the operator's own requirement reads the
+/// candidate's default only where the public pack has an element.
+#[test]
+fn an_operators_quantifier_reads_defaults_for_supplied_elements() {
+    let fails = Some("m.hgl:5:27 type/generic.argument_constant GEN-8");
+    for quantifier in ["each", "any"] {
+        for (arguments, expected) in [("", None), ("2, ", fails)] {
+            let checked = module(&format!(
+                "operator wide<T, const a: i64, ...Us, const b: i64>(x: T, r: ...Us) -> i64 requires ({quantifier} U in types(Us) {{ b == 1 }}) || a == 0\n\
+                 impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 => b\n\
+                 impl const fn wide<const a: i64, ...Us, const b: i64 = 2>(x: i64, r: ...Us) -> i64 => x\n\
+                 const fn used() -> i64 => wide(1, {arguments}a: 0)\n",
+            ));
+            assert_eq!(
+                checked.summary(),
+                Vec::from_iter(expected),
+                "{quantifier} {arguments}: {}",
+                checked.report
+            );
+        }
     }
 }
 
