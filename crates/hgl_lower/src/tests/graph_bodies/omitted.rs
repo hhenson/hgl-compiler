@@ -302,3 +302,56 @@ fn kept(xs: {ty}?) -> bool => may(xs)
         }
     }
 }
+
+/// TYPE-14, ERR-12, GEN-7: a generic graph gives its connection on before it
+/// knows T. Its instance reads or views one just where the `?` of a
+/// `list<T>?` is that of an ordinary type (#2064).
+#[test]
+fn an_instance_says_whether_a_generic_caller_reads_a_connection() {
+    for (ty, ordinary) in [
+        ("rolling_window<i64, 2>", false),
+        ("Live", false),
+        ("Box<Live>", false),
+        ("Saved", true),
+    ] {
+        let source = format!(
+            r#"module m
+struct Live {{ w: rolling_window<i64, 2> }}
+struct Saved {{ w: delta<list<rolling_window<i64, 2>>> }}
+struct Box<T> {{ member: T }}
+fn need<T>(xs: list<T>) -> bool {{ when {{ return true }} }}
+fn may<T>(xs: list<T>?) -> bool {{ when {{ return true }} }}
+fn read_result<T>(xs: list<T>?) -> list<T> => xs
+fn read_need<T>(xs: list<T>?) -> bool => need(xs)
+fn read_let<T>(xs: list<T>?) -> bool {{
+    let ys: list<T> = xs
+    return need(ys)
+}}
+fn read_branch<T>(ys: list<T>, const p: bool, xs: list<T>?) -> bool => need(if p {{ xs }} else {{ ys }})
+fn view_may<T>(xs: list<T>) -> bool => may(xs)
+fn view_branch<T>(ys: list<T>, const p: bool, xs: list<T>?) -> bool => may(if p {{ xs }} else {{ ys }})
+fn kept<T>(xs: list<T>?) -> bool => may(xs)
+fn given(xs: list<{ty}>?) -> list<{ty}> => read_result(xs)
+fn all(ys: list<{ty}>, xs: list<{ty}>?) {{
+    let a = read_need(xs)
+    let b = read_let(xs)
+    let c = read_branch(ys, true, xs)
+    let d = view_may(ys)
+    let e = view_branch(ys, true, xs)
+    let f = kept(xs)
+}}
+"#
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let lowered = lower(&program);
+        let steps: Vec<String> = (lowered.graphs.bodies())
+            .filter(|(id, _)| matches!(id, BodyId::Instance(_)))
+            .filter_map(|(_, body)| body.as_ref().ok())
+            .map(|body| format!("{:?}", body.graph.body))
+            .collect();
+        assert_eq!(steps.len(), 7, "{ty}");
+        let with = |step: &str| steps.iter().filter(|steps| steps.contains(step)).count();
+        assert_eq!(with("NullRead"), if ordinary { 4 } else { 0 }, "{ty}");
+        assert_eq!(with("View {"), if ordinary { 2 } else { 0 }, "{ty}");
+    }
+}

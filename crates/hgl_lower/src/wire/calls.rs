@@ -229,7 +229,9 @@ impl Builder<'_, '_> {
             let given = held.given.iter().position(|&p| p == position);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
-            let mut from = if !parameter.constant && fixed_for_unsized(&parameter.ty, &value.ty) {
+            let mut from = if !parameter.constant
+                && fixed_for_unsized(self.site.program, &parameter.ty, &value.ty)
+            {
                 Err(Unwritten::new(value.at, &reasons::WIRE_FIXED_LIST))
             } else if let Some(index) = given {
                 let mut of = Operand::Input { index };
@@ -312,7 +314,7 @@ impl Builder<'_, '_> {
             }
             // TYPE-10: fixed entries taken as an unsized list, including held captures.
             if parameter.constant
-                && fixed_for_unsized(&parameter.ty, &value.ty)
+                && fixed_for_unsized(self.site.program, &parameter.ty, &value.ty)
                 && let Type::List { element, .. } = &value.ty
             {
                 input.entries = Some((
@@ -471,9 +473,9 @@ impl Input {
 }
 
 /// TYPE-10: whether a list of a fixed size is given to an unsized parameter.
-fn fixed_for_unsized(parameter: &Type, given: &Type) -> bool {
+fn fixed_for_unsized(program: &Program, parameter: &Type, given: &Type) -> bool {
     matches!(
-        (unwidened(parameter), given.omission_removed()),
+        (unwidened(parameter), omission_removed(program, given)),
         (
             Type::List { size: None, .. },
             Type::List { size: Some(_), .. }

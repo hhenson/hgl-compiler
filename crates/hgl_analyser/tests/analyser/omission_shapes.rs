@@ -244,3 +244,30 @@ test twice {
     );
     marked(&[("m.hgl", &source)]);
 }
+
+/// TYPE-10, TYPE-14: a list of a fixed size is given where one of any size is
+/// taken, also where its `?` marks omission. The element type still has to be
+/// the same, and a list of any size has no size to give.
+#[test]
+fn an_optional_fixed_list_is_given_as_an_unsized_one() {
+    let mut source = SHARED.to_string();
+    for (index, ty) in ["rolling_window<i64, 2>", "Quote", "Box<Quote>"]
+        .into_iter()
+        .enumerate()
+    {
+        source.push_str(&format!(
+            r#"fn need{index}(xs: list<{ty}>) -> bool {{ when {{ return true }} }}
+fn may{index}(xs: list<{ty}>?) -> bool {{ when {{ return true }} }}
+fn open{index}<T>(xs: list<T>) -> bool {{ when {{ return true }} }}
+fn sized{index}(xs: list<{ty}, 2>) -> bool {{ when {{ return true }} }}
+fn a{index}(xs: list<{ty}, 2>?) -> bool => need{index}(xs)
+fn b{index}(xs: list<{ty}, 2>?) -> bool => may{index}(xs)
+fn c{index}(xs: list<{ty}, 2>?) -> bool => open{index}(xs)
+fn d{index}(xs: list<{ty}, 2>) -> bool => may{index}(xs)
+fn e{index}(xs: list<{ty}>?) -> bool => sized{index}(xs) #! type/type.mismatch EXPR-5
+fn f{index}(xs: list<atomic<Saved<i64>>, 2>?) -> bool => need{index}(xs) #! type/type.mismatch EXPR-5
+"#
+        ));
+    }
+    marked(&[("m.hgl", &source)]);
+}
