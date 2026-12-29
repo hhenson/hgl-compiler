@@ -1615,17 +1615,19 @@ impl<'a> Typer<'a> {
             Some(false) => return None,
             None => {}
         }
-        let (admits, ties) = self.with_tie_frame(ties, |typer| {
-            typer.admits_call(
+        let ((admits, counts), ties) = self.with_tie_frame(ties, |typer| {
+            let admits = typer.admits_call(
                 (tried.candidate, tried.signature, taken),
                 (operator_declaration, public, public_holds == Some(false)),
                 declared,
                 (given, bound, wanted),
                 (reading.widening, reading.converting(), options),
                 guard,
-            )
+            );
+            let counts = !public_type_refusal && typer.counts_for_literals(&trial, &admits);
+            (admits, counts)
         });
-        if !public_type_refusal && !matches!(admits, Admits::Misfit | Admits::No) {
+        if counts {
             let reads = self.result_reads(tried, taken).len();
             admitted.fits = fewest(admitted.fits, Some(reads));
         }
@@ -2832,21 +2834,7 @@ impl<'a> Typer<'a> {
                 }
                 Admits::Yes
             }
-            Some(false) if option_guard || quantified => {
-                // GEN-5i, GEN-5j: a failed guard can settle R3 only if
-                // the types alone do not rule out the integer reading.
-                // The written signature distinguishes sizes from options.
-                let bindings = (generics, type_packs);
-                if !widening
-                    && literals::has_literals(given)
-                    && self.types_told((module, declaration), written, bindings, &[])
-                        == literals::TypeCondition::Fails
-                {
-                    Admits::No
-                } else {
-                    Admits::Guarded
-                }
-            }
+            Some(false) if option_guard || quantified => Admits::Guarded,
             Some(false) => Admits::No,
             None => {
                 // One rejected where it is written is not reported again
@@ -4084,7 +4072,7 @@ enum Admits {
     /// settle literal precision (EXPR-5, GEN-5).
     No,
     /// A generic value option's or settled quantified reading's condition
-    /// does not hold. Its types still settle literal precision.
+    /// does not hold. Its type conditions decide literal precision.
     Guarded,
     /// It does not take the call's arguments or give the result asked
     /// for: the types do not fit, or the call names an option it does

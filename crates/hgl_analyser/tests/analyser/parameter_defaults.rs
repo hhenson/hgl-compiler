@@ -1348,6 +1348,28 @@ fn a_quantifier_over_no_element_reads_no_default() {
     }
 }
 
+/// GEN-2d, GEN-10a: check whether the losing overload's quantified
+/// condition requires its failing default for the supplied pack.
+fn check_quantified_default(
+    prelude: &str,
+    condition: &str,
+    arguments: &str,
+    expected: Option<&str>,
+) {
+    let checked = module(&format!(
+        "{prelude}operator wide<T, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
+         impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires ({condition}) || a == 0 => b\n\
+         impl const fn wide<const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
+         const fn used() -> i64 => wide(1, {arguments}, a: 0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::from_iter(expected),
+        "{condition} {arguments}: {}",
+        checked.report
+    );
+}
+
 /// GEN-10a, GEN-2d, EXPR-6: test each bound type before deciding
 /// whether the right operand reads a default. A decisive earlier
 /// element can skip a later one.
@@ -1362,18 +1384,8 @@ fn a_quantified_guard_reads_defaults_with_the_bound_type() {
         ("any", "true", None),
         ("any", "true, 2", fails),
     ] {
-        let checked = module(&format!(
-            "operator wide<T, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
-             impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires ({quantifier} U in types(Us) {{ U in {{i64}} && b == 1 }}) || a == 0 => b\n\
-             impl const fn wide<const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
-             const fn used() -> i64 => wide(1, {arguments}, a: 0)\n",
-        ));
-        assert_eq!(
-            checked.summary(),
-            Vec::from_iter(expected),
-            "{quantifier} {arguments}: {}",
-            checked.report
-        );
+        let condition = format!("{quantifier} U in types(Us) {{ U in {{i64}} && b == 1 }}");
+        check_quantified_default("", &condition, arguments, expected);
     }
 }
 
@@ -1396,18 +1408,11 @@ fn quantified_defaults_follow_value_and_category_operands() {
             fails,
         ),
     ] {
-        let checked = module(&format!(
-            "struct Box<const n: i64> {{ value: i64 }}\n\
-             operator wide<T, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
-             impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires ({condition}) || a == 0 => b\n\
-             impl const fn wide<const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
-             const fn used() -> i64 => wide(1, 2, a: 0)\n",
-        ));
-        assert_eq!(
-            checked.summary(),
-            Vec::from_iter(expected),
-            "{condition}: {}",
-            checked.report
+        check_quantified_default(
+            "struct Box<const n: i64> { value: i64 }\n",
+            condition,
+            "2",
+            expected,
         );
     }
 }

@@ -224,6 +224,32 @@ pub(super) enum TypeCondition {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-5i, GEN-5j: even when the operator's guard refused the call
+    /// before the candidate's guard, the candidate's type conditions
+    /// can rule out the integer reading at R3. This check leaves the
+    /// admission verdict and the defaults read at A6 unchanged.
+    pub(super) fn counts_for_literals(
+        &mut self,
+        trial: &CandidateTrial<'_>,
+        admits: &Admits,
+    ) -> bool {
+        match admits {
+            Admits::Misfit | Admits::No => false,
+            Admits::Yes | Admits::Unknown(_) => true,
+            Admits::Guarded | Admits::PublicRefusal => {
+                let (widening, _) = trial.fit;
+                widening
+                    || !has_literals(trial.given)
+                    || self.types_told(
+                        trial.candidate,
+                        trial.declared,
+                        (trial.generics, trial.type_packs),
+                        &[],
+                    ) != TypeCondition::Fails
+            }
+        }
+    }
+
     /// GEN-5: "Among candidates that tie and differ only in which
     /// integer literals they take as an `f64`, the one that takes every
     /// one of them as an `f64` is selected." So `1 + 2` where an `f64`
