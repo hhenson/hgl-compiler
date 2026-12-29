@@ -659,7 +659,8 @@ fn late_graph_contextual_fields() {
 }
 
 /// EXPR-9, TYPE-1, TYPE-14: judge the key once it has its type and
-/// require a place for a null inside a tuple in a dictionary.
+/// require a place for a null inside a tuple in a dictionary. The last set
+/// stays in brackets until braces report its fault once (#4077).
 #[test]
 fn late_graph_key_and_null_checks() {
     let checked = late_graph(
@@ -669,14 +670,13 @@ fn late_graph_key_and_null_checks() {
          let kept = {x, 1}\n\
          let unplaced = {1: (1, null)}\n\
          let late_null = {1: (chosen, null)}\n\
-         return takes({x, 1}) && takes(Unique(s: {1, x})) && takes(Unique(s: {1, chosen, null}))",
+         return takes({x, 1}) && takes(Unique(s: {1, x})) && takes(Unique(s: [1, chosen, null]))",
     );
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:11:24 type/null.context_type TYPE-14",
             "m.hgl:12:30 type/null.context_type TYPE-14",
-            "m.hgl:13:69 type/nullable.key TYPE-14",
             "m.hgl:15:24 type/key.unstable TYPE-1",
             "m.hgl:15:24 type/key.unstable TYPE-1",
             "m.hgl:15:24 type/key.unstable TYPE-1",

@@ -1,5 +1,5 @@
 module demo.operator_symbols
-# eval-run: compiler, 7 tests: a configured Boolean symbol and an index read by name reach the target
+# eval-run: compiler, 8 tests: a configured Boolean symbol and an index read by name reach the target
 
 # EXPR-10, EXPR-13: a graph's configured `&&` and `!` are the named calls.
 impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => false
@@ -91,6 +91,16 @@ test a_configured_link_guards_no_read {
     assert raises("value.null") { let r = eval unguarded(c: [true], x: null) }
     assert raises("value.null") { let r = eval unguarded_or(c: [true], x: null) }
     assert raises("value.null") { let r = eval unguarded_named(c: [true], x: null) }
+}
+
+# EXPR-13, EXPR-20: so does a link of two values, where a plain `||` would skip
+# the division.
+const fn either(a: bool, d: i64) -> bool => a ||{strict: true} (10 // d > 1)
+
+test a_configured_link_of_values_evaluates_both {
+    assert either(false, 5)
+    assert either(true, 20)
+    assert raises("numeric.division_by_zero") { either(true, 0) }
 }
 
 # GEN-7, GEN-19d: the container's type settles in the instance, and gives

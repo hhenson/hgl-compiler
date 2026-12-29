@@ -47,7 +47,8 @@ pub struct Declaration {
 pub struct Item {
     /// From the first non-trivia token up to the body or member list.
     pub header: Span,
-    /// Names in the header, in source order.
+    /// Names in the header, in source order. Empty in the view of
+    /// [`WrittenUnclassified`].
     pub names: Vec<Name>,
     /// The attached documentation comment, including delimiters (SDOC-1).
     pub comment: Option<Span>,
@@ -166,6 +167,15 @@ pub trait WrittenView {
     fn written(&self, program: &Program) -> Self::View;
 }
 
+/// The view of a declaration or test for a reader that shows no signature.
+/// It is [`WrittenView`]'s with every [`Item::names`] empty. Classifying a
+/// header reads the scopes and the typed values of its defaults, which this
+/// leaves out.
+pub trait WrittenUnclassified: WrittenView {
+    /// Reads the record's view without the names of its headers.
+    fn written_unclassified(&self, program: &Program) -> Self::View;
+}
+
 /// The spelling of a span of a record's [`WrittenView`] view.
 pub trait WrittenSlice {
     /// Reads a span from this record's written view. For an SDOC-9 example
@@ -198,70 +208,93 @@ impl WrittenView for program::Declaration {
 
     fn written(&self, program: &Program) -> Declaration {
         let owner = self.owner.expect("published declaration");
-        let body = program.body_tree.owner(owner);
         // Only a keyed literal needs the typed reading. Share one walk
         // of this declaration's values across the header and its members.
         let constructors = LazyCell::new(|| names::constructions(program, owner, self));
-        let constructs = |span| constructors.contains(&span);
-        let descriptor = &body.declaration;
-        let file = self.at.file;
-        let parameters = |list: &[Binder]| {
-            list.iter()
-                .filter_map(|binder| {
-                    Some(Parameter {
-                        at: Location::new(file, binder.parameter_name()?.span),
-                        span: body.origin(binder.at).span,
-                        default: binder
-                            .default
-                            .and_then(|value| expression_span(body, value.at)),
-                    })
-                })
-                .collect()
-        };
-        let members = descriptor
-            .members
-            .iter()
-            // GEN-9 operator properties belong to their clauses.
-            .filter(|_| descriptor.role != OwnerRole::Operator)
-            .filter_map(|member| {
-                let binding = member.name.as_ref()?.span;
-                Some(Member {
-                    at: Location::new(file, binding),
-                    span: body.origin(member.at).span,
-                    item: item(body, member.at, binding, member.default, &constructs),
+        declaration(
+            self,
+            program,
+            Some(&|span: Span| constructors.contains(&span)),
+        )
+    }
+}
+
+impl WrittenUnclassified for program::Declaration {
+    fn written_unclassified(&self, program: &Program) -> Declaration {
+        declaration(self, program, None)
+    }
+}
+
+/// Whether the braces at a span construct a struct (EXPR-9), which only the
+/// classification of names asks. `None` where no name is classified.
+type Constructs<'a> = Option<&'a dyn Fn(Span) -> bool>;
+
+/// Both views of a declaration.
+fn declaration(
+    record: &program::Declaration,
+    program: &Program,
+    constructs: Constructs<'_>,
+) -> Declaration {
+    let owner = record.owner.expect("published declaration");
+    let body = program.body_tree.owner(owner);
+    let descriptor = &body.declaration;
+    let file = record.at.file;
+    let parameters = |list: &[Binder]| {
+        list.iter()
+            .filter_map(|binder| {
+                Some(Parameter {
+                    at: Location::new(file, binder.parameter_name()?.span),
+                    span: body.origin(binder.at).span,
+                    default: binder
+                        .default
+                        .and_then(|value| expression_span(body, value.at)),
                 })
             })
-            .collect();
-        Declaration {
-            item: item(
-                body,
-                body.at,
-                self.at.span,
-                body.root(Slot::Value),
-                &constructs,
-            ),
-            generics: parameters(&descriptor.generics),
-            configuration: parameters(&descriptor.configuration),
-            parameters: parameters(&descriptor.parameters),
-            result: descriptor.result_at.map(|id| body.origin(id).span),
-            // The requirement root points inside the clause, past its keyword.
-            requires: body.root(Slot::Requires).and_then(|_| {
-                children(body, body.at)
-                    .find(|child| child.form == WrittenForm::RequiresClause)
-                    .map(|child| child.span)
-            }),
-            expects: children(body, body.at)
-                .filter(|child| child.form == WrittenForm::ExpectClause)
+            .collect()
+    };
+    let members = descriptor
+        .members
+        .iter()
+        // GEN-9 operator properties belong to their clauses.
+        .filter(|_| descriptor.role != OwnerRole::Operator)
+        .filter_map(|member| {
+            let binding = member.name.as_ref()?.span;
+            Some(Member {
+                at: Location::new(file, binding),
+                span: body.origin(member.at).span,
+                item: item(body, member.at, binding, member.default, constructs),
+            })
+        })
+        .collect();
+    Declaration {
+        item: item(
+            body,
+            body.at,
+            record.at.span,
+            body.root(Slot::Value),
+            constructs,
+        ),
+        generics: parameters(&descriptor.generics),
+        configuration: parameters(&descriptor.configuration),
+        parameters: parameters(&descriptor.parameters),
+        result: descriptor.result_at.map(|id| body.origin(id).span),
+        // The requirement root points inside the clause, past its keyword.
+        requires: body.root(Slot::Requires).and_then(|_| {
+            children(body, body.at)
+                .find(|child| child.form == WrittenForm::RequiresClause)
                 .map(|child| child.span)
-                .collect(),
-            properties: descriptor
-                .properties
-                .iter()
-                .map(|p| body.origin(p.at).span)
-                .collect(),
-            abstract_struct: descriptor.abstract_struct,
-            members,
-        }
+        }),
+        expects: children(body, body.at)
+            .filter(|child| child.form == WrittenForm::ExpectClause)
+            .map(|child| child.span)
+            .collect(),
+        properties: descriptor
+            .properties
+            .iter()
+            .map(|p| body.origin(p.at).span)
+            .collect(),
+        abstract_struct: descriptor.abstract_struct,
+        members,
     }
 }
 
@@ -275,17 +308,27 @@ impl WrittenView for program::Test {
     type View = Test;
 
     fn written(&self, program: &Program) -> Test {
-        let body = program.body_tree.owner(self.owner);
-        // SDOC-9: the example's diagnostic location is the opening
-        // fence. Its synthetic header binds the name in the descriptor.
-        let binding = body
-            .declaration
-            .name
-            .as_ref()
-            .map_or(self.at.span, |name| name.span);
-        Test {
-            item: item(body, body.at, binding, None, &|_| false),
-        }
+        test(self, program, Some(&|_: Span| false))
+    }
+}
+
+impl WrittenUnclassified for program::Test {
+    fn written_unclassified(&self, program: &Program) -> Test {
+        test(self, program, None)
+    }
+}
+
+fn test(test: &program::Test, program: &Program, constructs: Constructs<'_>) -> Test {
+    let body = program.body_tree.owner(test.owner);
+    // SDOC-9: the example's diagnostic location is the opening
+    // fence. Its synthetic header binds the name in the descriptor.
+    let binding = body
+        .declaration
+        .name
+        .as_ref()
+        .map_or(test.at.span, |name| name.span);
+    Test {
+        item: item(body, body.at, binding, None, constructs),
     }
 }
 
@@ -315,7 +358,7 @@ fn item(
     at: OriginId,
     binding: Span,
     initializer: Option<Use>,
-    constructs: &dyn Fn(Span) -> bool,
+    constructs: Constructs<'_>,
 ) -> Item {
     use WrittenForm as F;
     let origin = body.origin(at);
@@ -331,7 +374,10 @@ fn item(
         _ => None,
     }
     .unwrap_or(origin.span.end);
-    let (header, names) = names::header(body, at, binding, end, constructs);
+    let (header, names) = match constructs {
+        Some(constructs) => names::header(body, at, binding, end, constructs),
+        None => (names::span(body, at, end), Vec::new()),
+    };
     Item {
         header,
         names,

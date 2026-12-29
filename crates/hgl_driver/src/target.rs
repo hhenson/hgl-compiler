@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
+use hgl_analyser::denied::Denied;
 use hgl_diagnostics::Diagnostics;
 use hgl_parser::Limits;
 use hgl_runner::Selection;
@@ -68,6 +69,8 @@ pub struct BuildArgs {
     pub config: Vec<Replacement>,
     /// Limits for reading the program's sources.
     pub limits: LimitArgs,
+    /// The checks `--deny` asked for.
+    pub denied: Vec<Denied>,
     /// The most jobs the native build runs at once, where the command gives it.
     pub jobs: Option<NonZeroUsize>,
     /// Build C++ module units without a precompiled header.
@@ -98,6 +101,8 @@ pub struct RunArgs {
     pub keep: Option<PathBuf>,
     /// Limits for reading the program's sources.
     pub limits: LimitArgs,
+    /// The checks `--deny` asked for.
+    pub denied: Vec<Denied>,
     /// The most jobs the native build runs at once, where the command gives it.
     pub jobs: Option<NonZeroUsize>,
     /// Build C++ module units without a precompiled header.
@@ -118,6 +123,8 @@ pub struct TestArgs {
     pub results_json: Option<PathBuf>,
     /// Limits for reading the program's sources.
     pub limits: LimitArgs,
+    /// The checks `--deny` asked for.
+    pub denied: Vec<Denied>,
     /// The most jobs the native build runs at once, where the command gives it.
     pub jobs: Option<NonZeroUsize>,
     /// Build C++ module units without a precompiled header.

@@ -630,6 +630,375 @@ fn json_clean_warning_and_invocation_failure() {
     }
 }
 
+/// #435: the program of the issue, with two calls of core's `debug_print`.
+const PRINTS: &str = r#"module demo.log
+fn report(x: i64) {
+    when valid(x) {
+        debug_print("first {}", x)
+        debug_print("second {}", x)
+    }
+}
+"#;
+
+/// The line and the character, from zero, at which each
+/// `denied.debug_print` of `report` starts.
+fn denied_at(report: &serde_json::Value) -> Vec<(u64, u64)> {
+    let entries = report["diagnostics"].as_array().unwrap();
+    entries
+        .iter()
+        .filter(|entry| entry["code"] == "denied.debug_print")
+        .map(|entry| {
+            let start = &entry["primary"]["start"];
+            let part = |name: &str| start[name].as_u64().unwrap();
+            (part("line"), part("character"))
+        })
+        .collect()
+}
+
+/// #435: `--deny debug-print` is off unless it is given. On, each call is an
+/// error at the call, under a code of the compiler's own.
+#[test]
+fn deny_debug_print_reports_each_call() {
+    let root = scratch("deny-each");
+    let file = write(&root, "log.hgl", PRINTS);
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(0), "{report}");
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+
+    // A check asked for twice reports once.
+    for times in [1, 2] {
+        let mut arguments = vec![file.as_str()];
+        arguments.extend(["--deny", "debug-print"].repeat(times));
+        let (status, report) = json_check(&arguments);
+        assert_eq!(status, Some(1), "{report}");
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 2);
+        assert_eq!(denied_at(&report), [(3, 8), (4, 8)]);
+        let first = &report["diagnostics"][0];
+        assert_eq!(first["severity"], "error");
+        assert_eq!(first["catalogued"], false);
+        assert_eq!(first["rule"], serde_json::Value::Null);
+        assert_eq!(first["primary"], place(&file, (3, 8), (3, 34)));
+        let message = first["message"].as_str().unwrap();
+        assert!(
+            message.contains("core's `debug_print`") && message.contains("--deny debug-print"),
+            "{message}"
+        );
+    }
+
+    let output = hgl(&["check", &file, "--deny", "debug-print"]);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stdout).contains(": 2 errors\n"));
+    assert_eq!(
+        stderr
+            .matches("error[constraint/denied.debug_print]")
+            .count(),
+        2,
+        "{stderr}"
+    );
+}
+
+/// #435, UNIT-10: a call is found by what its name is bound to: through an
+/// alias of core and a selective import, in a generic function that nothing
+/// calls, in a graph and in a test.
+#[test]
+fn deny_debug_print_follows_the_name_to_core() {
+    let root = scratch("deny-names");
+    for (name, source, wanted) in [
+        (
+            "alias.hgl",
+            r#"module demo.alias
+use core as c
+const fn shown(x: i64) { c::debug_print("{}", x) }
+"#,
+            vec![(2, 25)],
+        ),
+        (
+            "import.hgl",
+            r#"module demo.selective
+use core::{debug_print}
+const fn shown(x: i64) { debug_print("{}", x) }
+"#,
+            vec![(2, 25)],
+        ),
+        (
+            "places.hgl",
+            r#"module demo.places
+const fn shown<T>(x: T) { debug_print("generic") }
+fn wired(x: i64) { debug_print{sample: 2}("{}", x) }
+test prints { debug_print("test") }
+"#,
+            vec![(1, 26), (2, 19), (3, 14)],
+        ),
+    ] {
+        let file = write(&root, name, source);
+        let (status, report) = json_check(&[&file]);
+        assert_eq!(status, Some(0), "{report}");
+        let (status, report) = json_check(&[&file, "--deny", "debug-print"]);
+        assert_eq!(status, Some(1), "{report}");
+        assert_eq!(denied_at(&report), wanted, "{report}");
+    }
+}
+
+/// #435, FN-17: a function given to a call is reported where its body calls
+/// `debug_print`, once, whether or not what receives it calls it. Nothing is
+/// reported where the function is handed over.
+#[test]
+fn deny_debug_print_reports_the_call_in_a_callback() {
+    let root = scratch("deny-callbacks");
+    let file = write(
+        &root,
+        "callbacks.hgl",
+        r#"module demo.callbacks
+const fn apply(f: const fn(i64), x: i64) { f(x) }
+const fn unused(f: const fn(i64)) -> i64 => 1
+const fn shown(x: i64) { debug_print("{}", x) }
+const fn named() { apply(shown, 1) }
+const fn anonymous() { apply(fn(x) { debug_print("{}", x) }, 1) }
+const fn uncalled() -> i64 => unused(shown)
+const fn uncalled_anonymous() -> i64 => unused(fn(x) { debug_print("{}", x) })
+const fn grouped() { (debug_print)("a") }
+"#,
+    );
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(0), "{report}");
+    let (status, report) = json_check(&[&file, "--deny", "debug-print"]);
+    assert_eq!(status, Some(1), "{report}");
+    let wanted = [(3, 25), (5, 37), (7, 55), (8, 21)];
+    assert_eq!(denied_at(&report), wanted, "{report}");
+
+    // No function type has the `const` parameter of `debug_print`, so the
+    // language refuses it as an argument, and nothing calls it.
+    let given = write(
+        &root,
+        "given.hgl",
+        "module demo.given\nconst fn unused(f: const fn(str)) -> i64 => 1\nconst fn given() -> i64 => unused(debug_print)\n",
+    );
+    for deny in [&[][..], &["--deny", "debug-print"]] {
+        let (status, report) = json_check(&[&[given.as_str()], deny].concat());
+        assert_eq!(status, Some(1), "{report}");
+        let entries = report["diagnostics"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{report}");
+        assert_eq!(entries[0]["code"], "type.mismatch", "{report}");
+    }
+}
+
+/// #435: `--format json` is `--json`.
+#[test]
+fn check_writes_json_by_either_option() {
+    let root = scratch("deny-format");
+    let file = write(&root, "log.hgl", PRINTS);
+    let check = |form: &[&str]| {
+        let output = hgl(&[&["check", &file, "--deny", "debug-print"], form].concat());
+        assert_eq!(output.status.code(), Some(1));
+        text(&output.stdout)
+    };
+    let json = check(&["--format", "json"]);
+    assert_eq!(json, check(&["--json"]));
+    let report = serde_json::from_str(&json).expect("the report is JSON");
+    assert_eq!(denied_at(&report), [(3, 8), (4, 8)]);
+    assert_eq!(check(&["--format", "text"]), check(&[]));
+}
+
+/// #435, RUN-2: a call that a replacement writes is reported too, in the
+/// application as it is read with the replacement.
+#[test]
+fn deny_debug_print_reads_the_replacements() {
+    let root = scratch("deny-replacements");
+    let source = argument(&root.join("source"));
+    write(
+        &root,
+        "source/app.hgl",
+        r#"application demo.app
+const fn apply(f: const fn(i64), x: i64) -> i64 {
+    f(x)
+    return x
+}
+fn entry(const n: i64) -> i64 => n
+eval entry(n: 1)
+"#,
+    );
+    let out = argument(&root.join("out"));
+    for (command, said) in [
+        (
+            ["run", &source, "--keep", &out],
+            "not run: the program is rejected with the replacements given\n",
+        ),
+        (["build", &source, "--out", &out], ""),
+    ] {
+        let replaced = r#"n=apply(fn(x) { debug_print("{}", x) }, 3)"#;
+        let asked = ["--arg", replaced, "--deny", "debug-print"];
+        let output = hgl(&[&command[..], &asked[..]].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+        assert_eq!(text(&output.stdout), said, "{command:?}");
+        let headers = stderr.matches("error[").count();
+        assert_eq!(headers, 1, "{command:?}: {stderr}");
+        assert!(
+            stderr.contains("error[constraint/denied.debug_print]")
+                && stderr.contains("app.hgl:7:"),
+            "{command:?}: {stderr}"
+        );
+    }
+}
+
+/// #435, TST-14: `hgl test` reports each call beside what else stops the
+/// run: an error of the source, and a name no test has.
+#[test]
+fn deny_debug_print_is_reported_beside_what_stops_a_test_run() {
+    let root = scratch("deny-prevented");
+    let print = "const fn a() { debug_print(\"a\") }\ntest ok { assert true }\n";
+    let wrong = write(
+        &root,
+        "wrong.hgl",
+        &format!("module demo.wrong\n{print}const fn b() -> i64 => \"no\"\n"),
+    );
+    let sound = write(&root, "sound.hgl", &format!("module demo.sound\n{print}"));
+    for (arguments, other) in [
+        (vec!["test", &wrong], "error[type/type.mismatch]"),
+        (
+            vec!["test", &sound, "--test", "nope"],
+            "no test is named `nope`",
+        ),
+    ] {
+        let output = hgl(&[arguments.as_slice(), &["--deny", "debug-print"]].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+        assert_eq!(text(&output.stdout), "no case was run\n");
+        for wanted in ["error[constraint/denied.debug_print]", other] {
+            assert_eq!(stderr.matches(wanted).count(), 1, "{arguments:?}: {stderr}");
+        }
+    }
+}
+
+/// #435: the cheat sheet's row and the example's README say what the check
+/// does to their sources.
+#[test]
+fn deny_debug_print_on_the_documents_sources() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let options = root.join("docs/cheat-sheet/options.hgl");
+    let source = fs::read_to_string(&options).unwrap();
+    // The call stands under the comment that says what rejects it.
+    let line = source
+        .lines()
+        .position(|line| line.contains("`hgl check --deny debug-print` rejects this call"))
+        .expect("the source says what the check does") as u64
+        + 1;
+    let (status, report) = json_check(&[&argument(&options), "--deny", "debug-print"]);
+    assert_eq!(status, Some(1), "{report}");
+    assert_eq!(denied_at(&report), [(line, 4)], "{report}");
+
+    let example = argument(&root.join("examples/backtest-and-live"));
+    let (status, report) = json_check(&[&example, "--deny", "debug-print"]);
+    assert_eq!(status, Some(0), "{report}");
+}
+
+/// #435, UNIT-12: a function of the program's own that a parameter named
+/// `debug_print` holds is another function. A module (UNIT-12) or a named
+/// test (TST-2) may not declare the name, with the option or without it.
+#[test]
+fn deny_debug_print_leaves_a_function_of_the_same_name() {
+    let root = scratch("deny-own");
+    let own = write(
+        &root,
+        "own.hgl",
+        r#"module demo.own
+const fn twice(x: i64) -> i64 => x + x
+const fn apply(debug_print: const fn(i64) -> i64) -> i64 => debug_print(1)
+const fn used() -> i64 => apply(twice)
+"#,
+    );
+    let (status, report) = json_check(&[&own, "--deny", "debug-print"]);
+    assert_eq!(status, Some(0), "{report}");
+    assert!(denied_at(&report).is_empty(), "{report}");
+
+    for (name, source) in [
+        (
+            "module.hgl",
+            "module demo.taken\nconst fn debug_print(x: i64) -> i64 => x\n",
+        ),
+        (
+            "helper.hgl",
+            "module demo.helper\ntest t {\n    const fn debug_print(x: i64) -> i64 => x\n    assert true\n}\n",
+        ),
+    ] {
+        let taken = write(&root, name, source);
+        for deny in [&[][..], &["--deny", "debug-print"]] {
+            let (status, report) = json_check(&[&[taken.as_str()], deny].concat());
+            assert_eq!(status, Some(1), "{report}");
+            let entries = report["diagnostics"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{report}");
+            assert_eq!(entries[0]["code"], "name.duplicate", "{report}");
+        }
+    }
+}
+
+/// #435: every command that judges a program takes the option. It rejects
+/// before anything is written, built or run.
+#[test]
+fn deny_debug_print_rejects_in_every_command() {
+    let root = scratch("deny-commands");
+    let source = root.join("source");
+    write(&source, "log.hgl", PRINTS);
+    write(
+        &source,
+        "app.hgl",
+        "application demo.app\nfn entry() -> i64 => 1\neval entry()\n",
+    );
+    write(
+        &source,
+        "cases.hgl",
+        "module demo.cases\ntest holds { assert true }\n",
+    );
+    let source = argument(&source);
+    let out = root.join("out");
+    let written = argument(&out);
+    let test = "no case was run\n";
+    for (command, said) in [
+        (
+            vec!["emit", &source, "--out", &written],
+            "nothing written: the program is rejected\n",
+        ),
+        (vec!["test", &source], test),
+        (
+            vec!["test", &source, "--target", "hgraph", "--keep", &written],
+            test,
+        ),
+        (vec!["build", &source, "--out", &written], ""),
+        (
+            vec!["run", &source, "--keep", &written],
+            "not run: the program is rejected\n",
+        ),
+    ] {
+        let output = hgl(&[command.as_slice(), &["--deny", "debug-print"]].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+        assert_eq!(text(&output.stdout), said, "{command:?}");
+        let reported = stderr
+            .matches("error[constraint/denied.debug_print]")
+            .count();
+        assert_eq!(reported, 2, "{command:?}: {stderr}");
+        assert!(!out.join("modules").exists(), "{command:?}");
+    }
+}
+
+/// #435: a name no check has is an error of the command line, which lists
+/// the names there are. No source is read.
+#[test]
+fn deny_lists_its_names_for_an_unknown_one() {
+    for command in ["check", "test", "run", "emit", "build"] {
+        let output = hgl(&[command, "missing.hgl", "--deny", "print"]);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(
+            stderr.contains("invalid value 'print' for '--deny <NAME>'")
+                && stderr.contains("debug-print"),
+            "{stderr}"
+        );
+    }
+}
+
 /// CORE-11: `--open-calls` lists the calls a program could redirect, in place
 /// of the summary. Findings give exit status 1 and ordinary diagnostics
 /// still go to standard error.
