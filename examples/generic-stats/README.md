@@ -58,6 +58,9 @@ function compares two values of any struct field by field.
   is the reading's type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
+  lets it call `reduce(add_, fills)` without a start value. The example
+  supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
@@ -900,11 +903,12 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:291 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:300 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
+passed   executable  examples.generic_stats::totals_of_nonempty_batches
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
