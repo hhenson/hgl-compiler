@@ -1,7 +1,7 @@
 //! Requirement recursion, cached answers and replay decisions.
 //! The typing pass supplies resolved requirements and records diagnostics.
 
-use std::{num::NonZeroUsize, rc::Rc};
+use std::{collections::BTreeMap, num::NonZeroUsize, rc::Rc};
 
 use super::SourceUse;
 use hgl_diagnostics::{Diagnostic, Location};
@@ -11,7 +11,26 @@ use crate::hir;
 use crate::program::OperatorRef;
 use crate::types::{Argument, Type};
 
-pub(super) type ReplayVerdict = (Vec<Tested>, Option<bool>);
+/// GEN-16f: siblings can ask the same question with different exclusions.
+pub(super) type ReplayStep = (Tested, Option<(usize, usize)>);
+/// Log position before the test and the path that led to it.
+pub(super) type ReplayPath = (usize, Vec<ReplayStep>);
+
+/// GEN-16f: children are shared across visits to the same remaining
+/// candidates. Each incoming edge retains its own candidate chain.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ReplayVerdict {
+    chain: Vec<ReplayStep>,
+    verdict: Option<bool>,
+    children: Rc<[ReplayVerdict]>,
+}
+
+#[derive(Clone)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+struct RepeatAnswer {
+    answer: Answered,
+    children: Vec<ReplayVerdict>,
+}
 
 /// What answers a requirement: by candidate admission.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,8 +121,13 @@ pub(super) struct Asking {
 /// different candidates. Compare every viable context for a repeat.
 impl PartialEq for Asking {
     fn eq(&self, other: &Self) -> bool {
-        self.temporal == other.temporal
-            && self.callback == other.callback
+        self.temporal == other.temporal && self.same_inputs(other)
+    }
+}
+
+impl Asking {
+    fn same_inputs(&self, other: &Self) -> bool {
+        self.callback == other.callback
             && self.options.len() == other.options.len()
             && self
                 .options
@@ -120,8 +144,8 @@ pub(super) type Tested = (OperatorRef, Vec<Type>, Option<Type>, Asking);
 /// How many times one operator's requirement may be under test at once.
 /// Testing `requires add_(T, T)` tries the candidates of `add_`, one of
 /// which may state a requirement of its own, and so on. A test that comes
-/// back to a requirement still being tested does not hold
-/// (`Solver::under_test`), so candidates that require each other end, and
+/// back to the same requirement leaves out candidates already under
+/// test (GEN-16d), so candidates that require each other end, and
 /// a chain through distinct operators ends with the operators the program
 /// declares. Types that differ at each step need not: a list's text
 /// requires its element's, at any depth (FMT-5, #711), and `text<T>(T)`
@@ -177,11 +201,8 @@ struct SolverProgress {
     /// How many requirements were not told because a declaration of the
     /// operator they name is rejected where it is written (ERR-9).
     misdeclared: u32,
-    /// How many times a test of a requirement has come, with a
-    /// negation on the way, back to a requirement still being tested
-    /// in this reading (GEN-16). Each check that found one is not told,
-    /// and its call or requirement reports `requires.cycle`; the count
-    /// lets one reading hold several independent checks apart.
+    /// Negated repeats, direct ties and replay flips in this reading
+    /// (GEN-16e–f). The count keeps independent checks apart.
     cycles: u32,
     /// How many of `cycles` a replay found (`flip_check`, GEN-10,
     /// GEN-16), which no answer of a condition takes back.
@@ -267,6 +288,7 @@ pub(in crate::values) struct SolverMark {
     answered_len: Option<usize>,
     replay_len: Option<usize>,
     candidate: Option<(usize, usize)>,
+    held: Option<Location>,
 }
 
 /// The requirement tests a reading stands under (`Solver::reading_context`).
@@ -314,6 +336,23 @@ pub(in crate::values) struct Observed {
     found_below: bool,
 }
 
+/// GEN-16d: sibling candidates can share answers independent of the
+/// parent candidate. For consecutive positive repeats, permutations of
+/// the same exclusions leave the same choices. Keep those answers only
+/// for the lifetime of the test at the start of that run.
+#[derive(Default)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+struct RepeatReads {
+    depends_on_outer: bool,
+    replay_start: usize,
+    /// GEN-16f: an untold answer caused by a cycle, reusable only
+    /// while the same whole test still reports that cycle.
+    cycles: BTreeMap<Vec<(usize, usize)>, Option<Unjudged>>,
+    #[cfg(test)]
+    admissions: usize,
+    answers: BTreeMap<Vec<(usize, usize)>, RepeatAnswer>,
+}
+
 /// The readings being kept, innermost last, with what each has read,
 /// and which answer cache is in use. Rollback leaves them alone: what a
 /// reading read stays read. The rollback check compares the solver's
@@ -322,6 +361,7 @@ pub(in crate::values) struct Observed {
 #[cfg_attr(debug_assertions, derive(Debug))]
 struct Observers {
     stack: Vec<Observed>,
+    repeats: Vec<RepeatReads>,
     /// A stamp for the answer cache in use, new where a test installs one.
     answers: u64,
 }
@@ -337,7 +377,16 @@ impl PartialEq for Observers {
 // much as the readings they observe: the copy has none.
 impl Clone for Observers {
     fn clone(&self) -> Self {
-        Self::default()
+        // A witness trial inherits the active tests but starts with
+        // empty caches of its own.
+        Self {
+            repeats: self
+                .repeats
+                .iter()
+                .map(|_| RepeatReads::default())
+                .collect(),
+            ..Self::default()
+        }
     }
 }
 
@@ -441,6 +490,7 @@ pub(in crate::values) struct SolverSnapshot {
     under_test: (usize, u64),
     admission_answered: Option<(usize, u64)>,
     requirements_testing: (usize, u64, u64),
+    held: Option<Location>,
     test_root: Option<Location>,
     answering: bool,
     speculating: bool,
@@ -456,7 +506,7 @@ pub(in crate::values) struct Solver {
     progress: SolverProgress,
     /// The requirements being tested, outermost first: each operator
     /// with the types it is supplied and the output asked of it. A test
-    /// that comes back to one of them does not hold: see [`REQUIRING`].
+    /// may revisit one with fewer candidates (GEN-16d).
     under_test: Vec<Tested>,
     /// The answers already told of requirements one call's candidates
     /// asked while being admitted: two candidates of one call can state
@@ -526,6 +576,7 @@ impl Solver {
             progress: self.progress.clone(),
             answered_len: self.admission_answered.as_ref().map(Vec::len),
             replay_len: self.flip_run.as_ref().map(Vec::len),
+            held: self.requirements_testing.last().and_then(|test| test.held),
             candidate: self
                 .requirements_testing
                 .last()
@@ -556,6 +607,7 @@ impl Solver {
             #[cfg(debug_assertions)]
             let prev = test.candidate;
             test.candidate = mark.candidate;
+            test.held = mark.held;
             #[cfg(debug_assertions)]
             {
                 let index = self.requirements_testing.len() - 1;
@@ -606,6 +658,7 @@ impl Solver {
                 self.testing_track.hash,
                 self.candidate_hash,
             ),
+            held: self.requirements_testing.last().and_then(|test| test.held),
             test_root: self.test_root,
             answering: self.answering,
             speculating: self.speculating,
@@ -626,17 +679,9 @@ impl Solver {
     pub(in crate::values) fn reading_context(&self) -> Option<SolverContext> {
         self.keeps_readings().then(|| SolverContext {
             under_test: self.under_test.clone(),
-            // The candidate a frame tests is read only to record where a
-            // repeat leaves it out (`LeftOut`): a pure reading records
-            // none, and a trial's record is taken back with it.
-            requirements_testing: self
-                .requirements_testing
-                .iter()
-                .map(|testing| Testing {
-                    candidate: None,
-                    ..testing.clone()
-                })
-                .collect(),
+            // GEN-16d: a repeat reads the active candidates even
+            // when another reading has already recorded the cycle.
+            requirements_testing: self.requirements_testing.clone(),
             test_root: self.test_root,
             root: self.live_root(),
             left_out: self.left_out_keys().cloned().collect(),
@@ -689,7 +734,7 @@ impl Solver {
                     !self
                         .requirements_testing
                         .iter()
-                        .any(|testing| testing.same_requirement(absent))
+                        .any(|testing| testing.same_inputs(absent))
                 }) && observed
                     .absent_under_test
                     .iter()
@@ -712,6 +757,7 @@ impl Solver {
                         .zip(&context.requirements_testing)
                         .all(|(now, then)| {
                             now.same_requirement(then)
+                                && now.candidate == then.candidate
                                 && now.site == then.site
                                 && now.through_fields == then.through_fields
                                 && now.negated == then.negated
@@ -731,7 +777,7 @@ impl Solver {
                 None if observed
                     .absent
                     .iter()
-                    .any(|absent| absent.same_requirement(testing)) => {}
+                    .any(|absent| absent.same_inputs(testing)) => {}
                 None => observed.absent.push(Testing {
                     candidate: None,
                     ..testing.clone()
@@ -842,6 +888,12 @@ impl Solver {
         self.progress.past_requiring
     }
 
+    /// GEN-13d: substitution can hit the type-size bound before the
+    /// chain reaches the maximum number of nested requirements.
+    pub(super) fn note_requirement_limit(&mut self) {
+        self.progress.past_requiring += 1;
+    }
+
     /// Notes a requirement that no one candidate answers for every type a
     /// parameter of the body stands for (GEN-7b).
     pub(in crate::values) fn note_open_type(&mut self) {
@@ -888,6 +940,100 @@ impl Solver {
         NonZeroUsize::new(self.requirements_testing.len()).map(AdmissionFrame)
     }
 
+    /// GEN-16d: the selected call must answer its own requirements
+    /// under the same test that admitted it.
+    pub(super) fn candidate_test(
+        &self,
+        frame: Option<AdmissionFrame>,
+        candidate: (usize, usize),
+    ) -> Option<Box<Testing>> {
+        let test = self.requirements_testing.last()?;
+        (frame == self.admission_frame() && test.candidate == Some(candidate))
+            .then(|| Box::new(test.clone()))
+    }
+
+    /// GEN-16f: keep guard inputs only for a candidate whose repeat held.
+    pub(super) fn held_by(&self, owner: (usize, usize)) -> bool {
+        self.requirements_testing
+            .last()
+            .is_some_and(|test| test.candidate == Some(owner) && test.held.is_some())
+    }
+
+    /// GEN-16f: remember a successful direct repeat until the guard
+    /// settles. Only a tie including that reading can reverse it.
+    pub(super) fn note_held_repeat(&mut self) {
+        if self.answering || self.speculating {
+            return;
+        }
+        if let [.., parent, current] = self.requirements_testing.as_mut_slice()
+            && parent.candidate.is_some()
+            && parent.same_requirement(current)
+        {
+            parent.held = Some(current.site);
+        }
+    }
+
+    /// GEN-16d: a nested argument call or structural equality starts
+    /// its own selection. Keep the GEN-13 depth and diagnostic scope.
+    pub(super) fn swap_tests(&mut self, other: &mut Self) {
+        use std::mem::swap;
+        swap(
+            &mut self.requirements_testing,
+            &mut other.requirements_testing,
+        );
+        swap(&mut self.observers.repeats, &mut other.observers.repeats);
+        swap(&mut self.observers.answers, &mut other.observers.answers);
+        swap(&mut self.admission_answered, &mut other.admission_answered);
+        #[cfg(debug_assertions)]
+        {
+            swap(&mut self.testing_track, &mut other.testing_track);
+            swap(&mut self.candidate_hash, &mut other.candidate_hash);
+            swap(
+                &mut self.admission_answered_track,
+                &mut other.admission_answered_track,
+            );
+        }
+    }
+
+    /// GEN-16d, GEN-16f: only an active candidate is left out. In
+    /// the counted replay it competes without testing its guard again.
+    pub(in crate::values) fn repeated_candidate(
+        &self,
+        frame: Option<AdmissionFrame>,
+        candidate: (usize, usize),
+    ) -> Option<bool> {
+        let (current, outer) = self.requirements_testing.split_last()?;
+        if frame? != self.admission_frame()? {
+            return None;
+        }
+        let earlier = outer
+            .iter()
+            .rposition(|test| test.candidate == Some(candidate) && test.same_inputs(current))?;
+        // GEN-10g: a field path can return from a test or graph call
+        // through a value-only lookup. These are distinct requirements.
+        // Let the narrower lookup check the fields until repeat() sees
+        // the same requirement, instead of losing the struct candidate.
+        if !outer[earlier].same_requirement(current)
+            && self.requirements_testing[earlier + 1..]
+                .iter()
+                .any(|step| step.through_fields)
+        {
+            return None;
+        }
+        Some(
+            self.flip_verdict
+                .as_ref()
+                .is_some_and(|(key, counted)| *counted && *key == current.key()),
+        )
+    }
+
+    /// Keep the selected candidate active while constructing its nested
+    /// GEN-7e evidence. Admission may have tried another candidate last.
+    pub(super) fn push_selected(&mut self, key: Tested, candidate: (usize, usize)) {
+        self.testing_candidate(self.admission_frame(), candidate);
+        self.push_key(key);
+    }
+
     /// Associates the candidate with the active test owned by its admission (GEN-16).
     pub(in crate::values) fn testing_candidate(
         &mut self,
@@ -901,6 +1047,7 @@ impl Solver {
             #[cfg(debug_assertions)]
             let prev = self.requirements_testing[index].candidate;
             self.requirements_testing[index].candidate = Some(candidate);
+            self.requirements_testing[index].held = None;
             #[cfg(debug_assertions)]
             {
                 self.candidate_hash ^=
@@ -931,14 +1078,15 @@ impl Solver {
 
     // Replay pairs verdicts by the chain containing this test. The
     // ordinary check has no verdict log (GEN-10, GEN-16).
-    pub(super) fn replay_chain(&self, testing: &Testing) -> Option<Vec<Tested>> {
-        self.flip_run.is_some().then(|| {
-            self.requirements_testing
-                .iter()
-                .map(Testing::key)
-                .chain([testing.key()])
-                .collect()
-        })
+    pub(super) fn replay_chain(&self, testing: &Testing) -> Option<ReplayPath> {
+        let start = self.flip_run.as_ref()?.len();
+        let chain = self
+            .requirements_testing
+            .iter()
+            .chain([testing])
+            .map(|step| (step.key(), step.candidate))
+            .collect();
+        Some((start, chain))
     }
 }
 
@@ -969,15 +1117,24 @@ pub(super) struct Testing {
     /// the one left out there. `None` until the candidate's condition
     /// is read, and where no candidate is tested for it.
     pub(super) candidate: Option<(usize, usize)>,
+    /// A direct repeat which held with this candidate left out (GEN-16f).
+    pub(super) held: Option<Location>,
 }
 
 impl Testing {
     /// GEN-10: "the same requirement of the same types".
-    fn same_requirement(&self, other: &Testing) -> bool {
+    pub(super) fn same_requirement(&self, other: &Testing) -> bool {
+        self.asking.temporal == other.asking.temporal && self.same_inputs(other)
+    }
+
+    /// GEN-16b, GEN-16d: a graph and a value lookup can both reach
+    /// the same value candidate. Once it fits, its guard has the same
+    /// inputs even if the two lookups admit different candidate kinds.
+    fn same_inputs(&self, other: &Testing) -> bool {
         self.operator == other.operator
             && self.operands == other.operands
             && self.result == other.result
-            && self.asking == other.asking
+            && self.asking.same_inputs(&other.asking)
     }
 
     /// The requirement this step stands for, keyed as
@@ -996,15 +1153,10 @@ impl Testing {
 /// the requirement holds or does not hold where it is written, without a
 /// test, or the test goes on (GEN-10, GEN-16).
 pub(super) enum Step {
-    /// The repeat holds there: the test came to it through a
-    /// `field_types` view with no `!` on the way (GEN-10), or a
-    /// speculating run forces the counted way.
-    Hold,
-    /// The repeat does not hold there: the candidate is left out, so a
-    /// candidate does not answer its own requirement (GEN-16), or a
-    /// speculating run forces the left-out way.
-    Fail,
-    /// No repeat: the requirement is tested.
+    /// A field repeat has the GEN-10g verdict or its replay value.
+    /// A negated repeat has no verdict (GEN-16e).
+    Done(Option<bool>),
+    /// Test the requirement, leaving active candidates out (GEN-16d).
     Test,
 }
 
@@ -1053,13 +1205,34 @@ impl FlipRecord {
     /// GEN-10 and GEN-16 pair verdicts by their exact requirement chain.
     /// Only tests at or below the repeat's depth can flip the whole test.
     pub(super) fn flips(&self, left_out: &[ReplayVerdict], counted: &[ReplayVerdict]) -> bool {
-        left_out.iter().any(|(chain, verdict)| {
-            chain.len() >= self.depth
-                && *verdict == Some(true)
-                && counted
-                    .iter()
-                    .any(|(other, verdict)| other == chain && *verdict == Some(false))
-        })
+        // Compare each pair of shared subtrees once. The matching
+        // parent has already established the prefix. Its candidate
+        // (the edge leading to the child) still has to match.
+        let mut pending = vec![(left_out, counted, 0)];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some((left, right, prefix)) = pending.pop() {
+            if !seen.insert((left.as_ptr(), right.as_ptr(), prefix)) {
+                continue;
+            }
+            for a in left {
+                for b in right {
+                    if a.chain.get(prefix..) != b.chain.get(prefix..) {
+                        continue;
+                    }
+                    if a.chain.len() >= self.depth
+                        && a.verdict == Some(true)
+                        && b.verdict == Some(false)
+                    {
+                        return true;
+                    }
+                    if !a.children.is_empty() && !b.children.is_empty() {
+                        let next = a.chain.len().saturating_sub(1);
+                        pending.push((&a.children, &b.children, next));
+                    }
+                }
+            }
+        }
+        false
     }
 }
 
@@ -1086,6 +1259,7 @@ pub(super) struct RequirementAdmission {
     pub(super) frame: Option<AdmissionFrame>,
     tested: bool,
     pushed: bool,
+    fresh: bool,
     outer_cache: Option<Vec<(Tested, Answered)>>,
     #[cfg(debug_assertions)]
     outer_cache_track: Option<StackTrack>,
@@ -1120,6 +1294,10 @@ impl Solver {
             self.testing_track.push();
             self.candidate_hash ^= mix_candidate(index, test.candidate);
         }
+        self.observers.repeats.push(RepeatReads {
+            replay_start: self.flip_run.as_ref().map_or(0, Vec::len),
+            ..RepeatReads::default()
+        });
         self.requirements_testing.push(test);
         self.admission_frame().expect("just pushed a test")
     }
@@ -1127,6 +1305,7 @@ impl Solver {
     /// Ends the current named-requirement test.
     pub(super) fn pop_test(&mut self) {
         if let Some(popped) = self.requirements_testing.pop() {
+            self.observers.repeats.pop();
             #[cfg(debug_assertions)]
             {
                 let index = self.requirements_testing.len();
@@ -1179,10 +1358,11 @@ impl Solver {
         }
     }
 
-    /// Records a recursive requirement whose verdict changes under replay (GEN-16).
-    pub(super) fn count_cycle(&mut self) {
+    /// GEN-16f: only a completed replay commits a flip. A direct tie
+    /// still depends on the enclosing condition (GEN-15b).
+    pub(super) fn count_cycle(&mut self, replayed: bool) {
         self.progress.cycles += 1;
-        self.progress.flips += 1;
+        self.progress.flips += u32::from(replayed);
     }
 
     /// The cycles found before a `requires` is read.
@@ -1193,7 +1373,7 @@ impl Solver {
         }
     }
 
-    /// Takes back the repeats under a negation found since `mark`, by a
+    /// Takes back negated repeats and direct ties found since `mark` by a
     /// `requires` that has an answer without them (GEN-16e). False where
     /// none was found, or where a replay rejected a requirement too.
     pub(super) fn take_back_cycles(&mut self, mark: CycleMark) -> bool {
@@ -1229,27 +1409,53 @@ impl Solver {
         }
     }
 
-    /// A named requirement has a fresh answer cache. Only it and a call
-    /// that pushed a test can attach a candidate to the active test.
+    /// A consecutive repeat can reuse answers to independent questions
+    /// about a smaller type (FMT-5). The repeat itself uses only the
+    /// answers keyed by exclusions (GEN-16d).
     pub(super) fn begin_admission(
         &mut self,
         key: Option<&Tested>,
         step: Option<Testing>,
     ) -> RequirementAdmission {
+        let repeated = matches!(
+            self.requirements_testing.as_slice(),
+            [.., parent, current] if parent.same_requirement(current)
+        );
+        let fresh = key.is_some() && (!repeated || self.admission_answered.is_none());
+        // Count actual admissions, after the cache lookup, on the
+        // uninterrupted self-repeat paths of admission and replay (#2422).
+        #[cfg(test)]
+        if repeated
+            && !self.answering
+            && let Some((current, outer)) = self.requirements_testing.split_last()
+        {
+            let first = outer
+                .iter()
+                .rposition(|step| !step.same_requirement(current))
+                .map_or(0, |index| index + 1);
+            let root = &mut self.observers.repeats[first];
+            root.admissions += 1;
+            let work = if self.speculating {
+                &tests::REPLAY_WORK
+            } else {
+                &tests::ADMISSION_WORK
+            };
+            work.set(work.get().max(root.admissions));
+        }
         if let Some(key) = key {
             self.push_key(key.clone());
         }
         let tested = key.is_some();
         let pushed = step.map(|step| self.push_test(step)).is_some();
-        let outer_cache = tested
+        let outer_cache = fresh
             .then(|| self.admission_answered.replace(Vec::new()))
             .flatten();
         #[cfg(debug_assertions)]
-        let outer_cache_track = tested
+        let outer_cache_track = fresh
             .then(|| self.admission_answered_track.replace(StackTrack::default()))
             .flatten();
         let outer_answers = self.observers.answers;
-        if tested {
+        if fresh {
             self.observers.answers = next_stamp();
         }
         let frame = self.admission_frame().filter(|_| tested || pushed);
@@ -1257,6 +1463,7 @@ impl Solver {
             frame,
             tested,
             pushed,
+            fresh,
             outer_cache,
             #[cfg(debug_assertions)]
             outer_cache_track,
@@ -1266,13 +1473,15 @@ impl Solver {
 
     /// Ends admission and restores the enclosing test and answer cache.
     pub(super) fn end_admission(&mut self, admission: RequirementAdmission) {
-        if admission.tested {
+        if admission.fresh {
             self.admission_answered = admission.outer_cache;
             #[cfg(debug_assertions)]
             {
                 self.admission_answered_track = admission.outer_cache_track;
             }
             self.observers.answers = admission.outer_answers;
+        }
+        if admission.tested {
             self.pop_key();
         }
         if admission.pushed {
@@ -1280,9 +1489,97 @@ impl Solver {
         }
     }
 
+    /// A different intervening requirement can change the cycle and its
+    /// replay. Only share permutations within one positive run (GEN-16d).
+    fn repeat_set(&self) -> Option<(usize, Vec<(usize, usize)>)> {
+        let (current, outer) = self.requirements_testing.split_last()?;
+        if current.negated || current.through_fields {
+            return None;
+        }
+        let mut excluded = Vec::new();
+        for test in outer.iter().rev() {
+            if !test.same_requirement(current) {
+                break;
+            }
+            excluded.push(test.candidate?);
+            if test.negated || test.through_fields {
+                break;
+            }
+        }
+        if excluded.is_empty() {
+            return None;
+        }
+        excluded.sort_unstable();
+        Some((outer.len() - excluded.len(), excluded))
+    }
+
+    fn depends_on_outer(&self) -> bool {
+        let Some((current, outer)) = self.requirements_testing.split_last() else {
+            return false;
+        };
+        outer.iter().any(|test| test.same_inputs(current))
+            || self
+                .observers
+                .repeats
+                .last()
+                .is_some_and(|reads| reads.depends_on_outer)
+    }
+
+    /// GEN-16f: a tie can leave the next larger set untold as well.
+    /// Keep both outcomes when the cycle was the only change. The
+    /// diagnostic itself belongs to the root, never to this cache.
+    pub(super) fn cache_cycle(&mut self, mut before: SolverFootprint, why: Option<Unjudged>) {
+        if self.speculating || self.answering || self.cycles() <= before.cycles {
+            return;
+        }
+        before.cycles = self.cycles();
+        if before == self.footprint()
+            && let Some((root, excluded)) = self.repeat_set()
+        {
+            self.observers.repeats[root].cycles.insert(excluded, why);
+        }
+    }
+
+    /// Reuse a cycle only if its report survived condition rollback.
+    pub(super) fn reuse_cycle(&mut self, reported: impl FnOnce(Location) -> bool) -> bool {
+        if self.cycles() == 0 || self.answering || self.speculating {
+            return false;
+        }
+        if let Some((root, excluded)) = self.repeat_set()
+            && let Some(why) = self.observers.repeats[root].cycles.get(&excluded)
+            && self.root().is_some_and(reported)
+        {
+            if let Some(why) = why.clone() {
+                self.note_unjudged(why);
+            }
+            self.count_cycle(false);
+            return true;
+        }
+        false
+    }
+
     /// Saves an answer for the other candidates of this admission.
     pub(super) fn cache_answer(&mut self, key: Option<Tested>, answer: &Answered) {
-        if let (Some(key), Some(cache)) = (key, self.admission_answered.as_mut()) {
+        let Some(key) = key else {
+            return;
+        };
+        if let Some((root, excluded)) = self.repeat_set() {
+            let mut children = Vec::new();
+            if let Some(run) = &self.flip_run {
+                let start = self.observers.repeats.last().unwrap().replay_start;
+                children.extend_from_slice(&run[start..]);
+            }
+            let kept = RepeatAnswer {
+                answer: answer.clone(),
+                children,
+            };
+            self.observers.repeats[root].answers.insert(excluded, kept);
+            return;
+        }
+        if self.depends_on_outer() {
+            return;
+        }
+        if let Some(cache) = self.admission_answered.as_mut() {
             cache.push((key, answer.clone()));
             #[cfg(debug_assertions)]
             if let Some(track) = self.admission_answered_track.as_mut() {
@@ -1353,8 +1650,17 @@ impl Solver {
             .requirements_testing
             .iter()
             .rposition(|earlier| earlier.same_requirement(testing));
+        let first = self
+            .requirements_testing
+            .iter()
+            .position(|test| test.same_inputs(testing));
         if !self.observers.stack.is_empty() {
-            self.note_testing(testing, found);
+            self.note_testing(testing, first);
+        }
+        if let Some(first) = first {
+            for reads in self.observers.repeats.iter_mut().skip(first + 1) {
+                reads.depends_on_outer = true;
+            }
         }
         let earlier = found?;
         // The steps of the cycle: those tested after the test it comes
@@ -1380,13 +1686,9 @@ impl Solver {
         let key = testing.key();
         if let Some((forced_key, forced_holds)) = self.flip_verdict.as_ref()
             && *forced_key == key
+            && through_fields
         {
-            let step = if *forced_holds {
-                Step::Hold
-            } else {
-                Step::Fail
-            };
-            return Some((step, None));
+            return Some((Step::Done(Some(*forced_holds)), None));
         }
         // GEN-16: with a `!` on the way, the program rejects where the
         // whole test began. The test that began it is not told, so it
@@ -1397,17 +1699,15 @@ impl Solver {
             // reading never came to, and reports nothing of its own.
             let report_at = (!self.answering)
                 .then(|| self.test_root.unwrap_or(self.requirements_testing[0].site));
-            return Some((Step::Test, report_at));
+            return Some((Step::Done(None), report_at));
         }
         // GEN-10: through `field_types` with no `!` on the way, it holds
-        // there. GEN-16: any other repeat does not hold there: the
-        // candidate is left out, and `answered` tells the
-        // requirement unmet, or a requirement the declaration states
-        // (GEN-7) answers it. Either way, a repeat with a requirement
+        // there. GEN-16d: otherwise test the remaining candidates.
+        // Either way, a repeat with a requirement
         // tested on the way may flip that requirement's test, which
         // `flip_check` rejects where it does.
         let step = if through_fields {
-            Step::Hold
+            Step::Done(Some(true))
         } else {
             Step::Test
         };
@@ -1463,8 +1763,32 @@ impl Solver {
         if !self.observers.stack.is_empty() {
             self.note_under_test(key);
         }
-        if self.under_test.contains(key) {
+        // A recursive public contract can recur before admission
+        // reaches any candidate's guard. There is no smaller set to try.
+        if let Some((current, outer)) = self.requirements_testing.split_last()
+            && outer
+                .iter()
+                .any(|test| test.candidate.is_none() && test.same_requirement(current))
+            && self.under_test.contains(key)
+        {
             return Some(Some(Answered::Unmet));
+        }
+        // GEN-16d: solve the smaller candidate set even when this
+        // operator and these types are already on the stack.
+        if !reread
+            && let Some((root, excluded)) = self.repeat_set()
+            && let Some(answer) = self.observers.repeats[root].answers.get(&excluded)
+        {
+            if let Some(run) = &mut self.flip_run {
+                run.extend_from_slice(&answer.children);
+                #[cfg(debug_assertions)]
+                if let Some(track) = self.flip_run_track.as_mut() {
+                    for _ in &answer.children {
+                        track.push();
+                    }
+                }
+            }
+            return Some(Some(answer.answer.clone()));
         }
         // GEN-13: types that differ at each step, a list in a list,
         // are not a return. One operator's requirement is under test
@@ -1481,7 +1805,7 @@ impl Solver {
             for observed in &mut self.observers.stack {
                 observed.found_below = true;
             }
-            self.progress.past_requiring += 1;
+            self.note_requirement_limit();
             return Some(None);
         }
         // Two candidates of one call can state the same requirement:
@@ -1495,6 +1819,7 @@ impl Solver {
         // cannot say, a zero-operand requirement has none. The caller
         // says so in `reread`, with other reasons to descend again.
         if !reread
+            && !self.depends_on_outer()
             && let Some((index, answer)) = self
                 .admission_answered
                 .as_ref()
@@ -1518,11 +1843,17 @@ impl Solver {
     /// the chain of requirements it stands under, for
     /// `flip_check` to pair the two ways (GEN-10, GEN-16).
     /// `None` is a test no verdict was told of.
-    pub(super) fn record_verdict(&mut self, chain: Option<Vec<Tested>>, verdict: Option<bool>) {
-        if let (Some(run), Some(chain)) = (&mut self.flip_run, chain) {
-            run.push((chain, verdict));
+    pub(super) fn record_verdict(&mut self, path: Option<ReplayPath>, verdict: Option<bool>) {
+        if let (Some(run), Some((start, chain))) = (&mut self.flip_run, path) {
+            let children = run.split_off(start).into();
+            run.push(ReplayVerdict {
+                chain,
+                verdict,
+                children,
+            });
             #[cfg(debug_assertions)]
             if let Some(track) = self.flip_run_track.as_mut() {
+                track.truncate(start);
                 track.push();
             }
         }
@@ -1533,6 +1864,51 @@ impl Solver {
 mod tests {
     use super::*;
     use hgl_source::{SourceMap, Span};
+
+    thread_local! {
+        /// Most repeated admissions in one ordinary positive run.
+        pub(super) static ADMISSION_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Most repeated admissions in one uninterrupted replay path group.
+        pub(super) static REPLAY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    // GEN-16d–f: q schedules replay. Four direct guards have 15
+    // nonempty exclusion sets, but 64 ordered paths without reuse.
+    #[test]
+    fn replay_admits_each_remaining_set_once() {
+        let source = concat!(
+            "operator p<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n",
+            "operator q<T>(x: T) -> i64\n",
+            "impl const fn q<T>(x: T) -> i64 requires p(T, T, T, T) -> i64 => 0\n",
+            "impl const fn p<B, C, D>(a: i64, b: B, c: C, d: D) -> i64\n",
+            "    requires p(i64, B, C, D) -> i64 => 1\n",
+            "impl const fn p<A, C, D>(a: A, b: i64, c: C, d: D) -> i64\n",
+            "    requires p(A, i64, C, D) -> i64 => 2\n",
+            "impl const fn p<A, B, D>(a: A, b: B, c: i64, d: D) -> i64\n",
+            "    requires p(A, B, i64, D) -> i64 => 3\n",
+            "impl const fn p<A, B, C>(a: A, b: B, c: C, d: i64) -> i64\n",
+            "    requires p(A, B, C, i64) -> i64 => 4\n",
+            "impl const fn p<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n",
+            "    requires q(A) -> i64 => 5\n",
+            "const fn probe() -> i64 => p(1, 2, 3, 4)\n",
+        );
+        let reset = || REPLAY_WORK.set(0);
+        let measure = || REPLAY_WORK.get();
+        let (diagnostics, work) = crate::tests::analyse_with_core(source, reset, measure);
+        assert_eq!(work, 15, "{diagnostics:?}");
+
+        // With an unconditional fallback, the last two guards tie.
+        // Ordinary admission must share that cycle and the larger
+        // sets it leaves untold, just as it shares a definite answer.
+        let tied = source.replace("\n    requires q(A) -> i64 => 5", " => 5");
+        let reset = || ADMISSION_WORK.set(0);
+        let measure = || ADMISSION_WORK.get();
+        let (diagnostics, work) = crate::tests::analyse_with_core(&tied, reset, measure);
+        assert_eq!(work, 15, "{diagnostics:?}");
+        let cycle = hgl_diagnostics::Code::Catalogued(crate::codes::REQUIRES_CYCLE);
+        let reports = diagnostics.as_slice().iter().filter(|d| d.code == cycle);
+        assert_eq!(reports.count(), 1, "{diagnostics:?}");
+    }
 
     fn site() -> Location {
         let mut sources = SourceMap::new();
@@ -1561,7 +1937,42 @@ mod tests {
             through_fields: false,
             negated: false,
             candidate: None,
+            held: None,
         }
+    }
+
+    // GEN-16d: the two orders reach one subproblem. A different
+    // exclusion, a forced reread or a fresh root cannot use its result.
+    #[test]
+    fn positive_repeats_share_only_the_same_remaining_candidates() {
+        let mut solver = Solver::default();
+        let root = solver.push_test(testing(0));
+        let descend = |solver: &mut Solver, first, second| {
+            solver.testing_candidate(Some(root), (0, first));
+            let next = solver.push_test(testing(0));
+            solver.testing_candidate(Some(next), (0, second));
+            solver.push_test(testing(0));
+        };
+        descend(&mut solver, 1, 2);
+        solver.cache_answer(Some(key(0)), &Answered::Unmet);
+        solver.pop_test();
+        solver.pop_test();
+        descend(&mut solver, 2, 1);
+        assert_eq!(
+            solver.known_answer(&key(0), false),
+            Some(Some(Answered::Unmet))
+        );
+        assert_eq!(solver.known_answer(&key(0), true), None);
+        solver.pop_test();
+        solver.pop_test();
+        descend(&mut solver, 1, 3);
+        assert_eq!(solver.known_answer(&key(0), false), None);
+        solver.pop_test();
+        solver.pop_test();
+        solver.pop_test();
+        solver.push_test(testing(0));
+        descend(&mut solver, 1, 2);
+        assert_eq!(solver.known_answer(&key(0), false), None);
     }
 
     // GEN-16: a discarded public check cannot supply an answer to the
@@ -1591,24 +2002,62 @@ mod tests {
         assert_eq!(solver.admission_answered, Some(original));
     }
 
+    fn leaf(chain: Vec<ReplayStep>, verdict: Option<bool>) -> ReplayVerdict {
+        ReplayVerdict {
+            chain,
+            verdict,
+            children: Rc::default(),
+        }
+    }
+
+    // GEN-16f: a reused subtree can have been built in the opposite
+    // order. Match its incoming path and the candidate asking the child.
+    #[test]
+    fn replay_rebases_cached_children_on_the_visiting_chain() {
+        let record = FlipRecord {
+            key: key(0),
+            site: site(),
+            through_fields: false,
+            depth: 4,
+        };
+        let branch = |order: [usize; 2], candidate, verdict| {
+            let mut path = order.map(|id| (key(0), Some((0, id)))).to_vec();
+            path.push((key(0), Some((0, candidate))));
+            path.push((key(1), None));
+            let mut parent = leaf(
+                vec![
+                    (key(0), Some((0, 1))),
+                    (key(0), Some((0, 2))),
+                    (key(0), None),
+                ],
+                None,
+            );
+            parent.children = Rc::from([leaf(path, Some(verdict))]);
+            parent
+        };
+        let left = [branch([1, 2], 3, true)];
+        assert!(record.flips(&left, &[branch([2, 1], 3, false)]));
+        assert!(!record.flips(&left, &[branch([2, 1], 4, false)]));
+    }
+
     // GEN-16: a speculative false verdict cannot flip the committed true verdict.
     #[test]
     fn rollback_discards_false_verdicts_from_a_replay_probe() {
-        let chain = vec![key(0), key(1)];
-        let left_out = [(chain.clone(), Some(true))];
+        let chain = vec![(key(0), None), (key(1), None)];
+        let left_out = [leaf(chain.clone(), Some(true))];
         let record = FlipRecord {
             key: key(1),
             site: site(),
             through_fields: false,
             depth: 2,
         };
-        let committed = (vec![key(0)], Some(true));
+        let committed = leaf(vec![(key(0), None)], Some(true));
         let mut solver = Solver {
             flip_run: Some(vec![committed.clone()]),
             ..Solver::default()
         };
         let probe = solver.mark();
-        solver.flip_run.as_mut().unwrap().push((chain, Some(false)));
+        solver.record_verdict(Some((1, chain)), Some(false));
         assert!(record.flips(&left_out, solver.flip_run.as_ref().unwrap()));
         solver.restore(&probe);
         let verdicts = solver.flip_run.unwrap();
@@ -1655,15 +2104,19 @@ mod tests {
             through_fields: false,
             depth: 2,
         };
-        let chain = vec![key(0), key(1)];
-        let left_out = [(chain.clone(), Some(true)), (vec![key(0)], Some(true))];
+        let chain = vec![(key(0), Some((0, 3))), (key(1), None)];
+        let left_out = [
+            leaf(chain.clone(), Some(true)),
+            leaf(vec![(key(0), None)], Some(true)),
+        ];
         let unrelated = [
-            (vec![key(0), key(2)], Some(false)),
-            (vec![key(0)], Some(false)),
+            leaf(vec![(key(0), Some((0, 3))), (key(2), None)], Some(false)),
+            leaf(vec![(key(0), Some((0, 4))), (key(1), None)], Some(false)),
+            leaf(vec![(key(0), None)], Some(false)),
         ];
         assert!(!record.flips(&left_out, &unrelated));
-        assert!(!record.flips(&left_out, &[(chain.clone(), None)]));
-        assert!(record.flips(&left_out, &[(chain, Some(false))]));
+        assert!(!record.flips(&left_out, &[leaf(chain.clone(), None)]));
+        assert!(record.flips(&left_out, &[leaf(chain, Some(false))]));
     }
 
     // GEN-13 and GEN-16: a discarded read restores the counters and repeat records
@@ -1804,7 +2257,7 @@ mod tests {
         let base2 = solver.snapshot();
         let replay = solver.begin_replay(key(2), true);
         assert_ne!(solver.snapshot(), base2);
-        solver.record_verdict(Some(vec![key(2)]), Some(true));
+        solver.record_verdict(Some((0, vec![(key(2), None)])), Some(true));
         assert_ne!(solver.snapshot(), base2);
         solver.end_replay(replay);
         assert_eq!(solver.snapshot(), base2);
@@ -1836,7 +2289,7 @@ mod tests {
         solver.note_open_type();
         solver.note_provisional();
         solver.note_misdeclared();
-        solver.count_cycle();
+        solver.count_cycle(true);
         solver.note_unjudged(Unjudged {
             member_report: None,
             candidate: (0, 2),
