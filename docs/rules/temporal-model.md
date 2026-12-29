@@ -271,11 +271,12 @@ hgraph: partial
   them), a `ref` result, a result with fewer than two potential writes counted across the
   selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
   through `valid`, `all_valid`, `last_modified` and
-  `invalidate`, such as a whole dictionary read. The count is static, the most writes
-  along one path through the handlers: mutually exclusive handlers add their writes where a
-  path continues from one to the next, `invalidate(out)` counts as one, and a `return`
-  ends its path, so two handlers that each only return count one. A read in `stop` changes
-  neither.
+  `invalidate`, such as a whole dictionary read. The count is the static maximum
+  along one evaluation path. Runtime condition conjuncts count in short-circuit
+  order before the body. Actions already taken still count along paths that
+  continue into later handlers after a conjunct fails. `invalidate(out)` counts
+  as one action, and a `return` ends its path, so two handlers that each only
+  return count one. A read in `stop` affects neither the count nor eligibility.
 - A key removed and set again in one evaluation starts a new entry on either path: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
