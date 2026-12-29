@@ -4,6 +4,9 @@
 use crate::common;
 
 use common::as_annotated;
+use hgl_analyser::analyse;
+use hgl_diagnostics::{Diagnostics, Location};
+use hgl_source::SourceMap;
 
 /// EXPR-34, conditions 1, 3 and 4: a test of a value, the struct that it
 /// proves on each path, and where the paths meet.
@@ -99,6 +102,175 @@ fn the_types_of_a_branch_are_judged_however_the_instance_is_reached() {
         "is_tests.reached.hgl",
         include_str!("fixtures/is_tests.reached.hgl"),
     );
+}
+
+/// The reports of `text`, a whole module, with their related places.
+fn analysed(text: &str) -> Diagnostics {
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut files = common::with_core(&mut sources, text, &mut diagnostics);
+    for file in &mut files[1..] {
+        file.compiler_supplied = true;
+    }
+    analyse(&files, &mut diagnostics);
+    diagnostics
+}
+
+/// GEN-7p, UNIT-8: a `requires` that fails behind a default argument is told
+/// at the call that omits it, and names each instance from there in. Two calls
+/// that reach one instance each have their own path to it.
+#[test]
+fn a_requires_behind_a_default_names_the_calls_that_led_to_it() {
+    let program = |given: &str| {
+        format!(
+            r#"module m
+abstract struct Shape {{ name: str }}
+struct Round : Shape {{ radius: f64 }}
+struct Square : Shape {{ side: f64 }}
+struct Held<V> requires V is Round {{ v: V }}
+struct Outer<U> {{ inner: Held<U>? }}
+const ROUND: Round = Round(name: "r", radius: 1.0)
+const SQUARE: Square = Square(name: "s", side: 1.0)
+const fn held<T>() -> i64 {{
+    if T is Shape {{ let w: Outer<T>? = null }}
+    return 0
+}}
+const fn default_held<T>(x: T, n: i64 = held<T>()) -> i64 => n
+const fn other_held<T>(x: T, n: i64 = held<T>()) -> i64 => n
+const FIRST: i64 = default_held({given})
+const SECOND: i64 = other_held({given})
+"#
+        )
+    };
+    let accepted = analysed(&program("ROUND"));
+    assert!(accepted.is_empty(), "{accepted:?}");
+
+    let text = program("SQUARE");
+    let rejected = analysed(&text);
+    let written = |at: Location| &text[at.span.start as usize..at.span.end as usize];
+    let mut calls = Vec::new();
+    for report in rejected.as_slice() {
+        assert_eq!(report.code.as_str(), "requires.unmet", "{rejected:?}");
+        let told = |message: &str| {
+            let mut related = report.related.iter();
+            related.any(|label| label.message.starts_with(message))
+        };
+        assert!(told("the condition that does not hold"), "{rejected:?}");
+        assert!(told("`Held` is called here"), "{rejected:?}");
+        let instances: Vec<_> = report
+            .related
+            .iter()
+            .filter_map(|label| {
+                let made = label
+                    .message
+                    .strip_prefix("this call makes the instance ")?;
+                Some((written(label.location), made))
+            })
+            .take(2)
+            .collect();
+        calls.push((written(report.primary), instances));
+    }
+    calls.sort();
+    let inner = ("held<T>()", "`held<Square>`");
+    assert_eq!(
+        calls,
+        ["default_held", "other_held"].map(|name| {
+            let outer = text.find(&format!("{name}(SQUARE)")).unwrap();
+            let outer = &text[outer..outer + name.len() + "(SQUARE)".len()];
+            let made = match name {
+                "default_held" => "`default_held<Square>`",
+                _ => "`other_held<Square>`",
+            };
+            (outer, vec![(outer, made), inner])
+        }),
+        "{rejected:?}"
+    );
+}
+
+/// GEN-7p, ERR-9: each application that fails under one outside call is told
+/// with its own path. One that two paths reach is told once with both, and
+/// what a rejected struct's own fields apply is not told.
+#[test]
+fn each_application_under_one_call_is_told_with_its_path() {
+    let program = |applied: &str| {
+        format!(
+            r#"module m
+abstract struct Shape {{ name: str }}
+struct Round : Shape {{ radius: f64 }}
+struct Square : Shape {{ side: f64 }}
+struct Held<V> requires V is Round {{ v: V }}
+struct Tall<V> requires V is Round {{ v: V }}
+struct Left<U> {{ inner: Held<U>? }}
+struct Right<U> {{ inner: Held<U>? }}
+struct Both<U> {{ left: Left<U>?
+ right: Right<U>? }}
+struct Twin<U> {{ first: Held<U>?
+ second: Held<U>? }}
+struct Mixed<U> {{ held: Held<U>?
+ tall: Tall<U>? }}
+struct Strict<U> requires U is Round {{ inner: Held<U>? }}
+struct Wrapped<U> {{ strict: Strict<U>? }}
+const SQUARE: Square = Square(name: "s", side: 1.0)
+const fn held<T>() -> i64 {{
+    if T is Shape {{ let w: {applied}<T>? = null }}
+    return 0
+}}
+const fn first<T>() -> i64 => held<T>()
+const fn second<T>() -> i64 => held<T>()
+const fn once<T>(x: T, n: i64 = held<T>()) -> i64 => n
+const fn twice<T>(x: T, a: i64 = first<T>(), b: i64 = second<T>()) -> i64 => a + b
+"#
+        )
+    };
+    // What each report applies, and the struct whose field applies it.
+    for (applied, wanted) in [
+        ("Both", vec![("Held", "Left"), ("Held", "Right")]),
+        ("Twin", vec![("Held", "Twin"), ("Held", "Twin")]),
+        ("Mixed", vec![("Held", "Mixed"), ("Tall", "Mixed")]),
+        ("Wrapped", vec![("Strict", "Wrapped")]),
+    ] {
+        let text = program(applied) + "const FAILS: i64 = once(SQUARE)\n";
+        let rejected = analysed(&text);
+        let mut found = Vec::new();
+        let mut places = Vec::new();
+        for report in rejected.as_slice() {
+            assert_eq!(report.code.as_str(), "requires.unmet", "{rejected:?}");
+            let at = report.primary.span;
+            assert_eq!(&text[at.start as usize..at.end as usize], "once(SQUARE)");
+            let says = |message: &str| report.related.iter().any(|part| part.message == message);
+            for instance in ["once", "held", applied] {
+                let made = format!("this call makes the instance `{instance}<Square>`");
+                assert!(says(&made), "{instance}: {rejected:?}");
+            }
+            for &(name, within) in &wanted {
+                let made = format!("this call makes the instance `{within}<Square>`");
+                let place = (report.related.iter()).find(|part| {
+                    part.message
+                        .starts_with(&format!("`{name}` is called here"))
+                });
+                if let Some(place) = place.filter(|_| says(&made))
+                    && !places.contains(&place.location)
+                {
+                    places.push(place.location);
+                    found.push((name, within));
+                }
+            }
+        }
+        found.sort_unstable();
+        assert_eq!(rejected.len(), wanted.len(), "{applied}: {rejected:?}");
+        assert_eq!(found, wanted, "{applied}: {rejected:?}");
+    }
+
+    let rejected = analysed(&(program("Left") + "const FAILS: i64 = twice(SQUARE)\n"));
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    for instance in ["twice", "first", "second", "held", "Left"] {
+        let made = format!("this call makes the instance `{instance}<Square>`");
+        let related = &rejected.as_slice()[0].related;
+        assert!(
+            related.iter().any(|part| part.message == made),
+            "{instance}: {rejected:?}"
+        );
+    }
 }
 
 /// CTRL-16, GEN-7j: so they are where the instance's arguments alone select no
@@ -342,6 +514,18 @@ fn a_configured_link_proves_nothing_in_its_right_operand() {
         "is_tests.configured_proofs.hgl",
         include_str!(
             "../../../hgl_cli/tests/hgraph/fixtures/full/types/is_tests.configured_proofs.hgl"
+        ),
+    );
+}
+
+/// EXPR-20, ERR-3, EXPR-34, TIME-4: a configured link proves no result
+/// variant, struct or input validity on the right or in the selected branch.
+#[test]
+fn configured_values_require_independent_guards() {
+    as_annotated(
+        "examples.configured_values.hgl",
+        include_str!(
+            "../../../hgl_cli/tests/hgraph/fixtures/full/graph/examples.configured_values.hgl"
         ),
     );
 }

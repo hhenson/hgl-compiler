@@ -110,8 +110,8 @@ the same with Cargo: see [The hgl-rust target](cli.md#the-hgl-rust-target).
 An integration test is left out of a run (TST-17): it is no case of the
 run, and is not listed. `--integration` asks for them all, and `--test`
 with its name asks for that one. `--integration-only` selects integration
-tests and their rejection cases. It excludes standalone rejection cases
-and cannot be combined with `--integration`.
+tests and their rejection cases alongside declaration-, import-, and
+file-owned rejection cases. It cannot be combined with `--integration`.
 
 Repeat `--test-path PATH` to select cases in several files or directories.
 A directory includes its subdirectories and sources reached through links
