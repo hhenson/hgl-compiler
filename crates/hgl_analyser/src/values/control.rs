@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::expressions::ExpressionFit;
-use super::fit::{not_null, nullable, open, open_slot, widen_tail};
+use super::fit::{no_context, not_null, nullable, open, pending_box, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
@@ -765,7 +765,7 @@ impl<'a> Typer<'a> {
         // The place says what a branch's value is, when it says. With
         // nothing said, a branch that is `null` or `.member` takes its
         // type from the other branch, which is then read first.
-        let told = expected.is_some_and(|expected| !open(expected));
+        let told = expected.is_some_and(|expected| !no_context(expected));
         // A place of `any` says nothing of the other branch, but a `null`
         // is no value of it (TYPE-8, TYPE-14), whatever that branch is.
         let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
@@ -816,6 +816,19 @@ impl<'a> Typer<'a> {
 
         let fixed_place = any && value_use.is_used()
             || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
+        // CTRL-10, TYPE-8: box the selected arm before adding the missing
+        // path. The enclosing place reads the resulting optional box.
+        // TYPE-14, ERR-9: a rejected null has no type to box. Preserve
+        // that recovery type instead of manufacturing a checked read.
+        if any
+            && value_use.is_used()
+            && other.is_none()
+            && matches!(&then.outcome, Outcome::Value(ty) if !open(ty))
+        {
+            let boxed = Type::Scalar(Scalar::Any);
+            then.value = self.fit_input(then.value, &boxed, "the conditional's result");
+            then.outcome = Outcome::Value(boxed);
+        }
         let outcome = match (
             then.outcome.clone(),
             other.as_ref().map(|other| other.outcome.clone()),
@@ -829,7 +842,7 @@ impl<'a> Typer<'a> {
                     (Some(expected), Some(other)) if any && value_use.is_used() => {
                         for arm in [&mut then, other] {
                             let ty = &arm.value.ty;
-                            if matches!(ty, Type::Nullable(_)) || open_slot(ty) {
+                            if matches!(ty, Type::Nullable(_)) || pending_box(ty) {
                                 arm.value = self.fit_input(
                                     arm.value.clone(),
                                     expected,

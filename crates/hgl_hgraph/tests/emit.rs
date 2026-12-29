@@ -17,6 +17,7 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
@@ -2100,17 +2101,25 @@ fn windows_are_written() {
     }
 }
 
+/// The two arrival-delta checks inspect the same emitted program.
+fn window_trace() -> &'static Emitted {
+    static EMITTED: LazyLock<Emitted> = LazyLock::new(|| {
+        emit_with(
+            &[(
+                "demo.window_trace.hgl",
+                include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
+            )],
+            &hgl_hgraph::runtime::provides,
+        )
+    });
+    &EMITTED
+}
+
 /// TST-16, TYPE-11, TYPE-16, CEVAL-4: the store, eval and value helper
 /// agree on the arrival type even though a window holds a list.
 #[test]
 fn a_dictionary_trace_keeps_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted
@@ -2136,13 +2145,7 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
 /// their eval, their written traces and each written cell (#2072).
 #[test]
 fn list_and_tuple_traces_keep_the_window_arrival_delta() {
-    let emitted = emit_with(
-        &[(
-            "demo.window_trace.hgl",
-            include_str!("../../hgl_cli/tests/hgraph/fixtures/windows/demo.window_trace.hgl"),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
+    let emitted = window_trace();
     assert_eq!(emitted.reported, Vec::<String>::new());
     let contains = |part: &str| {
         emitted
@@ -4485,6 +4488,25 @@ fn an_instance_only_a_piece_left_out_asks_for_is_not_written() {
     );
 }
 
+/// GEN-8, CTRL-5. A nullable constant before a returning argument
+/// cannot fail. The second parameter has a default for UNIT-8.
+#[test]
+fn a_nullable_constant_can_precede_a_returning_argument() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+const fn second(limit: i64?, x: i64 = 0) -> i64 => x
+fn choose<const K: i64?>(cond: bool, x: i64, y: i64) -> i64 =>
+    second(K, if cond { return y } else { x })
+test returning_arg { assert eval choose<3>([true, false], [10, 20], [99, 99]) == [99, 20] }
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("returning_arg"), None);
+}
+
 /// EXPR-6 and ERR-12: a composed Boolean cannot guard the read of a
 /// nullable connection wired as an independent dependency.
 #[test]
@@ -4498,9 +4520,6 @@ fn either(x: i64?) -> bool => x == null || x > 3
 fn chained(enabled: bool, x: i64?) -> bool => enabled && null != x && x > 3
 fn generic_both<const n: i64?>(x: i64?) -> bool => x != n && x > 3
 fn generic_either<const n: i64?>(x: i64?) -> bool => x == n || x > 3
-const fn second(limit: i64?, x: i64) -> i64 => x
-fn choose<const K: i64?>(cond: bool, x: i64, y: i64) -> i64 =>
-    second(K, if cond { return y } else { x })
 fn grouped_both(enabled: bool, x: i64?) -> bool => (enabled && x != null) && x > 3
 fn grouped_either(enabled: bool, x: i64?) -> bool => (enabled || x == null) || x > 3
 fn grouped_other(enabled: bool, x: i64?, y: i64?) -> bool => (enabled && x != null) && y > 3
@@ -4512,7 +4531,6 @@ const fn scalar_both(x: i64?) -> bool => x != null && x > 3
 const fn scalar_either(x: i64?) -> bool => x == null || x > 3
 fn lifted_value(x: i64?) -> bool => scalar_either(x)
 
-test returning_arg { assert eval choose<3>([true, false], [10, 20], [99, 99]) == [99, 20] }
 test generic_and { assert eval generic_both<null>(x: [null, 5, 2]) == [false, true, false] }
 test generic_or { assert eval generic_either<null>(x: [null, 5, 2]) == [true, true, false] }
 test and_chain { assert eval both(x: [null, 5, 2]) == [false, true, false] }
@@ -4552,7 +4570,6 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
     }
     for test in [
         "unrelated",
-        "returning_arg",
         "grouped_unrelated",
         "mixed_connectives",
         "wrong_polarity",

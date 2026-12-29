@@ -31,7 +31,9 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
-use super::fit::{accepts_float, fitted_input_pattern, is_integer_literal, open, placed, whole};
+use super::fit::{
+    accepts_float, fitted_input_pattern, is_integer_literal, no_context, open, placed, whole,
+};
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
@@ -572,8 +574,9 @@ impl<'a> Typer<'a> {
         }
         let said_public = self.said_generics(call, &explicit, pack.as_ref())?;
         let mut found = said_public.clone();
-        let taken =
-            (call.expected).filter(|expected| self.modes.lifts_call(list.at()) && !open(expected));
+        let taken = call
+            .expected
+            .filter(|ty| self.modes.lifts_call(list.at()) && !no_context(ty));
         let binding = taken.map_or(PlaceBinding::Binds, |expected| {
             self.place_binding(operator, public, (&said_public, &said_public), expected)
         });
@@ -893,7 +896,7 @@ impl<'a> Typer<'a> {
                 .filter_map(|(at, arg)| Some((at, arg.as_ref()?)))
                 .collect();
             let ty = substitute_within(&public.parameters[slot].ty, &bindings);
-            if whole(&ty) && !open(&ty) && !mentions(&ty, &own) {
+            if whole(&ty) && !no_context(&ty) && !mentions(&ty, &own) {
                 schemas[slot] = Some(ty);
             } else {
                 schemas[slot] =
@@ -979,7 +982,7 @@ impl<'a> Typer<'a> {
             .collect();
         let brace_schemas = self.operator_brace_schemas(
             (request.call.operator, public),
-            request.call.expected.filter(|ty| !open(ty)),
+            request.call.expected.filter(|ty| !no_context(ty)),
             &request.found,
             &operands,
         );
@@ -1357,7 +1360,7 @@ impl<'a> Typer<'a> {
                 None
             },
             place: requested
-                .or(expected.filter(|expected| binding != PlaceBinding::Open && !open(expected))),
+                .or(expected.filter(|ty| binding != PlaceBinding::Open && !no_context(ty))),
             among: output.among,
             explicit_result: result_written,
             lifted: output.lifted.map(|lifted| lifted.asking(requested)),
@@ -1633,7 +1636,7 @@ impl<'a> Typer<'a> {
             // candidates apart: the `make()` of `[make()]` given to a
             // `list<i64>`. The tie is then not reported, and the call
             // has no type.
-            if selected.len() > 1 && expected.is_some_and(open) {
+            if selected.len() > 1 && expected.is_some_and(no_context) {
                 return None;
             }
             if selected.is_empty() && !function_errors.is_empty() {
