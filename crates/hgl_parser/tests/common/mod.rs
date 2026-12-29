@@ -15,7 +15,7 @@ use std::fs;
 
 use hgl_diagnostics::{Category, Diagnostics, render};
 use hgl_lexer::{Token, TokenKind, lex, literal};
-use hgl_parser::{Entry, Limits, SyntaxKind, SyntaxNode, outline, parse};
+use hgl_parser::{Comparisons, Entry, Limits, SyntaxKind, SyntaxNode, outline, parse};
 use hgl_source::SourceMap;
 pub use spec::hgl_blocks;
 use spec::{files_under, spec_root};
@@ -41,6 +41,8 @@ pub struct Finding {
 pub struct Outcome {
     /// The tree's root.
     pub tree: SyntaxNode,
+    /// Both readings of retained GEN-14 comparison forks.
+    pub comparisons: Comparisons,
     /// The diagnostics of both stages, in source order.
     pub findings: Vec<Finding>,
     /// The diagnostics as `hgl` prints them; empty when there are none.
@@ -85,7 +87,8 @@ pub fn run_within(limits: Limits, entry: Entry, text: &str) -> Outcome {
     let mut diagnostics = Diagnostics::new();
     let tokens = lex(&sources, file, &mut diagnostics);
     literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics).syntax();
+    let parsed = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+    let tree = parsed.syntax();
     diagnostics.sort_by_location();
 
     let source = sources.file(file);
@@ -123,6 +126,7 @@ pub fn run_within(limits: Limits, entry: Entry, text: &str) -> Outcome {
     };
     Outcome {
         tree,
+        comparisons: parsed.comparisons,
         findings,
         report,
     }
