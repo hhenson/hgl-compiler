@@ -2389,6 +2389,147 @@ fn boxed_values_do_not_implicitly_narrow() {
     }
 }
 
+/// TYPE-8, EXPR-5, ERR-3, ERR-5, CTRL-10, CTRL-12, GEN-8, UNIT-13.
+/// Each program must fail in analysis, even when no call evaluates it.
+#[test]
+fn a_box_is_a_known_type_in_operations_and_constants() {
+    for (source, code) in [
+        (
+            "const fn bogus_ok(p: any) -> bool => is_ok(p)",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn bogus_err(p: any) -> bool => is_err(p)",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn uncaught(r: result<i64, str>) -> result<i64, any> => ok(r + 1)",
+            "type/result.propagation_type",
+        ),
+        (
+            "const A: any = true\nconst fn pick<const N: i64>() -> i64 => N\n\
+             const fn crash() -> i64 => pick<A>()",
+            "type/type.mismatch",
+        ),
+        (
+            "const MISSING: any? = null\nconst BAD: any = MISSING",
+            "type/constant.failure",
+        ),
+        (
+            "const fn choose(c: bool, a: any) -> i64 {\n\
+                 let x = if c { a } else { 1 }\n return x\n}",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn each_box(p: any) {\n    for x in p { }\n}",
+            "type/type.mismatch",
+        ),
+    ] {
+        let checked = module(&format!("{source}\n"));
+        assert!(
+            checked.findings.iter().any(|finding| finding.code == code),
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-12, UNIT-8, GEN-8: MISSING is valid. Reading its payload fails.
+#[test]
+fn absent_boxes_fail_at_each_required_constant_read() {
+    for source in [
+        "const fn take<const N: any>() -> any => N\nconst fn bad() -> any => take<MISSING>()",
+        "const fn take<const N: any>() -> any => N\nconst fn bad() -> any => take(N: MISSING)",
+        "const fn pick<const N: any = MISSING>() -> any => N",
+        "const fn pick(x: any = MISSING) -> any => x",
+        "struct Holder { x: any = MISSING }",
+    ] {
+        let checked = module(&format!("const MISSING: any? = null\n{source}\n"));
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.code == "type/constant.failure"),
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-8, EXPR-5: a numeric payload does not supply numeric operators.
+#[test]
+fn constant_operators_do_not_read_through_a_box() {
+    for source in [
+        "struct Holder { xs: list<i64, A + 1> }",
+        "enum E { a = A + 1 }",
+        "const fn pick<const N: i64>() -> i64 => N\nconst fn bad() -> i64 => pick<A + 1>()",
+        "const fn pick<const N: bool>() -> bool => N\nconst fn bad() -> bool => pick<(A < 2)>()",
+        "const fn pick<const N: any>() -> any => N\nconst fn bad() -> any => pick<-A>()",
+    ] {
+        let checked = module(&format!("const A: any = 1\n{source}\n"));
+        assert!(checked.rejected, "{source}\n{}", checked.report);
+    }
+}
+
+/// TYPE-14 still rejects the key type. EXPR-9 and EXPR-22 should not
+/// also report distinct values as duplicates during recovery.
+#[test]
+fn distinct_optional_boxes_do_not_add_duplicate_reports() {
+    let checked = module(concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const BOX_I: any = NONE_I\n",
+        "const BOX_S: any = NONE_S\n",
+        "const fn members() -> set<any?> => {BOX_I, BOX_S, null}\n",
+        "const fn mapping() -> dict<any?, i64> => {BOX_I: 1, BOX_S: 2, null: 3}\n",
+    ));
+    assert!(checked.rejected, "{}", checked.report);
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code == "type/nullable.key"),
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-1, TYPE-12: an atomic parameter is not an ordinary value.
+/// GEN-6g, UNIT-8: a required any cannot inherit a literal null.
+#[test]
+fn boxing_does_not_relax_parameter_or_default_rules() {
+    let checked = module(concat!(
+        "const fn box_atomic<T>(x: atomic<T>) -> any => x\n",
+        "operator show(x: i64? = null) -> any\n",
+        "impl const fn show(x: any) -> any => x\n",
+        "const fn inherited() -> any => show()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:27 type/type.not_ordinary FN-1",
+            "m.hgl:5:32 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-8, EXPR-9: duplicates compare both the value and its contained type.
+#[test]
+fn boxed_constant_keys_keep_their_nullable_types() {
+    let checked = module(concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const ALIAS: any = NONE_I\n",
+        "const fn distinct() -> set<any> => {NONE_I, NONE_S}\n",
+        "const fn duplicate() -> set<any> => {NONE_I, ALIAS}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/set.duplicate_member");
+    assert!(checked.summary()[0].starts_with("m.hgl:6:"));
+}
+
 /// CTRL-11: "a `var` declared with no value is assigned after an `if`
 /// when every branch that does not return assigns it, so not by an `if`
 /// with no `else`; after a `switch` when every case that does not return

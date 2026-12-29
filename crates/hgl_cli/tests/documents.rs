@@ -8,7 +8,17 @@
 
 mod common;
 
-use common::checked::{
+#[allow(dead_code)]
+#[path = "common/checked.rs"]
+mod checked;
+#[allow(dead_code)]
+#[path = "common/markdown.rs"]
+mod markdown;
+#[allow(dead_code)]
+#[path = "common/rules.rs"]
+mod rules;
+
+use checked::{
     Checked, Document, architecture_stage_links, cheat_sheet, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
     examples_index, index, links, run_commands, shown_code, shown_places, sources_accepted,
