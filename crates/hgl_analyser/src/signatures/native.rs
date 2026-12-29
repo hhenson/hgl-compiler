@@ -6,18 +6,24 @@ use hgl_diagnostics::{Category, Diagnostics};
 use crate::body::terms::{Head, Predicate, Primitive};
 use crate::body::walk::own;
 use crate::body::{BodyStore, Slot, Term, Use, WrittenForm};
+use crate::declare::NativeCompletions;
 use crate::declared::{names_parameter, same_type, substitute_within};
-use crate::program::{Declaration, DeclarationKind, Program, Served};
+use crate::program::{Declaration, DeclarationKind, Module, Program, Served};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 use crate::{codes, error};
 
 /// A completing part must match one of the signatures of its name and role.
 pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
+        let mut implemented = NativeCompletions::default();
         for (own, (part, detail)) in module.declarations.iter().zip(&module.details).enumerate() {
             let Detail::Callable(written) = detail else {
                 continue;
             };
+            if matches!(part.kind, DeclarationKind::NativeCandidate(..)) {
+                check_duplicate_candidate(program, store, module, own, written, diagnostics);
+                continue;
+            }
             if !matches!(
                 part.kind,
                 DeclarationKind::NativeImplementation(_)
@@ -28,6 +34,8 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             }
             let declarations = module.declarations.iter().zip(&module.details).enumerate();
             let mut mismatch = None;
+            let mut compatible = 0;
+            let mut confirmed = None;
             for (index, (public, detail)) in declarations {
                 if part.name != public.name {
                     continue;
@@ -62,19 +70,46 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     let [public, part] = [index, own].map(|each| module.served.get(each));
                     serves_another((contract, public?), (written, part?))
                 };
-                let reason = difference(contract, written).or_else(served).or_else(|| {
-                    finite_constraints_differ(store, program, (public, contract), (part, written))
+                let reason = difference(contract, written, false)
+                    .or_else(served)
+                    .or_else(|| {
+                        finite_constraints_differ(
+                            store,
+                            program,
+                            (public, contract),
+                            (part, written),
+                        )
                         .then(|| {
                             "this declaration and its implementation admit different types".into()
                         })
-                });
-                let Some(reason) = reason else {
-                    mismatch = None;
-                    break;
-                };
-                mismatch.get_or_insert((public.at, reason));
+                    });
+                if let Some(reason) = reason {
+                    mismatch.get_or_insert((public.at, reason));
+                    continue;
+                }
+                compatible += 1;
+                if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_))
+                    && ((difference(contract, written, true).is_none()
+                        && known_same_constraints(
+                            store,
+                            program,
+                            (public, contract),
+                            (part, written),
+                        ))
+                        || repeats_signature(store, public, part))
+                {
+                    confirmed = Some(index);
+                }
             }
-            if let Some((at, reason)) = mismatch {
+            // A deferred comparison cannot establish which candidate this
+            // part implements. Record only a unique, confirmed completion.
+            if compatible == 1
+                && let Some(index) = confirmed
+            {
+                implemented.record(index, part, diagnostics);
+            } else if compatible == 0
+                && let Some((at, reason)) = mismatch
+            {
                 // NATIVE-2: a native declaration of the name and role
                 // exists, and the signature matches none of them.
                 diagnostics.emit(
@@ -95,9 +130,101 @@ pub(super) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
     }
 }
 
+/// NATIVE-2: exact written signatures establish identity even when the
+/// typed comparison defers symbolic parts. Defaults are outside the
+/// comparison (#517), as they are for typed signatures.
+fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration) -> bool {
+    let header = |declaration: &Declaration| {
+        let body = store.owner(declaration.owner?);
+        let start = declaration.at.span.start;
+        let end = body
+            .root(Slot::Contract)
+            .map_or(declaration.span().end, |contract| {
+                body.origin(contract.at).span.start
+            });
+        let fields = &body.declaration;
+        let defaults: Vec<_> = fields
+            .generics
+            .iter()
+            .chain(&fields.configuration)
+            .chain(&fields.parameters)
+            .filter_map(|binder| {
+                let assign = binder.assign.as_ref()?;
+                let end = body.origin(binder.at).span.end;
+                Some(assign.span.start..end)
+            })
+            .collect();
+        let mut tokens: Vec<_> = body.origins[..body.primary]
+            .iter()
+            .flat_map(|origin| &origin.tokens)
+            .map(|(_, token)| token)
+            .filter(|token| token.span.start >= start && token.span.end <= end)
+            .filter_map(|token| {
+                let text = if let Some(default) = defaults
+                    .iter()
+                    .find(|default| default.contains(&token.span.start))
+                {
+                    // LEX-17: a glued `>=` also closes the type.
+                    (token.span.start == default.start && &*token.text == ">=").then_some(">")?
+                } else {
+                    token.text.as_ref()
+                };
+                Some((token.span.start, text))
+            })
+            .collect();
+        tokens.sort_by_key(|&(start, _)| start);
+        Some(tokens)
+    };
+    let (Some(public), Some(part)) = (header(public), header(part)) else {
+        return false;
+    };
+    !public.is_empty()
+        && public
+            .iter()
+            .map(|&(_, text)| text)
+            .eq(part.iter().map(|&(_, text)| text))
+}
+
+/// NATIVE-2: report repeated candidate declarations with known equal signatures.
+fn check_duplicate_candidate(
+    program: &Program,
+    store: &BodyStore,
+    module: &Module,
+    own: usize,
+    written: &Signature,
+    diagnostics: &mut Diagnostics,
+) {
+    let part = &module.declarations[own];
+    let first = module.declarations[..own]
+        .iter()
+        .zip(&module.details[..own])
+        .find_map(|(earlier, detail)| {
+            let Detail::Callable(contract) = detail else {
+                return None;
+            };
+            (earlier.name == part.name
+                && earlier.kind == part.kind
+                && difference(contract, written, true).is_none()
+                && known_same_constraints(store, program, (earlier, contract), (part, written)))
+            .then_some(earlier.at)
+        });
+    if let Some(first) = first {
+        diagnostics.emit(
+            error(
+                Category::Name,
+                codes::NAME_DUPLICATE,
+                part.at,
+                format!("native candidate `{}` is declared twice", part.name),
+                "NATIVE-2",
+            )
+            .with_related(first, "first declared here"),
+        );
+    }
+}
+
 /// A known difference between the implementation and a public signature.
 /// Defaults belong to the public declaration and are outside this comparison.
-fn difference(contract: &Signature, written: &Signature) -> Option<String> {
+fn difference(contract: &Signature, written: &Signature, require_equal: bool) -> Option<String> {
     if contract.generics.len() != written.generics.len() {
         return Some("this declaration takes a different number of generic parameters".into());
     }
@@ -127,15 +254,27 @@ fn difference(contract: &Signature, written: &Signature) -> Option<String> {
         .collect();
     let types_differ = |public: &Type, part: &Type| {
         let dependent = |ty: &Type| ty.any_part(&dependent_signature_part, &|_| false);
+        let unread = |ty: &Type| {
+            ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
+                matches!(constant.value, ConstantValue::Unknown)
+            })
+        };
+        if require_equal && (unread(public) || unread(part)) {
+            return true;
+        }
         if dependent(public) || dependent(part) {
-            return false;
+            return require_equal;
         }
         let same = if map.is_empty() {
             same_type(public, part)
         } else {
             same_type(public, &substitute_within(part, &map))
         };
-        same == Some(false)
+        if require_equal {
+            same != Some(true)
+        } else {
+            same == Some(false)
+        }
     };
     for (public, part) in generics {
         let differs = match (&public.kind, &part.kind) {
@@ -282,6 +421,24 @@ fn dependent_signature_part(ty: &Type) -> bool {
         }
         _ => false,
     }
+}
+
+/// NATIVE-2: duplicates must agree on their constraints as well as their
+/// types. Only finite memberships have an equivalence check here.
+fn known_same_constraints(
+    store: &BodyStore,
+    program: &Program,
+    public: (&Declaration, &Signature),
+    part: (&Declaration, &Signature),
+) -> bool {
+    let known = |(declaration, signature): (&Declaration, &Signature)| {
+        let requires = declaration
+            .owner
+            .and_then(|owner| Some((owner, store.owner(owner).root(Slot::Requires)?)));
+        requires
+            .is_none_or(|requires| finite_membership(store, program, signature, requires).is_some())
+    };
+    known(public) && known(part) && !finite_constraints_differ(store, program, public, part)
 }
 
 /// NATIVE-2: compare finite type memberships by generic parameter position
