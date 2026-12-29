@@ -102,25 +102,31 @@ pub(crate) fn note_nodes(work: Work, value: &hgl_analyser::hir::Expr) {
 #[inline]
 pub(crate) fn note_statement(_: &hgl_analyser::hir::Stmt) {}
 
-/// Notes that `statement` is lowered in a run, by where it is in memory.
+/// Notes that `statement` is lowered in a run, by where it is in memory, while
+/// [`lowered_statements`] asks for it.
 #[cfg(test)]
 pub(crate) fn note_statement(statement: &hgl_analyser::hir::Stmt) {
-    STATEMENTS.with_borrow_mut(|statements| statements.push(std::ptr::from_ref(statement)));
+    STATEMENTS.with_borrow_mut(|statements| {
+        if let Some(statements) = statements {
+            statements.push(std::ptr::from_ref(statement));
+        }
+    });
 }
 
 /// The statements that `run` lowers in its runs, by where each is in memory: a
 /// copy is at another place than what it is of.
 #[cfg(test)]
 pub(crate) fn lowered_statements(run: impl FnOnce()) -> Vec<*const hgl_analyser::hir::Stmt> {
-    STATEMENTS.take();
+    STATEMENTS.set(Some(Vec::new()));
     run();
-    STATEMENTS.take()
+    STATEMENTS.take().unwrap_or_default()
 }
 
 #[cfg(test)]
 std::thread_local! {
-    static STATEMENTS: std::cell::RefCell<Vec<*const hgl_analyser::hir::Stmt>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    /// `None` where nothing asks for them, so that no other test keeps any.
+    static STATEMENTS: std::cell::RefCell<Option<Vec<*const hgl_analyser::hir::Stmt>>> =
+        const { std::cell::RefCell::new(None) };
     static COUNTS: std::cell::RefCell<std::collections::BTreeMap<Work, usize>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }

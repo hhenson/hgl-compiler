@@ -866,17 +866,26 @@ pub(crate) fn case_binding_reads<'a>(
     statements: &'a [Stmt],
     tail: Option<&'a Expr>,
 ) -> impl Fn(usize, LocalId) -> bool + 'a {
-    case_binding_reads_in(vec![statements], tail)
+    last_reads(statements.iter(), statements.len(), tail)
 }
 
 /// [`case_binding_reads`] over the lists of `segments`, one after another. A
 /// position counts the statements of all before it.
 pub(crate) fn case_binding_reads_in<'a>(
-    segments: Vec<&'a [Stmt]>,
+    segments: &'a [&'a [Stmt]],
+) -> impl Fn(usize, LocalId) -> bool + 'a {
+    let count = segments.iter().map(|segment| segment.len()).sum();
+    last_reads(segments.iter().copied().flatten(), count, None)
+}
+
+/// [`case_binding_reads`] of the `count` statements that `statements` gives.
+/// Nothing is allocated before the first lookup.
+fn last_reads<'a>(
+    statements: impl Iterator<Item = &'a Stmt> + Clone + 'a,
+    count: usize,
     tail: Option<&'a Expr>,
 ) -> impl Fn(usize, LocalId) -> bool + 'a {
     let last_uses = OnceCell::new();
-    let count: usize = segments.iter().map(|segment| segment.len()).sum();
     move |first, local| {
         note(Work::CaseRead);
         first < count + usize::from(tail.is_some())
@@ -893,8 +902,7 @@ pub(crate) fn case_binding_reads_in<'a>(
                         last.extend(read.drain(..).map(|local| (local, position)));
                         declared.clear();
                     };
-                    let statements = segments.iter().copied().flatten();
-                    for (position, statement) in statements.enumerate() {
+                    for (position, statement) in statements.clone().enumerate() {
                         #[cfg(test)]
                         CASE_READ_STATEMENT_VISITS.with(|visits| visits.set(visits.get() + 1));
                         index(position, std::slice::from_ref(statement), None);

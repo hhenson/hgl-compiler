@@ -255,7 +255,7 @@ fn run_lists<'s>(
     // Copied at the first statement that something can follow.
     let mut bound = Cow::Borrowed(site.bound);
     let mut lowered = Vec::new();
-    let reads = selection::case_binding_reads_in(segments.to_vec(), None);
+    let reads = selection::case_binding_reads_in(segments);
     let mut position = 0;
     for statements in segments {
         for (index, statement) in statements.iter().enumerate() {
