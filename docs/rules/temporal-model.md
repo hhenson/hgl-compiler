@@ -95,6 +95,10 @@ analyser: partial
 - `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
 - A sequence that names inputs is no selector's form (`endpoint.argument`)
 
+driver: done
+
+- Build, run and test commands report the surviving program's warnings on standard error. Reused native builds replay the warnings stored with the build.
+
 lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
