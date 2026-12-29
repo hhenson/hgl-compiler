@@ -529,6 +529,8 @@ hgraph: partial
   A keyed map preserves each window's own arrival and omits sampled
   windows from updates, including in the first cycle (END-3, MAP-10,
   #2035, hgl_spec#521).
+  A followed window copied into a fresh map entry keeps the value that leaves
+  in that cycle, by displacement or by age (END-9, #2141).
   A generic struct's window field whose value type or tick count is a
   parameter of the struct writes its bundle schema in the struct's template,
   so a struct that holds an instance names it (#1504).
