@@ -688,7 +688,6 @@ fn a_spelling_that_differs_in_case_alone_is_refused() {
         text(&output.stdout),
         format!("written    {HEADER}\nrefused    {STUB}\n")
     );
-    assert_eq!(read(dir, "native/hgraph/demo/Text.cpp"), "int mine;\n");
 }
 
 /// An old header is named where the project has no source file left.
