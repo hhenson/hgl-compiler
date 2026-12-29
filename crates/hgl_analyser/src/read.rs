@@ -567,6 +567,33 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
     }
 }
 
+/// UNIT-13: true where `size`, a list's or a window's size, has a call or a
+/// construction written in it, at any depth. A size admits operators on
+/// constants and parts of them, "and no call": a named constant may hold
+/// what a call gives. TYPE-18: `type(e)` does not evaluate `e`, so a call
+/// inside one gives the size nothing.
+pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
+    let mut seen = HashSet::new();
+    let mut pending = vec![size];
+    while let Some(used) = pending.pop() {
+        if !seen.insert(used.term) {
+            continue;
+        }
+        match body.term(used.term) {
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => return true,
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            } => {}
+            term => pending.extend(term.uses()),
+        }
+    }
+    false
+}
+
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.
 fn is_empty_collection(body: &OwnerBody, expression: Use) -> bool {
     let used = walk::ungrouped(body, expression);
