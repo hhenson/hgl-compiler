@@ -950,7 +950,9 @@ impl Handler<'_> {
                         let size = left.size();
                         left.after_list_delta(size)
                     }
-                    Type::List { size: Some(size), .. } => {
+                    Type::List {
+                        size: Some(size), ..
+                    } => {
                         let size = self.list_size_after_delta(arguments, Some(size), &left);
                         left.after_list_delta(size)
                     }
