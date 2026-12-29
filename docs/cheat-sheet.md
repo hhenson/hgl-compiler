@@ -25,6 +25,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`; `//`, `%` too | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance; `!=` too | `0.0`: exact | [NUM-4][num] |
+| `impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool`, `live &&{lenient: true} (bid // size > 1)` | A link with an option of your own candidate, in value code and a graph; <code>&#124;&#124;</code> too. Both sides are always evaluated and the left guards nothing on the right: write a guard with a plain `&&` or an `if` | a plain `&&` stops at a false left side in value code | [EXPR-20][expr], [EXPR-6][expr] |
 | `requires eq_{abs: f64}(T, T) -> bool` | A generic body may use `==` with `abs` | a warning at a use whose options it leaves out | [GEN-16][gen] |
 | `requires convert{invalid: STRICT}(T) -> i64` | A module constant supplies a generic value option | The candidate’s default when omitted | [GEN-16][gen] |
 | `london =={utc: true} utc` | The same instant, whatever the zone | `false` | [TYPE-2][types] |
@@ -40,7 +41,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `format{ticked: "!"}("{*} {*}", a, b)` | The mark `{*}` puts on what ticked | `"*"` | [FMT-9][fmt] |
 | `format{sample: 2}`, `format{trigger: beat}`, `format{sample: 1}("open {engine_time:%H:%M}")` | Each second line; one as `beat` ticks; with no inputs, one as the graph starts | `1`; when an argument ticks | [FMT-8][fmt] |
 | `format{print_delta: false}("{}", book)` | Whole, not the change; **not yet** ([core 423][c423]) | `true` | [FMT-8][fmt] |
-| `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked` | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
+| `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked`. `hgl check --deny debug-print` [rejects each call](architecture/cli.md#checks-a-project-can-switch-on) | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
 | `price{path: "venue.b"}(symbol)` | That instance of the service | the unnamed one | [SVC-3][svc] |
 | `approve{timeout: 5s}(cost)` | How long to wait for the reply | the declaration's | [SVC-7][svc] |
 | `burst{max_burst: 2}(wire("go"))` | At most so many arrivals in a cycle | all that wait | [SVC-16][svc] |
@@ -111,6 +112,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value | [EXPR-33][expr] |
 | `Side(n)`, `Side(name)` | The member with that number or name. An ordinary nullable or result argument reads its payload. | [TYPE-7][types] |
+| `levels[at]`, `levels[-1]` | In a graph, of a connection `levels: list<T>`: the connection at that position, which moves with a connected `at` and with the length. Below zero counts from the end. Outside the list it has no value; of a `list<T, N>` that raises `value.index_out_of_range` | [EXPR-7][expr], [GEN-21][gen] |
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
 | `delta<Quote>(ask: 3)` | A change, written out. A window given as `T` in a generic `delta<T>` publishes its arriving value | [TYPE-16][types], [GEN-1][gen] |

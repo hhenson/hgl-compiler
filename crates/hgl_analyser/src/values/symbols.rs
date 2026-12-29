@@ -739,7 +739,8 @@ impl<'a> Typer<'a> {
 
     /// EXPR-10, EXPR-13: `left &&{option: value} right`: the left operand,
     /// the configuration's entries and then the right operand. `read` is the
-    /// left operand where it has been read.
+    /// left operand where it has been read. EXPR-20: the call evaluates both
+    /// operands, so what the left one tests is not proved in the right one.
     fn configured_logic(
         &mut self,
         (operator, at): (BinaryOperator, Location),
@@ -766,11 +767,8 @@ impl<'a> Typer<'a> {
         };
         let first = self.fit(first, &BOOL, &what);
         let (entries, faulty) = self.configuration(operator.symbol(), config, identity);
-        let second = if self.modes.graph() {
-            self.configured_operand(operator, &first, &right, &what)
-        } else {
-            self.guarded_operand(operator, &first, &right, &what)
-        };
+        let second = self.read_source(&right, Some(&BOOL));
+        let second = self.fit(second, &BOOL, &what);
         let given = vec![Given::read(0, left, first), Given::read(1, right, second)];
         let faulty = faulty || self.results.diagnostics.len() != reported;
         self.configured_call(
@@ -778,47 +776,6 @@ impl<'a> Typer<'a> {
             (identity, at),
             (given, entries, faulty),
         )
-    }
-
-    /// The right operand of a configured connective in a graph. EXPR-6:
-    /// only a link of two values skips it, so `left` guards it only where
-    /// both are values. The call of a link with a connection evaluates
-    /// both. As in [`Typer::graph_logic`], a probe learns the category,
-    /// and a tree of links is read again once, not once for each level.
-    /// The guarded reading must be a value too, or it is taken back.
-    fn configured_operand(
-        &mut self,
-        operator: BinaryOperator,
-        left: &Expr,
-        right: &SourceUse,
-        what: &str,
-    ) -> Expr {
-        let probing = self.modes.probing_logic();
-        if !probing && self.category(left) == ValueCategory::Value {
-            let mark = self.mark();
-            let probe = self.with_position(Modes::PROBING_LOGIC, true, |typer| {
-                typer.read_source(right, Some(&BOOL))
-            });
-            let guarded = self.category(&probe) == ValueCategory::Value;
-            if !self.may_reread() {
-                return self.fit(probe, &BOOL, what);
-            }
-            self.take_back(mark, false);
-            if guarded {
-                let mark = self.mark();
-                let second = self.guarded_operand(operator, left, right, what);
-                // GEN-5: a narrowed operand may select another candidate,
-                // one that gives a connection. The link then evaluates both
-                // operands, so the guard's reading does not stand. With the
-                // allowance spent the construct is rejected already.
-                if self.category(&second) == ValueCategory::Value || !self.may_reread() {
-                    return second;
-                }
-                self.take_back(mark, false);
-            }
-        }
-        let second = self.read_source(right, Some(&BOOL));
-        self.fit(second, &BOOL, what)
     }
 
     /// EXPR-13: `!{option: value} operand`, the configuration first.
@@ -854,25 +811,16 @@ impl<'a> Typer<'a> {
     }
 
     /// The call of `identity` that a configured Boolean symbol is, its
-    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20).
-    ///
-    /// Among connections it is the call by name with the same options. A
-    /// link of values short-circuits (EXPR-6), and only a candidate a
-    /// program declares has an option to configure: nothing says yet what
-    /// that one gives where the left operand decides, so once it is
-    /// selected the form is left unread, which no target writes.
+    /// `operands` read and fitted to a bool (EXPR-10, EXPR-20). In value
+    /// code as in a graph it is the call by name with the same options,
+    /// which evaluates every operand.
     fn configured_call(
         &mut self,
         form: Form,
         (identity, at): (OperatorRef, Location),
         (mut operands, entries, faulty): (Vec<Given>, Vec<Given>, bool),
     ) -> (ExprKind, Type) {
-        let values = !self.modes.graph()
-            || operands
-                .iter()
-                .all(|given| self.category(&given.value) == ValueCategory::Value);
-        let reported = self.results.diagnostics.len();
-        let (kind, ty) = match form {
+        match form {
             Form::Unary(operator) => self.negation(
                 (operator, at),
                 Some(identity),
@@ -893,18 +841,7 @@ impl<'a> Typer<'a> {
             Form::Named | Form::Slice => {
                 unreachable!("a Boolean symbol has an operator token")
             }
-        };
-        let selected = matches!(
-            kind,
-            ExprKind::Call {
-                callee: Callee::Candidate { .. },
-                ..
-            }
-        );
-        if values && selected && !faulty && self.results.diagnostics.len() == reported {
-            return (ExprKind::Unread, BOOL);
         }
-        (kind, ty)
     }
 
     /// EXPR-6 and OPS-5: a graph gives every operand to the selected
