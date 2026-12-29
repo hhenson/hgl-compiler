@@ -174,6 +174,11 @@ fn delta_type(
             runtime::NAMESPACE,
             names::template_parameter(name)
         ),
+        // TYPE-16a: once T is known, delta<T> is either T itself or a
+        // delta that publishes itself. Both use the same template type.
+        Type::Delta(inner) if within.is_some() && matches!(**inner, Type::Parameter { .. }) => {
+            cpp_type_in_with(program, of, within, keeps)?
+        }
         // A delta that is no type of its own is the type it is.
         other if Type::delta(other.clone()) != Type::Delta(Box::new(other.clone())) => {
             cpp_type_in_with(program, &Type::delta(other.clone()), within, keeps)?

@@ -335,6 +335,8 @@ hgraph: partial
 - Gives concrete struct applications with supported type and value arguments (`i64`,
   `bool`, finite `f64`, enum, and `Type`) their own nominal schemas and maps their
   substituted fields to child endpoints.
+- Reuses a struct application's temporal schema across fields and declarations
+  in one module, including where two fields share the same nested struct (#2821).
 - Writes a generic struct applied to an atomic struct, `Box<atomic<S>>`, as
   hgraph's held form of the `Box<S>` that a value of it is, each field of `T` one
   endpoint `TS<S>`. A struct, a list or a tuple holds one too, beside a `Box<S>`
@@ -360,9 +362,9 @@ hgraph: partial
 - Holds a struct's field of an optional error or result, `outcome:
   result<i64, error>?`, as hgraph's `Optional` of the atomic it is (#1328).
 - Holds a struct's field that is a `requestor_id` or a `request_id`, or a request's
-  key, the tuple of both (CSVC-6, CSVC-23), as the library's scalar, so such a
-  struct is written wherever one with a `str` field is, and an id alone is a
-  connection of one endpoint (#2832).
+  key (CSVC-6, CSVC-23). Each ID is a scalar endpoint and the key is a tuple
+  of those endpoints. A nullable of the struct holds the required ID or key
+  inside one optional value (TYPE-14, #2832, #2854).
 - Writes a struct and a tuple with a set or a dictionary as a part, each a child
   of its own form, `TSS` or `TSD`: it ticks, is read, published by its own delta
   and wired alone, as `listener.streams` to a `map`. An entry may be what a
@@ -634,6 +636,9 @@ hgraph: partial
   null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Writes `Asked?` with a required `requestor_id`, `request_id` or
+  `tuple<requestor_id, request_id>` field as `TS<Optional<Asked>>`
+  (TYPE-9, CSVC-6, #2854).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
@@ -661,7 +666,8 @@ hgraph: partial
   validity, so an optional field with no value could not be told from a null one. The library fails
   without a code on one that only the run gives, where the nullable has a value. From a null it
   takes nothing (TYPE-16h, TYPE-16i).
-- Left: a nullable of a struct with an optional struct field (deferred in
+- Left: a nullable of a struct with a tuple field other than the request key,
+  an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
@@ -747,6 +753,9 @@ hgraph: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
+- In an ordinary generic struct, a field `value: delta<T>` and its optional
+  delta property use the same `hglrt::delta_t<T>`. For `i64` this is `i64`
+  and for `set<str>` it is the set's change (TYPE-16a, #2489).
 - Publishing a struct's or a tuple's delta takes the value of each part in `removed`. A name that is no field fails with `value.no_field`, and a position outside the tuple with `value.index_out_of_range` (TYPE-16i). One that is not valid is left as it is (TYPE-16h). What a read of one names is under END-3.
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).

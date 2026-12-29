@@ -201,6 +201,7 @@ pub(crate) fn module(
         program,
         module: index,
         abstract_structs: composites::abstract_structs(program),
+        struct_schemas: Vec::new(),
         provides,
         natives,
         position: positions.source,
@@ -273,6 +274,9 @@ struct Emitter<'a> {
     module: usize,
     /// Structs represented by an abstract class with indirect storage.
     abstract_structs: std::collections::HashSet<(usize, usize)>,
+    /// TYPE-9: completed temporal schemas by full struct application.
+    /// A shared child needs one expansion across the module's pieces.
+    struct_schemas: Vec<(hgl_analyser::Type, Option<String>)>,
     /// Whether the runtime library defines a native, by its name.
     provides: &'a dyn Fn(&str) -> bool,
     /// The program's own native functions and their providers.

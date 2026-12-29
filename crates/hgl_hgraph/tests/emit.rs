@@ -3801,6 +3801,25 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_list_field_is_reported() {
     }
 }
 
+/// TYPE-9: thirty-one distinct schemas, with two paths to each child.
+/// Expanding every path would make over a billion visits (#2821).
+#[test]
+fn a_temporal_struct_reuses_the_schema_of_a_shared_child() {
+    let mut source = String::from("module m\nstruct S0 { x: i64 }\n");
+    for level in 1..=30 {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct S{level} {{\n    a: S{prev}\n    b: S{prev}\n}}\n"
+        ));
+    }
+    source.push_str("export feed rows() -> S30\nfn same() -> S30 => rows()\n");
+    let unit = module(&source);
+    assert!(
+        unit.contains("::hgraph::NativeTSB<::hgl::m_hgl::m_::S30_hgl>"),
+        "{unit}"
+    );
+}
+
 /// TYPE-14: shared nested structs in a nullable struct are memoized by
 /// concrete type so repeated occurrences do not trigger exponential revisits
 /// (#1234).

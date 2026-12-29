@@ -852,3 +852,36 @@ fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return [1: one] }} }
         )],
     );
 }
+
+/// TYPE-9, TYPE-14, CSVC-6: the optional is on Asked, with a required
+/// string, service ID or request key inside. The pair has a tuple delta.
+#[test]
+fn a_nullable_struct_holds_a_required_service_key_or_id() {
+    let seen = |key: &str| {
+        format!(
+            "struct Asked {{ key: {key} }}\n\
+             fn seen(one: Asked?) -> i64 {{ when {{ return 1 }} }}\n"
+        )
+    };
+    for key in [
+        "str",
+        "requestor_id",
+        "request_id",
+        "tuple<requestor_id, request_id>",
+    ] {
+        let text = written(&seen(key));
+        assert!(
+            text.contains("::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Asked_hgl>>"),
+            "{key}"
+        );
+    }
+    for key in ["tuple<request_id, requestor_id>", "tuple<str, i64>"] {
+        let emitted = emit(&seen(key));
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.contains("temporal value of `Asked?`"))
+        );
+    }
+}

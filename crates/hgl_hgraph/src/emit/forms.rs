@@ -31,9 +31,9 @@
 //! reports each form it does not write.
 
 use crate::runtime;
-use hgl_analyser::Type;
 use hgl_analyser::TypeValues;
 use hgl_analyser::hir::{Expr, Publication, Stmt};
+use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::When;
 
@@ -198,10 +198,32 @@ impl Emitter<'_> {
     /// or `None`, reported nowhere, where no family writes one: for a
     /// family that asks what the form of a part of its own is.
     pub(super) fn temporal_schema_of(&mut self, ty: &Type) -> Option<String> {
+        let is_struct = matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        );
+        if is_struct
+            && let Some((_, schema)) = self.struct_schemas.iter().find(|(known, _)| known == ty)
+        {
+            // TYPE-9: the schema is shared, but each piece records its own
+            // dependencies, including types used by generic arguments.
+            let schema = schema.clone();
+            if schema.is_some() {
+                self.note_types(ty);
+            }
+            return schema;
+        }
         if self.program.holds_type_value(ty).ok()? {
             return None;
         }
-        FAMILIES.iter().find_map(|family| family.schema(self, ty))
+        let schema = FAMILIES.iter().find_map(|family| family.schema(self, ty));
+        if is_struct {
+            self.struct_schemas.push((ty.clone(), schema.clone()));
+        }
+        schema
     }
 
     /// The read of the payload of `view`, of `ty`, in a hook

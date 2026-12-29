@@ -9,7 +9,7 @@
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::nullable_value(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
-//! | A temporal value of `S?`, S a bundled struct whose fields (at any depth) are scalars, enums, optional scalars or enums, nested structs or atomic structs (TYPE-14, TYPE-15) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
+//! | A temporal value of `S?`, S a bundled struct whose fields (at any depth) are scalars, enums, optional scalars or enums, service IDs, request keys, nested structs or atomic structs (TYPE-14, TYPE-15, CSVC-6) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
 //! | A temporal value of `tuple<...>?`, each position (at any depth) a scalar with a temporal form, an enum, an optional of either, a struct such a nullable struct may hold, or a tuple of these (TYPE-14, TYPE-15) | hgraph's `TS<Optional<std::tuple<...>>>`, held and traced as a nullable struct is, published whole or null: a delta that reaches one, alone or inside another value, is reported (`tuple_delta`), but where core's `replay` yields a test's cells |
 //! | A supported nullable connection, including `atomic<T?>`, compared with null in a graph (TYPE-9, TYPE-14, TYPE-15) | `::hglrt::CompareNull` publishes a Boolean on each input publication, and reads an input that loses its value as null (FN-11) |
 //! | `==`, `!=` of two connections of one nullable type in a graph (OPS-2, TYPE-14, TYPE-15) | `::hglrt::CompareNullable` compares them whole on each publication of either, the lifted `eq_<T>` and `ne_<T>` (FN-6) |
@@ -36,6 +36,7 @@ use super::activity::enumeration;
 use super::composites::changes_whole;
 use super::forms::Family;
 use super::graphs::WIRING;
+use super::keyed::{id, request_key};
 use super::names;
 use super::natives::is_native_value;
 use super::nodes::Role;
@@ -102,7 +103,8 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 
 /// True where every field of the bundled struct `ty`, at any depth, is
 /// supported inside a nullable struct (`TS<Optional<S>>`): scalars, enums,
-/// optional scalars or enums, nested structs, and atomic structs. Optional
+/// optional scalars or enums, service IDs, request keys, nested structs,
+/// and atomic structs. Optional
 /// struct fields (which `structs::bundle_field` holds in a struct's bundle,
 /// but whose nullable this family does not write yet, TYPE-14) and list fields
 /// (at any depth, including behind an atomic field, because
@@ -167,7 +169,13 @@ fn nullable_struct_field(
             kind: NamedKind::Struct,
             ..
         } => nullable_struct_fields_cached(program, ty, checked, expansions, limit),
-        Type::Named { .. } => structs_enumeration(program, ty) || is_native_value(program, ty),
+        // CSVC-6, TYPE-9, TYPE-14: the held struct has required ID fields
+        // or the ordered pair of IDs. The library applies the pair's delta
+        // position by position, as for a tuple held whole.
+        Type::Named { .. } => {
+            id(program, ty) || structs_enumeration(program, ty) || is_native_value(program, ty)
+        }
+        Type::Tuple(_) => request_key(program, ty),
         Type::Nullable(inner) => {
             matches!(**inner, Type::Scalar(scalar) if !matches!(scalar, Scalar::Any))
                 || structs_enumeration(program, inner)

@@ -59,7 +59,8 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 // no expression reads. Track their type matches as well (#3296).
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("types.rs", 42, 37),
-    ("composites.rs", 60, 48),
+    // TYPE-16a: recognize a delta of a template parameter in a delta property.
+    ("composites.rs", 60, 50),
     // TYPE-9: whole atomic outputs use the checked output reader.
     ("endpoints.rs", 32, 12),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
