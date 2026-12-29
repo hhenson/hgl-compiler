@@ -298,7 +298,7 @@ fn analyse_store(
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    read::read(&mut program, diagnostics);
+    let ordinary_inputs = read::read(&mut program, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(&mut program);
     phases::check(&program, store, diagnostics);
@@ -312,6 +312,7 @@ fn analyse_store(
     // their places and their queries have are known.
     values::settle_served_arguments(&mut program, diagnostics);
     declared::check(&mut program, &structs, diagnostics);
+    read::check_ordinary_inputs(&program, ordinary_inputs, diagnostics);
     signatures::check_defaults(&program, store, diagnostics);
     laws::check_requirements(&program, store, diagnostics);
     values::check_requirement_operands(&program, diagnostics);

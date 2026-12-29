@@ -721,7 +721,7 @@ fn a_part_that_is_a_value_is_an_ordinary_value_type() {
             "m.hgl:11:21 type/type.not_ordinary TYPE-9",
             "m.hgl:11:67 type/type.not_ordinary TYPE-12",
             "m.hgl:13:24 type/type.not_ordinary TYPE-12",
-            "m.hgl:13:50 type/type.not_ordinary TYPE-9",
+            "m.hgl:13:41 type/type.not_ordinary TYPE-9",
         ]
     );
     assert_eq!(
@@ -1854,4 +1854,67 @@ fn an_inferred_or_substituted_key_is_never_nullable() {
         "}\n",
     ));
     assert!(admitted.summary().is_empty(), "{}", admitted.report);
+}
+
+/// FN-1, TYPE-9, TYPE-12: an ordinary position checks the instantiated
+/// fields of a named type, including inherited and nested fields.
+#[test]
+fn named_windows_reject_in_written_ordinary_positions() {
+    let checked = module(concat!(
+        "struct Quote { w: rolling_window<i64, 2> }\n",
+        "abstract struct Base<T> { levels: dict<i64, rolling_window<T, 2>> }\n",
+        "struct Live<T>: Base<T> { id: i64 }\n",
+        "struct Link<T> { next: Link<T>?\n    value: T }\n",
+        "const fn read(q: Quote) -> bool => true\n",
+        "native const fn hold() -> Live<i64>\n",
+        "const fn nested(q: tuple<Link<i64>, Link<Quote>>) -> bool => true\n",
+        "native fn payload(q: atomic<list<Quote>>)\n",
+        "native fn optional() -> Quote?\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:18 type/type.not_ordinary FN-1",
+            "m.hgl:8:27 type/type.not_ordinary FN-1",
+            "m.hgl:9:37 type/type.not_ordinary FN-1",
+            "m.hgl:10:34 type/type.not_ordinary TYPE-9",
+            "m.hgl:11:25 type/type.not_ordinary TYPE-14",
+        ]
+    );
+}
+
+/// TYPE-9, TYPE-12, TYPE-16: delta arguments and atomics written in
+/// fields or parent applications are allowed in an ordinary struct.
+#[test]
+fn named_ordinary_types_keep_delta_and_field_atomic_boundaries() {
+    let checked = module(concat!(
+        "struct Quote { w: rolling_window<i64, 2> }\n",
+        "struct Tree { children: atomic<list<Tree>> = [] }\n",
+        "struct TimedValue<T> { value: delta<T> }\n",
+        "struct Outer<T> { inner: TimedValue<T> }\n",
+        "struct Box<T> { value: T }\n",
+        "struct Holder { box: Box<atomic<list<i64>>> }\n",
+        "abstract struct Base<T> { value: T }\n",
+        "struct Kid: Base<atomic<list<i64>>> { id: i64 }\n",
+        "struct Saved<T> { levels: delta<dict<i64, rolling_window<T, 2>>> }\n",
+        "const fn a(x: Tree, y: Holder, z: Kid) -> bool => true\n",
+        "const fn b(x: Saved<i64>, y: Outer<atomic<list<i64>>>) -> bool => true\n",
+        "native fn c(q: Quote?, saved: atomic<TimedValue<Quote>>) -> Quote\n",
+    ));
+    assert!(checked.summary().is_empty(), "{:?}", checked.summary());
+}
+
+/// FN-1, TYPE-12: an explicit atomic type argument still counts if a
+/// nested struct uses that argument outside a delta.
+#[test]
+fn named_arguments_follow_their_ordinary_field_uses() {
+    let checked = module(concat!(
+        "struct Box<T> { value: T }\n",
+        "struct Outer<T> { inner: Box<T> }\n",
+        "const fn bad(x: Outer<atomic<list<i64>>>) -> bool => true\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:17 type/type.not_ordinary FN-1"]
+    );
 }

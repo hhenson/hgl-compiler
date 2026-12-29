@@ -7,6 +7,7 @@
 analyser: partial
 
 - A value function's parameters and result, and a `const` parameter, are ordinary value types; each signature recorded; a value function holds no `state`, `cache`, `inject`, `start`, `when` or `stop`
+- A named parameter or result with a window in an instantiated own, inherited or nested field rejects with `type.not_ordinary` (TYPE-12).
 - A value function cannot `yield` (FN-2, SOURCE-1), with `yield.outside_source`.
 - A parameter of a capability's type, and `endpoint<T>` in a native value function, are admitted (TIME-8, TYPE-12)
 - A `const fn` parameter marked `ref` is `ref.position` (FN-16)

@@ -81,7 +81,7 @@ pub(super) fn candidate_holds_connection<'a>(
 /// `delta`, which asks what TYPE-16 asks. A struct's argument stands where
 /// its fields have the parameter. An `atomic<U>` that may yet normalize
 /// to U is left to the caller that knows U (TYPE-9).
-pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
+pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
     outside_a_delta(
         program,
         ty,
@@ -200,6 +200,12 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
         purpose: Purpose::OrdinaryFields,
     }
     .value(ty);
+    written_struct_with_a_window(program, &held)
+}
+
+/// TYPE-12: finds a window in a struct's instantiated fields before
+/// converting a connection to its held value.
+pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
     let structs = RefCell::new(Vec::new());
@@ -223,7 +229,7 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
             &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }),
         )
     };
-    window_in(&held);
+    window_in(ty);
     // A struct may hold itself (TYPE-6), so each is looked at once. One that
     // grows through its own arguments stops at the bounds of an instance's
     // key (GEN-13).

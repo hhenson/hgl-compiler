@@ -319,6 +319,25 @@ impl Reader<'_> {
             _ if self.named_type(used) => {
                 let ty = self.named(used, position);
                 self.capability_position(used, &ty);
+                if !position.struct_argument
+                    && let Some((what, rule)) = position.value
+                    && matches!(
+                        &ty,
+                        Type::Named {
+                            kind: crate::types::NamedKind::Struct,
+                            ..
+                        }
+                    )
+                {
+                    self.ordinary_inputs.push(super::OrdinaryInput {
+                        owner: self.owner,
+                        used,
+                        at: self.location(used),
+                        ty: ty.clone(),
+                        what,
+                        rule,
+                    });
+                }
                 ty
             }
             _ => Type::Unknown,
@@ -386,6 +405,9 @@ impl Reader<'_> {
     /// Reports `used`, which is no ordinary value type, where only one
     /// may stand. `signal` is true for `signal`.
     fn ordinary(&mut self, used: Use, position: Position, signal: bool) {
+        if position.struct_argument && !signal {
+            return;
+        }
         let Some((what, place_rule)) = position.value else {
             return;
         };

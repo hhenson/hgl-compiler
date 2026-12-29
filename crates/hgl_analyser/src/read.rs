@@ -65,7 +65,8 @@ pub(crate) use scan::{call_entries, generic_entries, generic_location, written_t
 
 /// Reads the types of every module, filling in [`Module::details`] and
 /// [`Module::written`].
-pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
+pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<OrdinaryInput> {
+    let mut ordinary_inputs = Vec::new();
     // TYPE-7: an enum's members, each with its number, are read first:
     // a constant written in a type may name one, `Tagged<Mode(1)>`.
     crate::declared::number_enums(program, diagnostics);
@@ -126,11 +127,14 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
             dependent_packs,
             delta_inputs,
             key_type_inputs,
+            ordinary_inputs: pending_ordinary,
             struct_applications,
             instantiation_checks,
             mut written,
             ..
         } = reader;
+
+        ordinary_inputs.extend(pending_ordinary);
 
         // File order, then source order.
         let position: HashMap<FileId, usize> = module
@@ -161,6 +165,47 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         module.paired_default_names = paired_default_names;
     }
     normalize_read_pack_members(program, None);
+    ordinary_inputs
+}
+
+/// A named type written where an ordinary value is required (TYPE-12).
+pub(crate) struct OrdinaryInput {
+    owner: OwnerId,
+    used: Use,
+    at: Location,
+    ty: Type,
+    what: &'static str,
+    rule: &'static str,
+}
+
+/// Checks ordinary positions once inherited fields and declaration-level
+/// type queries have been resolved (TYPE-12).
+pub(crate) fn check_ordinary_inputs(
+    program: &Program,
+    inputs: Vec<OrdinaryInput>,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut reported = HashSet::new();
+    for input in inputs {
+        let ty = program
+            .written_of(input.owner, input.used)
+            .map_or(&input.ty, |written| &written.ty);
+        if (crate::values::connection_in_ordinary(program, ty)
+            || crate::values::written_struct_with_a_window(program, ty).is_some())
+            && reported.insert((input.at, input.rule))
+        {
+            diagnostics.emit(crate::error(
+                Category::Type,
+                crate::codes::TYPE_NOT_ORDINARY,
+                input.at,
+                format!(
+                    "`{ty}` is not an ordinary value type, and {} is one",
+                    input.what
+                ),
+                input.rule,
+            ));
+        }
+    }
 }
 
 /// Canonicalizes written `Type::PackMember` keys once every declaration's
@@ -320,6 +365,8 @@ struct Position {
     /// Set where only an ordinary value type may stand: what the place
     /// is, for the message, and the rule that says so.
     value: Option<(&'static str, &'static str)>,
+    /// The struct's fields decide how this argument is used (TYPE-12).
+    struct_argument: bool,
     /// True where `signal` may stand.
     signal: bool,
     /// True where `?` may follow a type that is no ordinary value type:
@@ -338,6 +385,7 @@ impl Position {
     /// A result, a field, a parent, or a part of another type.
     const PLAIN: Position = Position {
         value: None,
+        struct_argument: false,
         signal: false,
         omissible: false,
         pack: false,
@@ -409,6 +457,7 @@ impl Position {
     fn part(self) -> Position {
         Position {
             value: self.value,
+            struct_argument: self.struct_argument,
             ..Position::PLAIN
         }
     }
@@ -458,6 +507,8 @@ struct Reader<'a> {
     delta_inputs: Vec<DeltaInput>,
     /// Written `set<E>` and `dict<K, V>` key positions (TYPE-1).
     key_type_inputs: Vec<KeyTypeInput>,
+    /// Named types whose fields must be ordinary (TYPE-12).
+    ordinary_inputs: Vec<OrdinaryInput>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
     struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
@@ -508,6 +559,7 @@ impl<'a> Reader<'a> {
             written: Vec::new(),
             delta_inputs: Vec::new(),
             key_type_inputs: Vec::new(),
+            ordinary_inputs: Vec::new(),
             struct_applications: Vec::new(),
             instantiation_checks: Vec::new(),
             served: Vec::new(),
