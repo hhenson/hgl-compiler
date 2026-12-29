@@ -412,7 +412,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
-| `let boxed: any = 3` | A value of any type, which it keeps | `object` | [TYPE-8][types] |
+| `let boxed: any = 3` | An owned value with its exact type. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
 | `let kind: Type = type(42)` | A type as a value, as the source gives it | `type_`, of the value held | [TYPE-18][types] |
 | `@08:00[Europe/London]`, `@[Europe/London]` | `zoned_time`, `timezone` | `ZonedTime`, `ZoneId` | [LEX-11][lex], [TYPE-2][types] |
 | `0xFF`, `1_000_000`, `"\u{e9}"` | A number in hexadecimal, `0b11` in binary; one with its digits in groups; a character by its number | as in Python, but `"\u00e9"` | [LEX-22][lex], [LEX-23][lex], [LEX-24][lex] |
