@@ -7,7 +7,7 @@
 
 use super::arguments::{applies, given_none};
 use super::held::holds_trace;
-use super::held::{connection_in_ordinary, ordinary_place};
+use super::held::{connection_in_ordinary, ordinary_place, written_struct_with_a_window};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern,
@@ -1514,7 +1514,7 @@ impl<'a> Typer<'a> {
             let pack_types =
                 pack.map(|pack| PackTypes::new(&signature.generics, std::slice::from_ref(pack)));
             let program = self.env.program;
-            let unfit = |position: &Type| {
+            let unfit = |position: &Type, result: bool| {
                 if matches!(position, Type::Endpoint(_)) || !mentions(position, &[generic.at]) {
                     return false;
                 }
@@ -1529,12 +1529,16 @@ impl<'a> Typer<'a> {
                     return false;
                 };
                 connection_in_ordinary(program, &placed)
+                    || (result
+                        && written_struct_with_a_window(program, &placed, &HashSet::new())
+                            .is_some())
             };
             let rejected = if value {
-                inputs().chain(&signature.result).any(unfit)
+                inputs().any(|input| unfit(input, false))
+                    || signature.result.iter().any(|result| unfit(result, true))
             } else {
                 inputs().any(|input| {
-                    matches!(input, Type::Function(function) if function.value && function.types().any(unfit))
+                    matches!(input, Type::Function(function) if function.value && function.types().any(|ty| unfit(ty, false)))
                 })
             };
             if !rejected {

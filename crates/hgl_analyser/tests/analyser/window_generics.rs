@@ -159,3 +159,22 @@ fn a_generic_window_can_supply_a_delta() {
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
+
+/// FN-1, GEN-1: a generic result still has to be an ordinary value
+/// when the call has no connection arguments.
+#[test]
+fn a_generic_result_cannot_hide_a_window_in_a_struct() {
+    let checked = module(concat!(
+        "struct Quote { w: rolling_window<i64, 2> }\n",
+        "const fn empty<T>() -> list<T> => []\n",
+        "const fn count() -> i64 => len(empty<Quote>())\n",
+    ));
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|finding| finding.ends_with("type/type.not_ordinary FN-1")),
+        "{}",
+        checked.report
+    );
+}

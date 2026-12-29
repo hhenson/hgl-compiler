@@ -1918,3 +1918,25 @@ fn named_arguments_follow_their_ordinary_field_uses() {
         ["m.hgl:4:17 type/type.not_ordinary FN-1"]
     );
 }
+
+/// TYPE-14: nullable generic arguments and value-function locals require
+/// an ordinary base, including when a generic argument is used in a delta.
+#[test]
+fn nullable_named_windows_reject_in_generic_arguments_and_value_locals() {
+    let checked = module(concat!(
+        "struct Quote { w: rolling_window<i64, 2> }\n",
+        "struct TimedValue<T> { value: delta<T> }\n",
+        "const fn saved(x: TimedValue<Quote?>) -> bool => true\n",
+        "const fn local() -> bool {\n",
+        "    let v: Quote? = null\n",
+        "    return v == null\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:30 type/type.not_ordinary TYPE-14",
+            "m.hgl:6:12 type/type.not_ordinary TYPE-14",
+        ]
+    );
+}
