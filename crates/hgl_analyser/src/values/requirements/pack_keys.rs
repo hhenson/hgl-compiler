@@ -32,6 +32,21 @@ pub(super) struct StatedPack {
 }
 
 impl StatedPack {
+    /// A name is excluded explicitly or by a complete list of other keys.
+    fn excludes_name(&self) -> impl Fn(&str) -> bool + '_ {
+        let complete = self
+            .most
+            .is_some_and(|most| present(&self.keys).count() as u64 >= most);
+        move |name| {
+            self.keys
+                .iter()
+                .find_map(|(key, has)| {
+                    matches!(key, PackKey::Name(key) if key == name).then_some(!*has)
+                })
+                .unwrap_or(complete)
+        }
+    }
+
     /// GEN-10a: every admitted width is zero.
     pub(super) fn is_empty(&self) -> bool {
         self.most == Some(0)
@@ -132,6 +147,24 @@ fn present(keys: &[(PackKey, bool)]) -> impl Iterator<Item = &PackKey> {
 }
 
 impl Typer<'_> {
+    /// GEN-10, GEN-17c. Distinct required keys each occupy one entry.
+    pub(in crate::values) fn stated_widths(&self, source: Location) -> (u64, Option<u64>) {
+        let pack = self.stated_pack(source);
+        (pack.fewest, pack.most)
+    }
+
+    /// GEN-8. Before candidate selection, all selector names intercept
+    /// spread entries. Pick a stable diagnostic when several could match.
+    pub(in crate::values) fn spread_selector<'s>(
+        &self,
+        source: Location,
+        selectors: impl Iterator<Item = &'s str>,
+    ) -> Option<&'s str> {
+        let pack = self.stated_pack(source);
+        let excludes = pack.excludes_name();
+        selectors.filter(|name| !excludes(name)).min()
+    }
+
     /// FN-19: a spread retains its keys where no entry can be
     /// consumed by another slot.
     pub(in crate::values) fn spread_keys_avoid_slots<'s>(
@@ -162,19 +195,8 @@ impl Typer<'_> {
             });
         // GEN-8, EXPR-2. Even an occupied slot can intercept a name
         // (a duplicate). Only positions skip slots that are already filled.
-        let complete = source
-            .most
-            .is_some_and(|most| present(&source.keys).count() as u64 >= most);
-        let avoids = |name: &str| {
-            source
-                .keys
-                .iter()
-                .find_map(|(key, has)| {
-                    matches!(key, PackKey::Name(key) if key == name).then_some(!*has)
-                })
-                .unwrap_or(complete)
-        };
-        aside.all(avoids)
+        let avoids = source.excludes_name();
+        aside.all(&avoids)
             && slots
                 .enumerate()
                 .all(|(index, (name, pack, skips_position))| match pack {

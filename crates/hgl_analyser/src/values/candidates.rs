@@ -107,9 +107,7 @@ pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
-use super::unification::{
-    bare_parameter, infer, infer_whole_packs, tuple_pack_cardinality, type_pack,
-};
+use super::unification::{bare_parameter, infer, infer_whole_packs, type_pack};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
@@ -1940,8 +1938,7 @@ impl<'a> Typer<'a> {
             // GEN-10: how many types a pack has, where that is one number.
             // One that holds a pack of the caller's has as many as it takes.
             let width = |pack: &hir::TypePackArgument| {
-                let caller = &self.env.signature.generics;
-                let (low, high) = tuple_pack_cardinality(pack, caller, self.env.program);
+                let (low, high) = self.call_pack_widths(pack);
                 (Some(low) == high).then_some(low)
             };
             add_value_packs(public, (taken, places), given, &width, &mut packs);
@@ -2655,8 +2652,7 @@ impl<'a> Typer<'a> {
                 if wanted.named_spread.is_some()
                     && let Some(pack) = packs::forwarded(signature, type_packs, index)
                 {
-                    let caller = &self.env.signature.generics;
-                    let widths = tuple_pack_cardinality(pack, caller, self.env.program);
+                    let widths = self.call_pack_widths(pack);
                     return super::unification::widths_fit(widths, bounds);
                 }
                 let count = bound

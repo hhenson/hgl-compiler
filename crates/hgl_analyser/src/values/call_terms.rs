@@ -287,7 +287,7 @@ impl Selecting {
 /// The names available before selection, across the operator and its candidates.
 pub(super) struct OperatorOptions<'a> {
     /// Generic value parameters used as candidate selectors (GEN-6).
-    selecting: HashSet<&'a str>,
+    pub(super) selecting: HashSet<&'a str>,
     /// Parameters that only the braces can supply (FN-18).
     pub(super) configuration: HashSet<&'a str>,
     /// Ordinary candidate-only options (GEN-6).

@@ -550,6 +550,52 @@ const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
     }
 }
 
+/// GEN-7c, GEN-8. The public operator or another candidate can claim
+/// a name before the candidate taking the tuple receives the spread.
+#[test]
+fn a_whole_spread_must_avoid_all_operator_selectors() {
+    let public = r#"operator keyed<const side: i64 = 0, ...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks)
+impl const fn keyed<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => keyed<0>(0, xs, ...named)
+"#;
+    rejects_with(public, "type/generic.argument_constant");
+    accepts(&public.replace("const side:", "const mode:"));
+
+    let sibling = r#"operator route<T, ...Ks{1}>(tag: T, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+impl const fn route<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+impl const fn route<const side: i64 = 0, ...Ks{1}>(tag: str, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => false
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => route(0, xs, ...named)
+"#;
+    rejects_with(sibling, "type/generic.argument_constant");
+    accepts(&sibling.replace("const side:", "const mode:"));
+}
+
+/// GEN-10, GEN-17c, GEN-32. Two distinct keys settle a range of one
+/// to two entries for both function calls and operator admission.
+#[test]
+fn required_keys_settle_a_whole_spreads_width() {
+    let signature = "pair_values<...Ks{2}>(xs: tuple<...Ks>, entries: ...{Ks}) -> bool";
+    let relay = r#"const fn relay<...Us{1:2}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) && "size" in arg_keys(Us) => pair_values(xs, ...named)
+"#;
+    for receiver in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        let source = format!("{receiver}\n{relay}");
+        accepts(&format!(
+            r#"{source}test t {{ assert relay(("bid", 1), side: "ask", size: 2) }}"#
+        ));
+        let one = source.replace(r#" && "size" in arg_keys(Us)"#, "");
+        rejects_with(&one, "type/pack.cardinality");
+        let repeated = source.replace("\"size\"", "\"side\"");
+        rejects_with(&repeated, "type/pack.cardinality");
+    }
+}
+
 /// GEN-17a, GEN-32. A forwarding callback determines the candidate's names.
 #[test]
 fn operator_tuple_entries_do_not_override_callback_names() {

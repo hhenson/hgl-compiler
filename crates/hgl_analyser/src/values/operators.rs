@@ -3238,6 +3238,14 @@ impl<'a> Typer<'a> {
                 && let Some(source) = self.named_tuple_spread(list, public)
             {
                 self.check_spread_bounds(list, &parameter.name, bounds, source);
+                // GEN-8. Expansion classifies names before choosing a candidate.
+                let selectors = options.selecting.iter().copied();
+                if !options.selecting.is_empty()
+                    && let Some(name) = self.spread_selector(source, selectors)
+                    && let Some(spread) = list.spreads().next()
+                {
+                    self.report_forwarded_generic_value(callee, name, spread.at());
+                }
             } else {
                 self.check_pack_count(list, &parameter.name, bounds, captured);
             }

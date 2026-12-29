@@ -24,7 +24,6 @@ use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ti
 use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
-use super::pack_lengths::pack_lengths;
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use super::unification::bare_parameter;
 use crate::types::{
@@ -889,7 +888,7 @@ impl<'a> Typer<'a> {
         if bounds == (0, None) {
             return;
         }
-        let widths = pack_lengths(self.env.program, source).unwrap_or((0, None));
+        let widths = self.stated_widths(source);
         if !super::unification::widths_fit(widths, bounds) {
             self.results.diagnostics.emit(error(
                 Category::Type,

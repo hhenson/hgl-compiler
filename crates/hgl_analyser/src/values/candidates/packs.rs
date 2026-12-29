@@ -27,12 +27,10 @@ pub(super) fn bind_tuple_pack(
     reflected: bool,
     mut pack: hir::TypePackArgument,
 ) -> Option<hir::TypePackArgument> {
-    if !super::super::inference::tuple_pack_fits(
-        &pack,
-        &signature.generics[pack.parameter],
-        &typer.env.signature.generics,
-        typer.env.program,
-    ) {
+    let (low, high) = typer.call_pack_widths(&pack);
+    if let GenericKind::Pack { minimum, maximum } = signature.generics[pack.parameter].kind
+        && !super::super::unification::widths_fit((low, high), (minimum, maximum))
+    {
         return None;
     }
     // GEN-32, GEN-17a. The tuple supplies types. The arguments
@@ -47,8 +45,6 @@ pub(super) fn bind_tuple_pack(
             .filter(|(_, place)| place.parameter() == Some(slot))
             .map(|(argument, _)| argument.key.name());
         let count = entries.clone().count() as u64;
-        let (low, high) =
-            tuple_pack_cardinality(&pack, &typer.env.signature.generics, typer.env.program);
         if let Some(source) = spread {
             if count != 0
                 || pack.tuple_sources.as_slice() != [source]

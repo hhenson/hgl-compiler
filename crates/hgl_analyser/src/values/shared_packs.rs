@@ -421,9 +421,7 @@ impl Typer<'_> {
         let width = if pack.forwarded_from.is_none() {
             Some(pack.types.len() as u64)
         } else {
-            let range = settled.unwrap_or_else(|| {
-                tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program)
-            });
+            let range = settled.unwrap_or_else(|| self.call_pack_widths(&pack));
             match range {
                 (low, Some(high)) if low == high => Some(low),
                 _ => None,
@@ -919,7 +917,7 @@ impl Typer<'_> {
         Shape {
             front: settled(&mut pack.types.iter()),
             back: settled(&mut pack.types.iter().rev()),
-            range: tuple_pack_cardinality(pack, enclosing, self.env.program),
+            range: self.call_pack_widths(pack),
             open: pack.types.iter().any(splice),
         }
     }
