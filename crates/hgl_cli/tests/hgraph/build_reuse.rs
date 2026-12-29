@@ -3036,7 +3036,7 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
 #[test]
 #[ignore = "needs the packed SDK gate"]
 fn packed_objects_match_uncached_builds() {
-    if std::env::var_os("HGL_PACKED_CXX").is_none() {
+    if std::env::var_os("HGL_PACKED_CXX").is_none_or(|path| path.is_empty()) {
         return;
     }
     let root = scratch("packed-objects");
@@ -3066,7 +3066,8 @@ fn packed_objects_match_uncached_builds() {
             if enabled {
                 command.env("HGL_PACKED_OBJECTS", store.path());
             } else {
-                command.env_remove("HGL_PACKED_CXX");
+                // An empty launcher must produce the ordinary Ninja rules.
+                command.env("HGL_PACKED_CXX", "");
             }
             success(command.output().unwrap());
             let mut objects = std::collections::BTreeMap::new();

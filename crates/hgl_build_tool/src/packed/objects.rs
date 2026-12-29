@@ -108,6 +108,13 @@ fn key(store: &Path, command: &[OsString], source: &Path) -> io::Result<Option<P
     Ok(Some(store.join(hash.finalize().to_hex().as_str())))
 }
 
+fn record_hit(dir: &Path) -> io::Result<()> {
+    let mut hit = tempfile::NamedTempFile::new_in(dir)?;
+    writeln!(hit, "hit")?;
+    hit.keep().map_err(|error| error.error)?;
+    Ok(())
+}
+
 /// Serialize one key across Ninja processes. Publish both files with one
 /// rename so interruption or compiler failure cannot leave a partial hit.
 pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
@@ -116,7 +123,7 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     };
     let run = || -> Result<u8> {
         let status = Command::new(compiler).args(args).status()?;
-        Ok(status.code().unwrap_or(1) as u8)
+        Ok(crate::test_pack::exit_code(status))
     };
     let [.., md, mf, dep, c, source, o, object] = args else {
         return run();
@@ -142,10 +149,10 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     if entry.is_dir() {
         fs::copy(entry.join("object"), object)?;
         fs::copy(entry.join("deps"), dep)?;
-        if let Some(dir) = env::var_os("HGL_PACKED_SDK_TIMING") {
-            let mut hit = tempfile::NamedTempFile::new_in(dir)?;
-            writeln!(hit, "hit")?;
-            hit.keep()?;
+        if let Some(dir) = env::var_os("HGL_PACKED_SDK_TIMING").filter(|dir| !dir.is_empty())
+            && let Err(error) = record_hit(Path::new(&dir))
+        {
+            eprintln!("SDK timing: {error}");
         }
         return Ok(0);
     }

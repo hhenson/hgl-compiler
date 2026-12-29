@@ -1123,7 +1123,7 @@ fn ninja_file(
     ));
     // Keep the run directory out of persistent manifests. Only generated
     // units use the packed gate's launcher, never providers, PCHs or links.
-    let launcher = if std::env::var_os("HGL_PACKED_CXX").is_some() {
+    let launcher = if std::env::var_os("HGL_PACKED_CXX").is_some_and(|path| !path.is_empty()) {
         r#""$$HGL_PACKED_CXX" packed-compile -- "#
     } else {
         ""

@@ -103,8 +103,9 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
     children::watch()?;
     let timings = tempfile::tempdir()?;
-    // Full (nightly) and sanitizer runs always exercise the compiler.
+    // Full (nightly) and custom flags (including sanitizers) bypass sharing.
     let share = matches!(suite, Suite::Gate)
+        && env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
         && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0");
     let store = share.then(tempfile::tempdir).transpose()?;
     let clock = Instant::now();
