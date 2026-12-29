@@ -232,6 +232,7 @@ test unstable_keys_fail {
 
 # TYPE-8, TYPE-14, GEN-5k, GEN-8, EXPR-7
 struct Tag<const N: any> { v: i64 }
+struct OptionalTag<const N: any?> { v: i64 }
 const NUMS: list<any> = [1, 1.0]
 const PAIR: tuple<any, any> = (1, 1.0)
 const PRESENT_I: i64? = 7
@@ -263,6 +264,9 @@ test generic_box_payloads {
     let i = Tag<NONE_I>(v: 1)
     let s = Tag<NONE_S>(v: 1)
     assert type(i) != type(s)
+    let present = OptionalTag<BOX_I>(v: 1)
+    let absent = OptionalTag<null>(v: 1)
+    assert type(present) != type(absent)
     assert !is_absent<CALLED>()
     assert !is_absent<BOX_I>()
     assert !is_absent<BOX_S>()

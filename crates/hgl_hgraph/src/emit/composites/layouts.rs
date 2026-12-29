@@ -10,8 +10,8 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::types::{
-    ancestors, holds_atomic, holds_itself, holds_window, property_type, structs_in, visit_structs,
-    walk_types,
+    ancestors, holds_atomic, holds_itself, holds_window, is_nullable_any, property_type,
+    structs_in, visit_structs, walk_types,
 };
 
 use crate::emit::Emitter;
@@ -719,7 +719,7 @@ fn constant_argument(
         ConstantValue::Boxed(..) | ConstantValue::Str(_) | ConstantValue::Duration(_) => {
             value_tag(value)
         }
-        ConstantValue::Null if matches!(kind, GenericKind::Value(Type::Nullable(inner)) if **inner == Type::Scalar(hgl_analyser::Scalar::Any)) => {
+        ConstantValue::Null if matches!(kind, GenericKind::Value(ty) if is_nullable_any(ty)) => {
             value_tag(value)
         }
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
@@ -1099,11 +1099,7 @@ fn template_head(
                     | hgl_analyser::Scalar::Duration,
                 ),
             ) => format!("auto {name}"),
-            GenericKind::Value(Type::Nullable(inner))
-                if **inner == Type::Scalar(hgl_analyser::Scalar::Any) =>
-            {
-                format!("auto {name}")
-            }
+            GenericKind::Value(ty) if is_nullable_any(ty) => format!("auto {name}"),
             GenericKind::Value(
                 ty @ Type::Scalar(
                     hgl_analyser::Scalar::I64

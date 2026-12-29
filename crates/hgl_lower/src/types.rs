@@ -38,6 +38,12 @@ pub fn is_nullable(ty: &Type) -> bool {
     matches!(ty, Type::Nullable(_))
 }
 
+/// TYPE-8, TYPE-14: only an optional box can represent absence
+/// separately from a present box holding a typed null.
+pub fn is_nullable_any(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(hgl_analyser::Scalar::Any))
+}
+
 /// TYPE-14, GEN-5d: the type a `T` given to a parameter of `ty` is taken as
 /// before it is widened: `ty`, or the `T` of a `T?`.
 pub fn unwidened(ty: &Type) -> &Type {
