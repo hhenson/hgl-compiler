@@ -83,7 +83,7 @@ analyser: partial
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name: `valid(a, b)` each input it names, `valid([])` none
 - `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order; with `valid([])` beside it none is (#2392, #2496)
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
-- What a header admits is its record's (`hir::Header`), which lowering reads, and by which the header's and the body's reads are judged: core's `valid` named through an alias, `c::valid(a)`, is the selector; under a configured `&&{...}`, the call of a candidate its configuration selects, nothing is a top-level conjunct and the default stands, which TIME-3 does not say in words
+- The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. Neither operand of a configured `&&` is a top-level conjunct, so selectors there leave the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
 - `modified(a, b)` names the inputs it subscribes to, each by its name, and `modified([])` none: where the node injects neither `scheduler` nor `alarm`, or uses the one it injects neither in `start` nor in a handler that subscribes to an input and has no `scheduled()` alone or as a top-level conjunct of its header, the selector is warned of (`node.no_activation`) and the source accepted; any use in either place counts, what it does is not followed, and `@suppress_warning("node.no_activation")` before the function acknowledges it
 - `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
@@ -210,7 +210,7 @@ hgraph: partial
 analyser: partial
 
 - A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run. After `invalidate(out.b)` the same holds of `b` alone, in a write of it, of a part of it or of what holds it. A whole list that grows, `out = [7]` after `invalidate(out[0])`, is left to the run, as its type does not always have the position
-- `inject out` needs a result, and is of the result's type
+- `inject out` needs a result, including in a native contract, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
 - A window that is a child of `out` is read as the `list<V>` it holds, and assigned a V, which arrives, or a nullable V's delta (TYPE-11)
@@ -442,7 +442,8 @@ hgraph: partial
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
-- A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
+- A node that subscribes to a nonempty fixed list or reads its modification or delta also observes the
+  list it designates, a second `REF` input
   on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is
   declared passive, so hgraph schedules nothing for it at start. The generated start hook subscribes it
   where a handler subscribes to the list, and `activate` and `passivate` change both subscriptions (END-5).
@@ -464,7 +465,7 @@ hgraph: partial
   received (TIME-10, TYPE-11); a reader that held none (a first bind), and one the list stays with, receive
   each. A position read on its own (`delta_value(q[0])`, or through `let row = q[0]`) takes the list's
   designation. A runtime node counts the designations (`DesignationCount`), which the reader takes passively, so
-  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it, quiet as it may be (`modified(q[0])`, `modified(row)`, a window too), with or without a delta read; modification is separate from delta availability, which a window lacks there. A quiet position of a kept list stays silent. A row bound with `let row = q[0]` and given to a value helper or an anonymous function carries the reader's decision for its list, so the helper's `modified(row)` and `delta_value(row)` agree with the node's (FN-14). A list captured by a helper carries the same standing, and a row the helper binds from it reads with it; a nested helper is given it too. A row of a list the node does not observe reads plain. Left: a reader that only tests `modified(q)`, reading no position or delta, is not observed and misses such a switch; a struct, tuple or dictionary position of a fixed list taken whole reports
+  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it, quiet as it may be (`modified(q[0])`, `modified(row)`, a window too), with or without a delta read; modification is separate from delta availability, which a window lacks there. A quiet position of a kept list stays silent. A row bound with `let row = q[0]` and given to a value helper or an anonymous function carries the reader's decision for its list, so the helper's `modified(row)` and `delta_value(row)` agree with the node's (FN-14). A list captured by a helper carries the same standing, and a row the helper binds from it reads with it; a nested helper is given it too. A row of a list the node does not observe reads plain. A reader that only checks `modified(q)` or returns a valid position also sees the switch. Repeating the designation stays quiet (#2350). Left: a struct, tuple or dictionary position of a fixed list taken whole reports
   its plain delta; a growing list is decided by hgraph's own report at the list; and a read through a reader
   variant (`result` or `T?` inputs) keeps the plain delta.
 - A keyed map samples each switched split independently. A `ref` reader observes the

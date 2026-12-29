@@ -1989,18 +1989,17 @@ impl Typer<'_> {
         ) {
             return false;
         }
+        let read = CandidateTrial {
+            generics: &at_read.generics,
+            type_packs: &at_read.type_packs,
+            taken: &at_read.taken,
+            given: &given,
+            place: place.as_ref(),
+            ..*trial
+        };
         // GEN-13: check each omitted generic value against its type as
         // resolved by the replay, just as ordinary admission does.
-        let operator =
-            &program.modules[trial.operator.module].declarations[trial.operator.declaration];
-        if self
-            .unfit_default_taken(
-                ((candidate, trial.declared), (operator, trial.public)),
-                &at_read.taken,
-                trial.defaulted,
-            )
-            .is_some()
-        {
+        if self.unfit_default_taken(&read, wanted.said).is_some() {
             return false;
         }
         // GEN-6: one tried for the success of a `result<T, error>` must
@@ -2012,14 +2011,6 @@ impl Typer<'_> {
         {
             return false;
         }
-        let read = CandidateTrial {
-            generics: &at_read.generics,
-            type_packs: &at_read.type_packs,
-            taken: &at_read.taken,
-            given: &given,
-            place: place.as_ref(),
-            ..*trial
-        };
         let readings: Vec<Binding> = (at_read.generics.iter())
             .map(|argument| Binding::fixed(argument, None))
             .collect();

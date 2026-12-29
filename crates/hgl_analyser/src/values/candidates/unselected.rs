@@ -169,13 +169,14 @@ impl<'a> Typer<'a> {
                     return true;
                 }
                 let arguments = arguments.get_or_insert_with(|| {
-                    self.public_arguments(
+                    let (arguments, _) = self.public_arguments(
                         operator,
                         public,
                         signature,
                         wanted.map_or((None, None), |wanted| (wanted.place, wanted.said)),
                         given,
-                    )
+                    );
+                    arguments
                 });
                 // TYPE-8: boxing preserves the public context of .member and aggregates.
                 let bindings: Vec<_> = public

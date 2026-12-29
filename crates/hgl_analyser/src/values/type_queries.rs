@@ -12,6 +12,7 @@ use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -25,9 +26,14 @@ use crate::constant::{
     type_has_deferred_query,
 };
 use crate::declared::{substitute_within, symbolic_argument};
+use crate::hir::LocalId;
 use crate::program::{Binding, LocalKind, Served};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind};
 use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
+
+/// The enclosing reader supplies the type visible under its declaration bounds.
+pub(super) type CapturedLocalType =
+    for<'read, 'env> fn(&'read Typer<'env>, LocalId) -> Cow<'read, Type>;
 
 /// Collects every outermost `type(...)` query inside `node` (queries nested
 /// inside another `type(...)` are typed as part of the outer operand).
@@ -268,7 +274,10 @@ fn query_type_with_bindings_inner(
                 && !type_has_deferred_query(&ty)
                 && (!found.selecting.borrow().is_empty() || typer.results.nested_query_selects())
             {
-                QueryType::InstanceDependent(typer.query_bindings(query))
+                // A declaration query starts with fresh locals and no enclosing guard.
+                QueryType::InstanceDependent(typer.query_bindings(query, |typer, local| {
+                    Cow::Borrowed(&typer.flow.locals()[local].ty)
+                }))
             } else if has_unknown || type_has_deferred_query(&ty) {
                 QueryType::Unresolved
             } else {
@@ -1228,6 +1237,18 @@ impl Program {
         ))
     }
 
+    /// Whether the query at `at` is written in the body, or an `expect`
+    /// line, of the declaration `owner`: what an instance reads again
+    /// (GEN-7g, FN-20). A header or a default is no body (GEN-7).
+    pub(crate) fn queries_in_body(&self, owner: crate::body::OwnerId, at: Location) -> bool {
+        use crate::body::Slot;
+        self.declared_query(at).is_some_and(|(_, _, query)| {
+            let root = |term| self.body_tree.owner(owner).parents.root(term);
+            query.owner == owner
+                && matches!(root(query.used.term), Some(Slot::Body | Slot::Expect(_)))
+        })
+    }
+
     pub(crate) fn instance_query_type(
         &self,
         at: Location,
@@ -1356,7 +1377,11 @@ impl<'a> Typer<'a> {
     ///
     /// Where the capture cannot be read in a trial, only the generic
     /// arguments are kept and the instance's reread settles the query.
-    pub(super) fn query_bindings(&self, query: &SourceUse) -> Vec<(Location, Argument)> {
+    fn query_bindings(
+        &self,
+        query: &SourceUse,
+        local_type: CapturedLocalType,
+    ) -> Vec<(Location, Argument)> {
         let signature = self.env.signature;
         let deferred = || {
             signature
@@ -1385,17 +1410,17 @@ impl<'a> Typer<'a> {
                     continue;
                 };
                 let declared = self.flow.declared().get(at).copied();
-                let read = declared.map(|id| self.flow.local_read_type(id));
+                let present = declared.is_some_and(|id| self.flow.proves_presence(id));
                 // ERR-12: a guard at the query may postdate the local whose
                 // initializer reads this binding. Replay reads it unrefined.
-                if in_initializer && read.as_ref().is_some_and(|(_, present)| *present) {
+                if in_initializer && present {
                     return deferred();
                 }
                 // A generic parameter is recorded as used, and has no local.
                 if !used.insert(*at) {
                     continue;
                 }
-                let (Some(id), Some((ty, present))) = (declared, read) else {
+                let Some(id) = declared else {
                     continue;
                 };
                 // TYPE-18, ERR-12: replay starts outside the enclosing
@@ -1420,7 +1445,7 @@ impl<'a> Typer<'a> {
                     }
                     continue;
                 }
-                locals.push((*at, ty));
+                locals.push((*at, local_type(self, id)));
             }
         }
         let visible: Vec<_> = signature
@@ -1459,11 +1484,57 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// Remember TYPE-18 queries before a deferred constant is evaluated.
-    pub(super) fn constant_queries(
+    /// Evaluates the deferred constant expression at `expr_at` in the current
+    /// body scope (or in its owning file if it came from a declaration default),
+    /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
+    pub(super) fn resolve_deferred_constant_with(
         &mut self,
         expr_at: Location,
         written: Option<super::Written<'_>>,
+        expected: Option<&Type>,
+        place: Option<&str>,
+        local_type: CapturedLocalType,
+    ) -> ConstantValue {
+        let Some(node) = self.constant_queries(expr_at, written, local_type) else {
+            return ConstantValue::Unknown;
+        };
+        let refused = |why: Refused| place.map(|place| why.report(expr_at, place));
+        let read = self.read_value(node, expected);
+        let report = match read {
+            Ok(value)
+                if crate::constant::worked_out(&value)
+                    && !crate::constant::has_deferred_type_query(&value) =>
+            {
+                return value;
+            }
+            Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
+            Err(Fault::NotConstant) => refused(Refused::NoConstant(
+                "it is known only when the program runs",
+            )),
+            Err(fault) => place
+                .zip(expected)
+                .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
+        };
+        // A loop name can fail at the same source in several passes.
+        if let Some(report) = report
+            && (self.flow.pack_passes().is_empty()
+                && !self
+                    .env
+                    .program
+                    .is_field_name_argument(node.owner, node.used)
+                || !self.results.diagnostics.as_slice().contains(&report))
+        {
+            self.results.diagnostics.emit(report);
+        }
+        ConstantValue::Unknown
+    }
+
+    /// Remember TYPE-18 queries before a deferred constant is evaluated.
+    fn constant_queries(
+        &mut self,
+        expr_at: Location,
+        written: Option<super::Written<'_>>,
+        local_type: CapturedLocalType,
     ) -> Option<super::Written<'a>> {
         let root = self.env.read_root();
         let source = written
@@ -1472,7 +1543,7 @@ impl<'a> Typer<'a> {
             .filter(|site| site.owner == root.owner);
         let node = if let Some(site) = self.carried_site(source) {
             let node = self.env.program.at_site(site)?.retain();
-            self.remember_type_queries_in(&node);
+            self.remember_type_queries_with(&node, local_type);
             node
         } else if let Some((_, _, node)) = self.env.program.declared_query(expr_at) {
             let mut queries = Vec::new();
@@ -1516,7 +1587,11 @@ impl<'a> Typer<'a> {
 
     /// TYPE-18: check a cold `type(e)` operand without runtime effects,
     /// preserving operand diagnostics while discarding local mutations.
-    pub(super) fn type_query_operand(&mut self, query: &SourceUse) -> (Type, QueryType) {
+    pub(super) fn type_query_operand_with(
+        &mut self,
+        query: &SourceUse,
+        local_type: CapturedLocalType,
+    ) -> (Type, QueryType) {
         let at = query.at();
         if let Some(known) = self.constants.remembered_type(at) {
             let ty = match &known {
@@ -1579,7 +1654,7 @@ impl<'a> Typer<'a> {
             // GEN-7, TYPE-18: an open generic body's provisional operator
             // result cannot settle a Type-valued argument or its requirements.
             // Reread the cold operand with the concrete body and its locals.
-            QueryType::InstanceDependent(self.query_bindings(query))
+            QueryType::InstanceDependent(self.query_bindings(query, local_type))
         } else if has_unknown {
             if self.results.diagnostics.has_errors() {
                 QueryType::Reported
@@ -1613,11 +1688,15 @@ impl<'a> Typer<'a> {
 
     /// Pre-evaluates every outermost `type(...)` query inside `node` in the
     /// current lexical scope so `read_constant` reads their checked types.
-    pub(super) fn remember_type_queries_in(&mut self, node: &SourceUse) {
+    pub(super) fn remember_type_queries_with(
+        &mut self,
+        node: &SourceUse,
+        local_type: CapturedLocalType,
+    ) {
         let mut queries = Vec::new();
         outermost_type_queries(node, &mut queries);
         for query in &queries {
-            self.type_query_operand(query);
+            self.type_query_operand_with(query, local_type);
         }
     }
 }

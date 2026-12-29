@@ -461,23 +461,15 @@ fn language_read(name: &str, first: &Type) -> Option<(&'static str, &'static str
 /// type, a `bytes` (TYPE-24) and the six types with date or clock properties
 /// (TYPE-2) have the members the language gives them and no other.
 fn language_members(ty: &Type) -> bool {
-    matches!(
-        ty,
+    match ty {
         Type::Error
-            | Type::Named {
-                kind: NamedKind::Struct | NamedKind::Native,
-                ..
-            }
-            | Type::Scalar(
-                Scalar::Bytes
-                    | Scalar::Date
-                    | Scalar::Time
-                    | Scalar::ZonedTime
-                    | Scalar::CivilDatetime
-                    | Scalar::Datetime
-                    | Scalar::ZonedDatetime
-            )
-    )
+        | Type::Named {
+            kind: NamedKind::Struct | NamedKind::Native,
+            ..
+        } => true,
+        Type::Scalar(scalar) => super::places::scalar_has_members(*scalar),
+        _ => false,
+    }
 }
 
 /// GEN-6 and FN-15: a candidate preserves const. Only the candidate
