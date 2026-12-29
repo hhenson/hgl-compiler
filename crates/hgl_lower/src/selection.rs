@@ -1318,9 +1318,9 @@ fn selection(
                 .copied()
                 .filter(|input| {
                     named.contains(input)
-                        || sources.iter().any(|source| {
-                            matches!(source, Operand::Local { local } if local == input)
-                        })
+                        || sources.iter().any(
+                            |source| matches!(source, Operand::Local { local } if local == input),
+                        )
                 })
                 .collect();
             Branch {
