@@ -101,11 +101,12 @@ std::string by_library(const std::string& specifier, const T& value) {
 }
 
 /// `value` as a specifier of directives says, by the calls that the emitter
-/// writes for it: one for each part, and then the library's own padding.
+/// writes for it: one for each part, and then `format_text` where a width is
+/// given (FMT-4).
 template <class T>
 std::string by_directives(const std::string& specifier, T value) {
-    std::string_view rest = layout_of(specifier).type;
-    const std::string padding = specifier.substr(0, specifier.size() - rest.size());
+    Layout layout = layout_of(specifier);
+    std::string_view rest = layout.type;
     std::string text;
     if (rest.empty()) {
         text = hglrt::format_default(value);
@@ -129,7 +130,13 @@ std::string by_directives(const std::string& specifier, T value) {
         }
         hglrt::format_directive(text, clock, letter, total, precision);
     }
-    return padding.empty() ? text : by_library(padding, text);
+    if (layout.padding.width == 0) {
+        return text;
+    }
+    layout.padding.align = layout.padding.align == '\0' ? '<' : layout.padding.align;
+    std::string padded;
+    hglrt::format_text(padded, text, layout.padding, std::nullopt);
+    return padded;
 }
 
 /// What a generated program writes for a row's value, by the calls that
@@ -229,15 +236,6 @@ TEST_CASE("a value's text is that of the shared cases (FMT-4, FMT-5, OPS-6)") {
         ++rows;
     }
     CHECK(rows > 500);
-}
-
-// A `str` counts its characters (FMT-4). What directives write is padded by the
-// fmt library, which counts a wide one as two. hgl_value_rules counts it as
-// one, and FMT-4 does not say which (docs/rules/core.md, FMT-4).
-TEST_CASE("a wide character between directives takes two places of a width") {
-    CHECK(found_for("str", ">5", "\u6642") == "    \u6642");
-    CHECK(found_for("time", ">5%H\u6642", "0") == " 00\u6642");
-    CHECK(found_for("time", ">5%H\u00e9", "0") == "  00\u00e9");
 }
 
 TEST_CASE("a precision has at most ten digits (FMT-4)") {

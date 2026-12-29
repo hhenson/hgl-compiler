@@ -17,8 +17,14 @@ mod atomic_collection_fields;
 mod build_reuse;
 #[path = "hgraph/captured_functions.rs"]
 mod captured_functions;
+#[allow(dead_code)]
+#[path = "common/cases.rs"]
+mod cases;
 #[path = "hgraph/channels.rs"]
 mod channels;
+#[allow(dead_code)]
+#[path = "common/checked.rs"]
+mod checked;
 #[path = "hgraph/child_sinks.rs"]
 mod child_sinks;
 #[path = "hgraph/collection_out_reads.rs"]
@@ -90,6 +96,9 @@ mod list_indices;
 mod loops_counted_when_built;
 #[path = "hgraph/lost_children.rs"]
 mod lost_children;
+#[allow(dead_code)]
+#[path = "common/markdown.rs"]
+mod markdown;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
 #[path = "hgraph/nullable_dict.rs"]
@@ -118,6 +127,9 @@ mod records;
 mod reflected_packs;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
+#[allow(dead_code)]
+#[path = "common/rules.rs"]
+mod rules;
 #[path = "hgraph/run_entry_order.rs"]
 mod run_entry_order;
 #[path = "hgraph/same_state.rs"]
