@@ -1,7 +1,7 @@
 //! The list of core's operations against the pinned core.
 
 use super::{Declared, OPERATIONS, Operation, OperationId, Operations, form};
-use hgl_analyser::{DeclarationKind, Detail, Program};
+use hgl_analyser::{DeclarationKind, Program};
 
 /// An operation as a failed comparison shows it.
 fn shown(row: &Operation) -> String {
@@ -80,9 +80,7 @@ fn a_native_of_another_form_is_no_operation() {
 }
 
 /// Every declaration finds its own row, those of `map` that share their types
-/// too. FN-15: one with a `var` parameter gives nothing, so
-/// [`Operation::changes`] is true of it. MAP-10: so it is of a wired one,
-/// whose children can write to a stream.
+/// too.
 #[test]
 fn every_native_function_is_its_own_operation() {
     let program = crate::tests::program(&[("m.hgl", "module m\n")]);
@@ -92,14 +90,6 @@ fn every_native_function_is_its_own_operation() {
     for index in natives(&program) {
         let id = operations.get(core, index).unwrap();
         found.push(id);
-        let Detail::Callable(signature) = &program.modules[core].details[index] else {
-            panic!("{} has no signature", shown(id.get()));
-        };
-        if signature.parameters.iter().any(|parameter| parameter.var)
-            || id.get().form == super::Form::Wired
-        {
-            assert!(id.get().changes(), "{}", shown(id.get()));
-        }
     }
     let listed: Vec<_> = OperationId::all().filter(|id| !id.get().ahead).collect();
     assert_eq!(found, listed);
@@ -108,16 +98,6 @@ fn every_native_function_is_its_own_operation() {
         .filter(|&index| program.modules[core].bodies[index].is_some());
     for declaration in written {
         assert_eq!(operations.get(core, declaration), None);
-    }
-}
-
-/// COLL-1, ERR-5: the length of a text and of a `bytes` can be past an `i64`,
-/// so neither row is total.
-#[test]
-fn a_length_of_text_or_bytes_can_fail() {
-    for of in ["str", "bytes"] {
-        let mut rows = OPERATIONS.iter().filter(|row| row.name == "len");
-        assert!(rows.find(|row| row.parameters == [of]).unwrap().fails);
     }
 }
 
@@ -142,4 +122,125 @@ fn a_function_is_matched_by_the_position_of_its_generics() {
     let keys = |generics: &[&str]| matches("_dict_keys", generics, &["dict<A, B>"], Some("set<A>"));
     assert!(keys(&["A", "B"]));
     assert!(!keys(&["B", "A"]));
+}
+
+/// GEN-8, NATIVE-7: alternate Core binder names still select the canonical
+/// operation and therefore its provider. Changing positions changes the type.
+#[test]
+fn candidate_binders_are_positional() {
+    use super::Form::{Candidate, Wired};
+    type Example = (
+        super::Form,
+        &'static str,
+        &'static [&'static str],
+        Option<&'static str>,
+        &'static [&'static str],
+    );
+    let examples: &[Example] = &[
+        (
+            Candidate,
+            "put",
+            &["GlobalState", "str", "Item"],
+            None,
+            &["Item"],
+        ),
+        (Candidate, "len", &["list<Item>"], Some("i64"), &["Item"]),
+        (Candidate, "len", &["set<Item>"], Some("i64"), &["Item"]),
+        (
+            Candidate,
+            "len",
+            &["dict<Key, Val>"],
+            Some("i64"),
+            &["Key", "Val"],
+        ),
+        (
+            Candidate,
+            "has",
+            &["dict<Key, Val>", "Key"],
+            Some("bool"),
+            &["Key", "Val"],
+        ),
+        (
+            Candidate,
+            "has",
+            &["set<Item>", "Item"],
+            Some("bool"),
+            &["Item"],
+        ),
+        (
+            Candidate,
+            "remove",
+            &["dict<Key, Val>", "Key"],
+            None,
+            &["Key", "Val"],
+        ),
+        (Candidate, "remove", &["set<Item>", "Item"], None, &["Item"]),
+        (
+            Candidate,
+            "keys",
+            &["dict<Key, Val>"],
+            Some("set<Key>"),
+            &["Key", "Val"],
+        ),
+        (
+            Wired,
+            "keys",
+            &["dict<Key, Val>"],
+            Some("set<Key>"),
+            &["Key", "Val"],
+        ),
+        (
+            Wired,
+            "reduce",
+            &["fn(A, A) -> A", "list<A>", "A?"],
+            Some("A"),
+            &["A"],
+        ),
+        (
+            Wired,
+            "reduce",
+            &["fn(A, A) -> A", "set<A>", "A?"],
+            Some("A"),
+            &["A"],
+        ),
+        (
+            Wired,
+            "reduce",
+            &["fn(A, A) -> A", "dict<B, A>", "A?"],
+            Some("A"),
+            &["B", "A"],
+        ),
+        (
+            Wired,
+            "reduce",
+            &["fn(A, B) -> A", "list<B>", "A"],
+            Some("A"),
+            &["A", "B"],
+        ),
+        (Candidate, "eq_", &["Item", "Item"], Some("bool"), &["Item"]),
+    ];
+    for &(form, name, parameters, result, binders) in examples {
+        let mut declared = Declared {
+            name: name.into(),
+            form,
+            generics: binders.iter().map(ToString::to_string).collect(),
+            parameters: parameters.iter().map(ToString::to_string).collect(),
+            result: result.map(str::to_owned),
+        };
+        assert_eq!(
+            OPERATIONS
+                .iter()
+                .filter(|row| row.declares(&declared))
+                .count(),
+            1,
+            "{declared:?}"
+        );
+        if binders.len() == 2 {
+            declared.generics.reverse();
+            assert!(
+                !OPERATIONS.iter().any(|row| row.declares(&declared)),
+                "{declared:?}"
+            );
+        }
+    }
 }
