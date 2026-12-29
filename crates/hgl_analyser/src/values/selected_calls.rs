@@ -931,6 +931,7 @@ impl<'a> Typer<'a> {
         }
         if !self.generic_operands(given, &own)
             && !wanted.place.is_some_and(|place| mentions(place, &own))
+            && !(wanted.lifted.as_ref()).is_some_and(|lifted| mentions(&lifted.place, &own))
             && !given.iter().any(|given| {
                 self.source_constant(given.source(), None)
                     .is_ok_and(|value| value.names_one_of(&own))
@@ -999,6 +1000,7 @@ impl<'a> Typer<'a> {
                 place: wanted.place.cloned(),
                 among: wanted.among.clone(),
                 explicit_result: wanted.explicit_result,
+                lifted: wanted.lifted.clone(),
                 graph: self.modes.graph(),
                 scope: None,
                 result: Some(gives.clone()),
@@ -1052,6 +1054,7 @@ impl<'a> Typer<'a> {
             .iter()
             .map(Given::ty)
             .chain(wanted.place)
+            .chain(wanted.lifted.as_ref().map(|lifted| &lifted.place))
             .chain(wanted.among.iter().flatten())
             .chain(
                 operator_generics
@@ -1123,6 +1126,7 @@ impl<'a> Typer<'a> {
             place: wanted.place.cloned(),
             among: wanted.among.clone(),
             explicit_result: wanted.explicit_result,
+            lifted: wanted.lifted.clone(),
             graph: self.modes.graph(),
             scope: None,
             result: None,
@@ -1352,7 +1356,10 @@ impl<'a> Typer<'a> {
         let gives = requested
             .filter(|requested| known(requested))
             .cloned()
-            .or_else(|| wanted.place.filter(|place| known(place)).cloned())
+            .or_else(|| {
+                let place = wanted.place_of_result();
+                place.filter(|place| known(place)).cloned()
+            })
             .or_else(|| {
                 public
                     .result
@@ -1367,6 +1374,12 @@ impl<'a> Typer<'a> {
             .or_else(|| {
                 let (first, rest) = results.split_first()?;
                 (known(first) && rest.iter().all(|ty| ty == first)).then(|| first.clone())
+            })
+            // The lifted function is given this value whichever connection
+            // the candidate of each instance gives.
+            .or_else(|| {
+                let lifted = wanted.lifted.as_ref()?;
+                known(&lifted.place).then(|| lifted.place.clone())
             })
             .unwrap_or(Type::Unknown);
         // GEN-7: membership admission also supplies a provisional result
@@ -1478,6 +1491,17 @@ impl<'a> Typer<'a> {
         if let Some(test) = call.tag_test {
             self.check_tag_test(test.success, &value.ty, test.at);
             return value;
+        }
+        // GEN-5c condition 6: the lifted function reads this connection.
+        if let Some(lifted) = &call.lifted {
+            let passed = super::held::held_type(self.env.program, &value.ty);
+            let place = in_place(&lifted.place);
+            if passed != value.ty
+                && (self.admits(&place, &passed)
+                    || super::fit::fixed_list_for_parameter(&place, &passed))
+            {
+                return value;
+            }
         }
         if let Some(expected) = call.place.as_ref().map(in_place)
             && expected != value.ty

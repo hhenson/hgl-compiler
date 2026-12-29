@@ -40,6 +40,7 @@ fn pending_call(at: Location) -> Selecting {
         place: None,
         among: None,
         explicit_result: false,
+        lifted: None,
         graph: false,
         scope: None,
         result: Some(Type::Scalar(Scalar::I64)),
