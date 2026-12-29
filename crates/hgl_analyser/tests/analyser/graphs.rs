@@ -794,7 +794,8 @@ fn a_generic_switch_with_value_parameter_labels_is_judged_after_placement() {
 
 /// FN-7, CTRL-14: a non-generic graph, or a `switch` on `any` or with
 /// non-coverable labels, has no instance that can prove coverage and
-/// reports `return.missing` at its declaration.
+/// reports `return.missing` at its declaration. CTRL-15, TYPE-8: the
+/// selector type `any` also rejects in both graphs, even with an integer label.
 #[test]
 fn a_non_generic_or_any_switch_does_not_defer_missing_return() {
     let checked = module(concat!(
@@ -818,7 +819,9 @@ fn a_non_generic_or_any_switch_does_not_defer_missing_return() {
         checked.summary(),
         [
             "m.hgl:2:4 type/return.missing FN-7",
+            "m.hgl:4:12 type/type.mismatch CTRL-15",
             "m.hgl:6:4 type/return.missing FN-7",
+            "m.hgl:8:12 type/type.mismatch CTRL-15",
             "m.hgl:13:4 type/return.missing FN-7",
         ],
         "{}",
