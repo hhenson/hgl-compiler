@@ -605,8 +605,8 @@ TEST_CASE("mixed true division under each zero policy (NUM-1, NUM-3, NUM-9)") {
 }
 
 TEST_CASE("f64 floor division and modulo (NUM-1, NUM-12)") {
-    // Finite operands use the binary64 remainder method for floor division
-    // and give modulo the sign of the divisor.
+    // With finite operands and a nonzero divisor, floor division uses the
+    // binary64 remainder method and modulo has the divisor's sign.
     CHECK(hglrt::floordiv__f64_f64(-7.0, 3.0) == -3.0);
     CHECK(hglrt::mod__f64_f64(-7.0, 3.0) == 2.0);
     CHECK(hglrt::floordiv__f64_f64(7.0, -2.0) == -4.0);
