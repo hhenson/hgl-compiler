@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostic, Diagnostics, Severity};
@@ -208,7 +209,13 @@ fn write(project: &Project<'_>, providers: &[Provider], entries: &mut Spellings)
             )
         } else {
             place(project, entries, &provider.header)
-                .and_then(|path| header(&path, &provider.text))
+                .and_then(|path| {
+                    let outcome = header(&path, &provider.text)?;
+                    if matches!(outcome, Outcome::Written) {
+                        entries.record_write(&path);
+                    }
+                    Ok(outcome)
+                })
                 .unwrap_or_else(Outcome::Refused)
         };
         let refused = matches!(outcome, Outcome::Refused(_));
@@ -216,7 +223,13 @@ fn write(project: &Project<'_>, providers: &[Provider], entries: &mut Spellings)
         // A source for a header that is not ours would include that one.
         if !refused {
             let outcome = place(project, entries, &provider.source)
-                .and_then(|path| source(&path, &provider.stub))
+                .and_then(|path| {
+                    let outcome = source(&path, &provider.stub)?;
+                    if matches!(outcome, Outcome::Written) {
+                        entries.record_write(&path);
+                    }
+                    Ok(outcome)
+                })
                 .unwrap_or_else(Outcome::Refused);
             say(&provider.source, outcome);
         }
@@ -318,11 +331,16 @@ fn foreign(project: &Project<'_>, directory: &Path) -> Result<Option<String>, St
             "{shown} is a link, and only the project's own directory is written"
         )));
     }
-    if fs::symlink_metadata(directory.join(project.args.manifest)).is_ok() {
-        return Ok(Some(format!(
-            "{shown} has its own {}, and only this project's directory is written",
-            project.args.manifest
-        )));
+    let manifest = directory.join(project.args.manifest);
+    match fs::symlink_metadata(&manifest) {
+        Ok(_) => {
+            return Ok(Some(format!(
+                "{shown} has its own {}, and only this project's directory is written",
+                project.args.manifest
+            )));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{}: {error}", manifest.display())),
     }
     let (Some(resolved), Some(configured)) = (&project.cache, &project.args.cache) else {
         return Ok(None);
@@ -336,12 +354,17 @@ fn foreign(project: &Project<'_>, directory: &Path) -> Result<Option<String>, St
 
 type DirectoryNames = BTreeMap<OsString, BTreeSet<OsString>>;
 
-/// Entries found on the first visit to an existing directory in this run.
-/// This run adds only names checked against these entries and against the
-/// other providers' module paths. File creation still checks for clobbering.
+struct DirectoryListing {
+    modified: Option<SystemTime>,
+    names: DirectoryNames,
+}
+
+/// Reuse directory entries while the modification time matches. Successful
+/// writes update the listing in place so restoring a source does not force
+/// the next provider to scan its siblings again.
 #[derive(Default)]
 struct Spellings {
-    directories: BTreeMap<PathBuf, DirectoryNames>,
+    directories: BTreeMap<PathBuf, DirectoryListing>,
     #[cfg(test)]
     visited: usize,
 }
@@ -350,7 +373,14 @@ impl Spellings {
     /// Refuses names that differ in ASCII case alone. Such names can open
     /// the same entry on macOS and name different entries on Linux.
     fn check(&mut self, directory: &Path, name: &str) -> Result<(), String> {
-        if !self.directories.contains_key(directory) {
+        let modified = Self::modified(directory);
+        if modified.is_none()
+            || self
+                .directories
+                .get(directory)
+                .is_none_or(|listing| listing.modified != modified)
+        {
+            self.directories.remove(directory);
             let unread = |error| format!("{} cannot be read: {error}", directory.display());
             let entries = match fs::read_dir(directory) {
                 Ok(entries) => entries,
@@ -369,10 +399,14 @@ impl Spellings {
                     .or_default()
                     .insert(spelling);
             }
-            self.directories.insert(directory.to_path_buf(), names);
+            self.directories.insert(
+                directory.to_path_buf(),
+                DirectoryListing { modified, names },
+            );
         }
         let folded = name.to_ascii_lowercase();
         if let Some(other) = self.directories[directory]
+            .names
             .get(OsStr::new(&folded))
             .and_then(|names| {
                 names
@@ -387,6 +421,25 @@ impl Spellings {
             ));
         }
         Ok(())
+    }
+
+    fn modified(directory: &Path) -> Option<SystemTime> {
+        fs::metadata(directory)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    }
+
+    fn record_write(&mut self, path: &Path) {
+        let directory = path.parent().expect("a provider's file has a directory");
+        if let Some(listing) = self.directories.get_mut(directory) {
+            let name = path.file_name().expect("a provider's file has a name");
+            listing
+                .names
+                .entry(name.to_ascii_lowercase())
+                .or_default()
+                .insert(name.to_os_string());
+            listing.modified = Self::modified(directory);
+        }
     }
 }
 
@@ -587,6 +640,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Another writer can add a case-only name after the index was filled.
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_directory_is_scanned_again() {
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = scratch.path();
+        // Start with an old timestamp so the test works on coarse clocks.
+        fs::File::open(directory)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let mut entries = Spellings::default();
+        entries.check(directory, "text.hpp").unwrap();
+
+        let other = directory.join("Text.cpp");
+        fs::write(&other, "int mine;").unwrap();
+        let error = entries.check(directory, "text.cpp").unwrap_err();
+        assert!(error.contains("Text.cpp differs from it in case alone"));
+        assert_eq!(fs::read_to_string(other).unwrap(), "int mine;");
     }
 
     /// A link to the project stands in for the second name that a
