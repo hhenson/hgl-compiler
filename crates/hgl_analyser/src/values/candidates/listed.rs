@@ -75,22 +75,30 @@ impl<'a> Typer<'a> {
                 .any(|member| mentions(&member.ty, &written))
     }
 
-    /// Whether a candidate's own `requires` is known to hold with these
-    /// generic arguments. One that states none holds.
+    /// Whether the `requires` of the candidate `tried` is known to hold at this
+    /// call, whose options it may name (GEN-6), with these generic arguments
+    /// and the `signature` they give it. One that states none holds.
     fn requires_known(
         &mut self,
-        (module, declaration): (usize, usize),
-        generics: &[Argument],
-        type_packs: &[hir::TypePackArgument],
+        reading: &AdmissionReading<'_, 'a>,
+        tried: &BoundCandidate<'_, 'a>,
+        bindings: (&[Argument], &[hir::TypePackArgument]),
+        signature: &Signature,
     ) -> bool {
-        self.requires_told_with_options(
-            (module, declaration),
-            (generics, type_packs),
-            (&[], &[]),
-            &[],
-            None,
-        )
-        .is_none_or(|(_, held, _)| held == Some(true))
+        let Some(condition) = tried.candidate.requirement(self.env.program) else {
+            return true;
+        };
+        let at = (tried.module, tried.declaration);
+        let facts = self.guard_facts(
+            (tried.candidate, signature, at),
+            (reading.operator_declaration, reading.public),
+            bindings,
+            (&tried.given, &tried.bound),
+            &condition,
+        );
+        let (laws, stated) = (&facts.laws[..], &facts.stated[..]);
+        self.requires_told_with_options(at, bindings, (laws, stated), &facts.options, None, None)
+            .is_none_or(|(_, held, _)| held == Some(true))
     }
 
     /// Notes in `answer` what a listed result that did not admit the
@@ -112,13 +120,13 @@ impl<'a> Typer<'a> {
             answer.settled = true;
             return;
         }
-        answer.settled |=
-            self.requires_known((tried.module, tried.declaration), &generics, &type_packs);
+        answer.settled |= self.requires_known(reading, tried, (&generics, &type_packs), &signature);
         // The same candidate, asked for no result: do its arguments fit?
         let wanted = Wanted {
             place: None,
             among: None,
             explicit_result: false,
+            lifted: None,
             said: reading.wanted.said,
             callback: None,
         };

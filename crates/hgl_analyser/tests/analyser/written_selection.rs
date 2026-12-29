@@ -662,6 +662,18 @@ fn an_argument_that_says_nothing_lets_no_place_choose() {
     accepted(&format!("{declarations}{given}"));
 }
 
+/// GEN-5c, conditions 5 and 6: a value function takes the window of such a
+/// call as it takes one that is kept, and says no other size of it.
+#[test]
+fn a_value_function_takes_the_window_a_call_writes() {
+    accepted(&format!(
+        "{WINDOWED}fn averaged(price: f64) -> f64 => mean(convert<rolling_window<f64, 3>>(price))\n"
+    ));
+    let function =
+        "fn averaged(price: str) -> f64 => mean(convert<rolling_window<str, 3>>(price))\n";
+    assert_ne!(codes(WINDOWED, function), Vec::<String>::new());
+}
+
 /// GEN-5c, condition 5: a listed result also says sizes alone, of a
 /// candidate whose window holds an `f64`.
 #[test]
@@ -751,6 +763,78 @@ fn an_open_bare_result_is_the_first_listed_type_its_candidate_admits() {
          impl const fn read<E>(text: str) -> E => blank_of<E>(text)\n\
          const fn placed(text: str) -> i64? => read<i64>(text)\n"
     ));
+}
+
+/// GEN-5c, condition 5, GEN-6: whether a candidate's `requires` holds with a
+/// listed type is told with the options of the call, one left out included.
+/// Where it holds with the first, a place chooses no later one.
+#[test]
+fn a_calls_options_say_which_listed_type_a_candidate_admits() {
+    for guard in ["strict", "strict || E == list<i64>"] {
+        for default in ["", " = true"] {
+            let declarations = format!(
+                "operator read<T, O, const strict: bool{default}>(text: str) -> O \
+                 requires O in {{T, list<T>}}\n\
+                 native const fn blank_of<E>(text: str) -> E\n\
+                 impl const fn read<E, const strict: bool{default}>(text: str) -> E \
+                 requires {guard} => blank_of<E>(text)\n"
+            );
+            let call = if default.is_empty() {
+                "read<i64>(text, strict: true)"
+            } else {
+                "read<i64>(text)"
+            };
+            let bound = |place: &str, call: &str| {
+                codes(
+                    &declarations,
+                    &format!("const fn bound(text: str) -> {place} => {call}\n"),
+                )
+            };
+            assert_eq!(bound("i64", call), Vec::<String>::new(), "{guard}{default}");
+            assert_eq!(
+                bound("list<i64>", call),
+                ["operator/operator.no_candidate"],
+                "{guard}{default}"
+            );
+            // The option is false: only the last guard admits a later type.
+            let refused = bound("list<i64>", "read<i64>(text, strict: false)");
+            assert_eq!(refused.is_empty(), guard.contains("||"), "{refused:?}");
+        }
+    }
+}
+
+/// GEN-5c, condition 5, GEN-18: so is a law that the `requires` asks of a
+/// function the call gives.
+#[test]
+fn a_calls_function_says_which_listed_type_a_candidate_admits() {
+    let declarations = |guard: &str| {
+        format!(
+            "operator read<T, O>(f: const fn(i64, i64) -> i64) -> O requires O in {{T, list<T>}}\n\
+             native const fn blank_of<E>() -> E\n\
+             impl const fn read<E>(f: const fn(i64, i64) -> i64) -> E \
+             requires {guard} => blank_of<E>()\n"
+        )
+    };
+    for (guard, function, first, later) in [
+        ("associative(f)", "add_", true, false),
+        ("associative(f)", "sub_", false, false),
+        ("associative(f) || E == list<i64>", "add_", true, false),
+        ("associative(f) || E == list<i64>", "sub_", false, true),
+    ] {
+        for (place, admits) in [("i64", first), ("list<i64>", later)] {
+            let call = format!("const fn bound() -> {place} => read<i64>({function})\n");
+            let expected: &[&str] = if admits {
+                &[]
+            } else {
+                &["operator/operator.no_candidate"]
+            };
+            assert_eq!(
+                codes(&declarations(guard), &call),
+                expected,
+                "{guard}, {function}, {place}"
+            );
+        }
+    }
 }
 
 /// GEN-5c, condition 5: a candidate's own equality still says the result

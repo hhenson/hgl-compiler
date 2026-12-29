@@ -24,6 +24,8 @@ reader may also want to know which reading left.
   ([TYPE-11][types], [TYPE-12][types]).
 - A value function over a window's values, lifted, and given them only
   once the window holds its minimum ([FN-12][functions]).
+- A value function given the window that an operator's call gives
+  ([GEN-5c][generics]).
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`
   ([END-9][core-endpoints]).
@@ -100,6 +102,28 @@ export fn average_of_four(reading: f64) -> f64 {
 ```hgl
 test a_call_writes_the_sizes_of_its_window {
     assert eval average_of_four(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 2.5, 4.25]
+}
+```
+
+An operator can give the window too, here for a feed of ordinary values
+([GEN-5c][generics]):
+
+```hgl
+operator recent<V>(value: V) -> rolling_window<V, 3, 2>
+
+impl fn recent<V>(value: V) -> rolling_window<V, 3, 2> {
+    when { return value }
+}
+```
+
+`mean_of` takes the window as the list it holds here too
+([FN-12][functions]):
+
+```hgl
+fn recent_mean(reading: f64) -> f64 => mean_of(recent(reading))
+
+test an_operators_window_is_averaged {
+    assert eval recent_mean(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
 }
 ```
 
@@ -281,6 +305,7 @@ From this directory, run the tests on the hgraph target:
 $ hgl test . --target hgraph
 passed   executable  examples.rolling_average::the_count_starts_when_the_window_is_ready
 passed   executable  examples.rolling_average::a_missing_price_takes_its_place_in_the_window
+passed   executable  examples.rolling_average::an_operators_window_is_averaged
 passed   executable  examples.rolling_average::the_average_waits_for_two_readings
 passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
 passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_oldest
@@ -289,7 +314,7 @@ passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_aft
 passed   executable  examples.rolling_average::each_sensor_warms_up_independently
 passed   executable  examples.rolling_average::a_call_writes_the_sizes_of_its_window
 rejection cases: 0 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+executable cases: 10 passed, 0 failed, 0 not run
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts
