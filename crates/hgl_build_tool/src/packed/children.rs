@@ -162,7 +162,10 @@ pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
         groups.active.retain(|(pid, _)| *pid != group);
         (child.wait()?, groups.stop_deadline)
     };
-    let drained = if !status.success() || stop_deadline.is_some() {
+    finish_wait(status, stopped, || {
+        if status.success() && stop_deadline.is_none() {
+            return Ok(());
+        }
         let tick = Duration::from_secs(1) / u32::try_from(rustix::param::clock_ticks_per_second())?;
         drain(
             group,
@@ -177,9 +180,16 @@ pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
             stopped,
             || sleep(tick),
         )
-    } else {
-        Ok(())
-    };
+    })
+}
+
+/// Report an interruption even if the process group has already exited.
+fn finish_wait(
+    status: ExitStatus,
+    stopped: impl FnOnce() -> bool,
+    drain: impl FnOnce() -> Result<()>,
+) -> Result<ExitStatus> {
+    let drained = drain();
     // The stop handler can run after the leader exits, while its group drains.
     if stopped() {
         return Err("packed tests interrupted".into());
@@ -231,19 +241,27 @@ fn group_remains(
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::os::unix::process::ExitStatusExt;
 
     #[test]
     fn drain_observes_a_stop_between_polls() {
         let stopping = Cell::new(false);
         let mut results = [Ok(()), Err(Errno::PERM)].into_iter();
-        drain(
-            Pid::from_raw(101).unwrap(),
-            Instant::now() + GRACE,
-            |_| results.next().unwrap(),
+        let result = finish_wait(
+            ExitStatus::from_raw(1 << 8),
             || stopping.get(),
-            || assert!(!stopping.replace(true)),
-        )
-        .unwrap();
+            || {
+                drain(
+                    Pid::from_raw(101).unwrap(),
+                    Instant::now() + GRACE,
+                    |_| results.next().unwrap(),
+                    || stopping.get(),
+                    || assert!(!stopping.replace(true)),
+                )
+            },
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "packed tests interrupted");
         assert!(stopping.get());
         assert_eq!(results.next(), None);
     }

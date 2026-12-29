@@ -18,7 +18,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::constants::INTEGER;
 use super::fit::{not_null, open};
-use super::forms::{atomic_payload, indexed_payload, is_row};
+use super::forms::{atomic_payload, indexed_payload, is_row, owns_slice};
 use super::members::Projection;
 use super::pack_lengths::{exact_tuple_length, tuple_element};
 use super::slice_constants::{ConstantFor, Part};
@@ -63,11 +63,12 @@ impl<'a> Typer<'a> {
             self.defer_slice(written.node);
             return (ExprKind::Unread, expected.cloned().unwrap_or(Type::Unknown));
         }
-        if open(&base.ty) && !is_row(indexed_payload(&base.ty)) {
+        let core_row = owns_slice(&base.ty);
+        if open(&base.ty) && !core_row {
             self.read_parts(&written);
             return unread;
         }
-        if !is_row(indexed_payload(&base.ty)) {
+        if !core_row {
             // GEN-19f, condition 3: a program's own type.
             if !self.slices_stand(&base, node.at()) {
                 return unread;
@@ -154,7 +155,7 @@ impl<'a> Typer<'a> {
             self.defer_slice(call);
         }
         let sliced = indexed_payload(sliced);
-        if !is_row(sliced) {
+        if !owns_slice(sliced) {
             self.take_back(mark, false);
             return None;
         }
@@ -705,6 +706,9 @@ impl<'a> Typer<'a> {
     /// GEN-21h, condition 3: even an empty structural slice cannot
     /// select through a result. Only the lifted call also rejects a T?.
     fn slice_receiver(&mut self, base: &Expr, node: Written<'_>) -> bool {
+        if !self.atomic_slice_ready(base) {
+            return false;
+        }
         if matches!(
             base.kind,
             ExprKind::NullRead { .. } | ExprKind::Raised { .. }
@@ -712,6 +716,27 @@ impl<'a> Typer<'a> {
             self.defer_category(base, node);
         }
         self.check_connection_read(base, Projection::Children)
+    }
+
+    /// GEN-21h: a connection of an atomic carries its entire payload.
+    /// Only a hook can read a null or failure inside that payload.
+    pub(super) fn atomic_slice_ready(&mut self, base: &Expr) -> bool {
+        let ty = indexed_payload(&base.ty);
+        if matches!(ty.omission_removed(), Type::Atomic(_))
+            && owns_slice(ty)
+            && !is_row(ty)
+            && self.composes(base)
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                base.at,
+                format!("a slice of `{ty}` needs its row payload: read it in a node"),
+                "GEN-21",
+            ));
+            return false;
+        }
+        true
     }
 
     /// GEN-7e, GEN-7g: the type may already be known while the operator giving

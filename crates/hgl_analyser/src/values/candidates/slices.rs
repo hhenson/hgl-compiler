@@ -12,7 +12,7 @@ use crate::values::Typer;
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::fit::{not_null, unsized_list};
-use crate::values::forms::{indexed_payload, is_row};
+use crate::values::forms::{is_row, owns_slice};
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 
@@ -54,7 +54,7 @@ impl Typer<'_> {
             .is_some()
             && (given.iter()).any(|given| {
                 given.key.public_parameter(public) == sequence(public)
-                    && is_row(indexed_payload(given.ty()))
+                    && owns_slice(given.ty())
             })
     }
 
@@ -79,6 +79,7 @@ impl Typer<'_> {
         for given in given {
             if given.key.public_parameter(public) == sequence(public)
                 && !given.by_place
+                && self.atomic_slice_ready(&given.value)
                 && !self.composes(&given.value)
             {
                 let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, given.value.at);

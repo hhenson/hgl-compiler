@@ -438,6 +438,12 @@ pub(super) fn is_row(ty: &Type) -> bool {
     index_collection(ty) && !matches!(ty, Type::Dict { .. })
 }
 
+/// GEN-19f: wrappers do not change who owns a slice. The read itself
+/// still depends on whether the wrapped value is available in this phase.
+pub(super) fn owns_slice(ty: &Type) -> bool {
+    is_row(super::places::owner_shape(ty))
+}
+
 /// EXPR-7: an element of a `str` is a `str` of one character.
 const CHARACTER: &Type = &Type::Scalar(Scalar::Str);
 /// EXPR-7: an element of a `bytes` is its octet, an `i64` from 0 to 255.
