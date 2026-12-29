@@ -1717,3 +1717,26 @@ fn a_configured_link_narrows_no_selection_in_its_right_operand() {
         assert_eq!(picked(body), whole, "{body}");
     }
 }
+
+/// GEN-2, GEN-7, UNIT-8: an unsupplied size alongside a symbolic type
+/// leaves the closed operand's selection intact.
+#[test]
+fn mixed_default_with_an_inferred_count() {
+    let text = r#"module m
+operator seed<A, R>(x: A) -> R
+impl const fn seed(x: i64) -> i64 => x
+impl const fn seed(x: f64) -> f64 => x
+operator relay<T, const N: i64>(x: tuple<f64, list<T, N>>) -> tuple<f64, T>
+impl const fn relay<T, const N: i64>(x: tuple<f64, list<T, N>>) -> tuple<f64, T> => (x[0], x[1][0])
+struct Box<T> {
+ marker: T
+ value: tuple<f64, T> = relay((seed(1), [seed(2)]))
+}
+"#;
+    let (_, calls) = checked_program(text, &[]);
+    assert_eq!(written_calls(text, &calls), ["seed(1)"]);
+    assert_eq!(
+        selected(&calls[0]).result.given,
+        Some(hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64))
+    );
+}

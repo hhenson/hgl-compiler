@@ -472,7 +472,7 @@ analyser: partial
 - A `for` over a connection of a tuple, or of `list<T>`, `list<T, unbounded>`, `set<T>` or `dict<K, V>`, nullable or not, is `for.sequence` at the sequence, and so is a loop form over one (EXPR-17). It is reported alone, whatever the number of names, an outer assignment or a `return` in the body.
 - A sequence that settles to such a connection only in an instance is reported there (GEN-7).
 - CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
-- Left: struct and atomic struct iteration (#373). A connection of a struct, an atomic list or a window keeps `type.mismatch`.
+- Left: graph statement iteration over structs and atomic structs (#373). A generic struct loop reports at the declaration too (GEN-7, #4359). A connection of a struct, an atomic list or a window keeps `type.mismatch`.
 
 lowering: partial
 

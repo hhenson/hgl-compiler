@@ -468,6 +468,11 @@ impl Typer<'_> {
         let (_, own_subject) = field_view(own.iteration_domain()?)?;
         let (subject, own_subject) = (self.type_name(&subject)?, self.type_name(&own_subject)?);
         let subject = substitute_within(&subject, &given.map());
+        // GEN-10h: in a nested field_types(T), T denotes this pass's field.
+        let own_subject = match given.field {
+            Some(field) => substitute_within(&own_subject, &[field]),
+            None => own_subject,
+        };
         if same_type(&subject, &own_subject) != Some(true) {
             return Some(false);
         }

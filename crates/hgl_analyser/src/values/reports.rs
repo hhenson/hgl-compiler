@@ -724,13 +724,21 @@ impl<'a> Typer<'a> {
             .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
             .map(|generic| generic.at)
             .collect();
-        // An input that the request leaves out stays unknown.
-        let unknown = Binding::Type(Type::Unknown);
+        // GEN-2: a missing size needs a constant placeholder. A type
+        // placeholder would leave the operator's own value parameter in scope.
+        let unknown_type = Binding::Type(Type::Unknown);
+        let unknown_value = Binding::Constant(super::inference::unsaid());
         let map: Vec<_> = public
             .generics
             .iter()
             .zip(found)
-            .map(|(generic, binding)| (generic.at, binding.as_ref().unwrap_or(&unknown)))
+            .map(|(generic, binding)| {
+                let unknown = match generic.kind {
+                    GenericKind::Value(_) => &unknown_value,
+                    _ => &unknown_type,
+                };
+                (generic.at, binding.as_ref().unwrap_or(unknown))
+            })
             .collect();
         for argument in given.iter_mut().filter(|argument| argument.retried) {
             let Some(slot) = argument.key.public_parameter(public) else {

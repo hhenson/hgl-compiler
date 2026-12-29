@@ -273,6 +273,34 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 }
 ```
 
+An audit export excludes binary columns. The outer `each` guarantees
+that each record meets the inner requirement of `columns`
+([GEN-7][generics], [GEN-10][generics]). Two amounts give four columns.
+
+```hgl
+# GEN-7c, GEN-10h. Count columns in audit records that exclude binary data.
+const fn columns<T>(record: T) -> i64
+    requires each F in field_types(T) { F != bytes }
+{
+    var count = 0
+    for name in record { count += 1 }
+    return count
+}
+
+const fn audit_columns<S>(rows: S) -> i64
+    requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
+{
+    var count = 0
+    for name, record in rows { count += columns(record) }
+    return count
+}
+
+struct AuditPair {
+    opening: Money
+    closing: Money
+}
+```
+
 To audit one part of an amount, `amount_field_changed` compares the
 field named by its generic argument. For `"minor"`, only the pass for
 the minor-unit field compares values ([CTRL-16][control]).
@@ -549,6 +577,7 @@ test changed_fields_compares_each_field_by_name {
     let other = Money(currency: "EUR", minor: 250)
     assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
+    assert audit_columns(AuditPair(opening: before, closing: after)) == 4
 }
 ```
 
@@ -850,7 +879,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:287 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:310 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
