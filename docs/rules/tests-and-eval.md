@@ -277,6 +277,8 @@ hgraph: partial
 runner: done
 
 - The runner reports each case’s identity, kind and outcome in text and optionally in JSON (`--results-json FILE`).
+  It publishes the completed report at a new path. Core suite and documentation
+  checks compare the reported locations with the selected source cases.
 - A test is run by the executor the run is given, and is not run with none
 - The driver preserves complete case outcomes from an interrupted host and
   explains each failure or skipped case in a mixed report.
@@ -337,7 +339,7 @@ runner: done
 
 - A test with a run that fails admission (RUN-2) is not run, and is given the report.
 - An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects integration tests and their cases alongside declaration-owned cases.
-- A host-clock timeout stops and fails that test alone. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
+- A host-clock timeout stops and fails that test alone. The runner reaps its executable without waiting for helpers to close stderr. On an interrupt, the hgraph driver stops and reaps all running test executables before releasing the workspace.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
 
 ## TST-18
