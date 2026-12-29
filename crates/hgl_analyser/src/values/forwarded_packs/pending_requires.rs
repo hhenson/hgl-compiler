@@ -218,18 +218,20 @@ impl Typer<'_> {
             unread,
         };
         if call.unwritten.witnessed.is_empty() {
-            self.judge_pending(&asked, (&call.generics, &call.type_packs, &call.open));
+            self.judge_pending(&asked, (&call.generics, &call.type_packs, &call.open), &[]);
         } else {
             self.judge_witnessed(&asked, &call);
         }
     }
 
     /// GEN-7c: judges each conjunct by what it names. One of a parameter in
-    /// `open`, which only an entry can say, is the instance's.
+    /// `open`, which only an entry can say, is the instance's. One of a parameter
+    /// in `searched`, some of `open`, is not judged yet.
     pub(super) fn judge_pending(
         &mut self,
         asked: &Asked<'_>,
         (generics, packs, open): (&[Argument], &[TypePackArgument], &[Location]),
+        searched: &[Location],
     ) {
         let program = self.env.program;
         let (at, callee) = (asked.at, asked.callee);
@@ -251,6 +253,9 @@ impl Typer<'_> {
             .map(|pack| without_empty(pack, &empty).unwrap_or_else(|| pack.clone()))
             .collect();
         for part in &left {
+            if (part.generic_reads(program)).any(|at| searched.contains(&at)) {
+                continue;
+            }
             // GEN-3: what is false whatever the entries are.
             if self.condition_refuses(callee, (generics, packs), &asked.laws, part) {
                 self.reject_unmet(at, callee, (generics, packs), asked.condition);

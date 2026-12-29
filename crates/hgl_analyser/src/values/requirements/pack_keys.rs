@@ -592,6 +592,26 @@ pub(super) fn asked_key(
     (at, pack): (Location, &TypePackArgument),
     (value, bound): (&ConstantValue, Option<&ConstraintKey<'_>>),
 ) -> Option<bool> {
+    let answer = told_key((program, scope), (at, pack), (value, bound));
+    // FN-8b: what a pack declared `for f` takes are inputs of `f`, whichever
+    // each one is, as is an entry that the call writes or gives no name. So no
+    // instance has an entry in it and none in the pack that names those inputs.
+    let within = || {
+        let of = bound?.entry.as_ref()?.pack;
+        keys_within(program, of, at).then_some(true)
+    };
+    if answer == Some(true) {
+        return answer;
+    }
+    within().or(answer)
+}
+
+/// The same by the keys of `pack` and the bound key alone.
+fn told_key(
+    (program, scope): (&Program, &PackScope<'_>),
+    (at, pack): (Location, &TypePackArgument),
+    (value, bound): (&ConstantValue, Option<&ConstraintKey<'_>>),
+) -> Option<bool> {
     let names = (scope.takes_names)(pack);
     if let Some(key) = bound.and_then(|key| key.named) {
         return key.within(program, (at, pack), names);

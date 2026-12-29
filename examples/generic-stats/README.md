@@ -691,12 +691,17 @@ const fn same_tagged(a: any, b: any) -> bool => a == b
 /** Whether an optional boxed tag is absent. */
 const fn tag_missing(tag: any? = null) -> bool => tag == null
 
+/** Require a tag on a trade selected for audit (CTRL-10, ERR-12). */
+const fn audit_tag(selected: bool, tag: any) -> any => if selected { tag }
+
 test tagged_values_keep_their_exact_type_and_absence {
     assert same_tagged(1, 1)
     assert !same_tagged(1, 1.0)
     assert !same_tagged(1, true)
     assert tag_missing()
     assert !tag_missing("desk")
+    assert same_tagged(audit_tag(true, "desk"), "desk")
+    assert raises("value.null") { audit_tag(false, "desk") }
 }
 ```
 

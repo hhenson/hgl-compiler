@@ -1719,6 +1719,11 @@ fn positions_given_to_a_pack_of_a_function_are_not_no_entries() {
         (&of("As", "i64"), &of("Us", "i64"), true),
         (&of("As", "i64"), &of("Us", "str"), false),
         ("each k in arg_keys(As) { !(k in {0, 1}) }", "", false),
+        // FN-8b: each is an input of `f` all the same, and `Ps` names those.
+        ("each k in arg_keys(As) { k in arg_keys(Ps) }", "", true),
+        ("each k in arg_keys(As) { !(k in arg_keys(Ps)) }", "", false),
+        ("each k in arg_keys(Ps) { k in arg_keys(As) }", "", false),
+        ("any k in arg_keys(As) { k in arg_keys(Ps) }", "", false),
     ] {
         let stated = if stated.is_empty() {
             String::new()
@@ -1728,6 +1733,125 @@ fn positions_given_to_a_pack_of_a_function_are_not_no_entries() {
         let source = format!(
             "module m\nconst fn need<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> R requires {asked} => f(...args)\n\
              const fn relay<R, ...Ps, ...Us>(f: const fn(...{{Ps}}) -> R, xs: ...Us) -> R{stated} => need(f, ...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+#[test]
+fn what_a_pack_of_a_function_takes_are_inputs_of_the_first_that_names_them() {
+    // FN-8b, GEN-17a: `g` may name its inputs otherwise than `f` does.
+    let asked = "each k in arg_keys(As) { k in arg_keys(Ps) }";
+    let one = ("f: const fn(...{Ps}) -> i64", "f");
+    let two = (
+        "g: const fn(...{Ps}) -> i64, f: const fn(...{Ps}) -> i64",
+        "g, f",
+    );
+    for ((functions, given), call, holds) in [
+        (one, "...xs", true),
+        (one, "1, ...xs", true),
+        (one, "a: 1, ...xs", true),
+        (two, "...xs", false),
+        (two, "1, ...xs", false),
+        (two, "a: 1, ...xs", false),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<...Ps, ...As>({functions}, args: ...{{As for f}}) -> i64 requires {asked} => f(...args)\n\
+             const fn relay<...Ps, ...Us>({functions}, xs: ...Us) -> i64 => need({given}, {call})\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+#[test]
+fn a_witness_is_found_in_the_type_of_a_written_entry() {
+    // GEN-10b, FN-19b: the written entry is there for every length.
+    for (kind, asked, entry, holds) in [
+        ("const M: str", "T == Box<M>", "Box<\"x\">(x: 1)", true),
+        ("const M: str", "T == Box<M>", "Box<K>(x: 1)", true),
+        (
+            "const M: str",
+            "T == list<Box<M>>",
+            "[Box<\"x\">(x: 1)]",
+            true,
+        ),
+        ("M", "T == list<M>", "[Box<\"x\">(x: 1)]", true),
+        ("const M: str", "T == Box<M>", "7", false),
+    ] {
+        let source = format!(
+            "module m\nstruct Box<const b: str> {{ x: i64 }}\n\
+             const fn need<...Ts, {kind}>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ {asked} }} => 1\n\
+             const fn relay<...Us, const K: str>(xs: ...Us) -> i64 => need({entry}, ...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+#[test]
+fn an_each_of_a_pack_with_an_entry_states_the_any() {
+    // GEN-7c condition 2, GEN-10a: an empty pack has no witness.
+    let of = |mode: &str, ty: &str| format!("{mode} T in types(P) {{ T == {ty} }}");
+    let pair = |outer: &str, inner: &str| {
+        format!("{outer} T in types(P) {{ {inner} X in types(P) {{ X == T }} }}")
+    };
+    for (asked, stated, bounds, holds) in [
+        (of("any", "i64"), of("each", "i64"), "{1:*}", true),
+        (of("any", "i64"), of("each", "i64"), "", false),
+        (of("any", "str"), of("each", "i64"), "{1:*}", false),
+        (of("each", "i64"), of("any", "i64"), "{1:*}", false),
+        (
+            format!("!({})", of("any", "i64")),
+            format!("!({})", of("each", "i64")),
+            "{1:*}",
+            false,
+        ),
+        (pair("each", "any"), pair("each", "each"), "{1:*}", true),
+    ] {
+        for (open, close) in [("", ""), ("{", "}")] {
+            let (asked, stated) = (asked.replace("(P)", "(Ts)"), stated.replace("(P)", "(Us)"));
+            let source = format!(
+                "module m\nconst fn need<...Ts>(xs: ...{open}Ts{close}) -> i64 requires {asked} => 1\n\
+                 const fn relay<...Us{bounds}>(xs: ...{open}Us{close}) -> i64 requires {stated} => need(...xs)\n"
+            );
+            let read = check(&[("m.hgl", &source)]);
+            assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+        }
+    }
+}
+
+#[test]
+fn witnesses_that_do_not_depend_on_each_other_are_found_apart() {
+    // GEN-3c, GEN-10b: `A` is 1 and the others 0, or as the row says.
+    let key = |name: &str| format!("any {name}k in arg_keys(Ts) {{ {name} == {name}k }}");
+    let all = [key("A"), key("B"), key("C")].join(" && ");
+    for (more, bounds, holds) in [
+        ("A != 0", "{16}", true),
+        ("C != 0", "{16}", true),
+        ("A != 0 && B != 0 && C != 0", "{16}", true),
+        ("A == 15 && B == 15 && C == 15", "{16}", true),
+        ("A != B && B != C && A != C", "{16}", true),
+        ("A != 0 && B == 90 && C != A", "{100}", true),
+        ("A == 16", "{16}", false),
+        ("C == 16", "{16}", false),
+        ("A != B && B != C && A != C", "{2}", false),
+        ("A != 0", "{1:*}", false),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<const A: i64, const B: i64, const C: i64, ...Ts>(xs: ...Ts) -> i64 requires {all} && {more} => 1\n\
+             const fn relay<...Us{bounds}>(xs: ...Us) -> i64 => need(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+    // One is found, and which name the other is only an instance says.
+    for (bounds, holds) in [("{1:*}", true), ("", false)] {
+        let source = format!(
+            "module m\nconst fn need<const s: str, T, ...Ts>(xs: ...{{Ts}}) -> i64 \
+             requires any k in arg_keys(Ts) {{ s == k }} && any X in types(Ts) {{ X == T }} && T == i64 => 1\n\
+             const fn relay<...Us{bounds}>(xs: ...{{Us}}) -> i64 requires each U in types(Us) {{ U == i64 }} => need(...xs)\n"
         );
         let read = check(&[("m.hgl", &source)]);
         assert_eq!(!read.rejected, holds, "{source}: {}", read.report);

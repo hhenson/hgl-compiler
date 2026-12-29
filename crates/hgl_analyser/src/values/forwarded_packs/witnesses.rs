@@ -5,8 +5,9 @@
 //!
 //! A value that makes the whole `requires` hold for every length is a witness in
 //! each. So the values that the body knows to be there are tried: an entry
-//! that the call writes, a position below the fewest entries, a stated key, a
-//! member at such a position, and what the body's own `requires` names. [`super::pending_requires`] judges each trial.
+//! that the call writes or a part of its type, a position below the fewest
+//! entries, a stated key, a member at such a position, and what the body's own
+//! `requires` names. [`super::pending_requires`] judges each trial.
 
 use super::pending_requires::{Asked, Pending, said};
 use crate::body::terms::{CollectionMode, Operand, Predicate};
@@ -21,22 +22,34 @@ use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use std::cell::RefCell;
 
-/// The most trials of a call.
+/// The most trials for parameters that depend on each other.
 const TRIALS: usize = 256;
 
 impl Typer<'_> {
     /// Judges the call where `call` leaves a parameter to a witness.
     pub(super) fn judge_witnessed(&mut self, asked: &Asked<'_>, call: &Pending) {
-        let mut trials = TRIALS;
-        if self.witness_found(asked, call, call.found.clone(), &mut trials) {
+        let before = self.results.diagnostics.len();
+        // What names no parameter that is searched for is judged once.
+        self.judge_found(asked, call, &call.found, true);
+        if self.results.diagnostics.len() != before {
             return;
         }
-        let witnessed = &call.unwritten.witnessed;
-        if (witnessed.iter()).all(|&slot| self.any_entry_binds(asked, call, slot)) {
-            self.judge_pending(asked, (&call.generics, &call.type_packs, &call.open));
+        let mut found = call.found.clone();
+        let mut untold = Vec::new();
+        for group in self.searched_groups(asked, call) {
+            let mut trials = TRIALS;
+            if let Some(held) = self.witness_found(asked, call, (&group, &found), &mut trials) {
+                found = held;
+            } else {
+                let told = |&slot: &usize| self.any_entry_binds(asked, call, slot);
+                untold.extend(group.into_iter().filter(|slot| !told(slot)));
+            }
+        }
+        if untold.is_empty() {
+            self.judge_found(asked, call, &found, false);
             return;
         }
-        let names: Vec<_> = (witnessed.iter())
+        let names: Vec<_> = (untold.iter())
             .map(|&slot| format!("`{}`", asked.signature.generics[slot].name))
             .collect();
         let why = format!("no entry of the pack is known to give {}", names.join(", "));
@@ -48,49 +61,107 @@ impl Typer<'_> {
         );
     }
 
-    /// Whether some value for each witnessed parameter that `found` lacks makes
-    /// the `requires` known to hold. Nothing is reported.
+    /// Judges the `requires` with `found`. With `part`, what names a parameter
+    /// that is still searched for, or that one of those binds, is left out.
+    fn judge_found(
+        &mut self,
+        asked: &Asked<'_>,
+        call: &Pending,
+        found: &[Option<Argument>],
+        part: bool,
+    ) {
+        let (generics, open) = said(asked.signature, found, &call.type_packs);
+        let searched: Vec<_> = (open.iter().copied())
+            .filter(|at| part && !call.unwritten.awaited.contains(at))
+            .collect();
+        self.judge_pending(asked, (&generics, &call.type_packs, &open), &searched);
+    }
+
+    /// The witnessed parameters, those that depend on each other together: a
+    /// conjunct names both, or names one and a third parameter that depends on
+    /// the other. Each group has its witnesses whatever those of another are.
+    fn searched_groups(&self, asked: &Asked<'_>, call: &Pending) -> Vec<Vec<usize>> {
+        let program = self.env.program;
+        let generics = &asked.signature.generics;
+        let left = &call.unwritten;
+        let unsettled = |slot: usize| {
+            let generic = &generics[slot];
+            call.found[slot].is_none()
+                && !matches!(generic.kind, GenericKind::Pack { .. })
+                && !left.awaited.contains(&generic.at)
+        };
+        let mut parts = Vec::new();
+        conjoined_terms(
+            asked.condition,
+            &|term| term.predicate() != Some(Predicate::And),
+            &mut parts,
+        );
+        let mut groups: Vec<Vec<usize>> = (0..generics.len())
+            .filter(|&slot| unsettled(slot))
+            .map(|slot| vec![slot])
+            .collect();
+        for part in &parts {
+            let reads: Vec<_> = part.generic_reads(program).collect();
+            let named = |slot: &usize| reads.contains(&generics[*slot].at);
+            let (joined, apart): (Vec<_>, Vec<_>) =
+                (groups.into_iter()).partition(|group| group.iter().any(named));
+            groups = apart;
+            if !joined.is_empty() {
+                groups.push(joined.concat());
+            }
+        }
+        for group in &mut groups {
+            group.retain(|slot| left.witnessed.contains(slot));
+            group.sort_unstable();
+        }
+        groups.retain(|group| !group.is_empty());
+        groups.sort_unstable();
+        groups
+    }
+
+    /// `found` with a value for each parameter of `group` that it lacks, where
+    /// some make what names them known to hold. Nothing is reported.
     fn witness_found(
         &mut self,
         asked: &Asked<'_>,
         call: &Pending,
-        mut found: Vec<Option<Argument>>,
+        (group, found): (&[usize], &[Option<Argument>]),
         trials: &mut usize,
-    ) -> bool {
+    ) -> Option<Vec<Option<Argument>>> {
         let program = self.env.program;
         let declared = &program.modules[asked.callee.0].declarations[asked.callee.1];
         let left = &call.unwritten;
+        let mut found = found.to_vec();
         // GEN-3c: one witness may bind another parameter by an equality.
-        let defaults = (&left.defaults[..], &left.awaited);
         self.settle_omitted(
             declared,
             &asked.signature.generics,
             &[],
-            defaults,
+            (&left.defaults[..], &left.awaited),
             &mut found,
         );
-        let next = left.witnessed.iter().find(|&&slot| found[slot].is_none());
-        let Some(&slot) = next else {
-            let (generics, open) = said(asked.signature, &found, &call.type_packs);
-            let mark = self.mark();
-            let before = self.results.diagnostics.len();
-            self.judge_pending(asked, (&generics, &call.type_packs, &open));
-            let held = self.results.diagnostics.len() == before;
-            self.take_back(mark, false);
-            return held;
+        // A choice that a settled conjunct refutes is given up at once.
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        self.judge_found(asked, call, &found, true);
+        let held = self.results.diagnostics.len() == before;
+        self.take_back(mark, false);
+        if !held {
+            return None;
+        }
+        let Some(&slot) = group.iter().find(|&&slot| found[slot].is_none()) else {
+            return Some(found);
         };
         for value in self.witnesses(asked, &call.type_packs, slot) {
-            if *trials == 0 {
-                return false;
-            }
-            *trials -= 1;
+            *trials = trials.checked_sub(1)?;
             let mut found = found.clone();
             found[slot] = Some(value);
-            if self.witness_found(asked, call, found, trials) {
-                return true;
+            let held = self.witness_found(asked, call, (group, &found), trials);
+            if held.is_some() {
+                return held;
             }
         }
-        false
+        None
     }
 
     /// What the body knows that an entry of `packs` may give the parameter at
@@ -120,12 +191,16 @@ impl Typer<'_> {
                     .filter(|(_, ty)| pack.element_source(ty).0.is_none())
             })
         };
-        // The types and the constants that the `requires` writes, or a part of
-        // one: the `i64` of `any T in types(Us) { T == list<i64> }`.
+        // The types and the constants that the `requires` writes, that a written
+        // entry has, or a part of one: the `i64` of
+        // `any T in types(Us) { T == list<i64> }`.
         let parts = RefCell::new(Vec::new());
         let constants = RefCell::new(Vec::new());
-        for read in (nodes.iter()).filter_map(|node| program.written_of(node.owner, node.used)) {
-            read.ty.any_part(
+        let stated = (nodes.iter())
+            .filter_map(|node| program.written_of(node.owner, node.used))
+            .map(|read| &read.ty);
+        for ty in entries().map(|(_, ty)| ty).chain(stated) {
+            ty.any_part(
                 &|part| {
                     let mut parts = parts.borrow_mut();
                     if !parts.contains(part) {
@@ -140,7 +215,6 @@ impl Typer<'_> {
             );
         }
         let GenericKind::Value(ty) = &asked.signature.generics[slot].kind else {
-            found.extend(entries().map(|(_, ty)| ty.clone()));
             for (source, given) in &sources {
                 let named = keyed_by_name(program, source.at);
                 found.extend((0..given.fewest.min(TRIALS as u64)).map(|index| {

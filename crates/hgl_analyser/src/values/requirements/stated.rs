@@ -383,7 +383,25 @@ impl Typer<'_> {
             }
             self.same_value(callee, own, given).unwrap_or(false)
         };
-        matching_condition(callee, own, &same_leaf, &|a, b| self.same_term(a, b, given))
+        self.any_of_each(callee, own, given)
+            || matching_condition(callee, own, &same_leaf, &|a, b| self.same_term(a, b, given))
+    }
+
+    /// GEN-7c, GEN-10a: what `each` states of a pack that has an entry in every
+    /// instance holds for some entry, which is what `any` asks.
+    fn any_of_each(&self, callee: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        let (callee, own) = (callee.condition_term(), own.condition_term());
+        let entry = || {
+            let (_, pack) = pack_view(own.iteration_domain()?)?;
+            match self.binding(&pack)? {
+                Binding::Local { at, .. } => Some(self.given_pack(*at).fewest > 0),
+                _ => None,
+            }
+        };
+        callee.quantifier() == Some(CollectionMode::Any)
+            && own.quantifier() == Some(CollectionMode::All)
+            && entry() == Some(true)
+            && self.same_pack_test(&callee, &own, given) == Some(true)
     }
 
     /// GEN-10: two quantifiers over the fields of one type whose bodies are
