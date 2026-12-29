@@ -677,14 +677,16 @@ fn own_files(output: &Output) -> Vec<&hgl_hgraph::File> {
         .collect()
 }
 
-/// FN-3: analyser IDs in the generated lift key are local to one program.
+/// FN-3: generated lift numbers are local to one program.
 /// Snapshot the declaration of the key. SDK tests check which keys coincide.
 fn snapshot(text: &str) -> String {
     text.split_inclusive('\n')
         .map(|line| {
             if let Some((indent, key)) = line.split_once("static constexpr auto specialization = ")
             {
-                assert!(key.starts_with('"') && key.ends_with("\";\n"));
+                let quoted = key.strip_suffix(";\n").unwrap();
+                let number = quoted.strip_prefix('"').unwrap().strip_suffix('"').unwrap();
+                assert!(number.parse::<usize>().is_ok(), "{key}");
                 format!("{indent}static constexpr auto specialization = \"<selection>\";\n")
             } else {
                 line.to_string()

@@ -57,13 +57,20 @@ pub struct Lifted {
 impl Lifted {
     /// FN-3, FN-6, FN-17: the selected body, including static functions and
     /// ordered packs. Lowering positions and analyser IDs are different.
-    pub fn identity(&self, instances: &Instances) -> String {
+    pub fn identity(&self, program: &Program, instances: &Instances) -> String {
         let call = &self.call;
         let mut key = match call.instance.and_then(|index| instances.at(index)) {
             Some(instance) => format!("instance {}", instance.id.index()),
             None => match &call.callee {
                 Callee::Anonymous(function) => {
-                    format!("anonymous {:?} {:?}", function.at, function.specialization)
+                    // FN-17: include the static targets closed over by the
+                    // function. An open adapter still has a local identity.
+                    hgl_analyser::instance_set::FunctionKey::of(program, &call.callee)
+                        .text()
+                        .map(|(text, _)| text)
+                        .unwrap_or_else(|| {
+                            format!("anonymous {:?} {:?}", function.at, function.specialization)
+                        })
                 }
                 callee => {
                     let declaration = callee.declaration().expect("a named lift");

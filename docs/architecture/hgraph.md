@@ -172,9 +172,11 @@ unit instantiates hgraph's templates of a node, and a node's struct and
 state never leave its unit. A generic one is written for each instance
 `hgl_lower::instances` collects, `n_::i_::f::of_i64::impl_` and
 `w_::i_::f::of_i64`.
-The declared implementation type identifies one specialization. A lift
-also carries the selected function identity, since each site has a local
-implementation type. Its argument permutation is used only for lookup.
+The declared implementation type identifies one specialization. Each lift
+site has a local implementation type, so the emitter numbers the lowered
+function identities in first-use order across all modules (FN-3, UNIT-1).
+Only the number enters the generated key. The argument permutation is used
+only for lookup.
 SDK wiring uses the original signature order. A child receives producer
 numbers and ordered paths by value, so deferred wiring retains no parent
 ports. The lookup table ends when composition returns.
@@ -984,8 +986,9 @@ and a run in real time stopped by an interrupt of `hgl` alone. Run the SDK
 suite with `scripts/check-hgraph-sdk.sh 16 8` to share up to 16 native build
 jobs among eight concurrent cases. A case that builds the runtime library itself
 keeps to its share: one compile for each processor takes up to 26 GB. Pass `--gate` after the two counts
-to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt` or
-`--full` to run all SDK tests. By default the script selects the gate
+to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
+`--integration` to run the names in the adjacent `integration.txt` one case
+at a time, or `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
 
 Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder

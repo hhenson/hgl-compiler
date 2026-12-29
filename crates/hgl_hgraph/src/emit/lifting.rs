@@ -515,7 +515,9 @@ impl Emitter<'_> {
         });
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
-        let specialization = names::string(&lifted.identity(self.instances));
+        let key = lifted.identity(self.program, self.instances);
+        let next = self.lifts.len();
+        let specialization = names::string(&self.lifts.entry(key).or_insert(next).to_string());
         let permutation = if slots.iter().copied().eq(0..slots.len()) {
             String::new()
         } else {

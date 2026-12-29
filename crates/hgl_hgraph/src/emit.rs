@@ -189,6 +189,7 @@ pub(crate) fn module(
     provides: &dyn Fn(&str) -> bool,
     natives: &provider::Natives,
     positions: crate::Positions<'_>,
+    lifts: &mut std::collections::HashMap<String, usize>,
     diagnostics: &mut Diagnostics,
 ) -> Written {
     let program = lowered.program;
@@ -205,6 +206,7 @@ pub(crate) fn module(
         natives,
         position: positions.source,
         debugger: positions.debugger,
+        lifts,
         instances,
         readers,
         runs,
@@ -283,6 +285,8 @@ struct Emitter<'a> {
     position: Option<crate::SourcePosition<'a>>,
     /// Whether to add HGL positions for debugger stepping.
     debugger: bool,
+    /// FN-3: the program-wide number for each lowered lift identity.
+    lifts: &'a mut std::collections::HashMap<String, usize>,
     /// The instances of generic declarations the program asks for.
     instances: &'a Instances,
     /// Schema variants for contextual reads in a node.

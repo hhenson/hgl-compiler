@@ -99,6 +99,38 @@ fn fixture_output_is_independent_of_file_order() {
     }
 }
 
+/// FN-3, FN-6, UNIT-1: calls of the same helper share its number across
+/// modules. A helper with the same name in a different module has its own.
+#[test]
+fn lift_numbers_span_modules() {
+    let east = (
+        "east.hgl",
+        "module east\nexport const fn move(x: i64) -> i64 => x - 1\n\
+         fn first(x: i64) -> i64 => move(x)\n",
+    );
+    let west = (
+        "west.hgl",
+        "module west\nuse east as e\nconst fn move(x: i64) -> i64 => x - 1\n\
+         fn same(x: i64) -> i64 => e::move(x)\nfn other(x: i64) -> i64 => move(x)\n",
+    );
+    let files = written(&[east, west]);
+    assert_eq!(files, written(&[west, east]));
+    let numbers = |path: &str| {
+        let file = files.iter().find(|file| file.path == path).unwrap();
+        let prefix = "static constexpr auto specialization = ";
+        file.text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(prefix))
+            .collect::<Vec<_>>()
+    };
+    let first = numbers("modules/mod-east.cpp");
+    let second = numbers("modules/mod-west.cpp");
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 2);
+    assert_eq!(first[0], second[0]);
+    assert_ne!(first[0], second[1]);
+}
+
 /// UNIT-1, FN-6, FN-17: same offsets and types, different parts.
 #[test]
 fn a_part_and_the_unnamed_file_have_distinct_stable_names() {
