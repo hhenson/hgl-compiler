@@ -333,6 +333,9 @@ where analysis or lowering reports an error. Then it prints
 `print::graphs`: the body of each graph, by module, declaration and
 suffix (`=== graphs`). An anonymous function's follows its call.
 `print::nodes` follows with `=== nodes` in identity order, omitting defaults.
+A lifted input marked `recursive_admission` holds the call back while it, or a
+valid child at any depth, is a struct, a tuple, a fixed list or a window that is
+not all valid (FN-11, FN-12). An invalid position of an unsized list does not.
 
 The fixture golden test lists the fixtures with full lowering snapshots.
 Each holds `print::lowered`, then the graphs and node headers of module `m`. The
