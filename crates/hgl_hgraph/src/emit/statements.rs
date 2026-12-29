@@ -19,7 +19,7 @@
 
 use std::borrow::Cow;
 
-use hgl_analyser::hir::{BinaryOperator, Body, Expr, ExprKind, LocalId, Raise, Stmt};
+use hgl_analyser::hir::{BinaryOperator, Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
