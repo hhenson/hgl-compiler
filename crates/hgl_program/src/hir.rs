@@ -967,7 +967,9 @@ pub enum ExprKind {
     /// A literal.
     Literal(Value),
     /// A compile-time callable argument (FN-17). It is erased before emission.
-    StaticCallable(Box<Callee>),
+    /// Requests share its target, including an anonymous body. A pass that
+    /// changes it uses `Arc::make_mut` to copy only a shared target.
+    StaticCallable(std::sync::Arc<Callee>),
     /// A constant of a module read by its name (UNIT-13): "The constant
     /// has that one value wherever it is read".
     Constant {
@@ -2865,7 +2867,7 @@ impl Expr {
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::StaticCallable(callee) => {
-                for value in callee
+                for value in std::sync::Arc::make_mut(callee)
                     .service_options_mut()
                     .into_iter()
                     .flat_map(ServiceOptions::values_mut)
@@ -3097,7 +3099,7 @@ pub fn remap_locals(statements: &mut [Stmt], slots: &[LocalId]) {
                 ..
             } => change(local),
             ExprKind::Call { callee, .. } => change_callee(callee),
-            ExprKind::StaticCallable(callee) => change_callee(callee),
+            ExprKind::StaticCallable(callee) => change_callee(std::sync::Arc::make_mut(callee)),
             _ => {}
         },
     });

@@ -718,6 +718,31 @@ fn a_client_in_a_graph_past_the_limits_fails() {
     );
 }
 
+/// FN-17, SVC-11 item 7: an earlier instance spends the budget. The
+/// service report names the crossing call and the pass-wide limit.
+#[test]
+fn a_service_call_past_the_total_copy_limit_reports_the_budget() {
+    let text = format!(
+        "{UNMADE}fn earlier(s: str) -> f64 => once(plain<2>, s)\n\
+         fn entry(s: str) -> f64 => beside(plain<3>, s)\n\
+         test t {{ let seen = eval entry([\"x\"]) }}\n"
+    );
+    let (sources, program) = analysed(&[("m.hgl", &text)]);
+    let mut diagnostics = Diagnostics::new();
+    let limits = CallableLimits { total: 7, ..LIMITS };
+    crate::admit(&program, limits, &mut diagnostics);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(report.code.as_str(), "admission.graph_unmade");
+    let at = report.primary;
+    assert_eq!(sources.file(at.file).slice(at.span), "beside(plain<3>, s)");
+    assert_eq!(
+        report.notes,
+        ["specializing this call would take the total above 7 copied nodes"]
+    );
+}
+
 /// SVC-11 item 8: "Admission fails where two bound adaptors serve one
 /// instance".
 #[test]

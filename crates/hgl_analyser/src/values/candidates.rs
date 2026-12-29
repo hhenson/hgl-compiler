@@ -4140,7 +4140,7 @@ impl CallbackRequest<'_> {
             operator_callback_type(public, taken, declared.kind.role() == Some(Role::Value));
         let callback = Expr {
             ty: Type::Function(Box::new(actual)),
-            kind: ExprKind::StaticCallable(Box::new(Callee::Candidate {
+            kind: ExprKind::StaticCallable(std::sync::Arc::new(Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_defaulted: Box::default(),
                 operator_generics: Vec::new(),

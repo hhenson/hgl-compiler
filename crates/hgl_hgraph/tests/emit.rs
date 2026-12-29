@@ -243,17 +243,23 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 }
 
 /// [`emit_named`], for a program that has been read.
-fn emit_analysed(
+fn emit_analysed(input: Analysed, provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
+    emit_under(input, provides, named, CALLABLE_LIMITS)
+}
+
+/// Exercise the same emitter with a smaller budget for a boundary test.
+fn emit_under(
     (sources, program, mut diagnostics): Analysed,
     provides: &dyn Fn(&str) -> bool,
     named: bool,
+    limits: hgl_lower::instances::CallableLimits,
 ) -> Emitted {
     let before = diagnostics.len();
     let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
     let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
     let lowered = hgl_lower::lower(
         &program,
-        CALLABLE_LIMITS,
+        limits,
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );

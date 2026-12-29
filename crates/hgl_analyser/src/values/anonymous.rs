@@ -923,7 +923,7 @@ fn materialize_pack_captures(
                 return;
             }
             ExprKind::Call { callee, .. } => callee,
-            ExprKind::StaticCallable(callee) => callee,
+            ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
             _ => return,
         };
         if let Callee::Anonymous(function) = callee {

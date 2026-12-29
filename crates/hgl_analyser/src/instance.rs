@@ -862,6 +862,7 @@ impl Program {
                 **expected = substitute_within(expected, instance.types);
             }
             ExprKind::StaticCallable(callee) => {
+                let callee = std::sync::Arc::make_mut(callee);
                 self.place_target(callee, instance, functions);
                 self.place_path(callee, instance, functions);
             }

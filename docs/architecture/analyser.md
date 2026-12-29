@@ -1476,7 +1476,10 @@ a request past them is declined with its reason
 instance.
 
 For FN-17, the pass forecasts copied targets, statements, expressions
-and locals before making an instance. Both targets allow 200,000 nodes
+and locals before making an instance. Queued requests share the callable
+arguments in the checked code. The pass reads their keys before checking
+the remaining budget and copies the arguments only for a new instance
+that fits. Both targets allow 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it

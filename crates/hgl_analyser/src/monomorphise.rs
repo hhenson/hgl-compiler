@@ -271,12 +271,15 @@ pub fn monomorphise_with(
             continue;
         }
         *count += 1;
+        // FN-17: the queue holds shared targets. Only an admitted new
+        // instance needs the owned inputs the instance reader can change.
+        let functions = owned_functions(&next.functions);
         let Some(id) = program.make_instance(
             declaration,
             &next.generics,
             &next.requirements,
             crate::InstanceInputs {
-                functions: &next.functions,
+                functions: &functions,
                 type_packs: &next.type_packs,
                 pack_inputs: Some(&next.captures.inputs()),
                 constants: &next.constants,
@@ -363,6 +366,11 @@ pub fn monomorphise_with(
 }
 
 impl Monomorphised {
+    /// The limits used by this pass, for reporting a refusal (FN-17).
+    pub fn callable_limits(&self) -> CallableLimits {
+        self.limits
+    }
+
     /// The instances made, in the order first asked for.
     pub fn instances(&self) -> &[Made] {
         &self.made
@@ -922,7 +930,7 @@ impl Monomorphised {
         if !self.instanced_call(program, callee) {
             return None;
         }
-        // FN-17: check borrowed arguments before copying them into a request.
+        // FN-17: forecast from borrowed arguments before queueing their handles.
         let RequestCost { depths, nodes } =
             request_cost(program, declaration_id, arguments, &self.limits)
                 .map_err(|limit| self.declined.borrow_mut().push((at, limit)))
@@ -1208,8 +1216,9 @@ struct Asked {
     requirements: Vec<Answer>,
     /// The test module's candidate scope, if this body is called while testing.
     test_candidates: Option<crate::TestCandidateScope>,
-    /// Its static callable targets, by the argument's original slot.
-    functions: Vec<(usize, Callee)>,
+    /// Shared targets by original slot, even for a synthesized call whose
+    /// expression goes out of scope before its request is reached.
+    functions: Vec<(usize, Arc<Callee>)>,
     /// The anonymous target depth of each of those arguments.
     depths: Vec<(usize, usize)>,
     /// The forecast cost of this specialization, zero without callable arguments.
@@ -1310,7 +1319,7 @@ fn wiring(
     let instance = if generics.is_empty() {
         None
     } else {
-        let functions = functions_of(arguments);
+        let functions = owned_functions(&functions_of(arguments));
         let pack_inputs = captures.inputs();
         let request = crate::instance_set::Request {
             declaration: (*module, *declaration),
@@ -1452,21 +1461,30 @@ fn generic(program: &Program, module: usize, declaration: usize) -> bool {
 }
 
 /// Read the static callable arguments by the original parameter index.
-fn function_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize, &Callee)> + Clone {
+fn function_arguments(
+    arguments: &[Argument],
+) -> impl Iterator<Item = (usize, &Arc<Callee>)> + Clone {
     arguments.iter().filter_map(|argument| {
         let ExprKind::StaticCallable(target) = &argument.value.kind else {
             return None;
         };
-        Some((argument.parameter?, target.as_ref()))
+        Some((argument.parameter?, target))
     })
 }
 
-fn functions_of(arguments: &[Argument]) -> Vec<(usize, Callee)> {
+fn functions_of(arguments: &[Argument]) -> Vec<(usize, Arc<Callee>)> {
     let mut functions: Vec<_> = function_arguments(arguments)
-        .map(|(slot, target)| (slot, target.clone()))
+        .map(|(slot, target)| (slot, Arc::clone(target)))
         .collect();
     functions.sort_by_key(|(slot, _)| *slot);
     functions
+}
+
+fn owned_functions(functions: &[(usize, Arc<Callee>)]) -> Vec<(usize, Callee)> {
+    functions
+        .iter()
+        .map(|(slot, target)| (*slot, (**target).clone()))
+        .collect()
 }
 
 fn called_or_supplied(value: &Expr) -> Option<&Callee> {
@@ -1695,7 +1713,7 @@ fn key(
     generics: &[GenericArgument],
     type_packs: &[TypePackArgument],
     captures: &Captures,
-    functions: &[(usize, Callee)],
+    functions: &[(usize, Arc<Callee>)],
     (requirements, constants, test_candidates): (
         &[Answer],
         &[crate::ConstInput],
@@ -1710,17 +1728,67 @@ fn key(
     else {
         return None;
     };
-    let key = program.instance_key(
+    let packs = captures.inputs();
+    let inputs = crate::InstanceInputs {
+        type_packs,
+        pack_inputs: Some(&packs),
+        constants,
+        test_candidates,
+        ..Default::default()
+    };
+    let request = crate::instance_set::Request {
         declaration,
         generics,
         requirements,
-        crate::InstanceInputs {
-            functions,
-            type_packs,
-            pack_inputs: Some(&captures.inputs()),
-            constants,
-            test_candidates,
-        },
+        inputs: program.relevant_inputs(declaration, inputs),
+    };
+    let key = request.key_with_functions(
+        program,
+        functions
+            .iter()
+            .map(|(slot, target)| (*slot, target.as_ref())),
     );
     key.is_whole().then_some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FN-17: gathering a batch of requests must not copy their bodies,
+    /// even when the pass has no budget for any of them.
+    #[test]
+    fn queued_requests_share_their_anonymous_arguments() {
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n\
+             const fn first() -> i64 => apply(fn(x) => x, 1)\n\
+             const fn second() -> i64 => apply(fn(x) => x, 2)\n",
+        );
+        let pass = Monomorphised {
+            // The first declaration, apply, is written by instance.
+            requiring: BTreeSet::from([(0, 0)]),
+            limits: CallableLimits {
+                size: 100,
+                depth: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut layouts = program.prepare_layout_queries();
+        let requests = pass.root_requests(&program, &mut layouts);
+        assert_eq!(requests.len(), 2);
+        let mut targets = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::StaticCallable(target) = &value.kind {
+                    targets.push(Arc::clone(target));
+                }
+            });
+        }
+        assert_eq!(targets.len(), requests.len());
+        for (request, target) in requests.iter().zip(targets) {
+            assert!(Arc::ptr_eq(&request.functions[0].1, &target));
+        }
+    }
 }
