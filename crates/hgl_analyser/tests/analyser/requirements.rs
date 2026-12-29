@@ -175,8 +175,9 @@ fn tuple_growth_in_a_requirement_reports_the_instance_limit() {
     assert_eq!(checked.findings[0].code, "type/generic.instance_limit");
 }
 
-/// GEN-13d, GEN-16: the listed struct fits, but its field repeats the
-/// argument and exceeds the bound. Neither polarity can use that as proof.
+/// GEN-13d, GEN-16: the field doubles the argument past the bound.
+/// The written Wide application and both calls that need the requirement
+/// report the limit. Neither polarity can use exhaustion as proof.
 #[test]
 fn a_listed_field_past_the_bound_leaves_both_requirements_unknown() {
     let label = "x".repeat(hgl_analyser::instance_set::ARGUMENTS / 2);
@@ -193,11 +194,10 @@ fn a_listed_field_past_the_bound_leaves_both_requirements_unknown() {
     assert_eq!(
         checked.judged(),
         [
+            "m.hgl:4:47 type/generic.instance_limit GEN-13",
             "m.hgl:8:26 type/generic.instance_limit GEN-13",
             "m.hgl:9:25 type/generic.instance_limit GEN-13",
-        ],
-        "{}",
-        checked.report
+        ]
     );
 }
 
