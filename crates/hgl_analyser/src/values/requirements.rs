@@ -26,6 +26,7 @@ pub(crate) use identity::types_may_meet;
 mod instances;
 mod line_reports;
 mod listed_keys;
+mod listed_results;
 mod of_callee;
 mod omitted;
 mod omitted_arguments;
@@ -45,6 +46,7 @@ pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
 use constants::{compared, one_of, unworked};
+pub(super) use listed_results::{intersect_results, projected_results};
 use of_callee::{ToldOfCallee, conjuncts_of_spreads};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
@@ -130,36 +132,6 @@ use crate::types::{
     Type,
 };
 use crate::{codes, error};
-
-/// GEN-3, GEN-5c.5: keep the order of the first complete listing. With
-/// no complete listing the result is unrestricted. An empty intersection
-/// admits no result.
-pub(super) fn intersect_results(sets: impl Iterator<Item = Vec<Type>>) -> Option<Vec<Type>> {
-    sets.reduce(|mut common, set| {
-        common.retain(|ty| set.contains(ty));
-        common
-    })
-}
-
-/// GEN-3, GEN-7: substitution can make symbolic alternatives equal.
-/// An exhausted walk cannot establish an intersection (GEN-13).
-pub(super) fn projected_results(
-    program: &Program,
-    sets: &[Vec<Type>],
-    project: &impl Fn(&Type) -> Type,
-) -> Result<Option<Vec<Type>>, TypeStorageLimit> {
-    let mut projected = Vec::new();
-    for set in sets {
-        let mut types = Vec::new();
-        for written in set {
-            if let Some(ty) = super::held::listed_output(program, written, project)? {
-                types.push(ty);
-            }
-        }
-        projected.push(types);
-    }
-    Ok(intersect_results(projected.into_iter()))
-}
 
 /// The operands of a `requires`.
 #[ext(RequirementSource)]
