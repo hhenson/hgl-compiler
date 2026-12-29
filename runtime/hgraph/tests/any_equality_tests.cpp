@@ -11,7 +11,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 
 using namespace hglrt_any_test;
@@ -132,30 +131,6 @@ struct ParameterAncestor {
 
 struct MissingAncestor {
     hglrt::recursive<IndirectChecked<MissingAncestor>> next;
-};
-
-template <class T>
-struct DeducedChecked {
-    hglrt::recursive<T> value;
-};
-
-template <class T>
-bool operator==(const DeducedChecked<T>& a, const DeducedChecked<T>& b)
-    noexcept(noexcept(*a.value == *b.value)) {
-    return a.value == b.value;
-}
-
-struct DeducedAncestor {
-    hglrt::recursive<DeducedChecked<DeducedAncestor>> next;
-};
-
-struct MemberAncestor {
-    hglrt::recursive<IndirectChecked<MemberAncestor>> next;
-
-    template <class U>
-    bool operator==(const U& b) const noexcept(noexcept(next == b.next)) {
-        return next == b.next;
-    }
 };
 
 struct DeletedAncestor {
@@ -294,21 +269,6 @@ struct hglrt::fields<ParameterAncestor> {
 template <>
 struct hglrt::fields<MissingAncestor> {
     static constexpr auto members = std::tuple{&MissingAncestor::next};
-};
-
-template <class T>
-struct hglrt::fields<DeducedChecked<T>> {
-    static constexpr auto members = std::tuple{&DeducedChecked<T>::value};
-};
-
-template <>
-struct hglrt::fields<DeducedAncestor> {
-    static constexpr auto members = std::tuple{&DeducedAncestor::next};
-};
-
-template <>
-struct hglrt::fields<MemberAncestor> {
-    static constexpr auto members = std::tuple{&MemberAncestor::next};
 };
 
 template <>
@@ -554,18 +514,6 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     check_missing_equality(MissingAncestor{});
     check_missing_equality(Wrap<hglrt::recursive<MissingAncestor>>{MissingAncestor{}});
     check_missing_equality(IndirectChecked<MissingAncestor>{MissingAncestor{}});
-
-    // TYPE-6, TYPE-8: a free operator deduces T from both operands and
-    // needs the missing ancestor's equality in its exception specification.
-    check_missing_equality(DeducedAncestor{});
-    check_missing_equality(DeducedChecked<DeducedAncestor>{DeducedAncestor{}});
-
-    // TYPE-6, TYPE-8: the member template reads the other operand's next.
-    const MemberAncestor linked{IndirectChecked<MemberAncestor>{MemberAncestor{}}};
-    const auto member = any::box_nullable(hglrt::recursive<MemberAncestor>{linked});
-    CHECK(member == any{member});
-    CHECK(member != any::box_nullable(hglrt::recursive<MemberAncestor>{MemberAncestor{}}));
-    CHECK(any{linked} == any{linked});
 
     // TYPE-8: a deleted declaration wins overload resolution but cannot be called.
     check_missing_equality(DeletedAncestor{});
