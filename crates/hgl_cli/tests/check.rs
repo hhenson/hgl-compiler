@@ -999,6 +999,52 @@ fn deny_lists_its_names_for_an_unknown_one() {
     }
 }
 
+/// CORE-11, GEN-5m, GEN-5l: each widening alone gives status 1.
+#[test]
+fn open_calls_reports_callback_and_member_widenings() {
+    let root = scratch("open-call-widenings");
+    for (operator, library) in [
+        (
+            "visit",
+            "export operator visit<T, R>(f: const fn(T) -> R, a: T) -> i64
+impl const fn visit(f: const fn(i64), a: i64) -> i64 => 1
+export const fn drop_it() -> i64 => visit(fn(v) => v + 1, 10)",
+        ),
+        (
+            "run_cb",
+            "export operator run_cb<F>(f: F) -> i64
+impl const fn run_cb(f: const fn(i64)) -> i64 => 1
+export const fn drop_open() -> i64 => run_cb(fn(v) => v + 1)",
+        ),
+        (
+            "shared",
+            "export operator shared<R, F>(f: const fn(F) -> i64, x: R) -> i64
+impl const fn shared(f: const fn(i64?) -> i64, x: i64) -> i64 => f(x)
+export const fn widen(x: i64) -> i64 => shared(fn(v) => 3, x)",
+        ),
+        (
+            "shade",
+            "export enum Color { red, green }
+export operator shade<T>(value: T) -> i64
+impl const fn shade(value: list<Color?, 1>) -> i64 => 1
+export const fn paint() -> i64 => shade([.red])",
+        ),
+    ] {
+        write(&root, "lib.hgl", &format!("module lib\n{library}\n"));
+        let output = hgl(&["check", "--open-calls", &argument(&root)]);
+        assert_eq!(text(&output.stderr), "", "{operator}");
+        assert_eq!(output.status.code(), Some(1), "{operator}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let calls = report["calls"].as_array().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call["operator"] == operator && call["finding"] == "open"),
+            "{report}"
+        );
+    }
+}
+
 /// CORE-11: `--open-calls` lists the calls a program could redirect, in place
 /// of the summary. Findings give exit status 1 and ordinary diagnostics
 /// still go to standard error.

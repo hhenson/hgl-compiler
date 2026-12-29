@@ -333,19 +333,22 @@ impl<'a> Typer<'a> {
         use out::Widening::*;
         let widening = if let Type::Function(template) = expected {
             if template.result.is_none()
-                && matches!(actual, Type::Function(f) if f.result.is_some())
+                && (matches!(actual, Type::Function(f) if f.result.is_some())
+                    || place.parameter().is_some_and(|slot| {
+                        chosen.valued_anonymous_parameters.contains(&slot)
+                            || self.discards_anonymous_result(argument, template)
+                    }))
             {
                 Some(FunctionResult)
-            } else if place
-                .parameter()
-                .is_some_and(|slot| widened_callback_input(chosen, given, slot, template))
-                || chosen.inferred_inputs.as_ref().is_some_and(|inputs| {
-                    Some(inputs.slot) == place.parameter()
-                        && inputs
-                            .supplied
-                            .iter()
-                            .any(|input| matches!(input, Some(InputMatch::Widened(_))))
-                })
+            } else if place.parameter().is_some_and(|slot| {
+                self.widened_callback_input(chosen, given, slot, argument, template)
+            }) || chosen.inferred_inputs.as_ref().is_some_and(|inputs| {
+                Some(inputs.slot) == place.parameter()
+                    && inputs
+                        .supplied
+                        .iter()
+                        .any(|input| matches!(input, Some(InputMatch::Widened(_))))
+            })
             {
                 Some(FunctionInput)
             } else {
@@ -460,6 +463,96 @@ impl<'a> Typer<'a> {
 }
 
 impl Typer<'_> {
+    /// FN-17, GEN-5m.1: a resultless trial can discard the value before
+    /// either the public read or the selected reading records its type.
+    /// Keep the selected inputs and let the body supply the result.
+    fn discards_anonymous_result(&self, argument: &Given, template: &FunctionType) -> bool {
+        let Some(node) = argument.node.as_ref().filter(|_| argument.by_function) else {
+            return false;
+        };
+        if !matches!(node.ungrouped().term(), Term::Lambda { result: None, .. }) {
+            return false;
+        }
+        let mut valued = template.clone();
+        valued.result = Some(Type::Unknown);
+        valued.result_admits_none = true;
+        self.callback_fits(node, &valued)
+    }
+
+    /// GEN-5m.2: the shared variable can belong to the rival alone.
+    /// For a concrete input, check whether this callback can actually
+    /// take the supplied type. A fixed nullable annotation cannot.
+    fn widened_callback_input(
+        &self,
+        chosen: &Chosen,
+        given: &[Given],
+        slot: usize,
+        argument: &Given,
+        template: &FunctionType,
+    ) -> bool {
+        let Type::Function(written) = &chosen.declared.parameters[slot].ty else {
+            return false;
+        };
+        let inputs = template.parameters.iter().enumerate().filter(|(_, input)| {
+            input
+                .declared()
+                .is_none_or(|parameter| !parameter.configuration)
+        });
+        written
+            .ordinary_parameters()
+            .zip(inputs)
+            .any(|(declared, (index, actual))| {
+                let types = (declared.ty(), actual.ty());
+                let (Type::Nullable(inner), Type::Nullable(payload)) = types else {
+                    return false;
+                };
+                if !given
+                    .iter()
+                    .any(|arg| !arg.by_function && arg.ty() == payload.as_ref())
+                {
+                    return false;
+                }
+                if callback_input_from_arguments(chosen, given, inner) {
+                    return true;
+                }
+                let Some(node) = argument.node.as_ref().filter(|_| argument.by_function) else {
+                    return false;
+                };
+                let mut plain = template.clone();
+                *plain.parameters[index].ty_mut() = payload.as_ref().clone();
+                self.callback_fits(node, &plain)
+            })
+    }
+
+    /// FN-17: a valid resultless reading alone cannot establish that
+    /// another candidate could keep a result.
+    fn callback_fits(&self, node: &SourceUse, template: &FunctionType) -> bool {
+        self.report_probe(|reader| {
+            let value = reader.ranking_callback(node, template, &CallbackInputs::default());
+            let Type::Function(actual) = value.ty else {
+                return false;
+            };
+            !reader.results.diagnostics.has_errors()
+                && (actual.result.is_some() || template.result.is_none())
+        })
+    }
+
+    /// Read in isolation. Roll back shared program state too, including
+    /// requirement uses and reported parts. A contextual literal can
+    /// report errors on its own, so the caller decides what counts.
+    fn report_probe(&self, read: impl FnOnce(&mut Typer<'_>) -> bool) -> bool {
+        let _apart = self.env.program.read_apart();
+        let selecting = RefCell::default();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
+        reader.flow = self.flow.clone();
+        reader.modes = self.modes.clone();
+        let mark = reader.mark();
+        let answer = read(&mut reader);
+        reader.take_back(mark, false);
+        answer
+    }
+
     /// Whether `expected`, which takes `argument` with no widening and no
     /// read, is the type it has on its own. A candidate for another could
     /// outrank the one that takes it so: a list before a set (GEN-5g), an
@@ -479,20 +572,13 @@ impl Typer<'_> {
             return !whole(ty) || ty == expected;
         }
         let known = known || argument.explicit.as_ref().is_some_and(whole);
-        // A private reader: the literal's parts are read with nothing
-        // expected of them, and nothing of that stays.
-        let selecting = RefCell::default();
-        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        let mut reader = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
-        reader.flow = self.flow.clone();
-        reader.modes = self.modes.clone();
-        reader.reads_alone_as(node, expected, known)
+        self.report_probe(|reader| reader.reads_alone_as(node, expected, known))
     }
 
     /// EXPR-8, EXPR-9: whether `node`, with nothing expected of it, is of
     /// the type `ty`, or brackets of the collection that is `known`. A part
-    /// that takes its type from its place, `null` or `.member`, is of any:
-    /// candidates for two of them tie.
+    /// that takes its type from its place can tie across enums, but a
+    /// contextual member still widens at a nullable entry (GEN-5l.6).
     fn reads_alone_as(&mut self, node: Written<'_>, ty: &Type, known: bool) -> bool {
         use crate::body::terms::Aggregate::{Braces, Product, Sequence};
         let node = node.ungrouped();
@@ -501,6 +587,11 @@ impl Typer<'_> {
                 return true;
             }
             let value = self.read_source(&node.retain(), None);
+            if exact::writes_member(node)
+                && self.placed_widening(&value, ty, false, true) == Some(true)
+            {
+                return false;
+            }
             return !whole(&value.ty) || value.ty == *ty;
         };
         // `zip` ends with the shorter: one part for an element, two for an
@@ -527,27 +618,6 @@ impl Typer<'_> {
             _ => false,
         }
     }
-}
-
-// GEN-5m: in addition to reflected inputs, a fixed callback input can
-// share its variable with an ordinary argument (as in callback_match).
-fn widened_callback_input(
-    chosen: &Chosen,
-    given: &[Given],
-    slot: usize,
-    template: &FunctionType,
-) -> bool {
-    let Type::Function(written) = &chosen.declared.parameters[slot].ty else {
-        return false;
-    };
-    written
-        .ordinary_parameters()
-        .zip(template.ordinary_parameters())
-        .any(|(declared, actual)| {
-            matches!((declared.ty(), actual.ty()), (Type::Nullable(inner), Type::Nullable(payload))
-            if callback_input_from_arguments(chosen, given, inner)
-                && given.iter().any(|arg| !arg.by_function && arg.ty() == payload.as_ref()))
-        })
 }
 
 fn candidate(program: &Program, chosen: &Chosen) -> out::Candidate {

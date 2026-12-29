@@ -173,6 +173,123 @@ fn judged(text: &str, rivals: &str, cases: &[Case<'_>]) {
     }
 }
 
+/// CORE-11, GEN-5m.1, FN-17: the callback's first reading need not
+/// have a type, even though its body gives a value.
+#[test]
+fn a_rival_keeps_the_anonymous_result() {
+    judged(
+        "module lib
+export operator visit<T, R>(f: const fn(T) -> R, a: T) -> i64
+impl const fn visit(f: const fn(i64), a: i64) -> i64 => 1
+export const fn drop_it() -> i64 => visit(fn(v) => v + 1, 10)
+export operator run_cb<F>(f: F) -> i64
+impl const fn run_cb(f: const fn(i64)) -> i64 => 1
+export const fn drop_open() -> i64 => run_cb(fn(v) => v + 1)
+",
+        "use lib::{visit, run_cb}
+impl const fn visit(f: const fn(i64) -> i64, a: i64) -> i64 => f(a)
+impl const fn run_cb(f: const fn(i64) -> i64) -> i64 => f(10)",
+        &[
+            case("visit(fn(v) => v + 1, 10)", true, Beside::Rival, "literal"),
+            case("run_cb(fn(v) => v + 1)", true, Beside::Rival, "open slot"),
+        ],
+    );
+}
+
+/// CORE-11, GEN-5m.2: only the rival declares the shared variable.
+#[test]
+fn a_rival_takes_the_supplied_callback_input() {
+    judged(
+        "module lib
+export operator shared<R, F>(f: const fn(F) -> i64, x: R) -> i64
+impl const fn shared(f: const fn(i64?) -> i64, x: i64) -> i64 => f(x)
+export const fn widen(x: i64) -> i64 => shared(fn(v) => 3, x)
+const fn generic<T>(v: T) -> i64 => 3
+export const fn infer(x: i64) -> i64 => shared(generic, x)
+operator answer<T>(v: T) -> i64
+impl const fn answer<T>(v: T) -> i64 => 3
+export const fn choose(x: i64) -> i64 => shared(answer, x)
+const fn fixed(v: i64?) -> i64 => 3
+export const fn keep(x: i64) -> i64 => shared(fixed, x)
+",
+        "use lib::{shared}
+impl const fn shared<R>(f: const fn(R) -> i64, x: R) -> i64 => 0",
+        &[
+            case("shared(fn(v) => 3, x)", true, Beside::Rival, "inferred"),
+            case("shared(generic, x)", true, Beside::Rival, "generic function"),
+            case("shared(answer, x)", true, Beside::Rival, "bare operator"),
+            case("shared(fixed, x)", false, Beside::Same, "fixed input"),
+        ],
+    );
+}
+
+/// CORE-11, GEN-5l.2, GEN-5l.6, TYPE-7: compare the contextual
+/// member in the entry where the candidate places it.
+#[test]
+fn a_rival_takes_a_member_without_nullable_widening() {
+    for (ty, value) in [
+        ("list<Color, 1>", "[.red]"),
+        ("tuple<Color, i64>", "(.red, 1)"),
+        ("set<Color>", "{.red}"),
+        ("dict<str, Color>", r#"{"k": .red}"#),
+        ("list<Color, 1>", "[if flag { .red } else { .green }]"),
+    ] {
+        let nullable = ty.replace("Color", "Color?");
+        let call = format!("shade({value})");
+        judged(
+            &format!(
+                "module lib
+export enum Color {{ red, green }}
+export operator shade<T>(value: T) -> i64
+impl const fn shade(value: {nullable}) -> i64 => 1
+export const fn paint(flag: bool) -> i64 => {call}
+"
+            ),
+            &format!("use lib::{{Color, shade}}\nimpl const fn shade(value: {ty}) -> i64 => 2"),
+            &[case(call, true, Beside::Rival, ty)],
+        );
+    }
+}
+
+/// TYPE-7, GEN-5l.6: either enum gives the member an exact type.
+#[test]
+fn different_enums_tie_for_an_exact_member() {
+    judged(
+        "module lib
+export enum Color { red, green }
+export operator shade<T>(value: T) -> i64
+impl const fn shade(value: list<Color, 1>) -> i64 => 1
+export const fn paint() -> i64 => shade([.red])
+",
+        "use lib::{shade}
+export enum Light { red, amber }
+impl const fn shade(value: list<Light, 1>) -> i64 => 2",
+        &[case("shade([.red])", false, Beside::Tie, "two exact enums")],
+    );
+}
+
+/// CTRL-10, GEN-5l: a conditional of lists compares the outer list
+/// at R5. It does not compare the entries inside the branches.
+#[test]
+fn conditional_lists_tie_at_the_same_extent() {
+    judged(
+        "module lib
+export enum Color { red, green }
+export operator shade<T>(value: T) -> i64
+impl const fn shade(value: list<Color?, 1>) -> i64 => 1
+export const fn paint(flag: bool) -> i64 => shade(if flag { [.red] } else { [.green] })
+",
+        "use lib::{Color, shade}
+impl const fn shade(value: list<Color, 1>) -> i64 => 2",
+        &[case(
+            "shade(if flag { [.red] } else { [.green] })",
+            false,
+            Beside::Tie,
+            "conditional of aggregates",
+        )],
+    );
+}
+
 /// The list is an answer alone: with it no diagnostic and no typed body is
 /// another than without it.
 #[test]
