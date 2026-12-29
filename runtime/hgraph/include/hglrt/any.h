@@ -27,7 +27,6 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
-#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -416,25 +415,22 @@ inline constexpr bool equality_reaches = trait_reach<true>(
 namespace equality_lookup {
 struct fallback {};
 
-// A by-value free operator can beat the reference fallback below. Give
-// the fallback a better conversion on the braced side (initializer_list)
-// and a worse one on the other side (conversion to marker). Ambiguity
-// leaves the real operator's exception specification untouched. Try both
-// orders so a template can deduce either operand from the real const T.
+// A free operator taking its left operand by value can beat the reference
+// fallback below. It beats conversion to marker on the left, but its
+// const T& binds less closely than const T&& on the right. The resulting
+// ambiguity leaves its exception specification untouched. Function syntax
+// excludes reversed candidates and both arguments deduce the real type.
 struct marker {
     template <class T>
     marker(const T&) {}
 };
 
 template <class T>
-fallback operator==(marker, std::initializer_list<T>);
-template <class T>
-fallback operator==(std::initializer_list<T>, marker);
+fallback operator==(marker, const T&&);
 
 template <class T>
 concept check_free = requires(const T& lhs, const T& rhs) {
-    { operator==(lhs, {rhs}) } -> std::same_as<fallback>;
-    { operator==({lhs}, rhs) } -> std::same_as<fallback>;
+    { operator==(lhs, std::move(rhs)) } -> std::same_as<fallback>;
 };
 
 // This binds the left operand more closely than a const comparison,
