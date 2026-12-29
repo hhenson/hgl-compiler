@@ -97,6 +97,21 @@ fn root_tree(object: &Value, commit: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+// A missing tree rules out this comparison, not the release.
+fn available_tree(result: Result<Option<String>>, commit: &str) -> Option<String> {
+    match result {
+        Ok(Some(tree)) => Some(tree),
+        Ok(None) => {
+            eprintln!("Cannot compare release trees: no valid tree for {commit}");
+            None
+        }
+        Err(error) => {
+            eprintln!("Cannot compare release trees: lookup for {commit} failed: {error}");
+            None
+        }
+    }
+}
+
 fn verified_run(
     repository: &str,
     commit: &str,
@@ -135,9 +150,12 @@ fn verified_run(
                     continue;
                 }
                 if tag_tree.is_none() {
-                    tag_tree = tree(repository, commit)?;
+                    tag_tree = available_tree(tree(repository, commit), commit);
+                    if tag_tree.is_none() {
+                        return Ok(None);
+                    }
                 }
-                if tag_tree.is_none() || tree(repository, &run.head_sha)? != tag_tree {
+                if available_tree(tree(repository, &run.head_sha), &run.head_sha) != tag_tree {
                     continue;
                 }
             }

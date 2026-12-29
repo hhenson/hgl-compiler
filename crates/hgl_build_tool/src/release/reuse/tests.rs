@@ -6,6 +6,8 @@ use super::*;
 
 struct Responses {
     run: Value,
+    newer: Option<Value>,
+    unavailable: Option<&'static str>,
     trees: BTreeMap<&'static str, String>,
     jobs: Vec<Value>,
     artifacts: Vec<Value>,
@@ -16,6 +18,8 @@ impl Default for Responses {
         Self {
             run: json!({ "id": 2, "head_sha": "same", "head_branch": "main", "event": "push",
                 "status": "in_progress", "run_attempt": 3 }),
+            newer: None,
+            unavailable: None,
             trees: BTreeMap::new(),
             jobs: REQUIRED
                 .into_iter()
@@ -50,7 +54,12 @@ impl Responses {
                             ("head_sha", "same") | ("status", "success") => {}
                             _ => panic!("unexpected filter"),
                         }
-                        vec![self.run.clone()]
+                        let mut runs = Vec::new();
+                        if let Some(newer) = &self.newer {
+                            runs.push(newer.clone());
+                        }
+                        runs.push(self.run.clone());
+                        runs
                     }
                     ("runs/2/attempts/3/jobs", "jobs") => self.jobs.clone(),
                     ("runs/2/artifacts", "artifacts") => self.artifacts.clone(),
@@ -63,6 +72,9 @@ impl Responses {
                     self.run["head_sha"], "same",
                     "exact reuse needs no tree lookup"
                 );
+                if self.unavailable == Some(commit) {
+                    return Err("commit unavailable".into());
+                }
                 Ok(self.trees.get(commit).cloned())
             },
         )
@@ -130,6 +142,25 @@ fn a_successful_main_merge_can_supply_the_tag_bundles() {
     assert_eq!(fixture.verified_run(), None);
     fixture.jobs[0]["conclusion"] = json!("success");
     fixture.artifacts[0]["expired"] = json!(true);
+    assert_eq!(fixture.verified_run(), None);
+}
+
+#[test]
+fn a_failed_lookup_skips_the_candidate_or_falls_back_to_a_fresh_build() {
+    let mut fixture = Responses::default();
+    fixture.run["head_sha"] = json!("merge");
+    fixture.run["status"] = json!("completed");
+    fixture.run["conclusion"] = json!("success");
+    fixture.trees.insert("same", "tree".into());
+    fixture.trees.insert("merge", "tree".into());
+    let mut newer = fixture.run.clone();
+    newer["id"] = json!(3);
+    newer["head_sha"] = json!("newer");
+    fixture.newer = Some(newer);
+    fixture.unavailable = Some("newer");
+    assert!(fixture.verified_run().unwrap().starts_with("run-id=2\n"));
+
+    fixture.unavailable = Some("same");
     assert_eq!(fixture.verified_run(), None);
 }
 

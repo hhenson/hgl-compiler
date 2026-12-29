@@ -128,11 +128,19 @@ It also checks the latest 100 successful pushes to `main` in **Release
 bundles** for the same Git root tree, including submodule pins. Both paths
 require all five release verifiers to pass in the attempt that produced
 both live artifacts. Otherwise the tag run builds and verifies both bundles.
+A failed tree lookup skips that candidate. If the tag's tree is unavailable,
+the tag run builds fresh bundles.
 
 On reuse, `find-verified-run` records `tag-commit` and `build-commit` in
-the workflow step outputs. The archives carry the workspace version and
-the pinned hgraph revision. Publication checks the tag against the tagged
-checkout and publishes the archives under that tag.
+the workflow step outputs. Publication checks the tag against the tagged
+checkout. The archives carry the workspace version and pinned hgraph revision.
+
+For publication (#4356), run `scripts/release-provenance.sh` after the tag
+and checksum checks. Publish its output as `hgl-VERSION-provenance.sha256`.
+The header names the tagged compiler commit and the commit that built the
+archives. On a fresh build both are the tagged commit. With all four archives
+in one directory, `sha256sum -c hgl-VERSION-provenance.sha256` checks them
+against the digests below the header.
 
 ## Check the cut's installed bundles
 
