@@ -98,6 +98,19 @@ test exposure_needs_a_position_and_a_price {
     ) == [{"AAPL": 1000.0}, _, {"AAPL": 1000.0, "MSFT": 1025.0}]
 }
 
+# EXPR-15, GEN-21g. The desk marks one instrument at a trial price.
+fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str, f64> {
+    var marked = prices
+    marked[instrument] = trial
+    return marked
+}
+
+test a_trial_price_follows_the_instrument {
+    assert eval trial_prices(
+        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+    ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
+}
+
 test an_instrument_without_a_price_leaves_the_book {
     assert eval exposures(
         fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _, _],

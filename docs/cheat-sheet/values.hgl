@@ -501,9 +501,22 @@ fn resting(book: dict<Level, i64>) -> i64 {
     when { return at_ten(book) }
 }
 
+abstract struct Asset { symbol: str }
+struct ListedAsset : Asset {}
+struct PricedAsset : Asset { price: f64 }
+
+const fn asset_count(asset: Asset) -> i64 {
+    let held: set<Asset> = {asset,}
+    return len(held)
+}
+
 test keys_with_parts {
     assert eval bought(book: [{Side.buy: 1, Side.sell: 2}]) == [1]
     assert eval resting(book: [{Level(side: Side.buy, price: 10): 7}]) == [7]
+    assert asset_count(ListedAsset(symbol: "GBP")) == 1
+    assert raises("key.unstable") {
+        assert asset_count(PricedAsset(symbol: "GBP", price: 0.0)) == 1
+    }
 }
 
 abstract struct Shape { area: f64 }
