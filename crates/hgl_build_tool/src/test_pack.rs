@@ -251,12 +251,7 @@ fn docs(
 }
 
 /// Build and archive the source, harnesses and programs invoked by those harnesses.
-/// `sdk_fixtures` names a second, small archive for `packed sdk-fixtures`.
-pub(crate) fn create(
-    archive: &Path,
-    sdk_fixtures: Option<&Path>,
-    cargo_options: &[OsString],
-) -> Result<()> {
+pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
     let source = env::current_dir()?;
     let archive = std::path::absolute(archive)?;
     let stage = tempfile::tempdir_in(archive.parent().ok_or("archive has no parent")?)?;
@@ -297,16 +292,14 @@ pub(crate) fn create(
         ))
     });
     changed::pack_cases(&tree, &source, &pack)?;
-    if let Some(archive) = sdk_fixtures {
-        sdk_fixtures::pack(stage.path(), archive)?;
-    }
+    sdk_fixtures::pack(stage.path())?;
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
         Command::new("tar")
             .args(["--use-compress-program=gzip -1", "-cf"])
             .arg(&staged_archive)
-            .args(["hgl-tests", "tree"])
+            .args(["hgl-tests", sdk_fixtures::CHOICE, "tree"])
             .current_dir(stage.path()),
     )?;
     fs::rename(staged_archive, archive)?;
@@ -635,7 +628,7 @@ fn sdk_harness(pack: &Pack) -> Result<&Program> {
 pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
-    // The small archive has no list of programs to read.
+    // The programs are not unpacked yet, so there is no list of them to read.
     if let PackCommand::SdkFixtures {
         programs: Some(programs),
         sdk: Some(sdk),

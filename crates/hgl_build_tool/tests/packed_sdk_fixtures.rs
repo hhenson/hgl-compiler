@@ -29,10 +29,10 @@ fn script(path: &Path, body: &str) {
 const COMPARED: &str =
     r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#;
 
-/// The small archive, unpacked: a comparison that names `changed`, and a
+/// The pack's folder `sdk-fixtures`: a comparison that names `changed`, and a
 /// fixture for each of `present`.
 fn unpacked(root: &Path, changed: &[&str], present: &[&str]) {
-    comparison(&root.join("tree"), changed, present);
+    comparison(&root.join("sdk-fixtures"), changed, present);
 }
 
 fn comparison(tree: &Path, changed: &[&str], present: &[&str]) {
@@ -197,7 +197,7 @@ sleep 120"#,
 fn only_the_landing_gate_fails_without_a_base() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
-    let debug = root.join("tree/target/debug");
+    let debug = root.join("sdk-fixtures/target/debug");
     fs::create_dir_all(&debug).unwrap();
     fs::write(debug.join("changed-test-cases.json"), r#""NoBase""#).unwrap();
     let ready = launch(&root, "10");

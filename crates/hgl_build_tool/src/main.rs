@@ -60,9 +60,6 @@ enum Mode {
     #[cfg(unix)]
     PackTests {
         archive: PathBuf,
-        /// Also write the small archive that `packed sdk-fixtures` starts from.
-        #[arg(long)]
-        sdk_fixtures: Option<PathBuf>,
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
     },
@@ -229,9 +226,8 @@ fn run(mode: Mode) -> Result<u8> {
         #[cfg(unix)]
         Mode::PackTests {
             archive,
-            sdk_fixtures,
             cargo_options,
-        } => test_pack::create(&archive, sdk_fixtures.as_deref(), &cargo_options)?,
+        } => test_pack::create(&archive, &cargo_options)?,
         #[cfg(unix)]
         Mode::Packed { command } => return test_pack::run(command),
         #[cfg(unix)]

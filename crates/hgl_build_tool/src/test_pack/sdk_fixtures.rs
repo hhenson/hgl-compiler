@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
 
-use super::{Pack, Program, Report, changed, checked, children, execute_harness, sdk_harness};
+use super::{
+    Pack, Program, Report, changed, checked, children, copy, execute_harness, sdk_harness,
+};
 use crate::{
     Result,
     packed::{self, timing},
@@ -28,6 +30,9 @@ use crate::{
 const LIMITS: [u64; 2] = [600, 4200];
 const HARNESS: &str = "crates/hgl_cli/tests/hgraph";
 const FIXTURES: &str = "crates/hgl_cli/tests/hgraph/fixtures";
+
+/// The archive's folder with what the choice of the fixtures reads.
+pub(super) const CHOICE: &str = "sdk-fixtures";
 
 /// The variable by which a suite of `hgraph/fixtures.rs` runs one file.
 const FILE: &str = "HGL_FIXTURE_FILE";
@@ -133,9 +138,9 @@ fn gate_tests(tree: &Path) -> Result<BTreeSet<String>> {
     Ok(tests)
 }
 
-/// Archive the launcher with only what [`start`] reads, so that a step with
-/// no fixture to run does not unpack the test programs.
-pub(super) fn pack(stage: &Path, archive: &Path) -> Result<()> {
+/// Put what [`start`] reads in a folder of its own beside the tree in
+/// `stage`, so that a step with no fixture to run does not unpack the tree.
+pub(super) fn pack(stage: &Path) -> Result<()> {
     let tree = stage.join("tree");
     let mut files: Vec<PathBuf> = changed::comparison_files(&tree)
         .into_iter()
@@ -146,14 +151,10 @@ pub(super) fn pack(stage: &Path, archive: &Path) -> Result<()> {
         let fixtures = changed_fixtures(&tree, &diff);
         files.extend(fixtures.iter().map(|file| Path::new(FIXTURES).join(file)));
     }
-    checked(
-        Command::new("tar")
-            .current_dir(stage)
-            .arg("-cf")
-            .arg(std::path::absolute(archive)?)
-            .arg("hgl-tests")
-            .args(files.iter().map(|file| Path::new("tree").join(file))),
-    )
+    for file in files {
+        copy(&tree.join(&file), &stage.join(CHOICE).join(&file))?;
+    }
+    Ok(())
 }
 
 /// The fixtures for this run, from the pack's comparison. Without one a
@@ -178,10 +179,10 @@ fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
     Ok(fixtures)
 }
 
-/// Unpack the test programs and the SDK over the small archive of [`pack`]
-/// and start again with them, only where there is a fixture to run.
+/// Choose from the folder of [`pack`]. Only where there is a fixture to run,
+/// unpack the test programs and the SDK and start again with them.
 pub(super) fn start(root: &Path, programs: &Path, sdk: &Path, landing: bool) -> Result<u8> {
-    if selected(&root.join("tree"), landing)?.is_empty() {
+    if selected(&root.join(CHOICE), landing)?.is_empty() {
         return Ok(0);
     }
     let unpack = |archive: &Path, members: &[&str]| {
@@ -474,9 +475,9 @@ esac
         Ok(())
     }
 
-    /// The small archive is enough to choose the fixtures of either step.
+    /// The archive's folder is enough to choose the fixtures of either step.
     #[test]
-    fn the_small_archive_holds_what_the_choice_reads() -> Result<()> {
+    fn the_packed_folder_holds_what_the_choice_reads() -> Result<()> {
         let fixtures = [
             ("calls/one.hgl", PASSES),
             ("calls/same.hgl", PASSES),
@@ -484,7 +485,6 @@ esac
         ];
         let (root, _) = pack(&fixtures)?;
         let stage = tempfile::tempdir()?;
-        fs::write(stage.path().join("hgl-tests"), "")?;
         let tree = stage.path().join("tree");
         fs::rename(root.path(), &tree)?;
         fs::write(
@@ -495,14 +495,9 @@ esac
             tree.join("target/debug/changed-test-paths"),
             format!("{FIXTURES}/calls/one.hgl\0{FIXTURES}/full/graph/two.hgl\0"),
         )?;
-        let archive = stage.path().join("small.tar");
-        super::pack(stage.path(), &archive)?;
+        super::pack(stage.path())?;
 
-        let small = tempfile::tempdir()?;
-        let mut unpack = Command::new("tar");
-        checked(unpack.current_dir(small.path()).arg("-xf").arg(&archive))?;
-        assert!(small.path().join("hgl-tests").exists());
-        let tree = small.path().join("tree");
+        let tree = stage.path().join(CHOICE);
         let changed = [fixtures[0], fixtures[2]];
         assert_eq!(selected(&tree, false)?, all(&changed));
         assert_eq!(selected(&tree, true)?, all(&changed[1..]));
