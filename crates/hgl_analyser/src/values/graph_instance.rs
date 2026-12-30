@@ -348,8 +348,9 @@ impl GraphDestinations {
             || !self.unsettled_indices.is_empty()
             || !self.unsettled_iterations.is_empty()
         {
+            let mut matched = HashSet::new();
             hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
-                self.fit_destination(&mut typer, node, &rejected);
+                self.fit_destination(&mut typer, node, &rejected, &mut matched);
             });
             record(program, body, true);
         }
@@ -396,6 +397,7 @@ impl GraphDestinations {
         typer: &mut Typer<'_>,
         node: NodeMut<'_>,
         rejected: &HashSet<Location>,
+        matched: &mut HashSet<usize>,
     ) {
         if let NodeMut::Expression(value) = &node
             && self.projections.contains(&value.at)
@@ -688,7 +690,7 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                self.check_key(typer, ty, *at);
+                self.check_key(typer, ty, *at, matched);
                 let Type::Set(element) = &*ty else {
                     unreachable!()
                 };
@@ -708,7 +710,7 @@ impl GraphDestinations {
                 at,
                 ..
             }) => {
-                self.check_key(typer, ty, *at);
+                self.check_key(typer, ty, *at, matched);
                 let Type::Dict { key, value } = &*ty else {
                     unreachable!("the pattern names a dictionary");
                 };
@@ -1032,27 +1034,34 @@ impl GraphDestinations {
     }
 
     /// EXPR-9, TYPE-1: check the key once its type has settled.
-    fn check_key(&self, typer: &mut Typer<'_>, ty: &Type, at: Location) {
+    fn check_key(
+        &self,
+        typer: &mut Typer<'_>,
+        ty: &Type,
+        at: Location,
+        matched: &mut HashSet<usize>,
+    ) {
         if !self.unsettled_keys.contains(&at) {
             return;
         }
-        // ERR-9: a call whose parameter has the key says so itself.
-        let reported = typer.results.diagnostics.as_slice().iter().any(|report| {
-            [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
-                .map(Code::Catalogued)
-                .contains(&report.code)
-                && report.primary.file == at.file
-                && report.primary.span.start <= at.span.start
-                && at.span.end <= report.primary.span.end
-        });
-        if !reported {
-            crate::key_types::check_inferred_key(
-                typer.env.program,
-                ty,
-                at,
-                typer.results.diagnostics,
-            );
+        // ERR-9: selection may already have reported this literal's key.
+        // Match the failing argument and problem in either checking order.
+        let mut literal = Diagnostics::new();
+        crate::key_types::check_inferred_key(typer.env.program, ty, at, &mut literal);
+        if literal.is_empty() {
+            return;
         }
+        // ERR-9: two literals in a single tuple can have identical bad
+        // keys. Each earlier report accounts for just one occurrence.
+        for (index, call) in typer.results.diagnostics.as_slice().iter().enumerate() {
+            if !call.related.is_empty()
+                && crate::key_types::call_key_already_reported(call, &literal)
+                && matched.insert(index)
+            {
+                return;
+            }
+        }
+        typer.results.diagnostics.emit(literal.remove(0));
     }
 
     /// TYPE-5: the selected struct type supplies each constructor field's type.
@@ -1094,7 +1103,7 @@ impl GraphDestinations {
         if completed && std::mem::take(&mut pending.width) {
             typer.check_settled_pack(at, structure, generic_arguments);
         }
-        for argument in arguments {
+        for argument in arguments.iter_mut() {
             let Some(slot) = argument.parameter else {
                 continue;
             };
@@ -1135,6 +1144,7 @@ impl GraphDestinations {
                 typer.env.program,
                 ty,
                 at,
+                Some((structure, arguments)),
                 typer.results.diagnostics,
             );
             typer.struct_requires_met(

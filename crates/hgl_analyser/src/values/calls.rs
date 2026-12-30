@@ -4314,6 +4314,7 @@ impl<'a> Typer<'a> {
                     self.env.program,
                     &ty,
                     at,
+                    None,
                     self.results.diagnostics,
                 )
             {

@@ -425,7 +425,7 @@ impl<'a> Typer<'a> {
         );
         crate::key_types::call_keys(
             program,
-            (at, name),
+            (at, name, self.modes.graph()),
             signature,
             (own, given, type_packs),
             arguments,

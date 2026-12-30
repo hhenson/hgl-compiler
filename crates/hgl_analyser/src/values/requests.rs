@@ -18,7 +18,7 @@ use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
-use super::requirements::{result_sets, trial_arguments};
+use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
@@ -46,8 +46,8 @@ pub(super) struct Requested {
     /// reflected call it is the result projected through `type_packs`,
     /// where the result names a pack member or a newly bound generic.
     pub(super) place: Option<Type>,
-    /// The types the operator's own requirement admits for its result.
-    pub(super) among: Option<Vec<Type>>,
+    /// Complete result memberships, in declaration order (GEN-5c.5).
+    pub(super) result_sets: Vec<Vec<Type>>,
     /// GEN-8: source slots for the optional selection report.
     pub(super) origins: ResultOrigins,
     /// Complete public inference, used by reflected pack constraints.
@@ -91,7 +91,7 @@ impl Requested {
     fn rejected(unfit: Unfit) -> Self {
         Self {
             place: None,
-            among: None,
+            result_sets: Vec::new(),
             origins: ResultOrigins::default(),
             generics: Vec::new(),
             call_generics: Vec::new(),
@@ -102,8 +102,10 @@ impl Requested {
     }
 }
 
-/// A generic value default the operator call cannot take.
+/// A request that cannot be completed for this operator call.
 pub(super) enum Unfit {
+    /// GEN-13: a listed result exceeded the type storage bound.
+    StorageLimit,
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
     /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
@@ -117,9 +119,10 @@ pub(super) enum Unfit {
 }
 
 impl Unfit {
-    /// Report the failed default at the operator call.
+    /// Report the failed request at the operator call.
     pub(super) fn diagnostic(&self, public: &Signature, at: Location) -> Diagnostic {
         match self {
+            Self::StorageLimit => crate::key_types::storage_limit(at),
             Self::Unresolved { generic } => {
                 let parameter = &public.generics[*generic].name;
                 error(
@@ -383,7 +386,11 @@ impl<'a> Typer<'a> {
             .map(|set| {
                 let members = set.parts();
                 members
-                    .map(|member| self.listed_type(&member, &map, &own)?.1)
+                    .filter_map(|member| match self.listed_type(&member, &map, &own) {
+                        Ok(Some((_, ty))) => ty.map(Some),
+                        // The actual request reports a bound. This probe waits.
+                        Ok(None) | Err(_) => Some(None),
+                    })
                     .collect()
             })
             .collect();
@@ -605,13 +612,15 @@ impl<'a> Typer<'a> {
         // requirements". Where its requirement says what its result may
         // be, a candidate's result is one of those.
         let mut origins = ResultOrigins::default();
-        let among = self.result_intersection(
+        let Ok(result_sets) = self.listed_sets(
             operator,
             public,
             &map,
             &own_generics,
             (said && self.results.reports().is_some()).then_some(&mut origins),
-        );
+        ) else {
+            return Requested::rejected(Unfit::StorageLimit);
+        };
         // GEN-6g: a candidate can take the default of any parameter.
         let keeps_call_arguments = public
             .parameters
@@ -620,7 +629,7 @@ impl<'a> Typer<'a> {
             || reflects(&program.modules[operator.module], public);
         Requested {
             place,
-            among,
+            result_sets,
             origins,
             generics: if witness || keeps_call_arguments {
                 explicit
@@ -1008,7 +1017,7 @@ impl<'a> Typer<'a> {
             |typer, requirement| {
                 let wanted = Wanted {
                     place: request.place.as_ref(),
-                    among: request.among.clone(),
+                    among: intersect_results(request.result_sets.iter().cloned()),
                     explicit_result: said,
                     lifted: None,
                     said: None,

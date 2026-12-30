@@ -26,6 +26,7 @@ pub(crate) use identity::types_may_meet;
 mod instances;
 mod line_reports;
 mod listed_keys;
+mod listed_results;
 mod of_callee;
 mod omitted;
 mod omitted_arguments;
@@ -47,6 +48,7 @@ pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
 use constants::{compared, one_of, unworked};
+pub(super) use listed_results::{intersect_results, projected_results};
 use of_callee::{ToldOfCallee, conjuncts_of_spreads};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
@@ -486,81 +488,6 @@ impl<'a> Typer<'a> {
         let condition = self.env.declaration.written_condition(self.env.program)?;
         let own: Vec<Location> = self.env.generic_locations();
         self.type_bound(&condition, parameter, &own)
-    }
-
-    /// The type that `member` of a membership writes, and what it is with
-    /// `map` in place, where that is known. `None` for a member of another kind.
-    pub(super) fn listed_type(
-        &self,
-        member: &SourceUse,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-    ) -> Option<(&Type, Option<Type>)> {
-        if !member.source_type() {
-            return None;
-        }
-        let written = &(self.env.program).written_of(member.owner, member.used)?.ty;
-        let ty = placed(substitute_within(written, map), own);
-        Some((written, Some(ty).filter(whole)))
-    }
-
-    /// The types an operator's requirement admits for its result, with
-    /// the call's generic arguments `map` in place: for `operator
-    /// convert<T, V, O>(value: V) -> O requires O in {T, result<T,
-    /// error>}` called as `convert<f64>(count)`, an `f64` and a
-    /// `result<f64, error>`. `None` when the operator states none, or
-    /// one of them still names a generic parameter.
-    ///
-    /// The requirement is read where it is `O in {types}` for the bare
-    /// parameter `O` the result is, alone or joined to others by `&&`:
-    /// where several are so joined, the result is in every set.
-    pub(super) fn result_intersection(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-        mut origins: Option<&mut super::reports::ResultOrigins>,
-    ) -> Option<Vec<Type>> {
-        let sets = self.result_memberships(operator, public)?;
-        // An incomplete set contributes neither types nor origins.
-        let mut types_of = |set: &SourceUse| -> Option<Vec<Type>> {
-            let mut types = Vec::new();
-            let mut slots = Vec::new();
-            for member in set.parts() {
-                let (written, ty) = self.listed_type(&member, map, own)?;
-                if origins.is_some() {
-                    slots.push(super::requests::output_parameter(public, written));
-                }
-                let ty = ty?;
-                // GEN-1a: an alternative that is no type asks nothing.
-                if super::held::result_of_a_connection(self.env.program, &ty) {
-                    slots.pop();
-                    continue;
-                }
-                types.push(ty);
-            }
-            if let Some(origins) = origins.as_deref_mut() {
-                origins.record(&types, slots);
-            }
-            Some(types)
-        };
-        // Requirements joined by `&&` all hold: the result is in every
-        // set.
-        let mut among: Option<Vec<Type>> = None;
-        for set in &sets {
-            let Some(types) = types_of(set) else {
-                continue;
-            };
-            among = Some(match among {
-                None => types,
-                Some(mut among) => {
-                    among.retain(|ty| types.contains(ty));
-                    among
-                }
-            });
-        }
-        among
     }
 
     /// Reports a `requires` that does not hold where a function is
