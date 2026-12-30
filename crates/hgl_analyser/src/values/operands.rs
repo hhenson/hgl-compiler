@@ -175,7 +175,7 @@ pub(crate) fn native_relation(
         .collect()
 }
 
-/// The named type in an existential test of the form `any X in types(Ps) { X == T }`.
+/// The type operand in an existential test of the form `any X in types(Ps) { X == T }`.
 fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
     if condition.quantifier()? != CollectionMode::Any {
         return None;
@@ -193,7 +193,16 @@ fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
     let left = left.ungrouped();
     let right = right.ungrouped();
     let names_type = |node: &SourceUse| {
-        node.is_name() || node.named_type() || matches!(node.term(), Term::Ref(NameKey::Builtin(_)))
+        node.is_name()
+            || node.named_type()
+            || matches!(
+                node.term(),
+                Term::Ref(NameKey::Builtin(_))
+                    | Term::Apply {
+                        head: Head::Primitive(Primitive::Type(_) | Primitive::Specialize),
+                        ..
+                    }
+            )
     };
     if left.bare_name() == Some(bound) && names_type(&right) {
         Some(right.used)

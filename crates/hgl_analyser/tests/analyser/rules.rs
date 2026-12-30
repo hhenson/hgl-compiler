@@ -1555,6 +1555,8 @@ fn native_parts_compare_offers_and_existential_types() {
                 "const ONE: f64 = 1.0\n",
                 "native const fn named<const N: f64>() -> i64 requires N == ONE\n",
                 "native const fn named_match<const N: f64>() -> i64 requires N == ONE\n",
+                "native const fn packed_lists<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == list<i64> }\n",
             ),
         ),
         (
@@ -1567,6 +1569,8 @@ fn native_parts_compare_offers_and_existential_types() {
                 "requires any X in types(Ts) { X == str } {}\n",
                 "native const fn named<const N: f64>() -> i64 requires N == 2.0 {}\n",
                 "native const fn named_match<const N: f64>() -> i64 requires 1.0 == N {}\n",
+                "native const fn packed_lists<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == list<str> } {}\n",
             ),
         ),
     ]);
@@ -1576,6 +1580,7 @@ fn native_parts_compare_offers_and_existential_types() {
             "provider.hgl:2:17 name/native.signature NATIVE-2",
             "provider.hgl:4:17 name/native.signature NATIVE-2",
             "provider.hgl:5:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report
@@ -1662,6 +1667,39 @@ fn native_parts_keep_deferred_members_and_match_absent_boxes() {
     assert_eq!(
         checked.summary(),
         ["provider.hgl:4:22 name/name.duplicate NATIVE-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-8, TYPE-8: a symbolic boxed entry refers to the same
+/// generic by position in the declaration and its provider.
+#[test]
+fn native_candidate_completions_match_symbolic_boxes_by_position() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "operator pick(value: i64) -> i64\n",
+                "native impl const fn pick<const N: any, const XS: list<any>>(value: i64) -> i64 ",
+                "requires N == XS[0]\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native impl const fn pick<const M: any, const YS: list<any>>(value: i64) -> i64 ",
+                "requires M == YS[0] {}\n",
+                "native impl const fn pick<const K: any, const ZS: list<any>>(value: i64) -> i64 ",
+                "requires K == ZS[0] {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:3:22 name/name.duplicate NATIVE-2"],
         "{}",
         checked.report
     );
