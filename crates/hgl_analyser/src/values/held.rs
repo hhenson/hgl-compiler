@@ -112,7 +112,7 @@ pub fn omission_removed<'t>(program: &Program, ty: &'t Type) -> &'t Type {
         Type::Nullable(payload)
             if payload.any_part(&|part| declared(program, part).is_some(), &|_| false)
                 && (connection_in_ordinary(program, payload)
-                    || struct_with_a_window(program, payload).is_some()) =>
+                    || matches!(struct_with_a_window(program, payload), Ok(Some(_)))) =>
         {
             payload
         }

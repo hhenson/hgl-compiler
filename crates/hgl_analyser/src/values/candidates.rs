@@ -2681,7 +2681,7 @@ impl<'a> Typer<'a> {
                     candidate: (module, declaration),
                     unvalued: None,
                     member_report: Some(std::rc::Rc::new(crate::key_types::storage_limit(
-                        operator.at,
+                        candidate.at,
                     ))),
                 }));
             }

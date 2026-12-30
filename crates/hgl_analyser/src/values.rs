@@ -142,8 +142,8 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
-pub use held::{held_type, omission_removed};
 pub(crate) use held::{connection_in_ordinary, written_struct_with_a_window};
+pub use held::{held_type, omission_removed};
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
 // How many positions a node's lists have since then (TYPE-16e).

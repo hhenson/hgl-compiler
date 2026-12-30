@@ -1994,7 +1994,7 @@ impl Typer<'_> {
             Err(_) => {
                 self.results
                     .diagnostics
-                    .emit(crate::key_types::storage_limit(operator.at));
+                    .emit(crate::key_types::storage_limit(candidate.at));
                 return false;
             }
         }
