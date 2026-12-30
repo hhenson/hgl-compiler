@@ -29,17 +29,21 @@
 //! temporal forms.
 //! Nested entries (`book["a"]["b"]`) use the `endpoints` family's view of
 //! the complete path for observations (END-8) and checked payload reads.
+//! So does any other child below an entry at a key known when compiled
+//! (`book["a"].bid`, `desk.quotes["a"]`): it is read alone, whatever its
+//! siblings hold (TIME-1).
 //! A key's child as a graph connection (EXPR-7) is the `references`
 //! family's, a designation of the entry.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
+use hgl_lower::endpoints::{Root, path};
 use hgl_lower::nodes::When;
 use hgl_lower::types::fields_of;
 use hgl_lower::writes::stages_writes;
 
 use super::Emitter;
-use super::endpoints::{capability_type, is_id, optional_child};
+use super::endpoints::{capability_type, declared_child, is_id, optional_child, part_of_payload};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::natives::is_native_value;
@@ -429,12 +433,17 @@ impl Family for Keyed {
                     "::{library}::{native}(::{library}::keyed_child({view}, {key}))"
                 ))
             }
-            ExprKind::Index { .. } if nested_child(emitter, scope, value) => {
+            // TIME-1: a child that its guard admits is read alone. Its entry
+            // and its dictionary can still have parts with no value.
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if nested_child(emitter, scope, value)
+                    || below_a_dictionary(emitter, scope, value) =>
+            {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);
                 scope.read = true;
                 scope.acted = true;
-                // TIME-9: an optional position that is not valid is null.
+                // TIME-9: an optional field or position that is not valid is null.
                 let entry = matches!(&value.kind, ExprKind::Index { base, .. } if matches!(base.ty, Type::Dict { .. }));
                 let native = if !entry && optional_child(emitter, scope, value) {
                     "checked_whole<::hglrt::read_as::admitted_value>"
@@ -462,9 +471,10 @@ impl Family for Keyed {
 /// A child of a dictionary's entry, `book["a"]["b"]` or `rows["a"][0]`, rooted
 /// at an input uses the endpoint family's recursive view, which also represents
 /// a missing parent (TIME-1, EXPR-7, END-8). A bound child stays with that
-/// family's own read path (ERR-14), and what an atomic holds has no child
-/// (TYPE-9). A position of a list or a tuple is this only under an input that
-/// is a dictionary: one of another input is the `lists` or `structs` family's.
+/// family's own read path (ERR-14), and what an atomic or a window holds has
+/// no child (TYPE-9, TYPE-11). A position of a list or a tuple is this only
+/// under an input that is a dictionary: a value read of one below another
+/// input's dictionary is [`below_a_dictionary`]'s.
 fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
     let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = child.place_root().kind else {
         return false;
@@ -480,12 +490,33 @@ fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
                         || matches!(base.ty, Type::List { .. } | Type::Tuple(_))
                             && matches!(declared, Type::Dict { .. }))
         )
+        && !part_of_payload(emitter, scope, child)
+}
+
+/// True where `value` is an endpoint of an input that a dictionary's entry is
+/// on the way to: `book["a"].bid`, `desk.quotes["a"]`, `books[0]["a"].bid`
+/// (TIME-1, TYPE-9). The input's own entry, `book["a"]`, is [`entry_of`]'s.
+fn below_a_dictionary(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+    let Some(path) = path(value) else {
+        return false;
+    };
+    let Root::Local(local) = path.root else {
+        return false;
+    };
+    emitter.role(local) == Role::Input
+        && path.steps.len() > 1
+        && path
+            .steps
+            .iter()
+            .any(|step| matches!(step.base.ty, Type::Dict { .. }))
+        && declared_child(emitter, scope, value).is_some()
 }
 
 /// The view of the dictionary input and the C++ of the key, where `read`
 /// is the direct entry `book[key]` of a temporal input of a dictionary this
-/// family writes; `None` where another family writes the read. Nested entries
-/// are answered before this helper.
+/// family writes; `None` where another family writes the read, or where it is
+/// a part of the value an entry holds. Nested entries are answered before this
+/// helper.
 fn entry_of(
     emitter: &mut Emitter,
     scope: &mut Scope,
@@ -503,6 +534,11 @@ fn entry_of(
         return None;
     }
     if nested {
+        // TYPE-9, TYPE-11: an element of an atomic or a window is read of the
+        // value its entry holds.
+        if part_of_payload(emitter, scope, read) {
+            return None;
+        }
         return Some(Err(
             emitter.missing(read.at, "an entry of a dictionary's entry")
         ));

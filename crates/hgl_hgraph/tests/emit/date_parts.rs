@@ -74,7 +74,7 @@ fn field(row: Row) -> i64 { when valid(row.at) { return row.at.month } }
         "(::hglrt::checked_whole(::hglrt::child<1>(event_hgl), ",
         ")).is_contiguous()",
         "::hglrt::minute_of(::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(rows_hgl, 0, ",
-        "::hglrt::second_of((::hglrt::checked_whole(::hglrt::keyed_child(rows_hgl, ",
+        "::hglrt::second_of(::hglrt::checked_whole(::hglrt::child<0>(::hglrt::keyed_child(rows_hgl, ",
         "::hglrt::year_of(::hglrt::checked_whole(::hglrt::child<0>(row_hgl)))",
         "::hglrt::month_of(::hglrt::checked_whole(::hglrt::child<0>(row_hgl)))",
     ] {

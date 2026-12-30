@@ -1032,7 +1032,8 @@ pub(super) fn endpoint_type(
 
 /// True where `value` is a child of an input, below a list on its path:
 /// `quotes[0].bid`, `book.levels[1]` (TIME-1 admits that child alone). A
-/// direct element of the input, `parts[1]`, is the lists' family's.
+/// direct element of the input, `parts[1]`, is the lists' family's, and a
+/// child below a dictionary's entry the `keyed` family's.
 fn below_a_list(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
     let mut crosses = false;
     let mut part = value;
