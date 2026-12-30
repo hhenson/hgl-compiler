@@ -193,7 +193,10 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # part of hgl's runtime key, and prepares its own runtime library (#3791).
 # The SDK harness uses gate.txt. Integration waits for both gate steps and
 # runs integration.txt serially. Nightly and release run the full suites.
-# Keep the existing job and memory grants for each half.
+# Neither half waits for `test`: they unpack the archives themselves and use
+# nothing it leaves (#4499). With `test` and both runtime tests beside them,
+# the job budgets add up to 37.25 GiB and the caps to 52 GB on Linux, 56 GB
+# on macOS. Keep the existing job and memory grants for each half.
 [[step]]
 name = "gate-core"
 on = ["main", "train", "workflow-dispatch"]
@@ -207,7 +210,7 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "gate-sdk"
@@ -346,7 +349,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-gate-sdk"
