@@ -431,15 +431,9 @@ impl Values<'_> {
                 if !steps.is_empty() {
                     value.ty = actual.clone();
                     for ty in steps {
-                        value = Value {
-                            at: expr.at,
-                            ty: ty.clone(),
-                            null_only: false,
-                            fails: value.fails,
-                            changes: value.changes,
-                            kind: K::Convert(Box::new(value)),
-                            format: None,
-                        };
+                        value = self.finish(expr, K::Convert(Box::new(value)));
+                        value.ty = ty.clone();
+                        value.null_only = false;
                     }
                 }
                 return Some(value);
