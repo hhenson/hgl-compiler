@@ -3162,9 +3162,8 @@ test long_calculation {
             "test",
             "testing",
         ),
-        ("payments desk", desk, None, "run", "running"),
+        ("payments desk", argument(&desk), None, "run", "running"),
     ] {
-        let source = argument(&source);
         let build = |level: Option<&str>, inventory: Option<&str>| {
             let mut args: Vec<&str> =
                 vec!["build", &source, "--format", "json", "--compile-commands"];

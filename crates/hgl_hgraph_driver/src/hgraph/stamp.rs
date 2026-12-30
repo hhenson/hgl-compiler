@@ -1054,6 +1054,7 @@ mod tests {
                 "",
                 Path::new("cache"),
                 false,
+                hgl_driver::target::Optimisation::None,
                 &replacements,
             )
             .unwrap()
