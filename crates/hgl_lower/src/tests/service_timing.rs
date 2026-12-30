@@ -248,6 +248,28 @@ adaptor x serves s1, wire {
     fed_back(&replaced, &[]);
 }
 
+/// CTRL-5, CTRL-14, SVC-23: the continuing cases give only the return
+/// value. The incoming x matters only if the continuation reads it.
+#[test]
+fn a_returning_switch_keeps_its_bindings_inside_the_child() {
+    let source = "fn route(key: i64, n: i64) -> i64 {
+    var x = n
+    var y = one()
+    switch key {
+        case 0: return one()
+        case 1: x = one()
+        default: y = one()
+    }
+    x = one()
+    return x
+}
+adaptor x serves s1 { s1 = known(route(one(), count_of(s1.keys))) }";
+    let delivery = |body| planned(&text(body, "x", "one()")).graphs[0].serves[0].arrives;
+    assert_eq!(delivery(source), Some(Delivery::Direct));
+    let read = source.replace("    x = one()\n", "");
+    assert_eq!(delivery(&read), Some(Delivery::FedBack));
+}
+
 /// SVC-40 item 6, SVC-23: the child sends n wherever it was made.
 /// Selecting the argument alone leaves the channel call outside.
 #[test]

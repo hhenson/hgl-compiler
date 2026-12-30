@@ -359,7 +359,10 @@ impl Path {
                 // binding without an explicit read. The joined shape
                 // retains it only on paths that did not replace it,
                 // with the certainty of the ordinary choices inside.
-                if let Some(child) = &mut state.child
+                // CTRL-5: a returning selection exports no bindings.
+                // Its continuation reads a binding only if it uses it.
+                if !returns
+                    && let Some(child) = &mut state.child
                     && entry.bindings.contains_key(local)
                 {
                     child.reads.add(&shape.whole().without_child());

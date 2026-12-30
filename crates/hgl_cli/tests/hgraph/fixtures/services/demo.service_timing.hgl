@@ -517,6 +517,58 @@ test the_child_sends_only_the_fallback {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
+# CTRL-5, SVC-23. The continuation replaces x before reading it.
+# No continuing case forwards the old binding to the enclosing graph.
+fn replaced_after_switch(key: i64, n: i64) -> i64 {
+    var x = n
+    var y = key
+    switch key {
+        case 0: return one()
+        case 1: x = one()
+        default: y = one()
+    }
+    x = y
+    return x
+}
+adaptor returning_count serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = replaced_after_switch(one(), n)
+    changes = n
+}
+
+test the_continuation_drops_the_incoming_count {
+    bind returning_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# CTRL-1, ERR-5, SVC-40 item 6. Only the eager branch can call relay.
+# Division defers the other branch, which has its own input.
+adaptor mixed_relay{on: bool, by: i64 = 2} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    scaled = table(10)
+    joined = if enabled() { if on { relay(n) } else { one() } } else {
+        if 6 / by > 2 { fallback } else { counting() }
+    }
+    changes = n
+}
+
+test the_eager_branch_calls_relay {
+    bind mixed_relay{on: many(3)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_deferred_sibling_does_not_hold_relay {
+    bind mixed_relay{on: many(2)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
 # TIME-9a.1, CTRL-1, SVC-23. The concrete field is itself supplied
 # by the keys. An ordinary arm left out takes no concrete source.
 fn radius_of(s: Shape) -> i64 {
@@ -546,4 +598,4 @@ test the_branch_leaves_out_the_concrete_source {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
-# eval-run: compiler, 33 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, SVC-40, #1999, #4456)
+# eval-run: compiler, 36 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, SVC-40, #1999, #4456)
