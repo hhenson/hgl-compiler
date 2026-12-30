@@ -572,6 +572,11 @@ impl Emitter<'_> {
     /// An anonymous function has none before its arguments are printed
     /// ([`Printer::arguments`]).
     fn called(&mut self, at: Location, call: &Call, form: ResultForm) -> Option<(String, bool)> {
+        if let Some(dispatch) = &call.dispatch {
+            return self
+                .dispatch_call(call, dispatch, form)
+                .map(|name| (name, false));
+        }
         let (module, declaration) = call.callee.declaration()?;
         let program = self.program;
         match program.modules[module].declarations[declaration].kind {
@@ -589,8 +594,20 @@ impl Emitter<'_> {
                 return name.map(|name| (name, false));
             }
         }
-        let suffix = call
-            .instance
+        Some(self.placed_call((module, declaration), call.instance, call.variant, form))
+    }
+
+    /// GEN-2, GEN-39e: name an ordinary call or one implementation and
+    /// include its definition in the caller's dependencies.
+    pub(super) fn placed_call(
+        &mut self,
+        (module, declaration): (usize, usize),
+        instance: Option<usize>,
+        variant: Option<usize>,
+        form: ResultForm,
+    ) -> (String, bool) {
+        let program = self.program;
+        let suffix = instance
             .and_then(|index| self.instances.at(index))
             .map(|item| item.suffix.clone());
         self.piece
@@ -598,18 +615,18 @@ impl Emitter<'_> {
             .uses
             .insert((module, declaration, suffix.clone()));
         let mut placed = Placed::of(program, module, declaration, suffix.as_deref());
-        if let Some(number) = call.variant {
+        if let Some(number) = variant {
             placed.add_input_variant(number);
         }
         let graph = program.modules[module].phases[declaration] == Some(Phase::Graph);
-        Some((
+        (
             format!(
                 "{}{}",
                 placed.wiring_qualified(program, module),
                 form.suffix()
             ),
             graph,
-        ))
+        )
     }
 
     /// The wiring function supplied for a native temporal candidate of core.

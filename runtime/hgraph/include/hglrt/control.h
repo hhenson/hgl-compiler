@@ -280,6 +280,27 @@ auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
     return hgraph::wire<CastStruct<R, Form, V>>(wiring, value);
 }
 
+/// GEN-39d, GEN-39e.7: a shared graph can have different plans in two
+/// tests. Select one during composition, including nested calls, and restore
+/// the enclosing program even when composition fails.
+struct DispatchProgram {
+    inline static thread_local std::size_t current{};
+    explicit DispatchProgram(std::size_t program) : previous(std::exchange(current, program)) {}
+    ~DispatchProgram() { current = previous; }
+    DispatchProgram(const DispatchProgram&) = delete;
+    DispatchProgram& operator=(const DispatchProgram&) = delete;
+    const std::size_t previous;
+};
+
+/// GEN-39e.4: the plan proves the selector's type for this child. Keep
+/// the same source and path, changing only the schema used by its reader.
+template <class Taken, class Given>
+hgraph::Port<Taken> dispatch_input(hgraph::Wiring& wiring, const hgraph::Port<Given>& selector) {
+    auto source = selector.erased();
+    source.schema = hgraph::schema_descriptor<Taken>::ts_meta();
+    return hgraph::Port<Taken>{wiring, std::move(source)};
+}
+
 // ---- Loss of a temporal condition or selector (CTRL-2, CTRL-13) ------------
 
 namespace detail {

@@ -653,6 +653,28 @@ test a_trial_price_follows_the_instrument {
 }
 ```
 
+A share quote gives the price of one share. For a contract the desk
+multiplies by the lot size. The same input can carry either kind of
+quote. Its concrete struct selects the implementation of `lot_value`
+([GEN-39][generics]).
+
+```hgl
+abstract struct Quote { price: f64 }
+struct ShareQuote : Quote {}
+struct ContractQuote : Quote { lot: f64 }
+
+dispatch lot_value(quote: atomic<Quote>) -> f64 => quote.price
+impl fn lot_value(quote: atomic<ContractQuote>) -> f64 {
+    when { return quote.price * quote.lot }
+}
+
+test a_contract_quote_prices_the_whole_lot {
+    assert eval lot_value(quote: [
+        ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
+    ]) == [3.0, 200.0]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -679,8 +701,9 @@ passed   executable  examples.positions::a_snapshot_arrives_whole
 passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
 passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
+passed   executable  examples.positions::a_contract_quote_prices_the_whole_lot
 rejection cases: 0 passed, 0 failed
-executable cases: 20 passed, 0 failed, 0 not run
+executable cases: 21 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -716,3 +739,4 @@ position it kept.
 [core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-numeric]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md

@@ -54,6 +54,8 @@ mod collection_operations;
 mod composite_entries;
 #[path = "emit/core_filters.rs"]
 mod core_filters;
+#[path = "emit/dispatch.rs"]
+mod dispatch;
 #[path = "emit/elements.rs"]
 mod elements;
 #[path = "emit/expectations.rs"]

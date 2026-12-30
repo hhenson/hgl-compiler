@@ -803,9 +803,10 @@ lowering: partial
 - What only one program can choose holds a sink, or defers the branch around it, in that program alone (FN-3, FN-9).
 - See a service that only a candidate calls (SVC-11, #4005).
 
-hgraph: planned
+hgraph: partial
 
-- Run the plan by the concrete struct and fail with `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, #3848). Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
+- A concrete selector wires a plain call. An abstract selector switches on the implementation number in the running program's plan. Each call has its own children. Loss stops the selected child. An unknown struct takes the block or raises `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, CTRL-13). Tests in `emit/dispatch.rs` and the `full/atomic` SDK fixtures.
+- Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
 
 ## GEN-40
 
@@ -840,4 +841,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. The failures in a run remain (#3848, #3849).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. HGraph emits `impl.unmatched`. The layout bound and `graph.instance_limit` remain (#3849).

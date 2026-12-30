@@ -59,6 +59,7 @@ mod channels;
 mod composites;
 mod configuration;
 mod control;
+mod dispatch;
 mod each;
 mod endpoints;
 pub(crate) mod equality;
@@ -428,8 +429,12 @@ impl Emitter<'_> {
             DeclarationKind::NativeFunction(hgl_analyser::Role::Value) => {
                 self.native_function_declaration(index);
             }
-            // GEN-39e: a call runs an arm of its plan (`wire::Dispatched`),
-            // which this target does not write yet (#3848).
+            // GEN-39e: the default block has a body of its own.
+            DeclarationKind::Dispatch
+                if self.program.modules[self.module].bodies[index].is_some() =>
+            {
+                self.temporal_function(index);
+            }
             DeclarationKind::Mesh
             | DeclarationKind::Dispatch
             | DeclarationKind::Operator

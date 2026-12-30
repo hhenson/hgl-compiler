@@ -14,8 +14,12 @@ struct Share : Instrument {}
 struct Option : Instrument { on: atomic<Instrument?> = null }
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
-# GEN-39g. The underlying instrument is a part of the option.
-impl fn label(what: atomic<Option>) -> str => label(not_null(what.on))
+impl fn label(what: atomic<Option>) -> str => what.id
+# GEN-39e. The argument has the abstract type at this call.
+fn instrument_label(what: atomic<Instrument>) -> str => label(what)
+test labels {
+    assert eval instrument_label([Share(id: "a"), Option(id: "b")]) == ["a", "b"]
+}
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
