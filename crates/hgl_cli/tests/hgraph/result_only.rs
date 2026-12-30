@@ -53,8 +53,8 @@ fn valued(value: i64) -> i64 => through(plus_one, value) + through(fn(x) => x + 
 fn forwarded(value: i64) -> i64 => forward(plus_one, value)
 
 fn selected(value: i64) -> i64 {
-    let selected = visit(fn(x) => x + 1, value)
-    selected
+    let chosen = visit(fn(x) => x + 1, value)
+    chosen
 }
 
 test results {

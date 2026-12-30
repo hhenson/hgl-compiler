@@ -27,6 +27,7 @@ use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Operand, Parts, Position, ReadKind, Selector, StructOp, Wired};
 
+use super::test_body::TraceUse;
 use super::{Writer, indent, keyword, scalar_type};
 use crate::names;
 use crate::program::place;
@@ -415,7 +416,7 @@ impl Writer<'_> {
             let Some(value) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, index, start) else {
+            let Some(time) = self.cell_time(cell, index, start, TraceUse::Replay) else {
                 continue;
             };
             match simple::struct_leaves(self.lowered.program, ty, value) {

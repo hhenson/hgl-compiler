@@ -629,7 +629,7 @@ fn a_dictionary_with_a_pack_witness_reports_a_duplicate_key_once() {
         concat!(
             "const fn entries<K, V, ...Ts>(values: dict<K, V>, rest: ...Ts) -> i64\n",
             "    requires any T in types(Ts) { T == V } => 1\n",
-            "const fn again() -> i64 => entries([\"a\": 1, \"a\": 2], 1)\n",
+            "const fn again() -> i64 => entries({\"a\": 1, \"a\": 2}, 1)\n",
         ),
         &["m.hgl:9:45 type/dict.duplicate_key EXPR-9"],
     );
@@ -664,7 +664,7 @@ fn reflected_and_partially_contextual_packs_place_under_any_bound_generics() {
             "const fn f(xs: list<i64, 5>, opt: i64?) -> i64 {\n",
             "    let a = beside_cb(take_xs, {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]})\n",
             "    let b = beside_tuple((xs, opt), {\"a\": [1.0, 2.0, 3.0, 4.0, 5.0]}, xs, null)\n",
-            "    let c: i64 = beside_cb_i64(take_xs, [])\n",
+            "    let c: i64 = beside_cb_i64(take_xs, {:})\n",
             "    return c\n",
             "}\n",
         )
