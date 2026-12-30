@@ -19,7 +19,8 @@ pub struct Element {
     /// The position. One below zero counts from the end (EXPR-7).
     pub index: Value,
     /// The position is evaluated before the list: a call of `getitem_` that
-    /// writes its `key` first (EXPR-2, IDX-2).
+    /// writes a constant `key` first (EXPR-2, IDX-2). The analyser binds any
+    /// other key to a local in a block around the read.
     pub index_first: bool,
 }
 

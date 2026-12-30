@@ -83,7 +83,8 @@ fn a_local_is_an_input_by_its_position_and_out_by_its_kind() {
 
 /// EXPR-7, TYPE-11: an element of a window's held list, and of an ordinary one,
 /// has its list and its index beside the typed read. EXPR-2: a key written
-/// first is evaluated first. TIME-1: a child of a temporal list has no plan.
+/// first is evaluated first, one that is not constant in a block around the
+/// read. TIME-1: a child of a temporal list has no plan.
 #[test]
 fn an_element_of_a_held_list_has_a_plan() {
     let program = program(&[(
@@ -92,6 +93,9 @@ fn an_element_of_a_held_list_has_a_plan() {
 fn window(w: rolling_window<i64, 2>, i: i64) -> i64 { when { return w[i] } }
 fn keyed(w: rolling_window<i64, 2>, i: i64) -> i64 {
     when { return getitem_(key: i, container: w) }
+}
+fn first(w: rolling_window<i64, 2>) -> i64 {
+    when { return getitem_(key: 0, container: w) }
 }
 fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
 ",
@@ -109,13 +113,21 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
             other => panic!("{other:?}"),
         }
     };
-    for (name, index_first) in [("window", false), ("keyed", true)] {
-        let value = returned(name);
-        assert!(matches!(value.kind, ValueKind::Typed(_)), "{name}");
+    let element = |value: &Value| {
+        assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
         let element = value.element.as_ref().unwrap();
-        assert_eq!(element.list.local(), Some(0), "{name}");
-        assert_eq!(element.index.local(), Some(1), "{name}");
-        assert_eq!(element.index_first, index_first, "{name}");
-    }
+        assert_eq!(element.list.local(), Some(0));
+        (element.index.local(), element.index_first)
+    };
+    assert_eq!(element(returned("window")), (Some(1), false));
+    assert_eq!(element(returned("first")), (None, true));
+    let ValueKind::Do(block, Some(read), _) = &returned("keyed").kind else {
+        panic!("a block that binds the key");
+    };
+    let StatementKind::Let { local, value, .. } = &block.statements[0].kind else {
+        panic!("the key bound first");
+    };
+    assert_eq!(value.local(), Some(1));
+    assert_eq!(element(read).0, Some(*local));
     assert!(returned("child").element.is_none());
 }
