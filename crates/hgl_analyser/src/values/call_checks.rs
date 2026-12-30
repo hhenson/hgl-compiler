@@ -80,6 +80,11 @@ impl<'a> Typer<'a> {
         self.keyed_map_key(&selected);
         self.traces_given(&selected, evaluating);
         self.store_keys(&selected);
+        self.check_subscription_key(
+            (selected.module, selected.declaration),
+            selected.arguments,
+            selected.generics,
+        );
         let sites = match checked {
             CheckedArguments::Skip => return,
             CheckedArguments::Settled => {
@@ -721,7 +726,7 @@ impl<'a> Typer<'a> {
         };
         let escaped: Vec<Location> = arguments
             .iter()
-            .filter(|argument| holds_trace(&argument.value.ty))
+            .filter(|argument| holds_trace(&argument.value))
             .filter(|argument| {
                 // An eval's own trace, given to a parameter that takes
                 // one.

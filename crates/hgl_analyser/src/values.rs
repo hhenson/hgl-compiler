@@ -159,6 +159,7 @@ mod shared_packs;
 // Per-program implementation choices and coverage (GEN-39c, GEN-39d).
 pub(crate) mod dispatch;
 pub use dispatch::entry_name;
+pub(crate) mod instance_checks;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
@@ -243,7 +244,7 @@ pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
 pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
-pub(crate) use operator_defaults::OperatorDefaultReads;
+pub(crate) use operator_defaults::{OperatorDefaultReads, omitted_fields};
 pub use part_equalities::PartEqualities;
 pub use services::InterfaceReads;
 pub(crate) use tables::BranchTables;
@@ -442,7 +443,7 @@ pub(crate) fn check(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
     reports: Option<&Reports>,
-) -> (crate::store_keys::KeyUses, HeaderConstants) {
+) -> HeaderConstants {
     let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
     if reports.is_some() {
@@ -981,43 +982,7 @@ pub(crate) fn check(
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
     operators::inherit_configuration_defaults(program);
-    let (
-        const_demands,
-        runtime_store_keys,
-        generic_store_bodies,
-        generic_payload_bodies,
-        changing_store_slots,
-    ) = crate::const_inputs::demands(program);
-    program.const_demands = const_demands;
-    program.set_runtime_store_keys(runtime_store_keys);
-    program.generic_store_bodies = generic_store_bodies;
-    program.generic_payload_bodies = generic_payload_bodies;
-    program.changing_store_slots = changing_store_slots;
-    let source = requirements::independent_source_bodies(program);
-    let read = diagnostics.len();
-    let mut instance_calls = operator_defaults::check(program, &source, diagnostics);
-    let mut store_keys = crate::store_keys::KeyUses::default();
-    forwarded_packs::check_instances(
-        program,
-        &mut instance_calls,
-        &source,
-        &mut store_keys,
-        diagnostics,
-    );
-    requirements::instances_hold(
-        program,
-        instance_calls,
-        &source,
-        Some(&mut store_keys),
-        read,
-        diagnostics,
-    );
-    requirements::check_constant_calls(program, &source, diagnostics);
-    application_views::check(program, diagnostics);
-    // TYPE-10, TYPE-11: the sizes each struct application written in a
-    // type gives the struct's lists and windows.
-    sizes::applied_sizes(program, diagnostics);
-    (store_keys, headers)
+    headers
 }
 
 /// The body and the evidence from the same GEN-7 reading.

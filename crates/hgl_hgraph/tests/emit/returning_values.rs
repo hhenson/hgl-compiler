@@ -302,12 +302,12 @@ fn an_arm_that_returns_is_not_evaluated_before_a_block_that_runs_statements() {
         (
             "wrong_failure",
             "errors { \"m.boom\" }
-const fn boom() -> i64
-    expect false raises \"m.boom\"
+const fn boom(fine: bool) -> i64
+    expect fine raises \"m.boom\"
 => 1
 const fn wrong_failure(flag: bool) -> i64 =>
     ({
-        let a = boom()
+        let a = boom(!flag)
         a
     }) + (if flag { return 10 } else { 1 })",
         ),

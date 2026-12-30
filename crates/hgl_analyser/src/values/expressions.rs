@@ -41,6 +41,7 @@ use super::fit::{
 };
 use super::held::{
     connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
+    trace_result,
 };
 use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
@@ -581,7 +582,7 @@ impl<'a> Typer<'a> {
         // TST-3: a collection cannot store a trace, even in an `any` entry.
         let mut escaped = false;
         let mut check_entry = |entry: &Expr| {
-            if matches!(entry.ty, Type::Trace { .. }) {
+            if trace_result(entry) {
                 self.trace_storage(entry.at);
                 escaped = true;
             }
@@ -1850,7 +1851,7 @@ impl<'a> Typer<'a> {
         place: &str,
         fit: ExpressionFit,
     ) -> Expr {
-        if matches!(value.ty, Type::Trace { .. }) {
+        if trace_result(&value) {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
@@ -1922,11 +1923,11 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let unknown = Type::Unknown;
-        let (key_type, value_type) = match &sides {
+        let (declared_key, value_type) = match &sides {
             Some((key, value)) => (key, value),
             None => (&unknown, &unknown),
         };
-        let plain_key = key_type.without_key_parts();
+        let plain_key = declared_key.without_key_parts();
         let key_type = &plain_key;
         let mut key_null = false;
         let mut value_null = false;
@@ -1946,6 +1947,17 @@ impl<'a> Typer<'a> {
                 let key = read(&key, key_type, &mut key_null);
                 let value = read(&value, value_type, &mut value_null);
                 Some(if sides.is_some() {
+                    // GEN-7s: a written key type does not make its entries
+                    // an instance check when only the entry's type changes.
+                    if self.env.instance().is_empty() {
+                        crate::key_types::check_key_value(
+                            self.env.program,
+                            declared_key,
+                            &key,
+                            "TYPE-1",
+                            self.results.diagnostics,
+                        );
+                    }
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
                     (
@@ -2120,6 +2132,7 @@ impl<'a> Typer<'a> {
         if let (Some(element), Some(expected)) = (element, expected) {
             // TYPE-25.7: the collection keeps its key, entries are values.
             let plain;
+            let declared = element;
             let element = if matches!(expected, Type::Set(_)) {
                 plain = element.without_key_parts();
                 &plain
@@ -2130,6 +2143,15 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|item| {
                     let value = self.read_source_with_fit(item, Some(element), fit);
+                    if matches!(expected, Type::Set(_)) && self.env.instance().is_empty() {
+                        crate::key_types::check_key_value(
+                            self.env.program,
+                            declared,
+                            &value,
+                            "TYPE-1",
+                            self.results.diagnostics,
+                        );
+                    }
                     self.fit_literal_part(value, element, "an element", fit)
                 })
                 .collect();
@@ -2227,17 +2249,13 @@ impl<'a> Typer<'a> {
             self.signal_entries(&elements, "an entry of a list", "EXPR-9");
             return (ExprKind::Sequence(elements), unjudged);
         }
-        if read
-            .iter()
-            .flatten()
-            .any(|entry| matches!(entry.ty, Type::Trace { .. }))
-        {
+        if read.iter().flatten().any(trace_result) {
             let elements = items
                 .iter()
                 .enumerate()
                 .map(|(position, item)| match read[position].take() {
                     Some(entry) if !ordered => entry,
-                    _ => self.expression(item, Some(&Type::Unknown)),
+                    _ => self.expression(item, of_entry.or(Some(&Type::Unknown))),
                 })
                 .collect();
             return (ExprKind::Sequence(elements), Type::Unknown);

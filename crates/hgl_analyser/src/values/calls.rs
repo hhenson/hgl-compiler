@@ -4439,7 +4439,7 @@ impl<'a> Typer<'a> {
         // value given to one.
         let stored: Vec<Location> = arguments
             .iter()
-            .filter(|argument| holds_trace(&argument.value.ty))
+            .filter(|argument| holds_trace(&argument.value))
             .map(|argument| argument.value.at)
             .collect();
         for at in stored {

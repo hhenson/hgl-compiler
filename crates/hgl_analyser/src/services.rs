@@ -776,10 +776,10 @@ impl<'a> Shape<'a> {
         if self.kind == InterfaceKind::Feed || parameter.pack.is_some() {
             return;
         }
+        let at = self.sent_type_at(parameter);
         let Some(fault) = parameter_fault(self.program, self.kind, &parameter.ty) else {
             return;
         };
-        let at = self.sent_type_at(parameter);
         if !reported(self.diagnostics, at) {
             let at = if self.kind == InterfaceKind::Subscribe
                 && matches!(
