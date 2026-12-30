@@ -595,9 +595,12 @@ fn a_crate_names_what_it_uses() {
     assert!(!text.contains("FILE") && !text.contains("mod tests"));
 
     let (output, said) = written(&[
-        ("some/where/m.hgl", "module m\nfn quiet(const n: i64) { }\n"),
         (
-            "some/where/more.hgl",
+            "fixture_parent/fixture_child/m.hgl",
+            "module m\nfn quiet(const n: i64) { }\n",
+        ),
+        (
+            "fixture_parent/fixture_child/more.hgl",
             "module m part more\ntest a { eval quiet(1) }\n",
         ),
     ]);
@@ -606,7 +609,9 @@ fn a_crate_names_what_it_uses() {
     assert_eq!(output.tests[0].statements[0].file.index(), 1);
     assert!(text.contains("test.eval::<()>(1, |wiring| {"), "{text}");
     assert!(!text.contains("Place"), "{text}");
-    assert!(!text.contains("some"), "{text}");
+    for directory in ["fixture_parent", "fixture_child"] {
+        assert!(!text.contains(directory), "{text}");
+    }
 
     // An ordinary function needs no executable when there are no tests.
     let (output, _) = written(&[("m.hgl", "module m\nconst fn one() -> i64 => 1\n")]);
