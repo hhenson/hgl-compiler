@@ -154,7 +154,7 @@ pub(crate) fn native_relation(
                             right.parts().map(|part| part.ungrouped().used).collect(),
                         )
                     } else {
-                        Relation::Other(condition.used, condition.predicate())
+                        Relation::Other(condition.used, condition.predicate(), None)
                     }
                 }
                 (Some(op @ (Predicate::Equal | Predicate::NotEqual)), Some((left, right))) => {
@@ -165,10 +165,40 @@ pub(crate) fn native_relation(
                         condition.used,
                     )
                 }
-                _ => Relation::Other(condition.used, condition.predicate()),
+                _ => Relation::Other(
+                    condition.used,
+                    condition.predicate(),
+                    existential_type_operand(&condition),
+                ),
             },
         )
         .collect()
+}
+
+/// The named type in an existential test of the form `any X in types(Ps) { X == T }`.
+fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
+    if condition.quantifier()? != CollectionMode::Any {
+        return None;
+    }
+    let (view, _) = pack_view(condition.iteration_domain()?)?;
+    if view.bare_name()? != "types" {
+        return None;
+    }
+    let bound = condition.quantifier_name()?.text.as_ref();
+    let body = condition.iteration_body()?.condition_term();
+    if body.predicate()? != crate::body::terms::Predicate::Equal {
+        return None;
+    }
+    let (left, right) = body.predicate_pair()?;
+    let left = left.ungrouped();
+    let right = right.ungrouped();
+    if left.bare_name() == Some(bound) && right.is_name() {
+        Some(right.used)
+    } else if right.bare_name() == Some(bound) && left.is_name() {
+        Some(left.used)
+    } else {
+        None
+    }
 }
 
 /// Select terms only from the condition itself and the sides of `&&`.

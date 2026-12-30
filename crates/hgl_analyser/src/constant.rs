@@ -277,8 +277,7 @@ impl Typed {
         })
     }
 
-    /// TYPE-8: the operand retains a boxed value and its contained type.
-    pub(crate) fn is_box(&self) -> bool {
+    fn is_box(&self) -> bool {
         self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
     }
 
@@ -2852,6 +2851,25 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
     }
 }
 
+/// TYPE-8: compare the contained types where either operand is boxed.
+pub(crate) fn box_contents_agree(left: &Typed, right: &Typed) -> Option<bool> {
+    if !left.is_box() && !right.is_box() {
+        return Some(true);
+    }
+    let required = Type::Scalar(Scalar::Any);
+    let place = [left.ty(), right.ty()]
+        .into_iter()
+        .flatten()
+        .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
+        .unwrap_or(&required);
+    let a = left.contained_at(place);
+    let b = right.contained_at(place);
+    let known = |read: &Typed, contained: &Option<String>| {
+        contained.is_some() || matches!(read.value, ConstantValue::Null)
+    };
+    (known(left, &a) && known(right, &b)).then_some(a == b)
+}
+
 /// The operands of `==` or `!=`, each written at its node, as the values
 /// the operation compares. What it comes to instead where their kinds
 /// settle it, or where no `==` takes the two.
@@ -2886,24 +2904,11 @@ fn equated(
     }
     // TYPE-8: comparing the unboxed constants alone would equate
     // distinct nullable types and apply mixed numeric comparison.
-    if left.is_box() || right.is_box() {
-        let required = Type::Scalar(Scalar::Any);
-        let place = [left.ty(), right.ty()]
-            .into_iter()
-            .flatten()
-            .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
-            .unwrap_or(&required);
-        let a = left.contained_at(place);
-        let b = right.contained_at(place);
-        let known = |read: &Typed, contained: &Option<String>| {
-            contained.is_some() || matches!(read.value, ConstantValue::Null)
-        };
-        if known(&left, &a) && known(&right, &b) && a != b {
-            return Err(Box::new(Typed::scalar(
-                ConstantValue::Bool(operator == BinaryOperator::NotEqual),
-                Scalar::Bool,
-            )));
-        }
+    if box_contents_agree(&left, &right) == Some(false) {
+        return Err(Box::new(Typed::scalar(
+            ConstantValue::Bool(operator == BinaryOperator::NotEqual),
+            Scalar::Bool,
+        )));
     }
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's
@@ -2936,6 +2941,29 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     }
 }
 
+/// GEN-3: evaluate a Boolean connective. A missing operand is distinct
+/// from a written operand whose truth is still unknown.
+pub(crate) fn requirement_connective(
+    predicate: Predicate,
+    mut operand: impl FnMut(Operand) -> Option<Option<bool>>,
+) -> Option<bool> {
+    let both = match predicate {
+        Predicate::Not => return operand(Operand::Sole)?.map(|held| !held),
+        Predicate::And => true,
+        Predicate::Or => false,
+        _ => return None,
+    };
+    let left = operand(Operand::Left)?;
+    if left == Some(!both) {
+        return left;
+    }
+    let right = operand(Operand::Right)?;
+    if right == Some(!both) {
+        return right;
+    }
+    left.zip(right).map(|_| both)
+}
+
 /// GEN-3: evaluate a closed Boolean requirement without treating its
 /// predicate nodes as ordinary value expressions.
 pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<bool> {
@@ -2950,21 +2978,9 @@ pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<
             head: Head::Primitive(Primitive::Predicate(predicate)),
             ..
         } => match predicate {
-            Predicate::Not => Some(!closed_requirement(child(Operand::Sole)?, scope)?),
-            Predicate::And | Predicate::Or => {
-                let both = *predicate == Predicate::And;
-                let left = closed_requirement(child(Operand::Left)?, scope);
-                if left == Some(!both) {
-                    return left;
-                }
-                let right = closed_requirement(child(Operand::Right)?, scope);
-                if right == Some(!both) {
-                    return right;
-                }
-                Some(if both {
-                    left? && right?
-                } else {
-                    left? || right?
+            Predicate::Not | Predicate::And | Predicate::Or => {
+                requirement_connective(*predicate, |slot| {
+                    child(slot).map(|used| closed_requirement(used, scope))
                 })
             }
             Predicate::Equal | Predicate::NotEqual => {

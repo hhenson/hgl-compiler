@@ -1546,11 +1546,11 @@ fn native_candidate_completion_respects_imports_in_deferred_constraints() {
     let checked = check(&[
         (
             "first.hgl",
-            "module first\nexport struct Item { value: i64 }\n",
+            "module first\nexport struct Item { value: i64 }\nexport const LIMIT: i64 = 1\n",
         ),
         (
             "second.hgl",
-            "module second\nexport struct Item { value: i64 }\n",
+            "module second\nexport struct Item { value: i64 }\nexport const LIMIT: i64 = 1\n",
         ),
         (
             "interface.hgl",
@@ -1560,6 +1560,8 @@ fn native_candidate_completion_respects_imports_in_deferred_constraints() {
                 "operator pick<...Ts>(items: ...Ts) -> i64\n",
                 "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == dep::Item }\n",
+                "native const fn other<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == i64 && dep::LIMIT == 1 }\n",
             ),
         ),
         (
@@ -1571,6 +1573,8 @@ fn native_candidate_completion_respects_imports_in_deferred_constraints() {
                 "requires any X in types(Ts) { X == dep::Item } {}\n",
                 "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == dep::Item } {}\n",
+                "native const fn other<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == i64 && dep::LIMIT == 1 } {}\n",
             ),
         ),
     ]);
@@ -1580,6 +1584,41 @@ fn native_candidate_completion_respects_imports_in_deferred_constraints() {
             "provider.hgl:3:22 name/native.signature NATIVE-2",
             "provider.hgl:4:22 name/native.signature NATIVE-2",
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-3, TYPE-8: a symbolic member can duplicate a concrete
+/// member, and an absent nullable box compares as null.
+#[test]
+fn native_parts_keep_deferred_members_and_match_absent_boxes() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "const ABSENT: any? = null\n",
+                "native const fn sized<T, const N: i64>(value: T) -> i64 ",
+                "requires N == 3 && T in {list<i64, N>, list<i64, 3>}\n",
+                "operator pick(value: i64) -> i64\n",
+                "native impl const fn pick<const N: any?>(value: i64) -> i64 requires N == ABSENT\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn sized<T, const N: i64>(value: T) -> i64 ",
+                "requires N == 3 && T in {list<i64, N>} {}\n",
+                "native impl const fn pick<const N: any?>(value: i64) -> i64 requires N == ABSENT {}\n",
+                "native impl const fn pick<const N: any?>(value: i64) -> i64 requires N == null {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:4:22 name/name.duplicate NATIVE-2"],
         "{}",
         checked.report
     );

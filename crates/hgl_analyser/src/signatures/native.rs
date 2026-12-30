@@ -19,7 +19,7 @@ use crate::{codes, error};
 /// pass compares their bindings without depending on value typing.
 pub(crate) enum Relation {
     /// A conjunct to compare by its written form or constant value.
-    Other(Use, Option<Predicate>),
+    Other(Use, Option<Predicate>, Option<Use>),
     /// The operands and whole expression of an equality or inequality.
     Comparison(Predicate, Use, Use, Use),
     /// The subject and the explicitly listed members of a set.
@@ -458,14 +458,19 @@ fn same_constraints(
         .iter()
         .map(|(at, argument)| (*at, argument))
         .collect();
-    same_set(&left, &right, |public, part| public.compare(part, &map))
+    same_set(&left, &right, SetKind::Conjuncts, |public, part| {
+        public.compare(part, &map)
+    })
 }
 
 /// Order and repeated members do not change a GEN-3 set. A missing
 /// counterpart disproves equality, even if another member is unresolved.
-fn same_set<T>(left: &[T], right: &[T], compare: impl Fn(&T, &T) -> Option<bool>) -> Option<bool> {
-    // A confirmed conjunct or member on both sides cannot stand in for
-    // a different unmatched element merely because it is still deferred.
+fn same_set<T>(
+    left: &[T],
+    right: &[T],
+    kind: SetKind,
+    compare: impl Fn(&T, &T) -> Option<bool>,
+) -> Option<bool> {
     let missing_left: Vec<_> = left
         .iter()
         .filter(|left| !right.iter().any(|right| compare(left, right) == Some(true)))
@@ -477,14 +482,31 @@ fn same_set<T>(left: &[T], right: &[T], compare: impl Fn(&T, &T) -> Option<bool>
     if missing_left.is_empty() && missing_right.is_empty() {
         return Some(true);
     }
-    let possible = |left: &&T, right: &&T| compare(left, right).is_none();
+    let possible = |left: &T, right: &T| compare(left, right).is_none();
+    let all_left;
+    let all_right;
+    let (left, right) = match kind {
+        // A repeated conjunct cannot stand in for a different restriction.
+        SetKind::Conjuncts => (&missing_left, &missing_right),
+        // Two alternatives can become duplicates after specialization.
+        SetKind::Members => {
+            all_left = left.iter().collect();
+            all_right = right.iter().collect();
+            (&all_left, &all_right)
+        }
+    };
     let may_match = missing_left
         .iter()
-        .all(|left| missing_right.iter().any(|right| possible(left, right)))
+        .all(|left| right.iter().any(|right| possible(left, right)))
         && missing_right
             .iter()
-            .all(|right| missing_left.iter().any(|left| possible(left, right)));
+            .all(|right| left.iter().any(|left| possible(left, right)));
     (!may_match).then_some(false)
+}
+
+enum SetKind {
+    Conjuncts,
+    Members,
 }
 
 /// A GEN-3 conjunct. Generic slots are compared by position (GEN-8).
@@ -508,6 +530,7 @@ enum ConstraintToken {
     Text(String),
     Generic(usize),
     Declaration(usize, Vec<usize>),
+    Nominal(usize, usize),
 }
 
 impl Constraint<'_> {
@@ -520,11 +543,8 @@ impl Constraint<'_> {
                 if a != b || op != repeated {
                     return Some(false);
                 }
-                if value.is_box() || other.is_box() {
-                    let place = Type::Scalar(Scalar::Any);
-                    if value.contained_at(&place)? != other.contained_at(&place)? {
-                        return Some(false);
-                    }
+                if !constant::box_contents_agree(value, other)? {
+                    return Some(false);
                 }
                 let value = &value.value;
                 // UNIT-13: the test treats signed zeros alike, and
@@ -557,7 +577,9 @@ impl Constraint<'_> {
                 }
                 let right: Vec<_> = other.iter().map(|ty| substitute_within(ty, map)).collect();
                 let right: Vec<_> = right.iter().collect();
-                same_set(types, &right, |left, right| same_type(left, right))
+                same_set(types, &right, SetKind::Members, |left, right| {
+                    same_type(left, right)
+                })
             }
             (Written(a, left), Written(b, right)) if a == b => {
                 if !left.is_empty() && left == right {
@@ -582,8 +604,8 @@ impl Constraint<'_> {
     }
 }
 
-/// UNIT-10: two copies of the same written condition can resolve a
-/// reference to disjoint declarations through their files' imports.
+/// UNIT-10: identical existential type tests can name distinct nominal
+/// types through their files' imports.
 fn different_declarations(left: &[ConstraintToken], right: &[ConstraintToken]) -> bool {
     if left.len() != right.len() {
         return false;
@@ -591,10 +613,8 @@ fn different_declarations(left: &[ConstraintToken], right: &[ConstraintToken]) -
     let mut different = false;
     for (left, right) in left.iter().zip(right) {
         match (left, right) {
-            (ConstraintToken::Declaration(a, left), ConstraintToken::Declaration(b, right))
-                if a != b || !left.iter().any(|index| right.contains(index)) =>
-            {
-                different = true;
+            (ConstraintToken::Nominal(a, left), ConstraintToken::Nominal(b, right)) => {
+                different |= (a, left) != (b, right);
             }
             _ if left != right => return false,
             _ => {}
@@ -648,7 +668,7 @@ fn constraint<'a>(
         type_packs: &[],
         constants,
     };
-    let (used, shape) = match relation {
+    let (used, shape, nominal) = match relation {
         Relation::Membership(used, subject, members) => {
             let known = slot(subject).and_then(|position| {
                 let types = members.into_iter().map(ty).collect::<Option<Vec<_>>>()?;
@@ -661,9 +681,13 @@ fn constraint<'a>(
             if known.is_some() {
                 return known;
             }
-            (used, Shape::Subject(slot(subject), Predicate::Membership))
+            (
+                used,
+                Shape::Subject(slot(subject), Predicate::Membership),
+                None,
+            )
         }
-        Relation::Other(used, predicate) => (used, Shape::Other(predicate)),
+        Relation::Other(used, predicate, nominal) => (used, Shape::Other(predicate), nominal),
         Relation::Comparison(predicate, left, right, used) => {
             let equal = predicate == Predicate::Equal;
             let slots = (slot(left), slot(right));
@@ -700,7 +724,7 @@ fn constraint<'a>(
                 }
                 (None, None) => {}
             }
-            (used, Shape::Subject(slots.0.or(slots.1), predicate))
+            (used, Shape::Subject(slots.0.or(slots.1), predicate), None)
         }
     };
     // Fold only closed conditions. A symbolic equality can bind, and
@@ -713,6 +737,7 @@ fn constraint<'a>(
         return (!held).then_some(Constraint::False);
     }
 
+    let nominal = nominal.and_then(|used| walk::name(body, used));
     let mut references: std::collections::HashMap<_, _> = walk::references(body, used)
         .filter_map(|used| {
             let token = walk::name(body, used)?;
@@ -724,7 +749,22 @@ fn constraint<'a>(
                 Binding::Declarations {
                     module,
                     declarations,
-                } => ConstraintToken::Declaration(*module, declarations.clone()),
+                } => match declarations.as_slice() {
+                    [index] if nominal.is_some_and(|nominal| nominal.span == token.span) => {
+                        let kind = program.modules[*module].declarations[*index].kind;
+                        if matches!(
+                            kind,
+                            DeclarationKind::Struct
+                                | DeclarationKind::Enum
+                                | DeclarationKind::NativeType
+                        ) {
+                            ConstraintToken::Nominal(*module, *index)
+                        } else {
+                            ConstraintToken::Declaration(*module, declarations.clone())
+                        }
+                    }
+                    _ => ConstraintToken::Declaration(*module, declarations.clone()),
+                },
                 _ => return None,
             };
             Some((token.span.start, binding))
