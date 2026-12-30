@@ -54,7 +54,7 @@ pub(super) const TIMER_WOKE: &str = "timer_woke_";
 /// The field holding the timer's dropped-wake count in the node's state.
 pub(super) const DROPPED_WAKES: &str = "dropped_wakes_";
 
-/// The borrowed node used to obtain its logger and clock mode on demand.
+/// The borrowed node used to obtain its scheduler state, logger and clock mode.
 const WAKE_NODE: &str = "wake_node_";
 
 /// Which of a node's hooks can reach a dated schedule call (TIME-8).
@@ -269,13 +269,17 @@ pub(super) fn capability(injected: Injectable) -> Option<(&'static str, &'static
     })
 }
 
-/// Bind the node's drop state without reading it or obtaining its logger.
-/// A stop that also schedules reuses the same borrowed node parameter.
-pub(super) fn drop_log(parameters: &mut Vec<String>) -> String {
+/// Borrow the node once even when scheduling and stop reporting both need it.
+fn wake_node(parameters: &mut Vec<String>) {
     let view = format!("::hgraph::NodeView {WAKE_NODE}");
     if !parameters.contains(&view) {
         parameters.push(view);
     }
+}
+
+/// Bind the node's drop state without reading it or obtaining its logger.
+pub(super) fn drop_log(parameters: &mut Vec<String>) -> String {
+    wake_node(parameters);
     let library = runtime::NAMESPACE;
     format!(
         "::{library}::DroppedWakeLog::bind<state_type_, &state_type_::{DROPPED_WAKES}>({WAKE_NODE})"
@@ -283,7 +287,8 @@ pub(super) fn drop_log(parameters: &mut Vec<String>) -> String {
 }
 
 /// The extra arguments for a scheduler or alarm in `hook` (TIME-8): the
-/// hook and, where the hook can schedule a dated wake, the node's drop log.
+/// hook, the node for scheduler cancellation, and the drop log where the
+/// hook can schedule a dated wake.
 /// Other capabilities take only their own view.
 pub(super) fn made_in(
     injected: Injectable,
@@ -302,6 +307,9 @@ pub(super) fn made_in(
     let mut arguments = format!(", ::{}::Hook::{hook}", runtime::NAMESPACE);
     if dated {
         arguments.push_str(&format!(", {}", drop_log(parameters)));
+    } else if injected == Injectable::Scheduler {
+        wake_node(parameters);
+        arguments.push_str(&format!(", {{&{WAKE_NODE}}}"));
     }
     arguments
 }

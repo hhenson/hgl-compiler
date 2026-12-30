@@ -1024,7 +1024,7 @@ impl<'a> Typer<'a> {
                 return (ExprKind::Unread, Type::Unknown);
             }
             (
-                ExprKind::StaticCallable(Box::new(callee)),
+                ExprKind::StaticCallable(std::sync::Arc::new(callee)),
                 Type::Function(Box::new(actual)),
             )
         });

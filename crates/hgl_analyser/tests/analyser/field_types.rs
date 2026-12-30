@@ -655,18 +655,20 @@ fn a_field_equal_to_a_parameter_converts_with_that_parameter() {
             ("T in {list<i64>, list<str>}", "list<U>", false),
             ("T == list<U>", "U", false),
         ] {
-            let reports = module(&format!(
-                "const fn outer<S, U>(row: S, other: U)
-    requires U in {{i64, str}} && each T in field_types(S) {{ {bound} }}
+            for domain in ["U in {i64, str} && ", ""] {
+                let reports = module(&format!(
+                    "const fn outer<S, U>(row: S, other: U)
+    requires {domain}each T in field_types(S) {{ {bound} }}
 {{
     for {names} in row {{ let x: {target} = {field} }}
 }}
 "
-            ))
-            .summary();
-            let case = format!("{names}, {bound}, {target}: {reports:?}");
-            assert_eq!(reports.len(), usize::from(!accepted), "{case}");
-            assert!(accepted || reports[0].contains("type.mismatch"), "{case}");
+                ))
+                .summary();
+                let case = format!("{names}, {domain}{bound}, {target}: {reports:?}");
+                assert_eq!(reports.len(), usize::from(!accepted), "{case}");
+                assert!(accepted || reports[0].contains("type.mismatch"), "{case}");
+            }
         }
     }
 }

@@ -202,6 +202,131 @@ fn an_input_passed_on_is_left_to_the_run() {
     );
 }
 
+/// TIME-7, GEN-7q.5: reading the body again for a constant argument
+/// cannot turn the generic relay into a declaration error.
+#[test]
+fn a_generic_relay_keeps_its_declared_input_type() {
+    for relay in ["return a", "let held = a\nreturn held"] {
+        assert_eq!(
+            rejected(&format!(
+                "fn relay<T>(a: T, const k: i64) -> T {{\n inject out\n when {{\n\
+                 invalidate(out)\n {relay}\n }}\n}}\n\
+                 fn call_relay(x: i64) -> i64 => relay(x, 1)\n"
+            )),
+            [0; 0],
+            "{relay}"
+        );
+    }
+}
+
+/// TIME-7, TYPE-10: the size on both sides of a relay is the same
+/// instance argument, even when the body is read again for a constant.
+#[test]
+fn a_generic_list_relay_uses_the_instance_size() {
+    assert_eq!(
+        rejected(
+            "fn relay<const N: i64>(xs: list<i64, N>, const k: i64) -> list<i64, N> {\n\
+             inject out\n when all_valid(xs) {\n invalidate(out)\n return xs\n }\n}\n\
+             fn used(x: list<i64, 2>) -> list<i64, 2> => relay<2>(x, 1)\n"
+        ),
+        [0; 0]
+    );
+}
+
+/// TIME-7, TYPE-9: an atomic result takes a whole list whatever the
+/// element type. The declaration already shows the write.
+#[test]
+fn a_generic_list_written_to_an_atomic_result_rejects() {
+    assert_eq!(
+        rejected(
+            "fn wrap<T>(xs: list<T, 2>, const k: i64) -> atomic<list<T, 2>> {\n\
+             inject out\n when all_valid(xs) {\n invalidate(out)\n return xs\n }\n}\n\
+             fn used(x: list<i64, 2>) -> atomic<list<i64, 2>> => wrap<i64>(x, 1)\n"
+        ),
+        [6]
+    );
+}
+
+/// GEN-7q.1,5, TIME-7: rereading for a constant argument keeps the
+/// declared type parameter inside a nullable input.
+#[test]
+fn a_nullable_generic_input_remains_a_relay_on_reread() {
+    assert_eq!(
+        rejected(
+            "fn relay<T>(const k: i64, a: T?) -> T? {\n inject out\n when {\n\
+             invalidate(out)\n return a\n }\n}\n\
+             fn call_relay(x: i64?) -> i64? => relay<i64>(1, x)\n"
+        ),
+        [0; 0]
+    );
+}
+
+/// GEN-7q.5, TIME-7, ERR-14: a generic list child keeps its declared
+/// type on reread, including through an inferred binding.
+#[test]
+fn a_generic_list_child_remains_a_relay_on_reread() {
+    for relay in ["return xs[0]", "let held = xs[0]\nreturn held"] {
+        assert_eq!(
+            rejected(&format!(
+                "fn relay<T>(xs: list<T, 2>, const k: i64) -> T {{\n inject out\n\
+                 when all_valid(xs) {{\n invalidate(out)\n {relay}\n }}\n}}\n\
+                 fn call_relay(x: list<i64, 2>) -> i64 => relay(x, 1)\n"
+            )),
+            [0; 0],
+            "{relay}"
+        );
+    }
+}
+
+/// TIME-7, ERR-14: taking the nullable form of a checked input or child
+/// preserves its identity when it is passed on.
+#[test]
+fn checked_endpoints_pass_on_to_nullable_results() {
+    assert_eq!(
+        rejected(
+            "fn relay_list(xs: list<i64>) -> list<i64>? {\n inject out\n\
+             when valid(xs) {\n invalidate(out)\n return xs\n }\n}\n\
+             fn relay_entry(d: dict<str, set<i64>>) -> set<i64>? {\n inject out\n\
+             when all_valid(d) {\n invalidate(out)\n return d[\"a\"]\n }\n}\n"
+        ),
+        [0; 0]
+    );
+}
+
+/// TIME-7, ERR-14: writing a type reads the whole input or child.
+#[test]
+fn only_an_inferred_let_passes_on_an_endpoint() {
+    for (inputs, read) in [
+        ("quote: Quote", "quote"),
+        ("quotes: list<Quote, 2>", "quotes[0]"),
+    ] {
+        for (annotation, expected) in [("", vec![]), (": Quote", vec![8])] {
+            let body = format!(
+                "if all_valid({read}) {{\ninvalidate(out)\nlet held{annotation} = {read}\n\
+                 return held\n}}"
+            );
+            assert_eq!(in_handler(inputs, "Quote", &body), expected, "{body}");
+        }
+    }
+}
+
+/// TIME-7, TYPE-16, CTRL-10: a nullable delta slot is always supplied
+/// when every arm reaching the write gives a non-null value.
+#[test]
+fn delta_slots_follow_the_arms_that_reach_the_write() {
+    for (other, rejects) in [("2.0", true), ("null", false)] {
+        let slot = format!("if c {{ 1.0 }} else {{ {other} }}");
+        for place in ["out", "out.bid"] {
+            let body = format!("invalidate({place})\nreturn delta<Quote>(bid: {slot})");
+            let expected = if rejects { vec![6] } else { vec![] };
+            assert_eq!(in_handler("c: bool", "Quote", &body), expected, "{body}");
+        }
+        let tuple = "tuple<f64, f64>";
+        let write = format!("delta<{tuple}>(updated: ({slot}, null))");
+        assert_eq!(after("c: bool", tuple, "", &write), rejects, "{write}");
+    }
+}
+
 /// TIME-7, FN-16: "A designation always gives the whole `ref` result a
 /// value for this check, so only the handler and the paths to the write
 /// decide".
@@ -341,6 +466,24 @@ fn removing_an_unset_fixed_list_keeps_its_child_slots() {
         );
         assert!(after("x: i64", &result, &before, &write), "{removed}");
     }
+}
+
+/// TIME-9, TYPE-16h.6: a set child makes the fixed list removable.
+/// The first write gives a value. After removal the reduced size no
+/// longer guarantees that position zero exists (TIME-7, TYPE-16f).
+#[test]
+fn removing_a_valid_fixed_list_can_clear_its_child_slots() {
+    let fixed = "list<list<i64>, 1>";
+    let result = format!("list<{fixed}>");
+    let body = format!(
+        "invalidate(out)\n\
+         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
+         [0: delta<list<i64>>(size_modified: 2, updated: [0: 3])])])\n\
+         out = delta<{result}>(removed: [0])\n\
+         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
+         [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])])"
+    );
+    assert_eq!(in_handler("x: i64", &result, &body), [6]);
 }
 
 /// TIME-7: a write through a dictionary key leaves its siblings alone.
@@ -755,6 +898,15 @@ fn an_entry_of_a_pack_passed_on_is_left_to_the_run() {
     assert_eq!(node("xs: ...set<i64>", "return xs[0]"), [0; 0]);
     assert_eq!(
         node("xs: ...set<i64>", "let held = xs[0]\nreturn held"),
+        [0; 0]
+    );
+    // FN-19, GEN-7q.5: a homogeneous pack keeps its declared element type.
+    assert_eq!(
+        rejected(
+            "fn first<T>(xs: ...T) -> T {\n inject out\n when {\n\
+             invalidate(out)\n return xs[0]\n }\n}\n\
+             fn used(x: i64) -> i64 => first(x)\n"
+        ),
         [0; 0]
     );
 }
