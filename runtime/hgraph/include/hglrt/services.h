@@ -179,6 +179,9 @@ class RequestBook {
 
     RequestBook(std::shared_ptr<Ids> ids, Feedbacks feedbacks);
 
+    /// Set once at the end of adaptor composition (SVC-24).
+    void timing(Feedbacks feedbacks) { feedbacks_ = feedbacks; }
+
     /// The instance's nodes in the root graph, as they start.
     void clock_started(Wake clock);
     void entries_started(Wake entries) { entries_ = entries; }
@@ -264,6 +267,9 @@ class RequestBook {
 template <class K>
 class KeyBook {
   public:
+    /// Set before any client joins (SVC-23).
+    void timing(bool fed_back) { fed_back_ = fed_back; }
+
     KeyBook(std::shared_ptr<Ids> ids, bool fed_back) : ids_(std::move(ids)), fed_back_(fed_back) {}
 
     void entries_started(Wake entries) { entries_ = entries; }
@@ -444,6 +450,10 @@ struct Instance {
     /// The C++ types it was opened with.
     std::type_index types;
     Feedbacks feedbacks{};
+    /// SVC-23: the input port to trace and how to finish opening it.
+    const hgraph::WiringInstance* trace = nullptr;
+    std::function<void(hgraph::Wiring&, Instance&, Feedbacks)> choose{};
+    std::size_t adaptor = 0;
     hglrt::detail::CaptureWiring::Watch watch_feed{};
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
@@ -539,6 +549,13 @@ struct Set {
     /// How often graphs of the run began to be composed: once before it, and
     /// once for each child composed while it is under way.
     std::size_t compositions = 0;
+    /// SVC-39: one group per adaptor. The entry belongs to none.
+    std::size_t adaptor_count = 0;
+    std::vector<Instance*> group{};
+    std::optional<std::size_t> building{};
+    std::map<std::size_t, std::set<Instance*>> calls{};
+    /// SVC-23 alone follows a request from its argument to its result.
+    std::map<const hgraph::WiringInstance*, std::vector<const hgraph::WiringInstance*>> arguments{};
 };
 
 /// The set of the run being composed on this thread; none outside one.
@@ -552,13 +569,14 @@ using Counts = std::map<std::tuple<const hgraph::Wiring*, std::string, std::size
 /// a child of it that is composed later.
 class Within {
   public:
-    explicit Within(std::shared_ptr<Set> set) noexcept;
+    explicit Within(std::shared_ptr<Set> set, std::optional<std::size_t> adaptor = {}) noexcept;
     ~Within();
     Within(const Within&) = delete;
     Within& operator=(const Within&) = delete;
 
   private:
     std::shared_ptr<Set> before_;
+    std::optional<std::size_t> adaptor_before_;
     std::set<std::string, std::less<>> noted_before_{};
     Counts counts_{};
     Counts* counts_before_;
@@ -586,7 +604,7 @@ Instance& opened(std::string_view name, Kind kind, std::type_index types);
 /// The instance `name` of the thread's set, which was opened so.
 Instance& found(std::string_view name, Kind kind, std::type_index types);
 /// Notes that `wiring` composes a client of `instance`: whether in a child.
-bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance);
+bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance, bool client = true);
 
 /// Notes that a child composes a client of `name`, or its call.
 void note_in_child(std::string_view name);
@@ -1079,6 +1097,73 @@ class Composing {
     detail::Within within_;
 };
 
+/// CTRL-1, SVC-23, SVC-39: eager branches share a boundary large enough for
+/// every ordinary choice. Only ports read in the composed branches
+/// connect the host to the surrounding graph (TIME-2).
+class SelectionReads {
+  public:
+    SelectionReads() : previous_(std::exchange(current_, this)) {
+        if (const auto set = detail::composing()) {
+            // Only inspected plans call begin_adaptor. The entry composes
+            // after the last end_adaptor, when the current group is empty.
+            tracing_ = set->adaptor_count != 0;
+        }
+    }
+    ~SelectionReads() { current_ = previous_; }
+    SelectionReads(const SelectionReads&) = delete;
+    SelectionReads& operator=(const SelectionReads&) = delete;
+
+    /// CTRL-14: each branch starts with fresh bindings but contributes
+    /// to the same set of reads. Boundary ports need not have a producer
+    /// node, so track assignment to the binding itself.
+    static void incoming() {
+        if (current_) {
+            current_->replaced_.clear();
+        }
+    }
+
+    static void replace(std::size_t local) {
+        if (current_ && current_->tracing_) {
+            current_->replaced_.insert(local);
+        }
+    }
+
+    template <class S>
+    static const hgraph::Port<S>& read(std::size_t local, const hgraph::Port<S>& port) {
+        if (current_) {
+            current_->observe(local);
+        }
+        return port;
+    }
+
+    /// Keep the shaped source when used. Otherwise the caller substitutes
+    /// a silent port of the same type after composing the branches.
+    bool input(std::size_t local, bool inherited = false) const {
+        if (tracing_ && !used_.contains(local)) {
+            return false;
+        }
+        // Only a capture of the enclosing selection in the same body
+        // shares a local number with its source.
+        if (inherited && previous_) {
+            previous_->observe(local);
+        }
+        return true;
+    }
+
+  private:
+    void observe(std::size_t local) {
+        if (tracing_ && !replaced_.contains(local)) {
+            used_.insert(local);
+        }
+    }
+
+    inline static thread_local SelectionReads* current_ = nullptr;
+    SelectionReads* previous_;
+    bool tracing_ = false;
+    std::set<std::size_t> replaced_{};
+    std::set<std::size_t> used_{};
+};
+
 /// The children of one `if` or `switch`, from before they are composed until
 /// `holding` has named their node: it finds what they hold, and nothing that the
 /// graphs around them composed before.
@@ -1128,9 +1213,13 @@ template <class Compose>
 std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)>
 deferred_composer(Compose&& compose, std::initializer_list<Held> held) {
     detail::composed_later(held);
+    // The owning adaptor outlives its initial composition. An ordinary
+    // choice in the child decides which calls it makes (CTRL-1, SVC-39).
+    const auto set = detail::composing();
+    const auto owner = set ? set->building : std::nullopt;
     return hglrt::deferred_composer(
-        [set = detail::composing(), compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
-            const detail::Within resumed(set);
+        [set, owner, compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
+            const detail::Within resumed(set, owner);
             return compose(live);
         });
 }
@@ -1143,7 +1232,7 @@ void open_feed(std::string_view name) {
     auto& instance = detail::opened(name, detail::Kind::feed, typeid(S));
     instance.watch_feed = [&instance, id = std::string{name}](
                               hgraph::Wiring& parent, hglrt::detail::CaptureWiring::Pulse ticks) {
-        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance));
+        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance, false));
         return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
     };
 }
@@ -1180,6 +1269,19 @@ hgraph::Port<detail::RequestsSchema<Req>> open_request(hgraph::Wiring& wiring, s
     return hgraph::Port<detail::RequestsSchema<Req>>{wiring, requests};
 }
 
+/// Add the feedback of a publish only when selected (SVC-53).
+template <class S>
+auto cross_publish(hgraph::Wiring& wiring, detail::Instance& instance,
+                   detail::Shared<detail::PublishBook> shared,
+                   const hgraph::Port<detail::DictionarySchema<S>>& near) {
+    const hgraph::Port<detail::DictionarySchema<S>> crossed{wiring, detail::add<detail::Crossed<S>>(wiring, shared)};
+    // As the clock of the instance it is before its clients, and `Cross` is
+    // after them: it has taken what is due before the next is written.
+    instance.clock = crossed.erased().peered_node();
+    instance.close = detail::add<detail::Cross<S>>(wiring, shared, near, crossed).peered_node();
+    return crossed;
+}
+
 /// Opens the instance `name` of a `publish` of `S` (SVC-50), and gives its
 /// dictionary (SVC-52), through a feedback where `fed_back` (SVC-53).
 template <class S>
@@ -1198,12 +1300,66 @@ hgraph::Port<detail::DictionarySchema<S>> open_publish(hgraph::Wiring& wiring, s
     if (!fed_back) {
         return near;
     }
-    const hgraph::Port<detail::DictionarySchema<S>> crossed{wiring, detail::add<detail::Crossed<S>>(wiring, shared)};
-    // As the clock of the instance it is before its clients, and `Cross` is
-    // after them: it has taken what is due before the next is written.
-    instance.clock = crossed.erased().peered_node();
-    instance.close = detail::add<detail::Cross<S>>(wiring, shared, near, crossed).peered_node();
-    return crossed;
+    return cross_publish<S>(wiring, instance, shared, near);
+}
+
+/// SVC-23, SVC-39: delimit the calls and assignments of one adaptor.
+void begin_adaptor(std::initializer_list<std::string_view> names);
+/// Choose feedbacks after the adaptor has assigned every output.
+void end_adaptor(hgraph::Wiring& wiring);
+/// Reject cycles in the chosen graph before closing its instances.
+void check_cycles();
+
+/// SVC-23: choose before scheduling the first change of keys.
+template <class K, class S>
+auto open_wired_subscribe(hgraph::Wiring& wiring, std::string_view name, bool) {
+    auto keys = open_subscribe<K, S>(wiring, name, false);
+    auto& opened = detail::found(name, detail::Kind::subscribe, typeid(detail::Types<K, S>));
+    opened.trace = opened.entries;
+    opened.choose = [](hgraph::Wiring& root, detail::Instance& instance, Feedbacks timing) {
+        instance.feedbacks = timing;
+        const auto shared = detail::keys_of<K>(instance);
+        shared.book->timing(timing.request);
+        if (timing.request) {
+            instance.close = detail::add<detail::KeyClose<K>>(root, shared).peered_node();
+        }
+    };
+    return keys;
+}
+
+/// SVC-24: a different service output may already require the first feedback.
+template <class Req, class Resp>
+auto open_wired_request(hgraph::Wiring& wiring, std::string_view name, Feedbacks known) {
+    auto requests = open_request<Req, Resp>(wiring, name, known);
+    auto& opened = detail::found(name, detail::Kind::request, typeid(detail::Types<Req, Resp>));
+    opened.trace = opened.entries;
+    opened.choose = [](hgraph::Wiring&, detail::Instance& instance, Feedbacks timing) {
+        instance.feedbacks = timing;
+        instance.requests->timing(timing);
+    };
+    return requests;
+}
+
+/// SVC-53: give the adaptor a reference, then designate either the
+/// published dictionary or its far side. Clients always precede the near side.
+template <class S>
+auto open_wired_publish(hgraph::Wiring& wiring, std::string_view name, bool) {
+    using Dictionary = detail::DictionarySchema<S>;
+    auto near = open_publish<S>(wiring, name, false);
+    auto& opened = detail::found(name, detail::Kind::publish, typeid(S));
+    // This reference is internal. It must not consume a client id.
+    opened.output = std::make_shared<detail::OutputBook>(std::make_shared<detail::Ids>());
+    const auto port = detail::add<detail::Follow<Dictionary>>(
+        wiring, detail::Shared<detail::OutputBook>{opened.output});
+    opened.trace = port.peered_node();
+    opened.choose = [near](hgraph::Wiring& root, detail::Instance& instance, Feedbacks timing) {
+        const detail::Shared<detail::PublishBook> shared{instance.published};
+        const auto selected = timing.request ? cross_publish<S>(root, instance, shared, near) : near;
+        const auto* reads = detail::add<detail::Designate<Dictionary>>(
+            root, detail::Shared<detail::OutputBook>{instance.output}, selected).peered_node();
+        instance.reads = reads;
+    };
+    return hgraph::Port<hgraph::REF<Dictionary>>{wiring, port}.template as<Dictionary>();
 }
 
 // ---- Serving it --------------------------------------------------------------
@@ -1279,6 +1435,9 @@ hgraph::Port<R> request(hgraph::Wiring& wiring, std::string_view name,
         instance.senders.push_back(client.node());
         instance.senders.push_back(send.peered_node());
         instance.receivers.push_back(received.node());
+        if (detail::composing()->building) {
+            detail::composing()->arguments[received.node()].push_back(send.peered_node());
+        }
     }
     return received;
 }

@@ -10,7 +10,6 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::env::consts::EXE_SUFFIX;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -924,37 +923,21 @@ fn engines_record() -> String {
 }
 
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..")
 }
 
 fn baseline() -> PathBuf {
     workspace().join("runtime/rust/tests/baseline")
 }
 
-/// The `hgl_build_tool` to run: see [`tool_of`].
-fn tool() -> PathBuf {
-    let program = std::env::current_exe().expect("the test program's path");
-    tool_of(&program, Path::new(env!("CARGO_BIN_EXE_hgl_build_tool")))
-}
-
-/// The tool in the directory above that of the test program `program`, or
-/// `built`, Cargo's path of it, where there is none.
-///
-/// Packed test programs (`recipe.toml`) have theirs there, with the paths in it
-/// made those of the tester. The one at `built` is then the builder's: it may
-/// still be on the host, but it reads its lists at a path that is not there.
-fn tool_of(program: &Path, built: &Path) -> PathBuf {
-    let above = program.parent().and_then(Path::parent);
-    above
-        .map(|above| above.join(format!("hgl_build_tool{EXE_SUFFIX}")))
-        .filter(|packed| packed.is_file())
-        .unwrap_or_else(|| built.to_path_buf())
+fn tool() -> &'static Path {
+    hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")
 }
 
 /// Compares hgraph's record with `record`, kept as `name`: the exit status and
 /// what was said.
 fn compared(name: &str, record: &str) -> (Option<i32>, String) {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = hgl_test_paths::path!("CARGO_TARGET_TMPDIR").join(name);
     fs::write(&path, record).unwrap();
     let accepted = workspace().join("crates/hgl_hgraph/ci/accepted_differences.toml");
     let output = Command::new(tool())
@@ -1042,23 +1025,4 @@ fn a_changed_cell_is_named_with_its_test_line_and_time() {
             format!("{test}: line {line}, at {time}us\n    left:  {cell}    right: {wrong}tests: ");
         assert!(said.starts_with(&named), "{said}");
     }
-}
-
-/// The packed tool goes before the builder's, also where both are there.
-#[test]
-fn the_tool_above_the_program_goes_before_cargos() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("baseline_tool");
-    // Left over from an earlier run, perhaps.
-    fs::remove_dir_all(&root).ok();
-    let name = format!("hgl_build_tool{EXE_SUFFIX}");
-    let (packed, built) = (root.join("packed"), root.join("built"));
-    for directory in [&packed.join("tests"), &built] {
-        fs::create_dir_all(directory).unwrap();
-    }
-    let program = packed.join("tests/baseline");
-    let (packed, built) = (packed.join(&name), built.join(&name));
-    fs::write(&built, "").unwrap();
-    assert_eq!(tool_of(&program, &built), built);
-    fs::write(&packed, "").unwrap();
-    assert_eq!(tool_of(&program, &built), packed);
 }

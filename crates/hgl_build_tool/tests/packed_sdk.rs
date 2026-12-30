@@ -19,15 +19,8 @@ fn script(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn packed_tool() -> std::path::PathBuf {
-    // A relocated pack has its own build tool above the test programs.
-    let exe = std::env::current_exe().unwrap();
-    let packed = exe.parent().unwrap().join("../hgl_build_tool");
-    if packed.is_file() {
-        packed
-    } else {
-        env!("CARGO_BIN_EXE_hgl_build_tool").into()
-    }
+fn packed_tool() -> &'static Path {
+    hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")
 }
 
 fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str) -> Child {
@@ -81,7 +74,8 @@ fn wait(mut child: Child) -> Output {
 #[test]
 fn custom_flags_disable_the_launcher_for_the_whole_gate() {
     let tree = tempfile::tempdir().unwrap();
-    let check = r#"test -z "${HGL_PACKED_CXX+x}" && test -z "${HGL_PACKED_OBJECTS+x}""#;
+    let check = r#"test "$HGL_TEST_ROOT" -ef "$FIXTURE"
+        test -z "${HGL_PACKED_CXX+x}" && test -z "${HGL_PACKED_OBJECTS+x}""#;
     let child = gate(
         tree.path(),
         1,
@@ -102,6 +96,7 @@ fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
         tree.path(),
         4,
         r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+           test "$HGL_TEST_ROOT" -ef "$FIXTURE"
            test -x "$HGL_PACKED_CXX"
            test -d "$HGL_PACKED_OBJECTS"
            test "$1" = 4

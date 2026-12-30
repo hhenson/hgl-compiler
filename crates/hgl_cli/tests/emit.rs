@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{fs, path::Path};
+use std::fs;
 
 use common::{argument, hgl, scratch, text, write};
 
@@ -113,7 +113,7 @@ fn a_nested_operator_result_is_written_from_a_fixed_input() {
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn case_distinct_modules_have_distinct_files() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixtures = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../hgl_hgraph/tests/fixtures/module-stems/case");
     let out = scratch("case_distinct_modules").join("out");
     let output = hgl(&[

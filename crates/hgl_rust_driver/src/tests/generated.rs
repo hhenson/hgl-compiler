@@ -140,7 +140,7 @@ fn record(directory: &Path, files: &[(&str, &str)]) -> String {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_record_of_the_traces_is_hgraphs() {
-    let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/traces");
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/traces");
     let read = |path: &str| fs::read_to_string(goldens.join(path)).unwrap();
     let directory = scratch();
     let made = record(directory.path(), &[("traces.hgl", &read("hgl/traces.hgl"))]);
@@ -375,7 +375,7 @@ test wrong_code {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn assertions_match_the_sdk() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/assertions");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/assertions");
     let file = root.join("assertions.hgl");
     let directory = scratch();
     let (outcomes, record) = recorded(&file, directory.path());

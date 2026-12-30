@@ -23,15 +23,12 @@ namespace hglrt {
 
 namespace detail {
 
-/// Whether `input` published in the cycle (END-2). A struct, a tuple or a list
-/// with no valid part has no value (END-7) and publishes nothing, as when a
-/// list in it is given another size, where hgraph reports a write that reached
-/// it. Any other form is asked by hgraph's own `modified`, and so is each
-/// first: the parts of a quiet input are not walked.
+/// TIME-3, END-2: use the same publication test as an explicit `modified`
+/// for composites. Other inputs report publications directly.
 template <class E>
 bool published(const E& input) {
     if constexpr (requires { endpoint_read<schema_of<E>>::valid(input); }) {
-        return input.modified() && fn_valid(input);
+        return fn_modified(input);
     } else {
         return input.modified();
     }

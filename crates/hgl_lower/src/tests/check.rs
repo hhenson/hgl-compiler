@@ -203,6 +203,31 @@ fn a_temp_no_earlier_step_gives_fails() {
     );
 }
 
+/// ERR-7, ERR-8. A restart operand must name a local in the enclosing graph.
+#[test]
+fn a_capture_checks_the_restart_operand() {
+    let source = "module m
+fn price(x: i64) -> i64 { when { return x } }
+fn watch(x: i64, const again: bool) -> i64 => capture{restart: again}(price, x).value
+";
+    let program = program(&[("m.hgl", source)]);
+    let (mut run, scope) = lowered(&program, "watch");
+    for step in &mut run.steps {
+        if let Step::Wire(wire) = step
+            && let Wired::Capture { capture } = &mut wire.what
+        {
+            capture.restart = Some(Operand::Local {
+                local: scope.locals,
+            });
+        }
+    }
+    assert!(
+        run_broken(&run, scope)
+            .iter()
+            .any(|(_, _, rule)| *rule == Rule::NoLocal(scope.locals))
+    );
+}
+
 /// An operand names a local the body has.
 #[test]
 fn a_local_the_body_lacks_fails() {
@@ -1161,10 +1186,7 @@ fn hook_value_allows_open_takes() {
 #[test]
 fn hook_value_accepts_a_placed_nullable_constant() {
     use crate::code::{Constant, ValueKind as K};
-    use hgl_analyser::{
-        Scalar, Type,
-        hir::{ExprKind, Value as Literal},
-    };
+    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
 
     let mut node = checked_node(
         "module m
@@ -1179,18 +1201,36 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
     );
-    let K::Typed(placed) = &value.kind else {
-        panic!("expected a typed nullable value");
-    };
-    let ExprKind::NullableValue(payload) = &placed.kind else {
-        panic!("expected a materialized nullable value");
-    };
-    assert_eq!(placed.ty, value.ty);
-    assert_eq!(payload.ty, Type::Scalar(Scalar::I64));
-    assert!(matches!(payload.kind, ExprKind::Literal(Literal::Int(1))));
+    assert!(matches!(
+        value.kind,
+        K::Literal(Constant::Written(Literal::Int(1)))
+    ));
     breaks(&node, 0, "wrong literal type", |value| {
         value.kind = K::Literal(Constant::Written(Literal::Bool(true)));
     });
+}
+
+/// GEN-8, ERR-12. A null instance supplies either a test or a typed null.
+#[test]
+fn hook_value_recognises_a_placed_null() {
+    use crate::code::{Constant, ValueKind as K};
+
+    let source = "module m
+fn differs<const k: i64?>(x: i64?) -> bool { when { return x != k } }
+fn limit<const k: i64?>(x: i64) -> i64? { when { return k } }
+fn test_x(x: i64?) -> bool => differs<null>(x)
+fn get_limit(x: i64) -> i64? => limit<null>(x)
+";
+    let mut differs = checked_node(source, "differs");
+    assert!(matches!(
+        hook_value(&mut differs, 0).kind,
+        K::TestNull(_, false, _)
+    ));
+    let mut limit = checked_node(source, "limit");
+    assert!(matches!(
+        hook_value(&mut limit, 0).kind,
+        K::Literal(Constant::PlacedNull)
+    ));
 }
 
 /// ERR-12. Only the payload of a declared optional can be read by proof.
