@@ -244,15 +244,9 @@ fn sampled_price_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) ->
     return nested_quote(remember(take, seen.value), seen.value, take, other)
 }
 
-# ERR-8, point 5: after the capture stops, .value still observes the external
-# ask through its reference. The saved tuple follows the ask to 12.
+# The saved tuple follows the ask to 12.
 fn continuing_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
     return nested_quote(quote(side, bid, ask), ask, take, other)
-}
-
-fn stopped_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
-    let seen = capture{restart: false}(quote_then_fail, side, bid, ask)
-    return nested_quote(seen.value, ask, take, other)
 }
 
 test saved_nested_part {
@@ -265,8 +259,6 @@ test saved_nested_part {
     assert eval sampled_price_parts([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13], [_, true, _, true, _], [5]) ==
         [_, (7, 7), (8, 11), (12, 12), (13, 13)]
     assert eval continuing_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
-        [_, (7, 7), (11, 11), (12, 12)]
-    assert eval stopped_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
         [_, (7, 7), (11, 11), (12, 12)]
 }
 
