@@ -31,7 +31,7 @@ pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantV
 }
 
 /// True when an integer literal was widened among the entries of a
-/// sequence or a tuple written out, at any depth. A literal widened
+/// sequence, a tuple or a tagged payload, at any depth. A literal widened
 /// inside a call by name among the entries is that call's, and is not
 /// counted; one widened under a symbol that is core's own arithmetic
 /// is.
@@ -42,6 +42,8 @@ pub(super) fn widens_an_entry(value: &Expr) -> bool {
         // CTRL-10, ERR-12: taking the payload of a nullable conditional
         // still counts any literal widened while fitting its branches.
         ExprKind::NullRead { value, .. } => widens_an_entry(value),
+        // ERR-2: the result place supplies the payload's type.
+        ExprKind::Tagged { payload, .. } => widens_an_entry(payload),
         ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
             entries.iter().any(widens_an_entry)
         }
@@ -79,6 +81,10 @@ fn widens_in_constructor(original: &Expr, fitted: &Expr, in_field: bool) -> bool
         // ERR-12: fitting may introduce a read around the conditional.
         (ExprKind::NullRead { value, .. }, _) => compare(value, fitted),
         (_, ExprKind::NullRead { value, .. }) => compare(original, value),
+        // ERR-2: compare the payload readings in the tagged value's place.
+        (ExprKind::Tagged { payload: old, .. }, ExprKind::Tagged { payload: new, .. }) => {
+            compare(old, new)
+        }
         (ExprKind::Tuple(old), ExprKind::Tuple(new))
         | (ExprKind::Sequence(old), ExprKind::Sequence(new)) => {
             old.iter().zip(new).any(|(old, new)| compare(old, new))
