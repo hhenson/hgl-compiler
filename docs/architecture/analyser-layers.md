@@ -113,8 +113,8 @@ defined, and what a macro expands to is not read.
 
 ## Counts
 
-There are 29 upward dependencies with 46 uses. After excluding door calls,
-19 dependencies with 35 uses remain.
+There are 27 upward dependencies with 39 uses. After excluding door calls,
+17 dependencies with 28 uses remain.
 
 | Count | Meaning |
 | --- | --- |

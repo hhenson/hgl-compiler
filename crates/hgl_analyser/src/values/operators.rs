@@ -1837,7 +1837,6 @@ impl<'a> Typer<'a> {
     /// is not settled. That dependency must settle before the call can
     /// choose a place for the literal. An empty list or null itself can
     /// still need the candidate's type.
-    /// Whether a contextual argument still needs its type to settle.
     pub(super) fn contextual_operator_argument_pending(
         &self,
         argument: &Expr,
