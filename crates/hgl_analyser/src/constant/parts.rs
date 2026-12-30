@@ -31,7 +31,7 @@ use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
 use super::{
-    At, ConstantValue, Constants, DeclarationKind, Fault, Scope, Typed, bound, fit, fits,
+    At, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound, fit, fits,
     module_constant, name, names_constant_of, operand, value, written_inputs, written_type,
 };
 use crate::body::terms::{
@@ -428,7 +428,7 @@ fn type_of_read<'s>(
 /// worked out where that is known now: an instance has given what it reads,
 /// `H.data[2]`, or which part, `BLOCKS[I][2]` (GEN-8c). A read that fails
 /// (EXPR-7) is one of an empty list, which has no value and fails wherever it
-/// is evaluated.
+/// is evaluated. So are braces that repeat a member or a key (EXPR-9).
 pub(super) fn read_out(
     value: &ConstantValue,
     program: &Program,
@@ -436,6 +436,14 @@ pub(super) fn read_out(
 ) -> ConstantValue {
     let part = |value: &ConstantValue| read_out(value, program, constants);
     let boxed = |value: &ConstantValue| Box::new(part(value));
+    // EXPR-9: two that are the same once they are read fail too, and are told
+    // before a set of strings would hold them as one.
+    let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[Location]| {
+        if kind.repeated(&parts).is_some() {
+            return super::computed::failing();
+        }
+        kind.collection(parts, written.to_vec(), None)
+    };
     let value = match value {
         ConstantValue::Field(of, name) => ConstantValue::Field(boxed(of), name.clone()),
         ConstantValue::Entry(of, key) => {
@@ -473,11 +481,10 @@ pub(super) fn read_out(
             return ConstantValue::Tuple(values.iter().map(part).collect());
         }
         ConstantValue::Set(values, written) => {
-            return ConstantValue::set(values.iter().map(part).collect(), written.clone());
+            return braces(Keyed::Member, values.iter().map(part).collect(), written);
         }
         ConstantValue::Dict(values, written) => {
-            let entries = values.iter().map(part).collect();
-            return ConstantValue::dictionary(entries, written.clone());
+            return braces(Keyed::Key, values.iter().map(part).collect(), written);
         }
         value => return value.clone(),
     };

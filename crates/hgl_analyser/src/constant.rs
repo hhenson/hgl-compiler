@@ -4647,15 +4647,17 @@ pub(crate) fn unvalued_when_given(
     let placed = value.substituted(given);
     let repeated = || repeated_when_given(value, given, known).map(Unvalued::Repeats);
     if !worked_out(&placed) {
-        return Some(if fails_when_given(value, given) {
-            Unvalued::Fails
-        } else {
-            repeated().unwrap_or(Unvalued::Unworked)
-        });
+        return Some(repeated().unwrap_or_else(|| {
+            if fails_when_given(value, given) {
+                Unvalued::Fails
+            } else {
+                Unvalued::Unworked
+            }
+        }));
     }
     let read = parts::read_out(&placed, known.0, known.1);
     if fails_when_given(&read, &|_| None) {
-        return Some(Unvalued::Fails);
+        return Some(repeated().unwrap_or(Unvalued::Fails));
     }
     repeated()
 }
@@ -4686,10 +4688,9 @@ pub(crate) fn default_failure(
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
 ) -> Option<NoDefault> {
-    if fails_when_given(default, given) {
-        return Some(NoDefault::Fails);
-    }
-    repeated_when_given(default, given, known).map(NoDefault::Repeats)
+    repeated_when_given(default, given, known)
+        .map(NoDefault::Repeats)
+        .or_else(|| fails_when_given(default, given).then_some(NoDefault::Fails))
 }
 
 /// The member or key that a set or a dictionary in `value` repeats, with
@@ -4700,6 +4701,7 @@ pub(crate) fn repeated_when_given(
     known: (&Program, &Constants),
 ) -> Option<Repeated> {
     let within = |value: &ConstantValue| repeated_when_given(value, given, known);
+    let read = |value: &ConstantValue| parts::read_out(&value.substituted(given), known.0, known.1);
     let (kind, parts, places) = match value {
         ConstantValue::Set(parts, places) => (Keyed::Member, parts, places),
         ConstantValue::Dict(parts, places) => (Keyed::Key, parts, places),
@@ -4712,7 +4714,7 @@ pub(crate) fn repeated_when_given(
         // EXPR-6: what `&&` or `||` skips is not evaluated.
         ConstantValue::Binary(operator, left, right) => {
             let skips = skipping(*operator).is_some_and(|skips| {
-                !matches!(left.substituted(given), ConstantValue::Bool(value) if value != skips)
+                !matches!(read(left).substituted(&|_| None), ConstantValue::Bool(value) if value != skips)
             });
             return within(left).or_else(|| within(right).filter(|_| !skips));
         }
@@ -4720,7 +4722,7 @@ pub(crate) fn repeated_when_given(
         // CTRL-10: nor is the value that the guard does not take.
         ConstantValue::Choice(parts) => {
             let [guard, then, otherwise] = &**parts;
-            return within(guard).or_else(|| match guard.substituted(given) {
+            return within(guard).or_else(|| match read(guard).substituted(&|_| None) {
                 ConstantValue::Bool(true) => within(then),
                 ConstantValue::Bool(false) => within(otherwise),
                 _ => None,
@@ -4731,10 +4733,15 @@ pub(crate) fn repeated_when_given(
     if let Some(repeated) = parts.iter().find_map(within) {
         return Some(repeated);
     }
-    let placed = |part: &ConstantValue| parts::read_out(&part.substituted(given), known.0, known.1);
+    // One that fails has no member or key to repeat.
+    let read: Vec<ConstantValue> = parts.iter().map(read).collect();
+    if read.iter().any(|part| fails_when_given(part, &|_| None)) {
+        return None;
+    }
+    let placed = read.iter().map(|part| part.substituted(&|_| None));
     // The parts stand in one order however they are written: the first that
     // repeats another is told in the order of the source.
-    let mut placed: Vec<_> = places.iter().zip(parts.iter().map(placed)).collect();
+    let mut placed: Vec<_> = places.iter().zip(placed).collect();
     placed.sort_by_key(|(place, _)| place.span.start);
     let (places, placed): (Vec<Location>, Vec<ConstantValue>) = placed.into_iter().unzip();
     let (first, again) = kind.repeated(&placed)?;
@@ -4816,11 +4823,18 @@ pub(crate) fn fails_when_given(
             fails_when_given(from, given)
                 || matches!(constructed(members, &from.substituted(given)), Some(None))
         }
-        ConstantValue::List(values)
-        | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values, _)
-        | ConstantValue::Dict(values, _) => {
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().any(|value| fails_when_given(value, given))
+        }
+        // EXPR-9: so do braces in which two members or keys are then the same.
+        ConstantValue::Set(values, _) | ConstantValue::Dict(values, _) => {
+            let kind = match value {
+                ConstantValue::Set(..) => Keyed::Member,
+                _ => Keyed::Key,
+            };
+            let placed = || values.iter().map(|value| value.substituted(given));
+            values.iter().any(|value| fails_when_given(value, given))
+                || kind.repeated(&placed().collect::<Vec<_>>()).is_some()
         }
         _ => false,
     }
@@ -5003,7 +5017,13 @@ impl ConstantValue {
                 }
             }
             ConstantValue::Field(of, name) => Self::field_of(&part(of), name),
-            ConstantValue::Entry(of, key) => Self::entry_of(&part(of), &part(key)),
+            ConstantValue::Entry(of, key) => {
+                let (of, key) = (part(of), part(key));
+                if held && matches!(of.entry(&key), parts::Selected::Outside) {
+                    return ConstantValue::Entry(Box::new(of), Box::new(key));
+                }
+                Self::entry_of(&of, &key)
+            }
             // TYPE-7: one that names no member is rejected where it is
             // called, and has no value here.
             ConstantValue::Constructed { of, members, from } => {
@@ -5037,6 +5057,76 @@ mod tests {
     use super::*;
     use crate::hir::{CalendarDate, ClockTime, Temporal};
     use crate::type_facts::{from_instant, same_temporal};
+
+    /// EXPR-9, ERR-9, GEN-8c: braces that repeat a member or a key once the
+    /// field in them is read fail the comparison around them. It is not
+    /// worked out of the members that are left, and is where a guard skips it.
+    #[test]
+    fn a_repeat_read_late_is_not_folded_away() {
+        use BinaryOperator::{Add, Equal, Or};
+        use ConstantValue::{Bool, Int, Str};
+
+        let mut sources = hgl_source::SourceMap::new();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let source = "module m\nstruct Held {\n    text: str\n    n: i64\n}\n\
+                      const H: Held = Held(text: \"x\", n: 1)\n";
+        let file = sources.add("m.hgl", source).unwrap();
+        let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let held = ConstantValue::Named {
+            module: 0,
+            declaration: program.modules[0].scope["H"][0],
+            offset_left_out: false,
+        };
+        let field = |name: &str| ConstantValue::Field(Box::new(held.clone()), name.to_string());
+        let text = |text: &str| Str(text.to_string());
+        let binary = |operator, left, right| {
+            ConstantValue::Binary(operator, Box::new(left), Box::new(right))
+        };
+        let braces = |kind: Keyed, parts: Vec<ConstantValue>| {
+            let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
+            let places = (0..).map(at).take(parts.len()).collect();
+            kind.collection(parts, places, None)
+        };
+        let set = |parts| braces(Keyed::Member, parts);
+        let entry = |key, value| ConstantValue::Tuple(vec![key, Int(value)]);
+        let dict = |parts| braces(Keyed::Key, parts);
+        let next = || binary(Add, field("n"), Int(1));
+
+        for (repeats, left) in [
+            (set(vec![field("text"), text("x")]), set(vec![text("x")])),
+            (set(vec![field("n"), Int(1)]), set(vec![Int(1)])),
+            (set(vec![next(), Int(2)]), set(vec![Int(2)])),
+            (
+                dict(vec![entry(field("text"), 1), entry(text("x"), 1)]),
+                dict(vec![entry(text("x"), 1)]),
+            ),
+        ] {
+            let compared = binary(Equal, repeats, left);
+            let folded = fold_instance_operation(compared.clone(), &program);
+            assert!(
+                matches!(folded, ConstantValue::Binary(Equal, ..)),
+                "{folded:?}"
+            );
+            let known = (&program, &Constants::default());
+            let unvalued = unvalued_when_given(&compared, &|_| None, known);
+            assert!(matches!(unvalued, Some(Unvalued::Repeats(_))));
+            let skipped = binary(Or, Bool(true), compared);
+            assert_eq!(
+                fold_instance_operation(skipped, &program).same(&Bool(true)),
+                Some(true)
+            );
+        }
+        let apart = binary(
+            Equal,
+            set(vec![field("text"), text("y")]),
+            set(vec![text("x"), text("y")]),
+        );
+        assert_eq!(
+            fold_instance_operation(apart, &program).same(&Bool(true)),
+            Some(true)
+        );
+    }
 
     /// TYPE-17, TEN-1, TEN-2: each count folds independently, including
     /// subtraction of the least count and either order of a scaling.

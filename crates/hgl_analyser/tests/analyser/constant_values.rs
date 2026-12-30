@@ -3329,3 +3329,61 @@ fn computed_braces_are_checked_in_each_instance() {
         ],
     );
 }
+
+/// EXPR-9, ERR-9, GEN-8c: a member or a key that an instance reads from a
+/// module's constant, an entry, a field of one or arithmetic of them, repeats
+/// another as one written in place does. A comparison of such braces fails, and
+/// is not worked out of what is left of them; one whose guard skips them holds.
+#[test]
+fn late_reads_in_braces_are_checked_in_each_instance() {
+    let shared = "struct Held { text: str }\n\
+         const ROW: list<str> = [\"x\", \"y\"]\n\
+         const HELD: list<Held> = [Held(text: \"x\"), Held(text: \"y\")]\n\
+         const NUMS: list<i64> = [1, 2]\n\
+         const fn tags<const S: set<str>>() -> i64 => len(S)\n\
+         const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
+         const fn book<const D: dict<str, i64>>() -> i64 => len(D)\n\
+         const fn flag<const B: bool>() -> i64 => 1\n\
+         const fn one(x: str) -> bool => {x, \"x\"} == {\"x\",}\n\
+         const fn entry<const I: i64>() -> i64 => tags<{ROW[I], \"x\"}>()\n\
+         const fn field<const I: i64>() -> i64 => tags<{HELD[I].text, \"x\"}>()\n\
+         const fn sum<const I: i64>() -> i64 => bag<{NUMS[I] + 1, 2}>()\n\
+         const fn key<const I: i64>() -> i64 => book<{ROW[I]: 1, \"x\": 2}>()\n\
+         const fn told<const I: i64>() -> i64 => flag<one(ROW[I])>()\n\
+         const fn piece<const I: i64>() -> i64 => flag<one(HELD[I].text)>()\n\
+         const fn skip<const N: i64, const I: i64>() -> i64 => \
+         flag<(if N > 0 { one(ROW[I]) } else { false })>()\n\
+         const fn near<const N: i64>() -> i64 => skip<N, 0>()\n\
+         const fn far<const N: i64>() -> i64 => near<N>()\n";
+    // The cases start on line 20.
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => entry<1>() + field<1>() + sum<1>() + key<1>()\n\
+             const fn b() -> i64 => told<1>() + piece<1>() + skip<1, 1>()\n\
+             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n"
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => entry<0>()\n\
+             const fn b() -> i64 => field<0>()\n\
+             const fn c() -> i64 => sum<0>()\n\
+             const fn d() -> i64 => key<0>()\n\
+             const fn e() -> i64 => told<0>()\n\
+             const fn f() -> i64 => piece<0>()\n\
+             const fn g() -> i64 => skip<1, 0>()\n\
+             const fn h() -> i64 => far<1>()\n"
+        ),
+        &[
+            "20 set.duplicate_member",
+            "21 set.duplicate_member",
+            "22 set.duplicate_member",
+            "23 dict.duplicate_key",
+            "24 set.duplicate_member",
+            "25 set.duplicate_member",
+            "26 set.duplicate_member",
+            "27 set.duplicate_member",
+        ],
+    );
+}
