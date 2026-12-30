@@ -89,7 +89,11 @@ pub struct Reduction {
     /// The list to visit.
     pub list: Parent,
     /// The initial accumulator, including any TYPE-14 view.
-    pub seed: Parent,
+    pub seed: Option<Parent>,
+    /// RED-3: use position zero as the first accumulator on a nonempty list.
+    pub tree: bool,
+    /// RED-2: publish gaps as null before applying the step guard.
+    pub gaps_as_null: bool,
     /// The type of one list member.
     pub member: Type,
     /// Enclosing inputs after the accumulator and member (FN-14).
@@ -320,7 +324,7 @@ impl Builder<'_, '_> {
         };
         let accumulator = &bound[0].value.ty;
         let member = bound[1].value.ty.clone();
-        let [items, zero] = fold.inputs;
+        let items = fold.items;
         let mut supply = |i: usize| {
             let v = &arguments[i].value;
             self.parent(
@@ -328,14 +332,15 @@ impl Builder<'_, '_> {
                 v,
                 Some(if i == items { &v.ty } else { accumulator }),
                 held,
-                i == zero && fold.seed_widened,
+                i != items && fold.seed_widened,
             )
         };
-        let (list, seed) = if items < zero {
-            (supply(items), supply(zero))
-        } else {
-            let seed = supply(zero);
-            (supply(items), seed)
+        let (list, seed) = match fold.zero {
+            Some(zero) if zero < items => {
+                let seed = supply(zero);
+                (supply(items), Some(seed))
+            }
+            zero => (supply(items), zero.map(supply)),
         };
         let given = vec![(0, Some(accumulator.clone())), (1, Some(member.clone()))];
         let (child, captures) = self.callback(fold.combiner, given, true, true)?;
@@ -344,6 +349,8 @@ impl Builder<'_, '_> {
             at: value.at,
             list,
             seed,
+            tree: fold.tree,
+            gaps_as_null: fold.gaps_as_null,
             member,
             captures,
             child,

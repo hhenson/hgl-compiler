@@ -6,16 +6,13 @@ module sheet.not_yet_checked
 # expect-error(type, "format.unused")
 fn whole(book: dict<str, i64>) -> str => format{print_delta: false}("{}", book)
 
-fn third(value: f64) -> f64 => value / 3.0
-
-test traces {
-    # expect-error(operator, "operator.no_candidate")
-    assert eval third(value: [1.0]) =={abs: 0.01} [0.33]
-}
+# TST-4. This one is refused with `trace.tolerance_unsupported`, a code of
+# this compiler alone, which no annotation can expect (TST-12). So it stands
+# in a comment, and the analyser's tests hold it to that code:
+#     assert eval third(value: [1.0]) =={abs: 0.01} [0.33]
 
 test assignments {
     var n = 7
-    # expect-error(type, "sequence.context_type")
     # expect-error(name, "name.unknown")
     # expect-error(parse, "syntax.expected_token")
     n //={zero: .fail} 2

@@ -1044,7 +1044,12 @@ fn an_operation_that_a_call_skips_is_of_types_its_operator_takes() {
         (TEXT_SUM, format!("{AT} + \"a\" == 9")),
     ] {
         says_no_candidate_takes_it(&function(declared, &side, true), 3);
-        says_no_candidate_takes_it(&candidate(declared, &side, true), 4);
+        // A call of an operator then has no candidate to select.
+        let called = checked(&candidate(declared, &side, true));
+        let found = called.summary();
+        assert_eq!(found.len(), 2, "{}", called.report);
+        assert!(found[0].starts_with("m.hgl:4:"), "{}", called.report);
+        assert_eq!(found[1], "m.hgl:5:30 operator/operator.no_candidate GEN-5");
         // No call is needed to find it.
         let uncalled = function(declared, &side, true);
         let uncalled = uncalled.split_once("const fn called").unwrap().0;
@@ -1110,7 +1115,8 @@ fn a_default_is_checked_where_no_call_decides_a_type_in_it() {
         let lines: Vec<_> = (found.summary().iter())
             .map(|found| found.split(':').nth(1).unwrap().to_string())
             .collect();
-        assert_eq!(lines, ["3", "4"], "{mistyped}: {}", found.report);
+        // The call then has no candidate to select.
+        assert_eq!(lines, ["3", "4", "6"], "{mistyped}: {}", found.report);
     }
     // One that a call gives a type is judged there.
     let generic = checked(&format!(

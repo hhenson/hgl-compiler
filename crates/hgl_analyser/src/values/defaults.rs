@@ -15,18 +15,16 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::Written;
+use super::candidates::settled_operator_error;
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
 use super::operands::{written_default_at, written_generic_default};
 use super::{PackInputs, PackTypes, Reports, Tables, Typer, tables};
-use crate::TestCandidateScope;
 use crate::body::{
     Slot, Term, TermKey,
     terms::{Head, Match, Role as InputRole},
     walk,
 };
-use crate::constant::Constants;
-use crate::constant_terms::{checked_where_written, names_generic_parameter};
 use crate::declared::names_parameter;
 use crate::hir::{DefaultExpr, ExprKind, TypePackArgument, Value};
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program, Role};
@@ -38,16 +36,15 @@ use crate::{codes, error};
 
 /// UNIT-8, TYPE-7: keep the selected calls in generic defaults and enum
 /// numbers for UNIT-13. CORE-11 can also observe these and law identities.
-/// `published` gets what is wrong with a generic default in which no call
-/// decides a type ([`checked_where_written`]), unless something in it is
-/// reported already (ERR-9). What is wrong with another is reported by its own
-/// reading, or at the call.
+/// GEN-8: publish operator failures in concrete generic defaults even
+/// when the constant reader folded the enclosing expression. ERR-9: one
+/// that is refused as a whole, for it is no constant, is reported already.
 pub(super) fn header_constants<'a>(
     (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
     signature: &'a Signature,
     found: Tables<'a>,
     reports: Option<&'a Reports>,
-    published: &mut Diagnostics,
+    sink: &mut Diagnostics,
     mut keep: impl FnMut(usize, crate::hir::Expr),
 ) {
     let Some(owner) = declaration.owner else {
@@ -80,44 +77,60 @@ pub(super) fn header_constants<'a>(
                 ty,
             ))
         });
-    let read = |written: Written<'a>, ty: Option<&Type>, diagnostics: &mut Diagnostics| {
+    let read = |written: Written<'a>, ty: Option<&Type>| {
         let selecting = RefCell::default();
         let tables = Tables {
             selecting: &selecting,
             ..found
         };
-        let typer = Typer::bare(program, module, declaration, signature, tables, diagnostics);
+        let mut diagnostics = Diagnostics::new();
+        let typer = Typer::bare(
+            program,
+            module,
+            declaration,
+            signature,
+            tables,
+            &mut diagnostics,
+        );
         let mut typer = typer.report_calls(reports, Part::Default);
-        typer.expression_use(written, ty)
+        let value = typer.expression_use(written, ty);
+        (value, diagnostics)
     };
     for (index, written, ty) in numbers.chain(generics) {
-        let mut found = Diagnostics::new();
-        let expected = Some(ty).filter(|ty| !names_parameter(ty));
-        keep(index, read(written, expected, &mut found));
-        let at = written.at();
-        let reported = published.as_slice().iter().any(|diagnostic| {
-            let span = diagnostic.primary.span;
-            diagnostic.primary.file == at.file
-                && span.start >= at.span.start
-                && span.end <= at.span.end
-        });
-        let used = (written.owner, written.used);
-        // LEX-12: the constant reader folds a skipped side that reads a zoned
-        // datetime with no offset, so a call no longer finds what is wrong.
-        let judged_here = || {
-            checked_where_written(program, used)
-                && (!names_generic_parameter(program, used) || {
-                    let constants = Constants::default();
-                    let view = TestCandidateScope::of(program, module, declaration.test_only);
-                    constants.see(view);
-                    constants.reads_left_out(program, used)
-                })
+        // EXPR-8, EXPR-9: keep fixed entry places for overload selection
+        // even when another entry still needs a type from the call.
+        let partial;
+        let place = if !names_parameter(ty) {
+            Some(ty)
+        } else if matches!(
+            super::fit::not_null(Some(ty)),
+            Some(Type::Tuple(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+        ) {
+            let own: Vec<_> = signature
+                .generics
+                .iter()
+                .map(|generic| generic.at)
+                .collect();
+            partial = super::inference::generic_value_place(ty, &own, &vec![None; own.len()]);
+            Some(&partial)
+        } else {
+            None
         };
-        if !reported && !found.is_empty() && judged_here() {
-            for diagnostic in found.as_slice() {
-                published.emit(diagnostic.clone());
+        let (value, diagnostics) = read(written, place);
+        let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
+        if diagnostics.has_errors() && !refused && declaration.kind != DeclarationKind::Enum {
+            let default = written.retain();
+            for report in diagnostics.as_slice() {
+                if settled_operator_error(program, &signature.generics, &default, ty, report)
+                    && !sink.as_slice().iter().any(|previous| {
+                        previous.code == report.code && previous.primary == report.primary
+                    })
+                {
+                    sink.emit(report.clone());
+                }
             }
         }
+        keep(index, value);
     }
     let Some(reports) = reports else { return };
     if declaration.kind != DeclarationKind::Operator {
@@ -128,7 +141,7 @@ pub(super) fn header_constants<'a>(
     for (written, ty) in identities {
         // Each domain has its own reading, and so its own calls.
         let start = reports.len();
-        read(written, Some(ty), &mut Diagnostics::new());
+        read(written, Some(ty));
         reports.list_cases(start);
     }
 }

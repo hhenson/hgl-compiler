@@ -2,7 +2,6 @@
 //! compile-time evaluation (layer 5). The declaration reader uses the same
 //! body-tree queries when it reads those positions.
 
-use hgl_diagnostics::Location;
 use hgl_lexer::literal::{decode_integer, decode_temporal};
 use hgl_source::FileId;
 
@@ -87,15 +86,11 @@ pub(crate) fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
     binder.default.filter(|default| !missing(body, *default))
 }
 
-/// Whether the typing pass checks the expression `used` of `owner` where it is
-/// written, and reports each operand in it that its operator does not take: in
-/// a constant's value (UNIT-13), and in the default of a generic value
-/// parameter where no call decides a type in it: one that names no generic
-/// parameter but a value parameter of a type that names none, `const flag:
-/// bool`. Such a default that names one is checked there where it reads a
-/// `zoned_datetime` with no offset, and otherwise at the call (GEN-2d, items 7
-/// and 8).
-pub(crate) fn checked_where_written(program: &Program, (owner, used): (OwnerId, Use)) -> bool {
+/// Whether the typing pass checks each operator of the expression `used` of
+/// `owner`, in a side that `&&` or `||` skips too: in a constant's value
+/// (UNIT-13), and in the default of a generic value parameter, where it is
+/// declared or at the call whose arguments decide a type in it (GEN-8).
+pub(crate) fn operators_checked(program: &Program, (owner, used): (OwnerId, Use)) -> bool {
     let body = program.body_tree.owner(owner);
     let holds = |root: Use| {
         reached(body, [root])
@@ -105,40 +100,21 @@ pub(crate) fn checked_where_written(program: &Program, (owner, used): (OwnerId, 
     if body.declaration.role == OwnerRole::Constant {
         return constant_expression(body).is_some_and(holds);
     }
-    let names_one = |root: Use| names_generic_parameter(program, (owner, root));
-    let fixed = |at: Location| {
-        (body.declaration.generics.iter())
-            .find(|generic| (generic.name.as_ref()).is_some_and(|name| name.span == at.span))
-            .is_some_and(|generic| {
-                generic.policy == Policy::GenericValue && !generic.annotation.is_some_and(names_one)
-            })
-    };
-    (body.declaration.generics.iter()).any(|generic| {
-        default_of(body, generic).is_some_and(|default| {
-            holds(default) && generic_parameters(program, (owner, default)).all(fixed)
-        }) && !generic.annotation.is_some_and(names_one)
-    })
+    (body.declaration.generics.iter())
+        .filter_map(|generic| default_of(body, generic))
+        .any(holds)
 }
 
 /// Whether the expression or type `used` of `owner` names a generic parameter.
 pub(crate) fn names_generic_parameter(program: &Program, (owner, used): (OwnerId, Use)) -> bool {
-    generic_parameters(program, (owner, used)).next().is_some()
-}
-
-/// The generic parameters that `used` of `owner` names, by where each is
-/// declared.
-fn generic_parameters(
-    program: &Program,
-    (owner, used): (OwnerId, Use),
-) -> impl Iterator<Item = Location> + '_ {
-    references(program.body_tree.owner(owner), used).filter_map(move |used| {
-        match program.binding_of(owner, used) {
+    references(program.body_tree.owner(owner), used).any(|used| {
+        matches!(
+            program.binding_of(owner, used),
             Some(Binding::Local {
                 kind: LocalKind::GenericParameter,
-                at,
-            }) => Some(*at),
-            _ => None,
-        }
+                ..
+            })
+        )
     })
 }
 
