@@ -19,7 +19,9 @@ use super::control::{Outcome, ValueUse};
 use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
-use super::held::{held_type, ordinary_place, struct_with_a_window};
+use super::held::{
+    boxed_trace, held_type, ordinary_place, struct_with_a_window, trace_result, trace_type,
+};
 use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
@@ -848,10 +850,7 @@ impl<'a> Typer<'a> {
                     })
                 })
             });
-            match &annotation {
-                Some(annotation) => self.fit_local_annotation(value, annotation),
-                None => value,
-            }
+            self.fit_initializer(value, annotation.as_ref())
         });
         // ERR-14: an inferred `let` captures the selected endpoint.
         // Its initializer evaluates the receiver and index, and every
@@ -965,13 +964,27 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// An annotated local stores ordinary data (TST-3, EXPR-3).
-    fn fit_local_annotation(&mut self, value: Expr, annotation: &Type) -> Expr {
-        if matches!(value.ty, Type::Trace { .. }) {
+    /// TST-3: an inferred binding can keep a trace directly. A trace
+    /// inside an inferred `any` escapes just as in a written one.
+    fn fit_initializer(&mut self, value: Expr, annotation: Option<&Type>) -> Expr {
+        match annotation {
+            Some(ty) => self.fit_storage(value, ty, "the type written for it"),
+            None if boxed_trace(&value) => {
+                self.trace_storage(value.at);
+                Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at)
+            }
+            None => value,
+        }
+    }
+
+    /// TST-3, EXPR-3: only storage in ordinary data is an escape. A
+    /// trace-typed `var` already reports `trace.variable` at its name.
+    fn fit_storage(&mut self, value: Expr, ty: &Type, place: &str) -> Expr {
+        if trace_result(&value) && !trace_type(ty) {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
-        self.fit(value, annotation, "the type written for it")
+        self.fit(value, ty, place)
     }
 
     /// EXPR-3: "Initialization fixes a binding's value/connection
@@ -1214,7 +1227,7 @@ impl<'a> Typer<'a> {
                 };
                 let value = self.expression(&value, Some(expected));
                 self.reject_abstract_read(&value);
-                self.fit(value, &target, "the type of the `var`")
+                self.fit_storage(value, &target, "the type of the `var`")
             }
             Some(operator) => {
                 let atomic_out = is_out && matches!(target, Type::Atomic(_));
@@ -1611,7 +1624,7 @@ impl<'a> Typer<'a> {
             None => {
                 let value = self.expression(value, Some(&target.ty));
                 self.reject_abstract_read(&value);
-                self.fit(value, &target.ty, "the type of the place")
+                self.fit_storage(value, &target.ty, "the type of the place")
             }
             Some(operator) => {
                 // `place += value` assigns what `place + value` is: the

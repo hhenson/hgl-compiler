@@ -576,7 +576,7 @@ pub(crate) fn applied_parameter(
 
 /// The fields a construction leaves out that have a default, each with
 /// its place among the struct's fields (TYPE-5).
-fn omitted_fields<'a>(
+pub(crate) fn omitted_fields<'a>(
     program: &'a Program,
     value: &'a Expr,
 ) -> impl Iterator<Item = (usize, crate::types::FieldRef)> + 'a {

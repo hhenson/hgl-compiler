@@ -260,7 +260,9 @@ impl Emitter<'_> {
                 if !self.accepts(&boolean, &arms.cond) {
                     return "0".to_string();
                 }
-                let Some(ty) = self.written_type(&value.ty, at) else {
+                let Some(ty) = self.storage_type(&value.ty, at, |plan| {
+                    plan.recording_origins(value, &scope.body.locals)
+                }) else {
                     return "0".to_string();
                 };
                 let condition = self.code_value(scope, &arms.cond);
@@ -755,7 +757,9 @@ impl Emitter<'_> {
         if !complete && !matches!(expected, Type::Nullable(_)) {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
-        let Some(ty) = self.written_type(expected, value.at) else {
+        let Some(ty) = self.storage_type(expected, value.at, |plan| {
+            plan.recording_origins(value, &scope.body.locals)
+        }) else {
             return "0".to_string();
         };
         let mut text = format!("[&]() -> {ty} {{\n");
@@ -799,7 +803,9 @@ impl Emitter<'_> {
         {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
         }
-        let Some(ty) = self.written_type(expected, value.at) else {
+        let Some(ty) = self.storage_type(expected, value.at, |plan| {
+            plan.recording_origins(value, &scope.body.locals)
+        }) else {
             return "0".to_string();
         };
         let held = names::temporary("chosen", self.temporary());
@@ -866,6 +872,15 @@ impl Emitter<'_> {
         ty: &Type,
         at: Location,
     ) -> String {
+        // ERR-12, TST-16: the optional supplies the recording's exact
+        // type. A recording has no ordinary HGL type to name here.
+        if matches!(ty, Type::Trace { .. }) {
+            let place = self.source_location(at);
+            return format!(
+                "::{}::require_non_null({value}, {place})",
+                runtime::NAMESPACE
+            );
+        }
         let Some(ty) = self.written_type(ty, at) else {
             return "0".to_string();
         };
