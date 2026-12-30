@@ -4900,27 +4900,6 @@ fn counted_input(pattern: &Type, given: &Given, actual: &Type) -> Option<Type> {
     }
 }
 
-/// The nullable type that the arguments, in declared order, decide for the
-/// generic parameter at `index` (GEN-2b), or `None` where they decide another.
-fn nullable_input(
-    signature: &Signature,
-    (given, bound): (&[Given], &[Place]),
-    index: usize,
-) -> Option<Argument> {
-    let generics = &signature.generics;
-    let mut found = vec![None; generics.len()];
-    for (slot, parameter) in signature.parameters.iter().enumerate() {
-        for (given, place) in given.iter().zip(bound) {
-            if place.parameter() == Some(slot) {
-                infer(&parameter.ty, given.inference_type(), generics, &mut found);
-            }
-        }
-    }
-    found[index]
-        .take()
-        .filter(|decided| matches!(decided, Argument::Type(Type::Nullable(_))))
-}
-
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -4995,7 +4974,7 @@ fn candidate_bindings(
     let result = result.zip(wanted.place.filter(|_| listed.is_none()));
     if let Some((_, place)) = result.filter(|_| !wanted.explicit_result)
         && let Some(index) = atomic_result_input(signature, place, &found)
-        && let Some(nullable) = nullable_input(signature, (given, bound), index)
+        && let Some(nullable) = binding::nullable_input(signature, (given, bound), index)
     {
         found[index] = Some(nullable);
     }

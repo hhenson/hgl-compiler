@@ -1254,9 +1254,14 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
+        // TYPE-9, TYPE-14: a `?` that marks omission publishes no null. That of
+        // an `atomic<T>?` does so, or waits for T to say, in the instance.
+        let omits = self.omission_removed(&given.ty) != &given.ty
+            || matches!(&given.ty, Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)));
         if matches!(decided, Type::Nullable(_))
             || matches!(given.kind, ExprKind::Raised { .. })
             || !self.composes(given)
+            || omits
         {
             return false;
         }

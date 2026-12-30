@@ -72,3 +72,24 @@ impl<'a> Typer<'a> {
         Some((tried, publicly_decided))
     }
 }
+
+/// The nullable type that the arguments, in declared order, decide for the
+/// generic parameter at `index` (GEN-2b), or `None` where they decide another.
+pub(super) fn nullable_input(
+    signature: &Signature,
+    (given, bound): (&[Given], &[Place]),
+    index: usize,
+) -> Option<Argument> {
+    let generics = &signature.generics;
+    let mut found = vec![None; generics.len()];
+    for (slot, parameter) in signature.parameters.iter().enumerate() {
+        for (given, place) in given.iter().zip(bound) {
+            if place.parameter() == Some(slot) {
+                infer(&parameter.ty, given.inference_type(), generics, &mut found);
+            }
+        }
+    }
+    found[index]
+        .take()
+        .filter(|decided| matches!(decided, Argument::Type(Type::Nullable(_))))
+}
