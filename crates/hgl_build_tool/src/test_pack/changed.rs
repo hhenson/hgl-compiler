@@ -19,6 +19,7 @@ use serde_json::Value;
 use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
 
 const LIMIT: Duration = Duration::from_secs(180);
+const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
@@ -230,10 +231,15 @@ fn pack_cases_for_diff(
         Err(error) => return Err(error.into()),
     };
     let list_limit = Duration::from_secs(list_seconds);
+    let discovery_end = start + DISCOVERY_BUDGET;
     let mut plan = Vec::new();
     let mut deferred_harnesses = Vec::new();
     for (index, program) in pack.programs.iter().enumerate() {
         if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
+            continue;
+        }
+        if Instant::now() >= discovery_end {
+            deferred_harnesses.push(program.id());
             continue;
         }
         // A source path in a compiled descriptor must contain the file name.
@@ -245,11 +251,9 @@ fn pack_cases_for_diff(
                 continue;
             }
         }
-        // Both listing commands share this harness's limit. The next
-        // harness gets its own allowance even if this one timed out.
-        let deadline = Instant::now()
-            .checked_add(list_limit)
-            .ok_or("HGL_CHANGED_TEST_LIST_SECONDS is too large")?;
+        // Each harness gets a fresh allowance within the packer's budget.
+        // Both listing commands share that allowance.
+        let deadline = listing_deadline(Instant::now(), list_limit, discovery_end);
         let listed = discover(tree, program, source, &files, deadline)
             .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
         if let Some(cases) = listed {
@@ -269,6 +273,10 @@ fn pack_cases_for_diff(
         deferred_harnesses,
     }
     .write(tree)
+}
+
+fn listing_deadline(now: Instant, limit: Duration, discovery_end: Instant) -> Instant {
+    now + limit.min(discovery_end.saturating_duration_since(now))
 }
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
@@ -336,6 +344,17 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_gets_at_most_the_remaining_discovery_budget() {
+        let start = Instant::now();
+        let limit = Duration::from_secs(20);
+        let end = start + DISCOVERY_BUDGET;
+        assert_eq!(listing_deadline(start, limit, end), start + limit);
+        let last = end - Duration::from_secs(2);
+        assert_eq!(listing_deadline(last, limit, end), end);
+        assert_eq!(listing_deadline(last, Duration::MAX, end), end);
+    }
 
     #[test]
     fn listing_a_stalled_program_does_not_consume_the_next_programs_time() -> Result<()> {
