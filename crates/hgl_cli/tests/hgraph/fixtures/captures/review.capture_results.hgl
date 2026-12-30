@@ -625,6 +625,23 @@ fn failed_presence(probe: i64, side: i64, bid: i64) -> bool {
 
 test a_withdrawal_before_a_failure { assert eval failed_presence([1, 2], [1, 2], [7]) == [true, false] }
 
+# An ordinary reader has no price then either.
+fn failed_withdrawal(probe: i64, side: i64, bid: i64) -> i64 {
+    let seen = capture(withdraw_then_fail, side, bid)
+    return price_at(probe, seen.value)
+}
+
+fn stopped_withdrawal(probe: i64, side: i64, bid: i64) -> i64 {
+    let seen = capture{restart: false}(withdraw_then_fail, side, bid)
+    return price_at(probe, seen.value)
+}
+
+test a_withdrawal_before_a_failure_takes_the_price {
+    assert eval failed_withdrawal([1, 2, 3], [1, 2], [7]) == [7, -1, -1]
+    assert eval failed_withdrawal([1, 2, 3], [1, 2, 1], [7]) == [7, -1, 7]
+    assert eval stopped_withdrawal([1, 2, 3], [1, 2], [7, _, 8]) == [7, -1, -1]
+}
+
 # The second attempt fails too, and is removed. What it designated outside
 # itself is still there.
 fn price_at(probe: i64, price: i64) -> i64 {
@@ -702,6 +719,58 @@ test a_stopped_local_endpoint {
 }
 
 test a_removed_attempt_leaves_its_last_value { assert eval retired_own_price([_, _, 1], [2, 2], [7], [11]) == [_, _, 11] }
+
+# ERR-8.5, EXPR-9: a tuple assembled in the part can designate its own prices,
+# outside ones or both. Each position keeps or follows by where it lives.
+fn pair_then_fail(side: i64, ref pair: tuple<i64, i64>) -> ref tuple<i64, i64> {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid(side) {
+        out = pair
+        share = 10 // (side - 2)
+    }
+}
+
+fn pair_at(probe: i64, pair: tuple<i64, i64>) -> tuple<i64, i64> {
+    when modified(probe) && valid([]) {
+        return (if valid(pair[0]) { pair[0] } else { -1 }, if valid(pair[1]) { pair[1] } else { -1 })
+    }
+}
+
+fn own_pair(side: i64, bid: i64, ask: i64) -> tuple<i64, i64> =>
+    pair_then_fail(side, (copied(bid), copied(ask)))
+
+fn retired_own_pair(probe: i64, side: i64, bid: i64, ask: i64) -> tuple<i64, i64> {
+    let seen = capture(own_pair, side, bid, ask)
+    return pair_at(probe, seen.value)
+}
+
+test a_removed_attempt_leaves_its_own_tuple {
+    assert eval retired_own_pair([_, _, 1], [2, 2], [7], [11]) == [_, _, (7, 11)]
+}
+
+fn half_own_pair(side: i64, bid: i64, ask: i64) -> tuple<i64, i64> =>
+    pair_then_fail(side, (copied(bid), ask))
+
+fn retired_half_own_pair(probe: i64, side: i64, bid: i64, ask: i64) -> tuple<i64, i64> {
+    let seen = capture(half_own_pair, side, bid, price_or_clear(ask))
+    return pair_at(probe, seen.value)
+}
+
+fn stopped_half_own_pair(probe: i64, side: i64, bid: i64, ask: i64) -> tuple<i64, i64> {
+    let seen = capture{restart: false}(half_own_pair, side, bid, price_or_clear(ask))
+    return pair_at(probe, seen.value)
+}
+
+test a_mixed_tuple_follows_only_the_outside_price {
+    assert eval stopped_half_own_pair([1, 1, 1, 1], [2], [7, 8, _, 9], [11, 12, 0, 13]) ==
+        [(7, 11), (7, 12), (7, -1), (7, 13)]
+}
+
+test a_removed_attempt_leaves_a_mixed_tuple {
+    assert eval retired_half_own_pair([_, _, 1, 1, 1], [2, 2], [7], [11, _, _, 0, 13]) ==
+        [_, _, (7, 11), (7, -1), (7, 13)]
+}
 
 # TIME-10: a `ref` parameter that holds no reference, returned, publishes the
 # empty designation, and the reader of the saved price has none from then on.

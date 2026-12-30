@@ -30,6 +30,16 @@ namespace {
 
 constexpr const char* selector_name = "hgl.capture_key";
 
+/// ERR-8.5: what the result designated as its part ended. A reference made of
+/// separate ones (EXPR-9) can name outside and local endpoints together, so
+/// each position has an entry of its own in `parts`.
+struct EndedEndpoint {
+    bool outside = false;
+    // Whether the endpoint held a value then. No designation is none.
+    bool valued = false;
+    std::vector<EndedEndpoint> parts;
+};
+
 struct Attempt {
     hgraph::DateTime ended_at{};
     // When the part last started with a sample of its inputs: a restart, or a
@@ -49,8 +59,8 @@ struct Attempt {
     // returned a designation, the part's reader of it and its holder here.
     std::optional<hgraph::TimeSeriesReference> designation;
     bool designated = false;
-    // Classify the final designation while the part still owns its nodes.
-    bool ended_outside = false;
+    // The final designation, read while the part still owns its nodes.
+    EndedEndpoint end;
     std::optional<hgraph::NodePtr> reader;
     std::optional<hgraph::NodePtr> holder;
     std::optional<error> replacement;
@@ -104,6 +114,22 @@ struct Attempt {
 
 bool produced_inside(hgraph::NodeView producer, const void* graph_data);
 
+/// Read `reference` before the graph at `graph_data` stops.
+EndedEndpoint ended_endpoint(const hgraph::TimeSeriesReference& reference, const void* graph_data,
+                             hgraph::DateTime now) {
+    EndedEndpoint end;
+    if (reference.is_non_peered()) {
+        for (const auto& item : reference.items()) {
+            end.parts.push_back(ended_endpoint(item, graph_data, now));
+        }
+    } else if (reference.is_peered()) {
+        const auto target = reference.target_output().view(now);
+        end.outside = target.bound() && !produced_inside(target.owner_node(), graph_data);
+        end.valued = target.valid();
+    }
+    return end;
+}
+
 void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
     // ERR-8, ERR-17: context describes the original error, not the phase
     // raising it now. Keep the exception across every enclosing SDK catch.
@@ -139,19 +165,13 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         if (attempt.reader && attempt.holder) {
             const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
             const auto held = hgraph::NodeView{*attempt.holder}.output(now);
-            attempt.ended_outside = false;
+            attempt.end = EndedEndpoint{};
             if (returned.valid()) {
-                // ERR-8.5: an outside withdrawal must clear the copy (END-4).
-                // Losing a local target at teardown must leave the copy intact.
+                // ERR-8.5: a withdrawal must clear the copy (END-4). Losing a
+                // local target at teardown must leave the copy intact.
                 const auto value = returned.value();
-                const auto& reference = value.checked_as<hgraph::TimeSeriesReference>();
-                if (reference.is_peered()) {
-                    const auto target = reference.target_output().view(now);
-                    attempt.ended_outside = target.bound() &&
-                        !produced_inside(target.owner_node(), part->view().data());
-                } else {
-                    attempt.ended_outside = reference.is_non_peered();
-                }
+                attempt.end = ended_endpoint(value.checked_as<hgraph::TimeSeriesReference>(),
+                                             part->view().data(), now);
                 if (returned.modified()) {
                     hgraph::forward_delta(held, returned);
                     attempt.designated = true;
@@ -190,6 +210,29 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
 
 constexpr const char* result_name = capture_result_name;
 
+/// ERR-8.5: bring `held` in step with `observed`, the endpoint of a part that
+/// ended as `end` says. One outside the part goes on. One of the part's own
+/// counts only in the `failing` pass, whose writes and withdrawals stand
+/// (ERR-8.1, END-4). After it, that endpoint is gone and `held` stays.
+void follow_ended(const hgraph::TSOutputView& held, const hgraph::TSInputView& observed,
+                  const EndedEndpoint& end, bool failing) {
+    if (!end.parts.empty()) {
+        for (std::size_t i = 0; i < end.parts.size(); ++i) {
+            follow_ended(held.indexed_child_at(i), observed.indexed_child_at(i), end.parts[i], failing);
+        }
+        return;
+    }
+    if (!end.outside && !failing) {
+        return;
+    }
+    if (observed.valid() ? observed.modified() : (end.outside || !end.valued)) {
+        keyed_detail::forward_map_entry(held, observed);
+    } else if (end.outside && keyed_detail::holds_dictionary(*observed.schema())) {
+        // SET-1: a map member can enter without publishing.
+        keyed_detail::forward_silent_keys(held, observed);
+    }
+}
+
 /// A switch withdraws its old result when the next branch is empty
 /// (CTRL-13). ERR-8 instead keeps each field until it has a replacement.
 /// Use the same whole-sample and subsequent delta operations as a map
@@ -197,7 +240,7 @@ constexpr const char* result_name = capture_result_name;
 struct CaptureResult {
     bool following = false;
     // A successor that fails before publishing leaves this observation intact.
-    bool outside = false;
+    EndedEndpoint end;
     // The part held a value as this started, which is still to be published.
     bool starting = false;
 
@@ -260,19 +303,12 @@ struct CaptureResult {
         const bool waiting = !attempt.initial && !state.following;
         const bool publishing = value.valid() && (starting || value.modified());
         if (failed && (!waiting || publishing)) {
-            state.outside = attempt.ended_outside;
+            state.end = attempt.end;
         }
         if (stopped || (attempt.holder && (failed || waiting) && !publishing)) {
-            // A local write in the failing pass stands too (ERR-8.1).
-            // Only a surviving endpoint can withdraw after that pass.
-            if (state.outside || (attempt.holder && failed && !waiting)) {
+            if (attempt.holder) {
                 const auto observed = inputs.indexed_child_at(inputs.schema()->field_count() - 2);
-                if (observed.valid() ? observed.modified() : state.outside) {
-                    keyed_detail::forward_map_entry(held, observed);
-                } else if (state.outside && keyed_detail::holds_dictionary(*observed.schema())) {
-                    // SET-1: a map member can enter without publishing.
-                    keyed_detail::forward_silent_keys(held, observed);
-                }
+                follow_ended(held, observed, state.end, failed && !waiting);
             }
             state.following = false;
             return;
