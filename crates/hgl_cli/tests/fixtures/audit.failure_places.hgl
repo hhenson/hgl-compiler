@@ -126,4 +126,4 @@ test hook_position { let r = eval hook_index(xs: [[1, 2]], i: [2]) }
 test temporal_operator { let r = eval temporal_add(x: [big], y: [1]) }
 test node_data { let r = eval read_outcome(x: [0]) }
 test source_data { let r = eval{length: 2s} read_later() }
-# eval-run: compiler, 23 tests: check source locations in hgraph failure reports (ERR-17, #2979)
+# eval-run: compiler, 24 tests: check source locations in hgraph failure reports (ERR-17, #2979, #4054)
