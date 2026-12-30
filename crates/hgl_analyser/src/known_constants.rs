@@ -251,6 +251,43 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
+    /// The constant that `declaration` comes down to where each only names
+    /// the next (UNIT-13), and its expression. Such a name is a step of the
+    /// read, and no expression inside another, so a chain of any length that
+    /// the steps allow is read.
+    fn named_last(
+        &mut self,
+        mut declaration: Declaration,
+    ) -> Result<(Declaration, &'a Expr), ConstInputFault> {
+        let mut seen = HashSet::new();
+        loop {
+            // UNIT-13 reports a constant that comes back to itself.
+            if !seen.insert(declaration) {
+                return Err(ConstInputFault::Unread);
+            }
+            let (module, position) = declaration;
+            let program: &'a Program = self.program;
+            let value = &program.modules[module]
+                .constants
+                .get(position)
+                .and_then(Option::as_ref)
+                .ok_or(ConstInputFault::Unread)?
+                .value;
+            let ExprKind::Constant {
+                module,
+                declaration: next,
+            } = &value.kind
+            else {
+                return Ok((declaration, value));
+            };
+            self.steps_left = self
+                .steps_left
+                .checked_sub(1)
+                .ok_or(ConstInputFault::ReaderLimit)?;
+            declaration = (*module, *next);
+        }
+    }
+
     fn read_declaration(
         &mut self,
         declaration: Declaration,
@@ -335,18 +372,8 @@ impl<'a> Reader<'a> {
                 module,
                 declaration,
             } => {
-                let constant = self.program.modules[*module]
-                    .constants
-                    .get(*declaration)
-                    .and_then(Option::as_ref)
-                    .ok_or(Unread)?;
-                return self.read_declaration(
-                    (*module, *declaration),
-                    None,
-                    &constant.value,
-                    next,
-                    &[],
-                );
+                let (named, value) = self.named_last((*module, *declaration))?;
+                return self.read_declaration(named, None, value, next, &[]);
             }
             ExprKind::Call {
                 callee,

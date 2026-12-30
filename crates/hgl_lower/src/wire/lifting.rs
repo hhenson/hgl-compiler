@@ -350,6 +350,7 @@ impl Builder<'_, '_> {
             });
         }
         // FMT-9: retain the checked native formatting plan in value code.
+        let operation = binary_symbol(program, value).unwrap_or(at);
         let eval = Expr {
             kind: ExprKind::Call {
                 callee: callee.clone(),
@@ -360,7 +361,7 @@ impl Builder<'_, '_> {
                 lifted: false,
             },
             ty: value.ty.clone(),
-            at,
+            at: operation,
             category: ValueCategory::Value,
             widened: false,
         };
@@ -387,6 +388,7 @@ impl Builder<'_, '_> {
         let call = Call {
             callee: callee.clone(),
             site: value.at,
+            operation,
             inputs: inputs.into_iter().flatten().collect(),
             variant: None,
             instance: selected.map(|i| i.position),
@@ -397,7 +399,7 @@ impl Builder<'_, '_> {
             dispatch: None,
         };
         let lifted = Box::new(Lifted {
-            at: binary_symbol(program, value).unwrap_or(at),
+            at: operation,
             call,
             admits,
             body: Body {
@@ -414,7 +416,7 @@ impl Builder<'_, '_> {
 /// ERR-17.3, RUN-5: a named or prefix call already starts at its operation.
 /// For an infix call the typed tree gives the symbol and the two operand
 /// spans. Locate that symbol between them, before any configuration (EXPR-10).
-pub(crate) fn binary_symbol(program: &Program, value: &Expr) -> Option<Location> {
+pub fn binary_symbol(program: &Program, value: &Expr) -> Option<Location> {
     let (operator, left, right) = value.kind.binary()?;
     let mut at = value.at;
     if left.at.file != at.file || right.at.file != at.file {

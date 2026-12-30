@@ -2007,7 +2007,7 @@ fn a_program_names_the_providers_type() {
     }
     let unit = file("modules/mod-demo-wires.cpp");
     for part in [
-        "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl>(one_hgl)",
+        "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl>(one_hgl, ",
         "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::wire_hgl>(",
         "::hglrt::provided<&::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl>(one_hgl)",
         "the native function `demo.wires::wire` gives no value",
@@ -2123,13 +2123,23 @@ fn a_property_that_may_fail_is_read_in_order() {
     };
     for (name, property) in [("alone", "side"), ("inside", "side"), ("field", "peer")] {
         let body = body(name);
-        let read = body.find(&format!("::p_::Wire_hgl::{property}_hgl>(w_hgl)"));
+        let read = body.find(&format!("::p_::Wire_hgl::{property}_hgl>(w_hgl, "));
         let item = body.find("::hglrt::item(");
         assert!(read.is_some() && read < item, "{body}");
         assert!(body.contains(" argument_00_ = "), "{body}");
         assert!(body.contains("(argument_00_, argument_01_)"), "{body}");
     }
-    assert!(!body("plain").contains("argument_00_"), "{text}");
+    // ERR-17: even the single fallible index precedes the call site.
+    // The plain field can still be borrowed.
+    let plain = body("plain");
+    assert!(
+        plain.contains("& argument_00_ = (p_hgl).side_hgl;"),
+        "{plain}"
+    );
+    assert!(
+        plain.find("::hglrt::item(").unwrap() < plain.find("CallSite call_site_").unwrap(),
+        "{plain}"
+    );
 }
 
 /// EXPR-2, FN-15, EXPR-18, NATIVE-6: a property that is a place's key is held
@@ -2152,12 +2162,12 @@ fn a_property_that_is_a_key_is_held_before_the_value() {
         let start = start.unwrap_or_else(|| panic!("{name} in {text}"));
         let body = &text[start..start + text[start..].find("\n}\n").expect("the body ends")];
         let key = body.find("key_00_ = ").expect("the key is held");
-        let read = body.find("::p_::Wire_hgl::side_hgl>(w_hgl)");
+        let read = body.find("::p_::Wire_hgl::side_hgl>(w_hgl, ");
         let value = body.find("::hglrt::floordiv__i64_i64");
         assert!(Some(key) < read && read < value, "{body}");
-        assert!(body.contains("(d_hgl, key_00_)"), "{body}");
+        assert!(body.contains("(d_hgl, key_00_, [] {"), "{body}");
         if name != "assigned" {
-            let lookup = body.rfind("::hglrt::entry_at(d_hgl, key_00_)");
+            let lookup = body.rfind("::hglrt::entry_at(d_hgl, key_00_, [] {");
             assert!(value < lookup, "{body}");
         }
     }

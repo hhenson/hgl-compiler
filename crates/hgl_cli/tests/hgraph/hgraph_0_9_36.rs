@@ -880,7 +880,7 @@ fn child_wiring_failures_report_construction_on_the_sdk() {
     // 2. A branch, a map and the evaluate control as applications:
     // verify exit 1, empty stdout (no published output), phase, identity, time,
     // code, and HGL raise site.
-    let run_case = |dir: &str, name: &str, body: &str, expect_site: Option<usize>| -> String {
+    let run_case = |dir: &str, name: &str, body: &str, line: usize| -> String {
         let case_root = root.join(dir);
         let file = write(&case_root, name, body);
         let output = hgl_in(
@@ -899,12 +899,11 @@ fn child_wiring_failures_report_construction_on_the_sdk() {
         let stderr = text(&output.stderr);
         let last = stderr.lines().last().unwrap_or("").to_string();
         assert!(last.contains("numeric.division_by_zero"), "{dir}: {stderr}");
-        if let Some(line) = expect_site {
-            assert!(
-                last.ends_with(&format!(", raised at {file}:{line}")),
-                "{dir}: {stderr}"
-            );
-        }
+        // ERR-17.3: both phases report the operator in factor.
+        assert!(
+            last.ends_with(&format!(", raised at {file}:{line}")),
+            "{dir}: {stderr}"
+        );
         last
     };
 
@@ -929,7 +928,7 @@ fn child_wiring_failures_report_construction_on_the_sdk() {
             "fn entry() -> i64 => late(flags(), nums(), 0)\n",
             "eval entry()\n",
         ),
-        Some(4),
+        4,
     );
     let at_start = "(in graph, construction, at 1970-01-01T00:00:00.000001)";
     assert!(unselected.contains(at_start), "{unselected}");
@@ -949,7 +948,7 @@ fn child_wiring_failures_report_construction_on_the_sdk() {
             "fn entry() -> list<i64> => map(item, items())\n",
             "eval entry()\n",
         ),
-        Some(4),
+        4,
     );
     assert!(mapped.contains(at_start), "{mapped}");
 
@@ -975,11 +974,11 @@ fn child_wiring_failures_report_construction_on_the_sdk() {
             "fn entry() -> i64 => late(flags(), nums(), 0)\n",
             "eval entry()\n",
         ),
-        None,
+        4,
     );
     assert!(
         evaluated.contains(", evaluate, at 1970-01-01T00:00:00.000003)"),
         "{evaluated}"
     );
-    assert!(!evaluated.contains("construction"), "{evaluated}");
+    assert!(!evaluated.contains(", construction, at "), "{evaluated}");
 }
