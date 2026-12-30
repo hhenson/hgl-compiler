@@ -59,7 +59,9 @@ pub fn result_steps<'a>(
         {
             steps.push(inner);
             inner = value;
-            if *inner != actual && let Type::Nullable(payload) = inner {
+            if *inner != actual
+                && let Type::Nullable(payload) = inner
+            {
                 steps.push(inner);
                 inner = payload;
             }
