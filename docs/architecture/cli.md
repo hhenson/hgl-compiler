@@ -86,7 +86,8 @@ The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
 - **Build.** `cargo build --offline --target host-tuple --target-dir DIR/target`,
   with `--jobs` passed on. The driver forces panic unwinding and sets
   `CARGO_ENCODED_RUSTFLAGS` to an empty value to mask ambient Rust flags.
-  Generated crates have `opt-level` 0 and the carried ones 3.
+  Generated crates use `opt-level` 0, 2 or 3 for `none`, `normal` or `full`.
+  Carried crates use level 3.
 - **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
   built, the `rust-version` of the carried crates. A newer one is accepted.
 

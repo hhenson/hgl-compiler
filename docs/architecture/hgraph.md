@@ -625,7 +625,7 @@ type, `Debug` for hgraph's debug libraries and `Release` for the
 optimised ones, which picks what a package imports where it imports a
 library of each configuration, so that a program links the build of fmt
 and spdlog hgraph's libraries were built against. The description uses
-the toolchain's flags alone. A debug build appends `-O0 -g` to
+the toolchain's flags alone. A debug build puts `-O0 -g` before
 `HGL_CPP_FLAGS` in `CMAKE_CXX_FLAGS`. For the runtime library it clears
 `CMAKE_CXX_FLAGS_<CONFIG>` and `CMAKE_SHARED_LINKER_FLAGS_<CONFIG>`
 for the selected configuration, `DEBUG` or `RELEASE`.

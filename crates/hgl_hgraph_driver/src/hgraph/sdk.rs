@@ -105,6 +105,9 @@ pub(super) const FLAGS: &str = "HGL_CPP_FLAGS";
 /// written last: a directory that holds it is ready.
 const DESCRIPTION: &str = "description.json";
 
+/// The shared settings before a program's precompiled header is built.
+const BASE_DESCRIPTION: &str = "base-description.json";
+
 const TOOLCHAINS: &str = "toolchains";
 const TOOLCHAIN_MARKER: &str = ".hgl-toolchain";
 const TOOLCHAIN_MARK: &str = "HGL hgraph toolchain cache\n";
@@ -262,7 +265,7 @@ fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 8;
+const FORMAT: u32 = 9;
 
 /// The compiler flag for a generated program's optimisation level.
 fn optimisation_flag(level: Optimisation) -> String {
@@ -745,8 +748,12 @@ impl Toolchain {
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         // Two runs that both find the toolchain unprepared make it once.
         let held = lock(&directory)?;
-        let described = directory.join(DESCRIPTION);
-        if let Some(description) = self.prepared(cache, key) {
+        let described = directory.join(if self.no_pch {
+            DESCRIPTION
+        } else {
+            BASE_DESCRIPTION
+        });
+        if let Some(description) = read_cached_description(&described) {
             return Ok(description);
         }
         let cmake = which::which("cmake").map_err(|_| {
@@ -778,7 +785,6 @@ impl Toolchain {
         if kept.is_some() {
             library::add_run_paths(&mut description.link, &description.libraries);
         }
-        description.header = self.precompile(&directory, &description, &held, interrupt)?;
         description.save(&described)?;
         Ok(description)
     }
@@ -796,11 +802,11 @@ impl Toolchain {
         key: &str,
         level: Optimisation,
     ) -> Option<Description> {
+        if !self.no_pch && level != Optimisation::None {
+            return self.prepared_in(&toolchain_directory(cache, key).join(level.name()));
+        }
         let mut description = self.prepared(cache, key)?;
         if level != Optimisation::None {
-            if !self.no_pch {
-                return self.prepared_in(&toolchain_directory(cache, key).join(level.name()));
-            }
             *description.compile.first_mut()? = optimisation_flag(level);
         }
         Some(description)
@@ -1029,17 +1035,19 @@ impl Toolchain {
         level: Optimisation,
         interrupt: &Interrupt,
     ) -> Result<Description, String> {
-        if level == Optimisation::None {
-            return Ok(description);
+        if level != Optimisation::None {
+            let flag = description.compile.first_mut().ok_or_else(|| {
+                "the cached C++ toolchain description has no optimisation setting".to_string()
+            })?;
+            *flag = optimisation_flag(level);
         }
-        let flag = description.compile.first_mut().ok_or_else(|| {
-            "the cached C++ toolchain description has no optimisation setting".to_string()
-        })?;
-        *flag = optimisation_flag(level);
         if self.no_pch {
             return Ok(description);
         }
-        let directory = toolchain_directory(cache, key).join(level.name());
+        let mut directory = toolchain_directory(cache, key);
+        if level != Optimisation::None {
+            directory.push(level.name());
+        }
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         let held = lock(&directory)?;
@@ -1712,8 +1720,12 @@ fn mark_toolchain(directory: &Path) -> Result<(), String> {
 
 /// Reads a finished description from a regular file in the cache entry.
 fn cached_description(directory: &Path) -> Option<Description> {
-    let path = directory.join(DESCRIPTION);
-    if !local_regular_file(&path) {
+    read_cached_description(&directory.join(DESCRIPTION))
+}
+
+/// Reads a cached description without following a link to another file.
+fn read_cached_description(path: &Path) -> Option<Description> {
+    if !local_regular_file(path) {
         return None;
     }
     read_description(&fs::read_to_string(path).ok()?)
@@ -3176,8 +3188,21 @@ mod tests {
             fs::write(header.with_extension(family.precompiled_extension()), "").unwrap();
             assert!(normal.prepared(root, &key).is_some());
             assert!(plain.prepared(root, &key).is_none());
-            fs::remove_file(&header).unwrap();
+            let optimised = directory.join("normal");
+            fs::create_dir(&optimised).unwrap();
+            fs::rename(&described, optimised.join(super::DESCRIPTION)).unwrap();
             assert!(normal.prepared(root, &key).is_none());
+            assert!(
+                normal
+                    .prepared_program(root, &key, super::Optimisation::Normal)
+                    .is_some()
+            );
+            fs::remove_file(&header).unwrap();
+            assert!(
+                normal
+                    .prepared_program(root, &key, super::Optimisation::Normal)
+                    .is_none()
+            );
         }
     }
 

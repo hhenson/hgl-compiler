@@ -258,23 +258,58 @@ fn said(outcome: &CaseOutcome) -> &str {
 #[test]
 fn optimisation_applies_to_generated_rust_packages() {
     let output = written_by_hand();
-    for (level, expected) in [(Optimisation::Normal, 2), (Optimisation::Full, 3)] {
+    for (level, expected) in [
+        (Optimisation::None, 0),
+        (Optimisation::Normal, 2),
+        (Optimisation::Full, 3),
+    ] {
         let manifests = crate::manifests::of(&output, &Default::default(), level);
         let root = manifests
             .iter()
             .find(|file| file.path == "Cargo.toml")
             .unwrap();
         let manifest: toml::Table = root.text.parse().unwrap();
-        let packages = &manifest["profile"]["dev"]["package"];
+        let profile = &manifest["profile"]["dev"];
+        let packages = &profile["package"];
         for generated in &output.crates {
+            let override_level = packages
+                .get(generated.name.as_str())
+                .and_then(|package| package.get("opt-level"));
             assert_eq!(
-                packages[generated.name.as_str()]["opt-level"].as_integer(),
+                override_level.unwrap_or(&profile["opt-level"]).as_integer(),
                 Some(expected)
             );
         }
         for runtime in hgl_rust::runtime::CRATES {
             assert_eq!(packages[runtime.name]["opt-level"].as_integer(), Some(3));
         }
+    }
+}
+
+/// Real Cargo builds at each level produce the same test outcomes.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn generated_rust_runs_at_each_optimisation_level() {
+    let directory = scratch();
+    let mut checked = Checked::new(directory.path());
+    let (_, expected) = checked.run(&checked.output).unwrap();
+    assert!(
+        expected
+            .iter()
+            .all(|(outcome, _)| matches!(outcome, CaseOutcome::Passed))
+    );
+    for level in [Optimisation::Normal, Optimisation::Full] {
+        checked.arguments.optimisation = level;
+        let (_, ran) = checked.run(&checked.output).unwrap();
+        // The test endings include each outcome.
+        assert_eq!(
+            ran.iter().map(|(_, ending)| ending).collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|(_, ending)| ending)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(checked.run(&checked.output).unwrap().0, 0);
     }
 }
 
