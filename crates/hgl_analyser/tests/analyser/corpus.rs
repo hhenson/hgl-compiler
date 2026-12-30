@@ -147,11 +147,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "EXPR-7: `map` over a field read from an atomic struct (#3865)",
     ),
     (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "examples.invoice",
-        "FN-3: `invoice_kept` needs `null_sink` (hgl_core#840)",
-    ),
-    (
         "hgl_core/spec/diagnostics.md",
         "examples.diagnostics",
         "DBG-1 to DBG-6 (#434, #435)",
@@ -160,6 +155,16 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_core/spec/collection-operations.md",
         "examples.collections",
         "EXPR-21: `x in c` (#1339); SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
+    ),
+    (
+        "hgl_core/spec/collection-operations.md",
+        "examples.keys_by_part",
+        "COLL-11: a key that goes by a part, in a helper called by an operator's implementation (#4552)",
+    ),
+    (
+        "hgl_core/spec/mapping.md",
+        "examples.keys_from_two_inputs",
+        "COLL-11: a key that goes by a part, in a helper called by an operator's implementation (#4552); SET-2: `union`, which Core does not declare yet (hgl_core#238)",
     ),
     (
         "hgl_core/spec/tenor-operations.md",
@@ -291,27 +296,6 @@ fn whole_abstract_keys_match_the_pinned_example() {
     expected.sort();
     found.sort();
     assert_eq!(found, expected, "{}", checked.report);
-}
-
-/// Removes the part from the first named line to just before the next.
-fn without_section(text: &str, start: &str, end: &str) -> String {
-    let (before, rest) = text.split_once(start).unwrap();
-    let (_, after) = rest.split_once(end).unwrap();
-    format!("{before}{end}{after}")
-}
-
-/// FN-3: check the invoice example apart from the pending Core sink.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn supported_parts_of_pending_examples_are_accepted() {
-    let samples = example_modules();
-    let invoice = samples
-        .iter()
-        .find(|sample| header(&sample.text).0 == "examples.invoice")
-        .unwrap();
-    let invoice_without_sink = without_section(&invoice.text, "\nfn invoice_kept(", "\nfn direct(");
-    let checked = check_broken(&[(&invoice.origin, &invoice_without_sink)]);
-    assert!(checked.report.is_empty(), "{}", checked.report);
 }
 
 /// The rejection cases of core the compiler does not yet reject, each as

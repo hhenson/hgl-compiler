@@ -196,7 +196,7 @@ namespace w_
 // attempt(value: i64) -> result<i64, error> (`const fn`), module demo.lifting, line 50
 ::hglrt::result<::hgraph::Int> attempt_hgl([[maybe_unused]] ::hgraph::Int value_hgl)
 {
-    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(value_hgl, 0))
+    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d113_::of_i64_hgl(value_hgl, 0))
     {
         return ::hglrt::result<::hgraph::Int>{::std::unexpect, ::hglrt::make_error(::hgraph::Str{"negative input"}, ::hgraph::Str{"numeric.out_of_range"})};
     }
@@ -638,7 +638,7 @@ struct impl_
                 ::hglrt::publish(out_, ::hgl::core_hgl::m_::never_hgl());
                 return;
             }
-            if (([&] { const ::hgraph::Str argument_00_ = ((*original_hgl)).node; const ::hgraph::Str argument_01_ = ((*again_hgl)).node; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d119_::of_str_hgl(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original_hgl)).phase; const ::hgraph::Str argument_03_ = ((*again_hgl)).phase; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d119_::of_str_hgl(argument_02_, argument_03_); }()))
+            if (([&] { const ::hgraph::Str argument_00_ = ((*original_hgl)).node; const ::hgraph::Str argument_01_ = ((*again_hgl)).node; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d121_::of_str_hgl(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original_hgl)).phase; const ::hgraph::Str argument_03_ = ((*again_hgl)).phase; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d121_::of_str_hgl(argument_02_, argument_03_); }()))
             {
                 ::hglrt::publish(out_, ::hgl::core_hgl::m_::never_hgl());
                 return;
@@ -1220,7 +1220,7 @@ struct impl_
         ::hglrt::Invalidation invalidated_;
         // when, line 266 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d121_(0.0, 0.0, ::hglrt::checked_whole(command_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d123_(0.0, 0.0, ::hglrt::checked_whole(command_hgl), 0))
             {
                 ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::checked_whole(command_hgl)));
                 return;

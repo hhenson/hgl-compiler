@@ -462,6 +462,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
+| `sqrt(9.0)` | 3.0 | none | [NUM-14][num] |
 | `let boxed: any = 3` | An owned value with its exact type. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
 | `let kind: Type = type(42)` | A type as a value, as the source gives it | `type_`, of the value held | [TYPE-18][types] |
 | `const fn type(x: i64) -> i64 => x`, `operator type(x: i64) -> i64` | A function or operator named `type` reports `name.reserved`. A callback parameter named `type` reports `name.duplicate`. An ordinary parameter such as `type: i64` is allowed. | none | [UNIT-10][unit], [UNIT-12][unit], [TYPE-18][types] |
@@ -492,7 +493,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | A temporal struct that holds a window of a nullable, a collection or a tuple: **not yet** ([4092][i4092]) | [TYPE-11][types] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
-| `sqrt(value)` | **Not yet** ([core 745][c745]) | [NUM-14][num] |
 | `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
 [asg]: https://github.com/hhenson/hgl_core/blob/main/spec/compound-assignment.md
@@ -531,7 +531,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [c423]: https://github.com/hhenson/hgl_core/issues/423
 [c718]: https://github.com/hhenson/hgl_core/issues/718
 [c744]: https://github.com/hhenson/hgl_core/issues/744
-[c745]: https://github.com/hhenson/hgl_core/issues/745
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1042]: https://github.com/hhenson/hgl-compiler/issues/1042
