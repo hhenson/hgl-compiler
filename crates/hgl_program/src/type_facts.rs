@@ -207,12 +207,21 @@ impl ConstantValue {
                 (at == other).then_some(true)
             }
             (
-                V::PackKeyMembership { pack, key },
+                V::PackKeyMembership {
+                    pack,
+                    key,
+                    sequence,
+                },
                 V::PackKeyMembership {
                     pack: other_pack,
                     key: other_key,
+                    sequence: other_sequence,
                 },
-            ) if pack == other_pack => alike(key.compared(other_key, floats)),
+            ) if sequence == other_sequence && (sequence.is_some() || pack == other_pack) => {
+                // With what an application gives it, which pack is asked says
+                // nothing more.
+                alike(key.compared(other_key, floats))
+            }
             (
                 V::Named {
                     module,
@@ -809,8 +818,16 @@ impl ConstantValue {
             ConstantValue::Boxed(ty, value, _) => {
                 mentions_where(ty, named) || value.names_where(named)
             }
-            ConstantValue::PackKeyMembership { pack, key } => {
-                named(*pack) || key.names_where(named)
+            ConstantValue::PackKeyMembership {
+                pack,
+                key,
+                sequence,
+            } => {
+                let asked = match sequence {
+                    Some(positions) => positions.names_where(named),
+                    None => named(*pack),
+                };
+                asked || key.names_where(named)
             }
             ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
@@ -1217,6 +1234,42 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GEN-10d, GEN-17c: a pack has the same positions in whichever order an
+    /// application passes packs on, and others where one is passed on again.
+    #[test]
+    fn positions_are_the_same_in_either_order_of_the_packs() {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("m.hgl", "module m").expect("a short file");
+        let place = |start: u32| {
+            let span = hgl_source::Span::new(start, start + 1);
+            Location::new(file, span)
+        };
+        let spread = |start: u32| Type::Expansion {
+            pack: place(start),
+            pattern: Box::new(Type::Unknown),
+        };
+        let test = |packs: &[u32]| {
+            let types: Vec<Type> = packs.iter().copied().map(spread).collect();
+            let positions = crate::types::PackPositions::of(&types);
+            ConstantValue::in_positions(place(0), ConstantValue::Int(0), positions)
+        };
+        assert_eq!(test(&[1, 2]).same(&test(&[2, 1])), Some(true));
+        assert_eq!(test(&[1, 2, 1]).same(&test(&[1, 1, 2])), Some(true));
+        assert_eq!(test(&[1, 2]).same(&test(&[1, 1, 2])), None);
+        assert_eq!(test(&[1, 1, 2]).same(&test(&[1, 2, 2])), None);
+
+        // GEN-10: twice 2^62 types, less the one that another parameter takes,
+        // are 2^63 - 1: more than an `i64` holds on the way.
+        let types: Vec<Type> = [1, 1].map(spread).into();
+        let width = |_| Some(crate::types::PackPositions::known(1 << 62));
+        let left = crate::types::PackPositions::of(&types)
+            .less(1)
+            .placed(&width);
+        let has = |key: i64| left.has(&ConstantValue::Int(key));
+        assert_eq!(has(i64::MAX - 1), Some(true));
+        assert_eq!(has(i64::MAX), Some(false));
+    }
 
     /// NUM-5, UNIT-13: the two zeros are one number and two constants, so a
     /// set of both equals neither a longer set nor, as a constant, a set of

@@ -1095,6 +1095,11 @@ pub enum ConstantValue {
         pack: Location,
         /// The key being tested.
         key: Box<ConstantValue>,
+        /// GEN-10d, GEN-17a: what a struct application gives `pack`, where
+        /// the packs passed on in it, or the key, leave the answer open.
+        /// `None` where `pack` itself is to be asked. Boxed, since its wide
+        /// count would raise the size and alignment of every constant and type.
+        sequence: Option<Box<PackPositions>>,
     },
     /// A constant of a module (UNIT-13) whose value this compiler does
     /// not work out: a struct or a dictionary, or what its expression
@@ -1830,6 +1835,145 @@ pub struct FieldAgreement {
     pub fields: [(Location, Type); 2],
 }
 
+/// TYPE-4: a type that a parent gives a field, in the parameters of the struct
+/// that inherits it, where the struct has the field with another type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldVersion {
+    /// The field's name.
+    pub name: String,
+    /// The type, not known where a pack passed on leaves it open (GEN-10d).
+    pub ty: Type,
+}
+
+/// How many types a struct application gives a pack, each under its position
+/// (GEN-10d, GEN-17a). Their order says nothing of which positions there are,
+/// so a pack passed on many times is held once, with how often.
+#[derive(Debug, Clone)]
+pub struct PackPositions {
+    /// The types written out, less those that the struct's other parameters
+    /// take from the packs passed on. So it can be below zero. It is wider
+    /// than a key and a cardinality (GEN-10), so that no sum of them wraps or
+    /// stops at a count that a key can still reach.
+    fixed: i128,
+    /// Each pack passed on, and how many times.
+    passed_on: Vec<(Location, usize)>,
+}
+
+/// Two are equal that give as many types whatever the packs hold, in whichever
+/// order the packs are passed on.
+impl PartialEq for PackPositions {
+    fn eq(&self, other: &Self) -> bool {
+        // Each pack is listed once, so one list as long that holds every
+        // entry of the other has the same entries.
+        self.fixed == other.fixed
+            && self.passed_on.len() == other.passed_on.len()
+            && (self.passed_on.iter()).all(|each| other.passed_on.contains(each))
+    }
+}
+
+impl Eq for PackPositions {}
+
+impl PackPositions {
+    /// `count` types and no pack passed on.
+    pub fn known(count: usize) -> Self {
+        Self {
+            fixed: Self::wide(count),
+            passed_on: Vec::new(),
+        }
+    }
+
+    fn wide(count: usize) -> i128 {
+        i128::try_from(count).unwrap_or(i128::MAX)
+    }
+
+    /// The positions of `types`, where a pack passed on stands as its
+    /// expansion.
+    pub fn of(types: &[Type]) -> Self {
+        let mut positions = Self::known(0);
+        for ty in types {
+            match ty {
+                Type::Expansion { pack, .. } => positions.pass_on(*pack, 1),
+                _ => positions.fixed = positions.fixed.saturating_add(1),
+            }
+        }
+        positions
+    }
+
+    /// These without the `count` types that other parameters take (GEN-10d).
+    #[must_use]
+    pub fn less(mut self, count: usize) -> Self {
+        self.fixed = self.fixed.saturating_sub(Self::wide(count));
+        self
+    }
+
+    fn pass_on(&mut self, pack: Location, times: usize) {
+        match self.passed_on.iter_mut().find(|(at, _)| *at == pack) {
+            Some((_, held)) => *held = held.saturating_add(times),
+            None => self.passed_on.push((pack, times)),
+        }
+    }
+
+    /// The one pack passed on, once, and how many types there are beside it.
+    pub fn single(&self) -> Option<(Location, i128)> {
+        match self.passed_on[..] {
+            [(pack, 1)] => Some((pack, self.fixed)),
+            _ => None,
+        }
+    }
+
+    /// Whether one of the packs passed on is one that `named` holds of.
+    pub fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
+        self.passed_on.iter().any(|(pack, _)| named(*pack))
+    }
+
+    /// These with what `taken` says of each pack passed on in its place.
+    pub fn placed(&self, taken: &dyn Fn(Location) -> Option<Self>) -> Self {
+        let mut placed = Self {
+            fixed: self.fixed,
+            passed_on: Vec::new(),
+        };
+        for &(pack, times) in &self.passed_on {
+            let Some(given) = taken(pack) else {
+                placed.pass_on(pack, times);
+                continue;
+            };
+            let fixed = given.fixed.saturating_mul(Self::wide(times));
+            placed.fixed = placed.fixed.saturating_add(fixed);
+            for (source, each) in given.passed_on {
+                placed.pass_on(source, each.saturating_mul(times));
+            }
+        }
+        placed
+    }
+
+    /// GEN-17c: whether `key` is one of the positions, where that is told.
+    pub fn has(&self, key: &ConstantValue) -> Option<bool> {
+        match key {
+            ConstantValue::Str(_) => Some(false),
+            ConstantValue::Int(position) if *position < 0 => Some(false),
+            ConstantValue::Int(position) if i128::from(*position) < self.fixed => Some(true),
+            ConstantValue::Int(_) => self.passed_on.is_empty().then_some(false),
+            _ => None,
+        }
+    }
+}
+
+impl ConstantValue {
+    /// GEN-17c: whether `key` is one of the `positions` that a struct
+    /// application gives `pack`: a `bool` where that is told, and otherwise
+    /// the test with what is known of it.
+    pub fn in_positions(pack: Location, key: ConstantValue, positions: PackPositions) -> Self {
+        match positions.has(&key) {
+            Some(has) => ConstantValue::Bool(has),
+            None => ConstantValue::PackKeyMembership {
+                pack,
+                key: Box::new(key),
+                sequence: Some(Box::new(positions)),
+            },
+        }
+    }
+}
+
 /// The generic parameters, parents and fields of a struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructType {
@@ -1844,6 +1988,10 @@ pub struct StructType {
     /// what a constructor is given and a member access reads. It is
     /// filled in once the structs have been read against one another.
     pub members: Vec<Member>,
+    /// The other types that the paths of inheritance give those members, each
+    /// once: a member has the type of the last. Without those that no
+    /// argument can change.
+    pub versions: Vec<FieldVersion>,
     /// Agreements that the deduplicated member slots cannot represent.
     pub field_agreements: Vec<FieldAgreement>,
 }

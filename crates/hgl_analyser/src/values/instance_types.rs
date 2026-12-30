@@ -23,6 +23,7 @@ use crate::values::written::OperandUses;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::body::Slot;
+use crate::declared::packs_of;
 use crate::hir::TypePackArgument;
 use crate::key_types::applied_packs;
 use crate::pack_types::PackTypes;
@@ -30,8 +31,8 @@ use crate::program::{Program, Role};
 use crate::signals::is_signal;
 use crate::type_parts::too_large;
 use crate::types::{
-    Argument, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter, NamedKind,
-    Parameter, Signature, Type,
+    Argument, ConstantValue, Detail, FunctionType, GenericKind, NamedKind, Parameter, Signature,
+    Type,
 };
 use crate::{codes, error};
 
@@ -610,15 +611,6 @@ fn field_fault(
 /// Where each type pack of `signature` is declared.
 fn type_packs(signature: &Signature) -> Vec<Location> {
     packs_of(&signature.generics)
-}
-
-/// Where each type pack among `generics` is declared.
-fn packs_of(generics: &[GenericParameter]) -> Vec<Location> {
-    generics
-        .iter()
-        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
-        .collect()
 }
 
 /// Whether a struct application in `ty`, at any depth, has an expansion of

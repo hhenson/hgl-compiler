@@ -1615,6 +1615,7 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .unwrap_or_else(|| ConstantValue::PackKeyMembership {
             pack: *declared,
             key: Box::new(key),
+            sequence: None,
         });
     Ok(Typed::scalar(value, Scalar::Bool))
 }
@@ -4817,19 +4818,24 @@ pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -
 }
 
 /// Read a projected boolean dictionary lookup and any operation over it.
-/// GEN-17 can supply the boolean key only after pack projection.
+/// GEN-17 can supply the boolean key, or a boolean in a tuple key, only
+/// after pack projection.
 pub(crate) fn fold_projected_entries(
     value: &ConstantValue,
     program: &Program,
 ) -> Option<ConstantValue> {
+    /// True where a key is a boolean, or holds one or a lookup by one.
+    fn boolean_key(key: &ConstantValue) -> bool {
+        match key {
+            ConstantValue::Bool(_) => true,
+            ConstantValue::Boxed(_, inner, _) => boolean_key(inner),
+            ConstantValue::Tuple(parts) => parts.iter().any(boolean_key),
+            key => has_boolean_index(key),
+        }
+    }
     fn has_boolean_index(value: &ConstantValue) -> bool {
         match value {
-            ConstantValue::Entry(base, key, _) => {
-                matches!(**key, ConstantValue::Bool(_))
-                    || matches!(&**key, ConstantValue::Boxed(_, inner, _) if matches!(**inner, ConstantValue::Bool(_)))
-                    || has_boolean_index(base)
-                    || has_boolean_index(key)
-            }
+            ConstantValue::Entry(base, key, _) => boolean_key(key) || has_boolean_index(base),
             ConstantValue::Field(base, _, _)
             | ConstantValue::Boxed(_, base, _)
             | ConstantValue::BoxRead(_, base)
@@ -5200,11 +5206,26 @@ impl ConstantValue {
             }
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
-            ConstantValue::PackKeyMembership { pack, key } => {
-                descriptor(&ConstantValue::PackKeyMembership {
-                    pack: *pack,
-                    key: Box::new(part(key)),
-                })
+            ConstantValue::PackKeyMembership {
+                pack,
+                key,
+                sequence,
+            } => {
+                let key = part(key);
+                let test = match sequence {
+                    Some(positions) => {
+                        ConstantValue::in_positions(*pack, key, (**positions).clone())
+                    }
+                    None => ConstantValue::PackKeyMembership {
+                        pack: *pack,
+                        key: Box::new(key),
+                        sequence: None,
+                    },
+                };
+                match test {
+                    ConstantValue::Bool(_) => test,
+                    test => descriptor(&test),
+                }
             }
             ConstantValue::Unary(operator, operand) => {
                 let operand = part(operand);
