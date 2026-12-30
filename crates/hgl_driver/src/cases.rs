@@ -79,7 +79,9 @@ impl TestCase {
         target_action: impl FnOnce() -> Option<Action>,
     ) -> Self {
         let action = match case.kind {
-            CaseKind::Rejection => Action::Checked(CaseOutcome::from_runner(&case.outcome, sources)),
+            CaseKind::Rejection => {
+                Action::Checked(CaseOutcome::from_runner(&case.outcome, sources))
+            }
             CaseKind::Executable => target_action().unwrap_or_else(|| {
                 Action::Checked(CaseOutcome::NotRun("the target wrote no such test".into()))
             }),
