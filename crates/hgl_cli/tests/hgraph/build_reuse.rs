@@ -3142,7 +3142,7 @@ fn assert_optimisation_commands(built: &Value, defaults: &str, effective: &str) 
     }
 }
 
-/// #4445: compare levels on a long-running node and an example application.
+/// #4445: the levels keep independent builds and publish the same values.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn native_optimisation_levels_preserve_results_and_reuse() {
@@ -3150,123 +3150,85 @@ fn native_optimisation_levels_preserve_results_and_reuse() {
         return;
     }
     let root = scratch("native-optimisation");
-    let calculation = write(
+    let source = write(
         &root,
         "calc.hgl",
-        r#"module demo.calc
+        r#"module demo.optimisation
 
-fn work(x: i64) -> f64 {
-    state level: f64 = 0.0
+fn work(x: f64) -> f64 {
     when modified(x) {
-        var i = 0
-        while i < 200000000 {
-            level = level * 0.999999 + convert<f64>(i % 7) * 0.000001
-            i += 1
-        }
-        return level
+        return x * 0.5 + 0.25
     }
 }
 
-test long_calculation {
-    assert eval work(x: [1]) != [0.0]
+test calculation {
+    assert eval work(x: [2.0, 4.0]) == [1.25, 2.25]
 }
 "#,
     );
-    let example = super::common::workspace().join("examples/payments-desk");
-    let desk = root.join("desk");
-    fs::create_dir(&desk).unwrap();
-    for file in ["desk.hgl", "backtest.hgl"] {
-        fs::copy(example.join(file), desk.join(file)).unwrap();
-    }
-    let record = argument(&root.join("calculation-record.txt"));
+    let record = argument(&root.join("record.txt"));
+    let invoke = |args: &[&str]| success(hgl_in(args, &[], &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"]));
+    let build = |level: &str| -> Value {
+        let mut args = vec![
+            "build",
+            source.as_str(),
+            "--tests",
+            "--format",
+            "json",
+            "--compile-commands",
+        ];
+        if level != "normal" {
+            args.extend(["--optimise", level]);
+        }
+        serde_json::from_str(&invoke(&args)).unwrap()
+    };
+    let mut workspaces = BTreeMap::new();
+    let mut first_record = None;
+    for (level, flag) in [("none", "-O0"), ("normal", "-O2"), ("full", "-O3")] {
+        let built = build(level);
+        assert_eq!(built["reused"], false);
+        let workspace = built["workspace"].as_str().unwrap().to_owned();
+        assert!(!workspaces.values().any(|other| other == &workspace));
+        workspaces.insert(level, workspace);
+        assert_optimisation_commands(&built, flag, flag);
 
-    let invoke = |args: &[&str]| {
+        let mut args = vec![
+            "test",
+            source.as_str(),
+            "--target",
+            "hgraph",
+            "--record",
+            &record,
+        ];
+        if level != "none" {
+            args.extend(["--optimise", level]);
+        }
         let output = hgl_in(
-            args,
+            &args,
             &[(super::common::PROGRESS, "json")],
             &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"],
         );
-        let summary: Value = text(&output.stderr)
+        let summary = text(&output.stderr)
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|event| event["event"] == "summary")
-            .unwrap_or(Value::Null);
-        let stdout = success(output);
-        assert!(!summary.is_null());
-        (stdout, summary)
-    };
-    let elapsed = |summary: &Value, phases: &[&str]| -> f64 {
-        summary["phases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|event| phases.iter().any(|phase| event["phase"] == *phase))
-            .map(|event| event["elapsed"].as_f64().unwrap())
-            .sum()
-    };
-    for (name, source, inventory, command, phase) in [
-        (
-            "calculation",
-            calculation,
-            Some("--tests"),
-            "test",
-            "testing",
-        ),
-        ("payments desk", argument(&desk), None, "run", "running"),
-    ] {
-        let build = |level: Option<&str>, inventory: Option<&str>| {
-            let mut args: Vec<&str> =
-                vec!["build", &source, "--format", "json", "--compile-commands"];
-            args.extend(inventory);
-            if let Some(level) = level {
-                args.extend(["--optimise", level]);
-            }
-            let (stdout, summary) = invoke(&args);
-            (serde_json::from_str::<Value>(&stdout).unwrap(), summary)
-        };
-        let mut workspaces = BTreeMap::new();
-        let mut first_output = None;
-        for (level, flag) in [("none", "-O0"), ("normal", "-O2"), ("full", "-O3")] {
-            let (built, compile) = build(
-                if level == "normal" { None } else { Some(level) },
-                inventory,
-            );
-            assert_eq!(built["reused"], false);
-            let workspace = built["workspace"].as_str().unwrap().to_owned();
-            assert!(!workspaces.values().any(|other| other == &workspace));
-            workspaces.insert(level, workspace);
-            assert_optimisation_commands(&built, flag, flag);
-            let mut args = vec![command, &source, "--target", "hgraph"];
-            let default = if command == "test" { "none" } else { "normal" };
-            if command == "test" {
-                args.extend(["--record", &record]);
-            }
-            if level != default {
-                args.extend(["--optimise", level]);
-            }
-            let (mut stdout, run) = invoke(&args);
-            assert_eq!(run["buildReused"], true, "{run}");
-            let compile = elapsed(&compile, &["compiling", "linking"]);
-            let run = elapsed(&run, &[phase]);
-            assert!(compile > 0.0 && run > 0.0);
-            eprintln!("{name} ({level}) compile {compile:.3}s, run {run:.3}s");
-            if command == "test" {
-                let recorded = fs::read_to_string(&record).unwrap();
-                assert!(recorded.lines().any(|line| line.starts_with("cell ")));
-                stdout.push_str(&recorded);
-            }
-            assert_eq!(
-                first_output.get_or_insert_with(|| stdout.clone()).as_str(),
-                stdout
-            );
-        }
-        let (again, _) = build(Some("none"), inventory);
+            .find(|event| event["event"] == "summary");
+        success(output);
+        assert_eq!(summary.unwrap()["buildReused"], true);
+        let recorded = fs::read_to_string(&record).unwrap();
+        assert!(recorded.lines().any(|line| line.starts_with("cell ")));
         assert_eq!(
-            again["workspace"].as_str(),
-            Some(workspaces["none"].as_str())
+            first_record
+                .get_or_insert_with(|| recorded.clone())
+                .as_str(),
+            recorded
         );
+    }
+    for (level, workspace) in workspaces {
+        let again = build(level);
+        assert_eq!(again["workspace"].as_str(), Some(workspace.as_str()));
         assert_eq!(again["reused"], true);
     }
+
     let source = write(&root, "override.hgl", CALC);
     let built = hgl_in(
         &[

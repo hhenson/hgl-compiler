@@ -128,7 +128,7 @@ if [[ $mode = --integration ]]; then
     status=0
     # Each case gets the entire native job grant and its own elapsed time.
     for name in "${names[@]}"; do
-        check_run "$results/log" 1 --show-output --exact -- "$name" || {
+        check_run "$results/log" 1 --exact -- "$name" || {
             failure=$?
             [[ $stop -eq 0 ]] || exit "$stop"
             if [[ $status -eq 0 ]]; then status=$failure; fi
