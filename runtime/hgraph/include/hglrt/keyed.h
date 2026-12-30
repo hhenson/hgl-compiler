@@ -1326,6 +1326,16 @@ auto keyed_child(const E& book, const K& key) {
     return Child<V>{};
 }
 
+/// TIME-1, ERR-14: require a valid child for a structure read. TIME-9a.3
+/// reads no element or entry payload, so validity of the whole is unnecessary.
+template <class E>
+const E& checked_structure_view(const E& values, std::source_location where) {
+    if (!fn_valid(values)) {
+        unset_read("the child read is not valid", where);
+    }
+    return values;
+}
+
 /// What a loop over `values` binds in each pass where the whole has no value to
 /// read (TIME-9a.3): each entry of a dictionary, its key and the child itself,
 /// and each element of a list. "A key whose entry is not valid is left out ...

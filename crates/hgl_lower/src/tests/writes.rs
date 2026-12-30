@@ -1,11 +1,11 @@
 //! Keyed output actions along evaluation paths in lowering (TIME-7, END-5).
 
-use hgl_analyser::hir::Stmt;
+use hgl_diagnostics::Diagnostics;
 
-use crate::nodes::is_out;
+use crate::nodes::{Work, is_out};
 use crate::writes::stages_writes;
 
-use super::{body, program};
+use super::{LIMITS, PASSES, body, declaration, program};
 
 fn stages(handlers: &str) -> bool {
     let source =
@@ -15,14 +15,19 @@ fn stages(handlers: &str) -> bool {
     let out = (0..body.locals.len())
         .find(|&local| is_out(&body.locals, local))
         .expect("fixture injects out");
-    let selected = body.statements.iter().filter_map(|statement| {
-        let Stmt::Hook {
-            body, condition, ..
-        } = statement
-        else {
-            return None;
-        };
-        Some((body.as_slice(), condition.as_ref()))
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let index = declaration(program.module("m").unwrap(), "keyed");
+    let nodes = lowered.nodes.declared((module, index), None);
+    let [node] = nodes else {
+        panic!("one lowered fixture node");
+    };
+    let Work::Handlers(handlers) = &node.work;
+    let selected = handlers.iter().map(|handler| {
+        let when = handler.typed(body);
+        (when.body, when.conditions)
     });
     stages_writes(selected, out)
 }
@@ -84,5 +89,39 @@ fn a_write_on_the_right_of_short_circuit_and_counts() {
                 true
             }
         }"
+    ));
+}
+
+#[test]
+fn a_condition_write_and_a_return_stage() {
+    assert!(stages(
+        "when (step > 0 && {
+            out = [1]
+            true
+        }) {
+            return [2]
+        }"
+    ));
+}
+
+#[test]
+fn a_failed_condition_can_write_before_the_next_handler_invalidates() {
+    assert!(stages(
+        "when ({
+            out = [1]
+            false
+        }) {}
+        when { invalidate(out) }"
+    ));
+}
+
+#[test]
+fn a_read_in_stop_does_not_disqualify_staging() {
+    assert!(stages(
+        "when {
+            out = [1]
+            out = [2]
+        }
+        stop { let _final = out }"
     ));
 }

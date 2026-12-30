@@ -1,0 +1,601 @@
+module review.split_inputs
+
+# CTRL-2, EXPR-9, EXPR-15 (#2049): a branch that takes a fixed list, a struct
+# or a tuple made of separate connections. It has no output that holds the
+# whole, so the branch has an input at each position.
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+struct Nest {
+    pair: Pair
+    extra: i64
+}
+
+fn digits(a: i64, b: i64) -> i64 => a * 10 + b
+
+fn read_values(v: list<i64, 2>) -> i64 {
+    when modified(v) && valid(v[1]) { return v[1] }
+}
+
+fn select_values(open: bool, v: list<i64, 2>) -> i64 {
+    if open { read_values(v) }
+}
+
+fn values(open: bool, a: i64, b: i64) -> i64 => select_values(open, [a, b])
+
+# The held 7 is read on entry, and again as position 0 ticks.
+test a_list {
+    assert eval values(open: [false, true, _, _], a: [1, _, 2, _], b: [7, _, _, 8]) ==
+        [_, 7, 7, 8]
+}
+
+# The control: one output gives the whole list.
+test a_list_of_one_output {
+    assert eval select_values(open: [false, true, _], v: [[1, 7], _, [2, 8]]) == [_, 7, 8]
+}
+
+test a_list_whose_position_publishes_late {
+    assert eval values(open: [true, _, _], a: [1, 2, _], b: [_, _, 8]) == [_, _, 8]
+}
+
+test a_list_as_a_branch_is_left_and_selected_again {
+    assert eval values(open: [true, false, _, true], a: [1], b: [7, _, 8, _]) == [7, _, _, 8]
+}
+
+fn labelled(side: i64, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    switch side {
+        case 1: return read_values(v)
+        default: return v[0]
+    }
+}
+
+test a_switch {
+    assert eval labelled(side: [1, 2, _, 1], a: [3, _, 4, _], b: [7]) == [7, 3, 4, 7]
+}
+
+# EXPR-15: `source` stays as it was, and the delta has what ticked.
+fn left_delta(p: Pair) -> i64? {
+    when modified(p) && valid([]) { return delta_value(p).left }
+}
+
+fn rebound(open: bool, source: Pair, other: i64) -> i64? {
+    var p = source
+    p.right = other
+    if open { left_delta(p) }
+}
+
+test a_rebound_field {
+    assert eval rebound(
+        open: [false, true, _, _],
+        source: [Pair(left: 7, right: 1), _, _, delta<Pair>(right: 3)],
+        other: [5, _, 6, _]
+    ) == [_, 7, null, _]
+}
+
+fn beside_the_original(open: bool, source: Pair, other: i64) -> i64 {
+    var p = source
+    let before = p
+    p.right = other
+    if open { digits(before.right, p.right) }
+}
+
+test the_original_connection {
+    assert eval beside_the_original(
+        open: [false, true, _],
+        source: [Pair(left: 7, right: 1), _, delta<Pair>(right: 3)],
+        other: [5]
+    ) == [_, 15, 35]
+}
+
+fn second(v: tuple<i64, i64>) -> i64 {
+    when modified(v) && valid(v[1]) { return v[1] }
+}
+
+fn rebound_position(open: bool, source: tuple<i64, i64>, other: i64) -> i64 {
+    var v = source
+    v[0] = other
+    if open { second(v) }
+}
+
+test a_rebound_position {
+    assert eval rebound_position(open: [false, true, _], source: [(1, 2)], other: [5, _, 6]) ==
+        [_, 2, 2]
+}
+
+fn nested_left(nest: Nest) -> i64 {
+    when valid(nest.pair.left) { return nest.pair.left }
+}
+
+fn rebound_twice(open: bool, source: Nest, other: i64) -> i64 {
+    var nest = source
+    nest.pair.left = other
+    if open { digits(nested_left(nest), nest.pair.right) }
+}
+
+test a_field_rebound_at_depth {
+    assert eval rebound_twice(
+        open: [false, true, _],
+        source: [Nest(pair: Pair(left: 1, right: 2), extra: 3)],
+        other: [5, _, 6]
+    ) == [_, 52, 62]
+}
+
+fn second_row(open: bool, a: i64, b: i64) -> i64 {
+    let rows: list<list<i64, 2>, 2> = [[b, a], [a, b]]
+    if open { read_values(rows[1]) }
+}
+
+test a_row_of_rows {
+    assert eval second_row(open: [false, true, _], a: [1], b: [7, _, 8]) == [_, 7, 8]
+}
+
+fn read_two(v: list<i64, 2>, w: list<i64, 2>) -> i64 {
+    when modified(v, w) && valid(v[1]) && valid(w[0]) { return v[1] * 10 + w[0] }
+}
+
+fn two_lists(open: bool, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    let w: list<i64, 2> = [b, a]
+    if open { read_two(v, w) }
+}
+
+test two_split_inputs {
+    assert eval two_lists(open: [false, true, _], a: [1], b: [7, _, 8]) == [_, 77, 88]
+}
+
+# CTRL-13: the branch gives the list itself, or a position of it.
+fn whole(open: bool, v: list<i64, 2>) -> list<i64, 2> {
+    if open { v }
+}
+
+fn returned_whole(open: bool, a: i64, b: i64) -> i64 => read_values(whole(open, [a, b]))
+
+fn returned_position(open: bool, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    if open { v[1] } else { v[0] }
+}
+
+test a_result_that_is_the_input {
+    assert eval returned_whole(open: [false, true, _], a: [1], b: [7, _, 8]) == [_, 7, 8]
+    assert eval returned_position(open: [false, true, _], a: [1], b: [7, _, 8]) == [1, 7, 8]
+}
+
+# END-3: position 0 loses its value as the branch is selected.
+fn lossy(x: i64) -> i64 {
+    inject out
+    when modified(x) {
+        if x < 0 { invalidate(out) } else { return x }
+    }
+}
+
+fn either(v: list<i64, 2>) -> i64 {
+    when modified(v) && valid(v[1]) {
+        if valid(v[0]) { return v[0] }
+        return v[1]
+    }
+}
+
+fn after_loss(open: bool, a: i64, b: i64) -> i64 {
+    let v: list<i64, 2> = [lossy(a), b]
+    if open { either(v) }
+}
+
+test a_position_lost_at_entry {
+    assert eval after_loss(open: [false, true, _], a: [1, -1, 3], b: [7]) == [_, 7, 3]
+}
+
+# END-3, TYPE-16i: `removed` names a field that a continuing reader held and
+# lost. A reader that starts as the field is cleared never held it.
+fn left_removed(p: Pair) -> tuple<bool, bool> {
+    when modified(p) && valid(p.right) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(p)
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn removals(open: bool, source: Pair, a: i64) -> tuple<bool, bool> {
+    var p = source
+    p.left = lossy(a)
+    if open { left_removed(p) }
+}
+
+test a_field_lost_at_entry_and_while_selected {
+    assert eval removals(
+        open: [false, true, _, _],
+        source: [Pair(left: 0, right: 7)],
+        a: [1, -1, 3, -1]
+    ) == [_, (true, false), (true, false), (false, true)]
+    assert eval removals(open: [true, _], source: [Pair(left: 0, right: 7)], a: [1, -1]) ==
+        [(true, false), (false, true)]
+}
+
+# The same of a position, of a tuple and of a list, and of a struct that one
+# output holds.
+fn first_removed(t: tuple<i64, i64>) -> bool {
+    when modified(t) && valid(t[1]) {
+        let gone: set<i64> = {0,}
+        return delta_value(t).removed == gone
+    }
+}
+
+fn first_dropped(v: list<i64, 2>) -> bool {
+    when modified(v) && valid(v[1]) {
+        let gone: set<i64> = {0,}
+        return delta_value(v).removed == gone
+    }
+}
+
+fn tuple_removal(open: bool, source: tuple<i64, i64>, a: i64) -> bool {
+    var t = source
+    t[0] = lossy(a)
+    if open { first_removed(t) }
+}
+
+fn list_removal(open: bool, a: i64, b: i64) -> bool {
+    let v: list<i64, 2> = [lossy(a), b]
+    if open { first_dropped(v) }
+}
+
+fn whole_removal(open: bool, p: Pair) -> tuple<bool, bool> {
+    if open { left_removed(p) }
+}
+
+test a_position_lost_at_entry_and_while_selected {
+    assert eval tuple_removal(open: [false, true, _, _], source: [(0, 7)], a: [1, -1, 3, -1]) ==
+        [_, false, false, true]
+    assert eval list_removal(open: [false, true, _, _], a: [1, -1, 3, -1], b: [7]) ==
+        [_, false, false, true]
+    assert eval whole_removal(open: [false, true, _, _], p: [
+        Pair(left: 1, right: 7), delta<Pair>(removed: ["left"]),
+        delta<Pair>(left: 3), delta<Pair>(removed: ["left"])
+    ]) == [_, (true, false), (true, false), (false, true)]
+}
+
+# END-3, TIME-9: the same of a child read by itself: a struct in a list, in a
+# struct and in a list that one output holds.
+fn row_removed(rows: list<Pair, 2>) -> tuple<bool, bool> {
+    when modified(rows[0]) && valid(rows[0].right) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(rows[0])
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn inner_removed(nest: Nest) -> tuple<bool, bool> {
+    when modified(nest.pair) && valid(nest.pair.right) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(nest.pair)
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn row_removal(open: bool, source: Pair, a: i64) -> tuple<bool, bool> {
+    var p = source
+    p.left = lossy(a)
+    let rows: list<Pair, 2> = [p, source]
+    if open { row_removed(rows) }
+}
+
+fn inner_removal(open: bool, source: Nest, a: i64) -> tuple<bool, bool> {
+    var nest = source
+    nest.pair.left = lossy(a)
+    if open { inner_removed(nest) }
+}
+
+fn whole_row_removal(open: bool, rows: list<Pair, 2>) -> tuple<bool, bool> {
+    if open { row_removed(rows) }
+}
+
+test a_field_of_a_child_lost_at_entry_and_while_selected {
+    assert eval row_removal(open: [false, true, _, _], source: [Pair(left: 0, right: 7)],
+        a: [1, -1, 3, -1]) == [_, (true, false), (true, false), (false, true)]
+    assert eval inner_removal(open: [false, true, _, _],
+        source: [Nest(pair: Pair(left: 0, right: 7), extra: 3)],
+        a: [1, -1, 3, -1]) == [_, (true, false), (true, false), (false, true)]
+    assert eval whole_row_removal(open: [false, true, _, _], rows: [
+        [Pair(left: 1, right: 7), Pair(left: 2, right: 8)],
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: ["left"])}),
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(left: 3)}),
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [_, (true, false), (true, false), (false, true)]
+}
+
+# CTRL-13.2, END-3: a selection samples what it gives also where the branches
+# give one connection. A continuing reader held the field that is cleared in
+# that cycle. A reader whose first selection it is did not.
+fn live_row_removed(rows: list<Pair>) -> tuple<bool, bool> {
+    when modified(rows) && valid(rows[0].right) && modified(rows[0]) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(rows[0])
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn same_rows(side: bool, rows: list<Pair>) -> tuple<bool, bool> =>
+    live_row_removed(if side { rows } else { rows })
+
+fn other_rows(side: bool, a: list<Pair>, b: list<Pair>) -> tuple<bool, bool> =>
+    live_row_removed(if side { a } else { b })
+
+fn same_rows_in_a_branch(open: bool, side: bool, rows: list<Pair>) -> tuple<bool, bool> {
+    let given = if side { rows } else { rows }
+    if open { live_row_removed(given) }
+}
+
+test a_field_lost_as_a_continuing_reader_is_sampled {
+    assert eval same_rows(side: [true, false], rows: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (false, true)]
+    # The loss is of its own cycle: a later sample does not repeat it.
+    assert eval same_rows(side: [true, _, false], rows: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (false, true), (true, false)]
+}
+
+test a_field_lost_at_the_first_selection {
+    assert eval same_rows(side: [_, true], rows: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [_, (true, false)]
+    assert eval same_rows_in_a_branch(open: [false, true, _, _], side: [true, false, true, false],
+        rows: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(left: 3)}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [_, (true, false), (true, false), (false, true)]
+}
+
+test a_field_lost_as_the_source_moves {
+    assert eval other_rows(side: [true, false], a: [[Pair(left: 2, right: 8)]], b: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (false, true)]
+    # The source left behind held no such field.
+    assert eval other_rows(side: [true, false],
+        a: [delta<list<Pair>>(updated: {0: delta<Pair>(right: 8)})],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+}
+
+# The source left behind publishes the field in the cycle of the move. Only
+# what it held before counts: nothing, a value, and a value lost before.
+fn right_then_left(x: i64) -> list<Pair> {
+    inject out
+    when {
+        if x < 5 {
+            out = delta<list<Pair>>(updated: {0: delta<Pair>(right: x)})
+        } else {
+            out[0].left = x
+            if x == 9 { invalidate(out[0].left) }
+        }
+    }
+}
+
+fn from_assigned(side: bool, x: i64, b: list<Pair>) -> tuple<bool, bool> {
+    let a = right_then_left(x)
+    return live_row_removed(if side { a } else { b })
+}
+
+test a_field_published_as_the_source_moves {
+    # Given and taken back in the cycle.
+    assert eval from_assigned(side: [true, false], x: [1, 9], b: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (true, false)]
+    assert eval from_assigned(side: [true, false], x: [1, 5], b: [
+        [Pair(left: 1, right: 7)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (true, false)]
+    assert eval from_assigned(side: [true, _, false], x: [1, 5, 6], b: [
+        [Pair(left: 1, right: 7)],
+        _,
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+    ]) == [(true, false), (true, false), (false, true)]
+    assert eval other_rows(side: [true, false],
+        a: [
+            delta<list<Pair>>(updated: {0: delta<Pair>(right: 8)}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})
+        ],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+    assert eval other_rows(side: [true, false],
+        a: [[Pair(left: 2, right: 8)], delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true)]
+    assert eval other_rows(side: [true, _, false],
+        a: [
+            [Pair(left: 2, right: 8)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})
+        ],
+        b: [
+            [Pair(left: 1, right: 7)],
+            _,
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true), (true, false)]
+}
+
+# EXPR-9, EXPR-17: the same of a list and of a dictionary made of connections,
+# which hold a copy of what they are given.
+fn from_made_list(side: bool, p: Pair, b: list<Pair>) -> tuple<bool, bool> {
+    let a: list<Pair> = [p]
+    return other_rows(side, a, b)
+}
+
+fn live_entry_removed(book: dict<str, Pair>) -> tuple<bool, bool> {
+    when modified(book) && valid(book["k"]) && modified(book["k"]) {
+        let none: set<str> = []
+        let gone: set<str> = ["left"]
+        let change = delta_value(book["k"])
+        return (change.removed == none, change.removed == gone)
+    }
+}
+
+fn from_made_dictionary(side: bool, p: Pair, b: dict<str, Pair>) -> tuple<bool, bool> {
+    let a: dict<str, Pair> = ["k": p]
+    return live_entry_removed(if side { a } else { b })
+}
+
+test a_field_published_through_a_copy_as_the_source_moves {
+    assert eval from_made_list(side: [true, false],
+        p: [delta<Pair>(right: 8), delta<Pair>(left: 5)],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+    assert eval from_made_list(side: [true, false],
+        p: [Pair(left: 2, right: 8), delta<Pair>(left: 5)],
+        b: [
+            [Pair(left: 1, right: 7)],
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true)]
+    assert eval from_made_dictionary(side: [true, false],
+        p: [delta<Pair>(right: 8), delta<Pair>(left: 5)],
+        b: [
+            ["k": Pair(left: 1, right: 7)],
+            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (true, false)]
+    assert eval from_made_dictionary(side: [true, false],
+        p: [Pair(left: 2, right: 8), delta<Pair>(left: 5)],
+        b: [
+            ["k": Pair(left: 1, right: 7)],
+            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: ["left"])})
+        ]) == [(true, false), (false, true)]
+}
+
+# FN-9, ERR-5: a branch composed as it is selected.
+fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
+    when modified(v) && valid(v[1]) { return v[1] * by }
+}
+
+fn divided(open: bool, a: i64, b: i64, const by: i64) -> i64 {
+    let v: list<i64, 2> = [a, b]
+    if open { scaled(v, 84 // by) }
+}
+
+test a_branch_composed_as_it_is_selected {
+    assert eval divided(open: [false, true, false, _, true], a: [1], b: [7, _, _, 8, _], by: 42) ==
+        [_, 14, _, _, 16]
+    assert eval divided(open: [false, _], a: [1], b: [7, 8], by: 0) == []
+    assert raises("numeric.division_by_zero") {
+        eval divided(open: [false, true], a: [1], b: [7], by: 0)
+    }
+}
+
+# CTRL-3, CAP-6: a branch with no result has the same inputs. The store is
+# read in the cycle after the write.
+fn store_values(v: list<i64, 2>) {
+    inject global_state
+    when modified(v) && valid(v[1]) { put(global_state, "found", v[1]) }
+}
+
+fn found(pulse: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "found") }
+}
+
+fn store(open: bool, v: list<i64, 2>) {
+    if open { store_values(v) }
+}
+
+fn stored(open: bool, a: i64, b: i64, pulse: i64) -> i64 {
+    inject global_state
+    put(global_state, "found", 0)
+    store(open, [a, b])
+    return found(pulse)
+}
+
+test a_branch_with_no_result {
+    assert eval stored(open: [false, true, false], a: [1], b: [7], pulse: [0, _, 0]) == [0, _, 7]
+    assert eval stored(open: [false, true, false, _, true, _], a: [1], b: [7, _, _, 8],
+        pulse: [0, _, 0, _, _, 0]) == [0, _, 7, _, _, 8]
+}
+
+# TYPE-12: a `signal` keeps the positions of what it is given, and so does the
+# connection beside it.
+fn flags(first: signal, second: signal) -> i64 {
+    when valid([]) {
+        return (if modified(first) { 1 } else { 0 }) + (if modified(second) { 2 } else { 0 })
+    }
+}
+
+fn watched(open: bool, first: signal, second: signal) -> i64 {
+    if open { flags(first, second) }
+}
+
+fn prices_first(open: bool, bid: i64, ask: i64, text: str) -> i64 {
+    let prices: list<i64, 2> = [bid, ask]
+    return watched(open, prices, text)
+}
+
+fn prices_second(open: bool, bid: i64, ask: i64, text: str) -> i64 {
+    let prices: list<i64, 2> = [bid, ask]
+    return watched(open, text, prices)
+}
+
+test a_signal {
+    assert eval prices_first(open: [false, true, _, _, _], bid: [7, _, _, _, 9], ask: [_, _, 8],
+        text: [_, _, _, "a", "a"]) == [_, 1, 1, 2, 3]
+    assert eval prices_second(open: [false, true, _, _, _], bid: [7, _, _, _, 9], ask: [_, _, 8],
+        text: [_, _, _, "a", "a"]) == [_, 2, 2, 1, 3]
+}
+
+test a_signal_of_a_branch_that_stays_closed {
+    assert eval prices_first(open: [false, _], bid: [7, 8], ask: [9], text: ["a"]) == []
+}
+
+fn marked(tick: signal, const mark: i64) -> i64 {
+    when modified(tick) { return mark }
+}
+
+fn marks(open: bool, tick: signal, const by: i64) -> i64 {
+    if open { marked(tick, 84 // by) }
+}
+
+fn marked_prices(open: bool, bid: i64, ask: i64, const by: i64) -> i64 {
+    let prices: list<i64, 2> = [bid, ask]
+    return marks(open, prices, by)
+}
+
+test a_signal_of_a_branch_composed_as_it_is_selected {
+    assert eval marked_prices(open: [false, true, _], bid: [7], ask: [_, _, 8], by: 42) == [_, 2, 2]
+}
+
+# MAP-2, EXPR-7 (#2617): a callback in the branch reads a part of it.
+fn read_part(probe: i64, item: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(item) { return 1 }
+        return item
+    }
+}
+
+fn mapped_in_branch(open: bool, source: Pair, other: i64, probes: list<i64>) -> list<i64> {
+    var p = source
+    p.left = other
+    let taken = p
+    if open { map(fn(m: i64) => read_part(m, taken.left), probes) }
+}
+
+test a_part_read_in_a_map_in_the_branch {
+    assert eval mapped_in_branch([true], [Pair(left: 7, right: 99)], [_, 5, _, 6],
+        [[1], [2], [3], [4]]) == [[1], [5], [5], [6]]
+}
+# eval-run: compiler, 27 tests: the input shape hgraph's `switch_` and its child graphs are given for a connection made of separate ones #2049

@@ -1,0 +1,102 @@
+module demo.nullable_places
+
+# eval-run: compiler, 3 tests: nullable place lookup in value code and generated state handlers
+# GEN-20g, EXPR-18, FN-15.
+struct P { x: i64 }
+
+const fn add_entry(d: dict<str, i64>?) -> dict<str, i64>? {
+    var held = d
+    held["new"] = 2
+    set_to(held["new"], 3)
+    return held
+}
+
+const fn change_pair(pair: tuple<i64, i64>?) -> tuple<i64, i64>? {
+    var held = pair
+    held[0] = 5
+    return held
+}
+
+const fn add_first(by: i64, xs: list<i64>?) -> list<i64>? {
+    var held = xs
+    held[0] += 8 // by
+    return held
+}
+
+const fn set_to(var target: i64, value: i64) { target = value }
+
+const fn pass_first(by: i64, xs: list<i64>?) -> list<i64>? {
+    var held = xs
+    set_to(held[0], 8 // by)
+    return held
+}
+
+const fn fill_at_call(xs: list<i64>?) -> list<i64>? {
+    var held = xs
+    var index = 0
+    set_to(held[index], {
+        held = [1, 2]
+        index = 1
+        9
+    })
+    return held
+}
+
+const fn fill_compound(xs: list<i64>?) -> list<i64>? {
+    var held = xs
+    var index = 0
+    held[index] += {
+        held = [1, 2]
+        index = 1
+        9
+    }
+    return held
+}
+
+test collection_places {
+    assert add_entry(["old": 1])["new"] == 3
+    assert raises("value.null") { let lost = add_entry(null) }
+    assert change_pair((1, 2))[0] == 5
+    assert raises("value.null") { let lost = change_pair(null) }
+    assert add_first(2, [1])[0] == 5
+    assert raises("numeric.division_by_zero") { let lost = add_first(0, null) }
+    assert raises("value.null") { let lost = add_first(2, null) }
+    assert pass_first(2, [1])[0] == 4
+    assert raises("numeric.division_by_zero") { let lost = pass_first(0, null) }
+    assert raises("value.null") { let lost = pass_first(2, null) }
+    let assigned = fill_at_call(null)
+    assert assigned[0] == 9 && assigned[1] == 2
+    let compounded = fill_compound(null)
+    assert compounded[0] == 10 && compounded[1] == 2
+}
+
+struct Link {
+    value: i64
+    tail: Link?
+}
+
+const fn change_tail(link: Link?) -> result<i64, error> {
+    var held = link
+    held.tail.value = 5
+    return ok(held.tail.value)
+}
+
+test recursive_and_fallible {
+    assert change_tail(Link(value: 1, tail: Link(value: 2, tail: null))) == ok(5)
+    let missing = change_tail(Link(value: 1, tail: null))
+    assert is_err(missing)
+    if is_err(missing) { assert missing.error.code == "value.null" }
+}
+
+fn update_state(tick: i64, const present: bool) -> i64 {
+    state s: P? = if present { P(x: 0) } else { null }
+    when modified(tick) {
+        s.x = tick
+        return s.x
+    }
+}
+
+test state_place {
+    assert eval update_state(tick: [3, 4], present: true) == [3, 4]
+    assert raises("value.null") { eval update_state(tick: [3], present: false) }
+}
