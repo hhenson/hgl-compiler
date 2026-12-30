@@ -1,8 +1,9 @@
 //! The name the hgraph target gives a struct (`hglrt::type_named`), apart
 //! from the nominal bundle a struct may not have (TYPE-9, #2906). The SDK
-//! case lives in `hgl_cli`'s `unbundled_structs`.
+//! case lives in `hgl_cli`'s `unbundled_structs`. Shared temporal schemas
+//! also need names and dependencies in the module header (TYPE-9, #2821).
 
-use super::emit;
+use super::{emit, emit_with, in_order, module};
 
 /// The text of the types header of the module `m`, whose source is `source`.
 fn types(source: &str) -> String {
@@ -166,4 +167,125 @@ fn a_struct_that_holds_a_type_is_named_without_a_delta() {
     for absent in ["d_::", "native_bundle<", "scalar_descriptor<"] {
         assert!(!types.contains(absent), "{absent}:\n{types}");
     }
+}
+
+/// TYPE-9: thirty-one distinct schemas, with two paths to each child.
+/// Expanding every path would make over a billion visits (#2821).
+fn shared_structs(leaf: &str) -> String {
+    let mut source = format!("module m\nstruct S0 {{ x: {leaf} }}\n");
+    for level in 1..=30 {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "struct S{level} {{\n    a: S{prev}\n    b: S{prev}\n}}\n"
+        ));
+    }
+    source.push_str("export feed rows() -> S30\nfn same() -> S30 => rows()\n");
+    source
+}
+
+/// TYPE-9: a required scalar leaf permits native bundles at every level.
+#[test]
+fn a_temporal_struct_reuses_the_schema_of_a_shared_child() {
+    let unit = module(&shared_structs("i64"));
+    assert!(
+        unit.contains("::hgraph::NativeTSB<::hgl::m_hgl::m_::S30_hgl>"),
+        "{unit}"
+    );
+}
+
+/// TYPE-9: an optional leaf makes every level nominal. The header must
+/// name large children once, with definitions before their uses (#2821).
+#[test]
+fn a_shared_nominal_schema_has_bounded_output() {
+    let mut source = shared_structs("i64?");
+    source.push_str("fn copies(all: list<S30>) -> list<S30> => all\n");
+    let emitted = emit(&[("m.hgl", &source)]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::header_path("m"))
+        .unwrap()
+        .text;
+    assert!(header.len() < 100_000, "header length {}", header.len());
+    assert!(header.contains("using schema_"));
+    assert!(header.contains("::hgraph::NominalTSB<"));
+    assert!(header.contains("::hgraph::TS<::hgraph::Optional<::hgraph::Int>>"));
+    for line in header
+        .lines()
+        .filter(|line| line.starts_with("using schema_"))
+    {
+        let (alias, _) = line.split_once(" = ").unwrap();
+        assert_eq!(header.matches(alias).count(), 1);
+        let name = alias.strip_prefix("using ").unwrap();
+        let first_use = header.find(&format!("::{name}")).expect("alias is used");
+        assert!(header.find(alias).unwrap() < first_use);
+    }
+}
+
+/// TYPE-9, TST-5: only the whole-result recorder in the test names the
+/// imported struct. Its alias in the header needs the foreign types first.
+#[test]
+fn a_test_only_schema_alias_includes_its_foreign_types() {
+    let mut source = shared_structs("i64?");
+    source.push_str("export fn sample(x: i64) -> S30 { when { } }\n");
+    let emitted = emit_with(
+        &[
+            ("m.hgl", &source),
+            (
+                "audit.hgl",
+                "module audit\nuse m as data\ntest silent { assert eval data::sample([1]) == [_] }\n",
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::header_path("audit"))
+        .unwrap()
+        .text;
+    in_order(
+        header,
+        &[
+            "#include \"type-m.h\"",
+            "using schema_",
+            "::hgl::m_hgl::m_::S",
+        ],
+    );
+}
+
+/// TYPE-3, TYPE-9: the refused declaration first asks for Wrap's schema.
+/// Only the surviving consumer can supply the concrete leaf registration.
+#[test]
+fn a_cached_schema_registers_the_leaf_after_its_first_consumer_is_pruned() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Base<T> { value: T }\n",
+            "struct Leaf<T> : Base<T> { id: i64 }\n",
+            "struct Wrap { part: Base<i64> }\n",
+            "fn warm(one: Wrap, bad: tuple<list<i64>, i64>?) -> i64 { when { return 1 } }\n",
+            "fn keep(one: Wrap) -> i64 { when { return 1 } }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported.len(), 1, "{:?}", emitted.reported);
+    assert!(emitted.reported[0].contains("tuple<list<i64>, i64>?"));
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == hgl_hgraph::header_path("m"))
+        .unwrap()
+        .text;
+    assert!(!header.contains("warm_hgl"));
+    assert!(header.contains("keep_hgl"), "{header}");
+    assert!(
+        header.contains("Leaf_hgl<::hgraph::Int>>::value_meta()"),
+        "{header}"
+    );
 }

@@ -327,6 +327,13 @@ pub(crate) fn output(
                 &mut header_providers,
             ));
         }
+        for piece in consumers() {
+            // TYPE-9, TST-5: an alias in the common header can name a
+            // foreign type used only by a test recorder or an application.
+            if !piece.schema_aliases.is_empty() {
+                named.extend(piece.types.iter().map(|(module, _)| *module));
+            }
+        }
         // TST-2: both the applied parent and the leaf must be reachable
         // in production for the registration to go in the shared header.
         let production_consumers = defined
@@ -386,6 +393,18 @@ pub(crate) fn output(
         named.remove(&index);
         append_type_includes(&mut header, program, &named);
         let namespace = module_namespace(path);
+        // TYPE-9: declare each surviving schema once before its first use.
+        let aliases: BTreeMap<_, _> = consumers()
+            .flat_map(|piece| &piece.schema_aliases)
+            .collect();
+        if !aliases.is_empty() {
+            let declared = namespace.trim_start_matches("::");
+            header.push_str(&format!("\nnamespace {declared}\n{{\n"));
+            for (index, schema) in aliases {
+                header.push_str(&format!("using schema_{index}_ = {schema};\n"));
+            }
+            header.push_str(&format!("}}  // namespace {declared}\n"));
+        }
         append_applied_leaves(&mut header, &namespace, &leaves);
         header.push_str(&declarations(
             namespace.trim_start_matches("::"),

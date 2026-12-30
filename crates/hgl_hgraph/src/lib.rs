@@ -550,7 +550,7 @@ fn transpile_with(
     // FN-3, UNIT-1: number specializations in emission order across all
     // modules. File IDs and byte offsets stay out of the generated units.
     let mut lift_numbers = std::collections::HashMap::new();
-    let written: Vec<emit::Written> = (0..program.modules.len())
+    let mut written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             let module_diagnostics = if Some(index) == core {
                 &mut unwritten_in_core
@@ -569,6 +569,7 @@ fn transpile_with(
             )
         })
         .collect();
+    emit::add_window_overloads(&mut written);
     let (output, blocking) = assemble::output(
         program,
         &written,

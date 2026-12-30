@@ -16,6 +16,16 @@ namespace hgl::demo_hgl::windows_hgl::m_
     return sum_hgl;
 }
 
+::hgraph::Int total_hgl([[maybe_unused]] const ::hglrt::window_samples<::hgraph::Int>& readings_hgl)
+{
+    [[maybe_unused]] ::hgraph::Int sum_hgl = 0;
+    for (const ::hgraph::Int& reading_hgl : readings_hgl)
+    {
+        sum_hgl = ::hglrt::add__i64_i64(sum_hgl, reading_hgl);
+    }
+    return sum_hgl;
+}
+
 // value_or_code(outcome: result<i64, error>) -> str (`const fn`), module demo.windows, line 17
 ::hgraph::Str value_or_code_hgl([[maybe_unused]] const ::hglrt::result<::hgraph::Int>& outcome_hgl)
 {
@@ -323,7 +333,7 @@ struct impl_
             {
                 return;
             }
-            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));
+            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));
             return;
         }
     };
@@ -782,7 +792,7 @@ struct impl_
         {
             if (::hglrt::fn_all_valid(readings_hgl))
             {
-                out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::window_value(readings_hgl)));
+                out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));
                 return;
             }
             out_.set(::hglrt::neg__i64(1));

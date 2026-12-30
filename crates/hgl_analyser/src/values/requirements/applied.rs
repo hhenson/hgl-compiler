@@ -241,6 +241,7 @@ pub(super) fn struct_applications(ty: &Type, found: &mut Vec<StructApplication>)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
         Type::Dict { key, value } => {
