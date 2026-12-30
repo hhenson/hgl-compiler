@@ -18,6 +18,21 @@ use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Parameter, Program, 
 use hgl_diagnostics::Location;
 use std::collections::BTreeSet;
 
+/// GEN-6d, FN-17: the first conversion wired immediately after a temporal
+/// candidate. A lifted value call converts inside its evaluation instead.
+pub(crate) fn first_result_step<'a>(program: &Program, expr: &'a Expr) -> Option<&'a Type> {
+    let ExprKind::Call {
+        callee,
+        lifted: false,
+        ..
+    } = &expr.kind
+    else {
+        return None;
+    };
+    let (_, steps) = result_steps(program, callee, &expr.ty);
+    steps.into_iter().next()
+}
+
 /// SVC-3, MESH-9: the path selects an instance during wiring and takes no run input.
 pub(crate) fn names_instance(kind: Option<DeclarationKind>, parameter: &Parameter) -> bool {
     matches!(

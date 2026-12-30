@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
-use hgl_analyser::{Detail, Type};
+use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
     Block, Call, Change, Constant, Flow, Hold, Pass, Source, StatementKind, Taken, Target, Tested,
@@ -147,7 +147,12 @@ impl Writer<'_> {
                 self.missing(at, "a result or child payload")
             }
             // TYPE-8. A boxed nullable has no scalar representation here.
-            K::Convert(_) if intrinsic.is_none() => self.missing(at, "a boxed nullable"),
+            K::Convert(_) if value.ty == Type::Scalar(Scalar::Any) => {
+                self.missing(at, "a boxed nullable")
+            }
+            K::Convert(_) if matches!(value.ty, Type::Nullable(_)) => {
+                self.missing(at, "a nullable with an unsupported payload type")
+            }
             K::Convert(of) => {
                 // EXPR-5, NUM-1. The numeric conversion widens to f64.
                 format!("({} as f64)", self.value(of, depth))

@@ -202,8 +202,10 @@ impl Builder<'_, '_> {
                 let unit = &self.site.program.modules[module];
                 // GEN-39c, GEN-40: the phase of a mesh or a dispatch is that of
                 // its default block, and another implementation may answer.
+                // GEN-6d: a contextual read follows the callback's success tag.
                 if unit.phases.get(index).copied().flatten() == Some(Phase::Node)
                     && !unit.declarations[index].kind.chooses_per_program()
+                    && crate::calls::first_result_step(self.site.program, input).is_none()
                     && matches!(unit.details.get(index),Some(Detail::Callable(signature)) if !signature.reference)
                 {
                     return Some(self.call(input, Held::default()).map(|operand| {
