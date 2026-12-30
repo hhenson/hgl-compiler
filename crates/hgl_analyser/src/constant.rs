@@ -1283,21 +1283,33 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
     {
         return Err(Fault::NotConstant);
     }
-    let key = name(key, scope)?.value;
-    let value = match given {
-        Some((_, pack))
-            if pack.forwarded_from.is_none()
-                && !pack.infer_from_arguments
-                && matches!(key, ConstantValue::Int(_) | ConstantValue::Str(_)) =>
-        {
-            ConstantValue::Bool(pack.member(&key).is_some())
-        }
-        _ => ConstantValue::PackKeyMembership {
+    let read = name(key, scope)?;
+    let pass_key = is_pack_key(key, scope);
+    if !read.ty().map_or(pass_key, |ty| {
+        matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+    }) {
+        // Leave the key diagnostic to the expression checker.
+        return Err(Fault::NotConstant);
+    }
+    let key = read.value;
+    let value = given
+        .and_then(|(_, pack)| known_pack_membership(pack, &key))
+        .unwrap_or_else(|| ConstantValue::PackKeyMembership {
             pack: *declared,
             key: Box::new(key),
-        },
-    };
+        });
     Ok(Typed::scalar(value, Scalar::Bool))
+}
+
+/// The GEN-17 predicate's value once both the keys and the tested key are known.
+pub(crate) fn known_pack_membership(
+    pack: &TypePackArgument,
+    key: &ConstantValue,
+) -> Option<ConstantValue> {
+    (pack.forwarded_from.is_none()
+        && !pack.infer_from_arguments
+        && matches!(key, ConstantValue::Int(_) | ConstantValue::Str(_)))
+    .then(|| ConstantValue::Bool(pack.member(key).is_some()))
 }
 
 /// A name: a generic value parameter, or a constant of a module. A
@@ -3213,6 +3225,7 @@ pub(crate) fn combined(
     fn needs_evaluation(value: &ConstantValue) -> bool {
         match value {
             V::Parameter { .. }
+            | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
             | V::Unary(..)
@@ -3627,6 +3640,7 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
+        | ConstantValue::PackKeyMembership { key: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => worked_out(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
@@ -3755,6 +3769,38 @@ pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -
         return value;
     }
     read.substituted(&|_| None)
+}
+
+/// Read a projected boolean dictionary lookup and any operation over it.
+/// GEN-17 can supply the boolean key only after pack projection.
+pub(crate) fn fold_projected_entries(
+    value: &ConstantValue,
+    program: &Program,
+) -> Option<ConstantValue> {
+    fn has_boolean_index(value: &ConstantValue) -> bool {
+        match value {
+            ConstantValue::Entry(base, key) => {
+                matches!(**key, ConstantValue::Bool(_)) || has_boolean_index(base)
+            }
+            ConstantValue::Field(base, _)
+            | ConstantValue::Unary(_, base)
+            | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
+            ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
+                has_boolean_index(left) || has_boolean_index(right)
+            }
+            _ => false,
+        }
+    }
+    (has_boolean_index(value)
+        && contains_query(value, &|part| matches!(part, ConstantValue::Named { .. })))
+    .then(|| {
+        let value = parts::read_out(value, program, &Constants::default());
+        if fails_when_given(&value, &|_| None) {
+            value
+        } else {
+            value.substituted(&|_| None)
+        }
+    })
 }
 
 /// Whether `value`, with what `given` gives each generic value parameter in
@@ -3923,8 +3969,9 @@ impl ConstantValue {
         self.substituted_with_types(given, &Clone::clone)
     }
 
-    /// Evaluate the constant after placing both ordinary generic values
-    /// and Type-valued descriptors, including those inside aggregates.
+    /// Evaluate the constant after placing ordinary generic values,
+    /// type descriptors, and pack-key predicates, including those inside
+    /// aggregates.
     pub(crate) fn substituted_with_types(
         &self,
         given: &dyn Fn(Location) -> Option<ConstantValue>,
@@ -3948,10 +3995,12 @@ impl ConstantValue {
         match self {
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
-            ConstantValue::PackKeyMembership { pack, key } => ConstantValue::PackKeyMembership {
-                pack: *pack,
-                key: Box::new(part(key)),
-            },
+            ConstantValue::PackKeyMembership { pack, key } => {
+                descriptor(&ConstantValue::PackKeyMembership {
+                    pack: *pack,
+                    key: Box::new(part(key)),
+                })
+            }
             ConstantValue::Unary(operator, operand) => {
                 let operand = part(operand);
                 let value = negated_or_not(*operator, &operand);

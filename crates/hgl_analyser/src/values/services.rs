@@ -419,7 +419,7 @@ impl<'a> Typer<'a> {
             program,
             (at, name),
             signature,
-            (own, given),
+            (own, given, type_packs),
             self.results.diagnostics,
         );
         crate::key_types::call_keys(

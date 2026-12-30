@@ -63,7 +63,8 @@ pub(crate) fn substitute(
             ConstantValue::InstanceTypeQuery { at, bindings } => {
                 specialize_query_bindings(*at, bindings, map, &|inner| *part(inner), resolve)
             }
-            _ => unreachable!("only a descriptor calls this projection"),
+            value @ ConstantValue::PackKeyMembership { .. } => value.clone(),
+            _ => unreachable!("only a type descriptor or pack predicate calls this projection"),
         };
         Constant {
             text: constant.text.clone(),
@@ -720,7 +721,27 @@ impl Program {
     }
 
     pub(crate) fn resolve_instance_type(&self, ty: Type) -> Type {
-        self.resolve_query_types(ty, &|at, args| self.instance_query_type(at, args))
+        fn fold_entries(program: &Program, ty: &mut Type) {
+            for_each_part(ty, &mut |part| match part {
+                TypePart::Type(ty) => fold_entries(program, ty),
+                TypePart::Constant(constant) => {
+                    if let Some(value) =
+                        crate::constant::fold_projected_entries(&constant.value, program)
+                    {
+                        constant.value = value;
+                    }
+                }
+            });
+        }
+        let mut ty = self.resolve_query_types(ty, &|at, args| self.instance_query_type(at, args));
+        if ty.any_part(&|_| false, &|constant| {
+            crate::type_facts::contains_query(&constant.value, &|part| {
+                matches!(part, ConstantValue::Bool(_))
+            })
+        }) {
+            fold_entries(self, &mut ty);
+        }
+        ty
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {

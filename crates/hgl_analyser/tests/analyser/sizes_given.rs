@@ -843,8 +843,52 @@ fn a_size_can_test_for_a_pack_key() {
         "    return 0\n}\n",
         "fn windows<...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], WIDTHS[FIRST in arg_keys(Ps)]> {\n",
         "    when { return 1 }\n}\n",
+        "const fn row_for<...Ps>(xs: ...Ps) -> list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
+        "const fn concrete() -> list<i64, 2>? => row_for(1)\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-17c: an open pack still requires an i64 or str key.
+#[test]
+fn a_size_rejects_a_boolean_pack_membership_key() {
+    let checked = module(concat!(
+        "const FIRST: bool = true\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    return 0\n}\n",
+    ));
+    assert!(
+        checked
+            .report
+            .contains("a pack membership key needs an `i64` index or a `str` name"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-17c, GEN-7, TYPE-10: use the selected dictionary entry when
+/// checking a concrete instance's local list size.
+#[test]
+fn a_pack_key_can_select_an_invalid_size_in_an_instance() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    return 0\n}\n",
+        "const fn concrete() -> i64 => width(1)\n",
+    ));
+    assert!(
+        checked.report.contains("a list's size is not negative")
+            && checked
+                .summary()
+                .iter()
+                .any(|line| line.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
 }
 
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
