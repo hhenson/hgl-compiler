@@ -743,16 +743,14 @@ fn constraint<'a>(
                     let atom = match &signature.generics[a].kind {
                         // GEN-3 and UNIT-13: compare the expression's
                         // value without changing the arithmetic it uses.
-                        GenericKind::Value(expected) => {
-                            value_constraint(
-                                (declaration, signature),
-                                operand,
-                                expected,
-                                equal,
-                                &scope,
-                            )
-                            .map(|value| Constraint::Value(a, Box::new(value), predicate))
-                        }
+                        GenericKind::Value(expected) => value_constraint(
+                            (declaration, signature),
+                            operand,
+                            expected,
+                            equal,
+                            &scope,
+                        )
+                        .map(|value| Constraint::Value(a, Box::new(value), predicate)),
                         _ => ty(operand).map(|ty| Constraint::Types(a, vec![ty], predicate)),
                     };
                     if atom.is_some() {
@@ -792,13 +790,9 @@ fn value_constraint(
     let tested = constant::typed(operand, None, scope).ok()?;
     tested.value.same(&tested.value).filter(|same| *same)?;
     let eligible = equal
-        && constant::value_offer_eligible(
-            scope.program,
-            declaration.kind,
-            operand,
-            false,
-            |at| signature.generics.iter().any(|generic| generic.at == at),
-        );
+        && constant::value_offer_eligible(scope.program, declaration.kind, operand, false, |at| {
+            signature.generics.iter().any(|generic| generic.at == at)
+        });
     let offered = if eligible {
         match constant::read(operand, Some(expected), scope) {
             Ok(value) if value.same(&value) == Some(true) => Offer::Value(value),
