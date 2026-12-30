@@ -492,6 +492,72 @@ const fn indirect<T>(x: T) -> any => pack(Envelope<T>(item: x))
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
 }
 
+/// GEN-8, UNIT-14, TYPE-8: the library owns the instance, but only the
+/// requesting application can see Grade and its equality. The run has
+/// no call edge to the instance.
+#[test]
+fn imported_standalone_instance_uses_the_requesting_application() {
+    let library = r#"module lib
+abstract struct Shape {}
+struct Envelope<T>: Shape { item: T }
+export const fn wrap<T>(x: T) -> any {
+    let value: Shape = Envelope<T>(item: x)
+    return value
+}
+"#;
+    for requester in ["p", "q"] {
+        let application = |name: &str| {
+            let declarations = if requester == name {
+                r#"use lib::{wrap}
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+instantiate wrap<Grade>"#
+            } else {
+                "use lib::{wrap}\ninstantiate wrap<i64>"
+            };
+            format!(
+                "application {name}\n{declarations}\nfn unrelated() -> i64 => 1\neval unrelated()\n"
+            )
+        };
+        let emitted = emit_with(
+            &[
+                ("lib.hgl", library),
+                ("p.hgl", &application("p")),
+                ("q.hgl", &application("q")),
+            ],
+            &hgl_hgraph::runtime::provides,
+        );
+        assert!(
+            emitted
+                .output
+                .files
+                .iter()
+                .any(|file| file.path == "modules/mod-lib.cpp"
+                    && file.text.contains("namespace i_::wrap_hgl")),
+            "the other application's instance must still be emitted"
+        );
+        assert_eq!(
+            emitted.reported.len(),
+            1,
+            "{requester} {:?}",
+            emitted.reported
+        );
+        assert!(
+            emitted.reported[0]
+                .contains("boxing `Shape` into `any` with declared equality for `Grade`"),
+            "{requester} {:?}",
+            emitted.reported
+        );
+        assert!(
+            emitted
+                .output
+                .applications
+                .iter()
+                .all(|app| app.blocked.is_none())
+        );
+    }
+}
+
 /// TST-1, TST-2, TYPE-8: a private leaf affects its own test without
 /// introducing a new operator candidate. All tests use the same helper.
 #[test]

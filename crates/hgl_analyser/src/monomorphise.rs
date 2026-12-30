@@ -1025,6 +1025,25 @@ impl Monomorphised {
         self.by_key.get(&key).copied()
     }
 
+    /// GEN-8, UNIT-14: resolve an explicit request with the same inputs
+    /// used to materialize it, including packs and the requesting scope.
+    pub fn find_request(
+        &self,
+        program: &Program,
+        request: &crate::InstantiationRequest,
+    ) -> Option<usize> {
+        let key = key(
+            program,
+            request.target,
+            &request.generics,
+            &request.type_packs,
+            &Captures::default(),
+            &[],
+            (&request.requirements, &[], request.test_candidates),
+        )?;
+        self.by_key.get(&key).copied()
+    }
+
     /// The position of the concrete instance this analysed call requests, including any
     /// captured argument types and keys (FN-8, GEN-10).
     pub fn find_call(

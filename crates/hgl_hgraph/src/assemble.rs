@@ -43,6 +43,8 @@ struct Blocks {
     /// For each instance of a generic declaration, in the order of
     /// [`Written::instances`].
     instances: Vec<Option<Diagnostic>>,
+    /// For each explicit instantiation in the requesting module (GEN-8).
+    requests: Vec<Option<Diagnostic>>,
 }
 
 /// UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
@@ -65,7 +67,7 @@ pub(crate) fn check_entry_boxes(
         Test(usize),
         Application,
         Declaration(usize),
-        Instance(usize),
+        Request(usize),
     }
 
     let shared = hgl_analyser::TestCandidateScope::shared(program);
@@ -89,12 +91,8 @@ pub(crate) fn check_entry_boxes(
                 _ => (production, None),
             };
             // GEN-2: follow the selected definitions, including constants.
-            // GEN-8: the root instance has no incoming call to record it.
+            // GEN-8: an explicit request uses its instance just like a call.
             let mut reached = BTreeSet::new();
-            if let Root::Instance(position) = kind {
-                let (of, suffix, _) = &module.instances[position];
-                reached.insert((index, *of, Some(suffix.clone())));
-            }
             follow_uses(
                 root.reach.uses.iter().cloned().collect(),
                 &mut reached,
@@ -133,8 +131,8 @@ pub(crate) fn check_entry_boxes(
                     check(Root::Declaration(of), &module.declarations[of]);
                 }
             }
-            for position in materialized(module) {
-                check(Root::Instance(position), &module.instances[position].2);
+            for (position, request) in module.requests.iter().enumerate() {
+                check(Root::Request(position), request);
             }
         }
         for (kind, report) in refusals {
@@ -143,7 +141,7 @@ pub(crate) fn check_entry_boxes(
                 Root::Test(test) => &mut module.tests[test],
                 Root::Application => module.application.as_mut().expect("application entry"),
                 Root::Declaration(of) => &mut module.declarations[of],
-                Root::Instance(position) => &mut module.instances[position].2,
+                Root::Request(position) => &mut module.requests[position],
             };
             root.reach.broken = Some(report.clone());
             if !diagnostics.as_slice().contains(&report) {
@@ -151,16 +149,6 @@ pub(crate) fn check_entry_boxes(
             }
         }
     }
-}
-
-/// GEN-8: the same explicit instances are roots for checking and output.
-fn materialized(module: &Written) -> impl Iterator<Item = usize> + '_ {
-    module.materialized.iter().filter_map(|(of, suffix)| {
-        module
-            .instances
-            .iter()
-            .position(|(decl, named, _)| decl == of && named == suffix)
-    })
 }
 
 /// The target's output for `program`, whose modules were written as
@@ -195,6 +183,7 @@ pub(crate) fn output(
             declarations: module.declarations.iter().map(&mut blocked).collect(),
             tests: module.tests.iter().map(&mut blocked).collect(),
             application: module.application.as_ref().and_then(&mut blocked),
+            requests: module.requests.iter().map(&mut blocked).collect(),
             instances: module
                 .instances
                 .iter()
@@ -235,10 +224,9 @@ pub(crate) fn output(
         }
         // GEN-8: clear instances explicitly requested by `instantiate`
         // survive as production roots without requiring a call or export.
-        for position in materialized(module) {
-            if blocked.instances[position].is_none() {
-                let (of, suffix, _) = &module.instances[position];
-                production.push((index, *of, Some(suffix.clone())));
+        for (request, block) in module.requests.iter().zip(&blocked.requests) {
+            if block.is_none() {
+                production.extend(request.reach.uses.iter().cloned());
             }
         }
         if include_tests {

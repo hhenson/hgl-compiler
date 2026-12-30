@@ -292,8 +292,10 @@ hgraph: partial
   keys, concrete descendants of an abstract struct, hoisted branch results
   and configuration arguments. Each test, application, project declaration
   and explicit instantiation checks boxes with the concrete leaves in its
-  own body and the selected definitions it reaches (GEN-8). Private leaf types,
-  arguments and applications count only where visible. Distinct applications
+  own body and the selected definitions it reaches. An imported instance
+  uses the requesting application’s visible types and equality candidates
+  (GEN-8, UNIT-14). Private leaf types, arguments and applications count
+  only where visible. Distinct applications
   of the same abstract parent are expanded along a path until a type repeats
   or the compiler refuses excessive growth (GEN-13d, OPS-2, TST-1, UNIT-14,
   #2083, #4393).

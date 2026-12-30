@@ -118,9 +118,9 @@ pub(crate) struct Written {
     /// (GEN-2): the declaration's position, the instance's suffix, and
     /// the piece, in the order the instances were asked for.
     pub(crate) instances: Vec<(usize, String, Piece)>,
-    /// Instances explicitly requested by an `instantiate` declaration (GEN-8),
-    /// kept as standalone production roots even without a call.
-    pub(crate) materialized: Vec<(usize, String)>,
+    /// GEN-8, UNIT-14: each explicit request is a root in its own module.
+    /// Its single use names the instance in the defining module.
+    pub(crate) requests: Vec<Piece>,
 }
 
 /// One top-level part of a module as it is written: a declaration or a
@@ -266,16 +266,18 @@ pub(crate) fn module(
         emitter.application();
         emitter.close()
     });
-    let materialized: Vec<(usize, String)> = emitter
-        .instanced
+    let requests = declared
+        .instantiation_requests
         .iter()
-        .filter(|(declaration, suffix, _)| {
-            instances
-                .declared(index, *declaration)
-                .iter()
-                .any(|instance| instance.suffix == *suffix && instance.materialized)
+        .filter_map(|request| {
+            let instance = instances.find_request(program, request)?;
+            let (owner, of) = request.target;
+            let mut root = Piece::default();
+            root.reach
+                .uses
+                .insert((owner, of, Some(instance.suffix.clone())));
+            Some(root)
         })
-        .map(|(declaration, suffix, _)| (*declaration, suffix.clone()))
         .collect();
     Written {
         window_readers: emitter.window_readers,
@@ -283,7 +285,7 @@ pub(crate) fn module(
         tests,
         application,
         instances: emitter.instanced,
-        materialized,
+        requests,
     }
 }
 
