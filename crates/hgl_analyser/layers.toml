@@ -253,6 +253,7 @@ results_writers = 1
 "obligations" = 14
 "store_keys" = 14
 "values/instance_checks" = 14
+"values/forwarding_walk" = 14
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
@@ -302,11 +303,6 @@ results_writers = 1
 "values/control" = 10
 "values/evals" = 2
 "values/node" = 1
-
-[exceptions."values/forwarded_packs"]
-"const_inputs" = 3
-"instance" = 1
-"store_keys" = 2
 
 [exceptions."values/instance_requests"]
 "instance" = 1

@@ -1,0 +1,43 @@
+module demo.nullable_delta_expectations
+# eval-run: compiler, 7 tests: hgraph must encode a null delta as a present trace cell and report unsupported payload cells (#4442).
+
+struct Quote { bid: i64 }
+
+fn scalar(x: i64) -> delta<i64?> {
+    when modified(x) && x < 0 { return delta<i64?>() }
+    when modified(x) && x > 0 { return delta<i64?>(value: x) }
+}
+
+fn atomic_quote(x: i64) -> delta<atomic<Quote?>> {
+    when modified(x) && x < 0 { return delta<atomic<Quote?>>() }
+}
+
+# TST-5, TST-6, TST-7, TYPE-16: a null delta is a publication and a gap is silence.
+test scalar_null {
+    assert eval scalar(x: [0, -1]) == [_, null]
+    assert eval scalar(x: [0s: 0, 1s: -1]) == [1s: null]
+}
+
+test scalar_silence_is_null {
+    assert eval scalar(x: [0]) == [null]
+}
+
+test scalar_null_is_silence {
+    assert eval scalar(x: [-1]) == [_]
+}
+
+test atomic_null {
+    assert eval atomic_quote(x: [0, -1]) == [_, null]
+}
+
+test atomic_silence_is_null {
+    assert eval atomic_quote(x: [0]) == [null]
+}
+
+test atomic_null_is_silence {
+    assert eval atomic_quote(x: [-1]) == [_]
+}
+
+test scalar_payload {
+    assert eval scalar(x: [7]) == [7]
+}
