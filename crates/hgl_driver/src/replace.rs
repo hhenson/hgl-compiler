@@ -34,7 +34,9 @@
 
 use hgl_analyser::hir::{Argument, ExprKind};
 use hgl_analyser::written::WrittenView;
-use hgl_analyser::{Argument as GenericArgument, Detail, ParsedFile, Program, RUN_CONFIG, Type};
+use hgl_analyser::{
+    Argument as GenericArgument, Detail, ImportKind, ParsedFile, Program, RUN_CONFIG, Type,
+};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, SyntaxKind, SyntaxNode};
@@ -320,21 +322,21 @@ impl EntryCall {
 /// `.sell` is a member of the `Side` the call made `T`, and `3` the
 /// `f64` it made it (EXPR-5).
 ///
-/// The text is each argument as a message writes it, which the
-/// application's file may have no name for, or another meaning for:
-/// the caller checks that the application reads as it did with the
-/// text written, before it relies on it.
+/// Named types use the application's imports (UNIT-2). The caller checks
+/// that the application reads as it did with the text written, before
+/// relying on a spelling that may be unavailable or shadowed.
 pub(crate) fn inferred_generics(
     files: &[ParsedFile],
     program: &Program,
     path: &str,
 ) -> Option<(u32, String)> {
-    let run = program
-        .modules
+    let application = program.modules.iter().find(|module| module.path == path)?;
+    let run = application.run_body.as_ref()?;
+    let imports = &application
+        .files
         .iter()
-        .find(|module| module.path == path)?
-        .run_body
-        .as_ref()?;
+        .find(|file| file.file == run.call.at.file)?
+        .imports;
     let entry = EntryCall::of(program, path)?;
     if entry.generics.is_empty() {
         return None;
@@ -355,10 +357,23 @@ pub(crate) fn inferred_generics(
     let name = call
         .children()
         .find(|node| node.kind() == SyntaxKind::NameExpr)?;
-    let written: Vec<String> = entry
+    let alias = |module, name: &str| {
+        if imports.iter().any(|import| {
+            import.module == Some(module)
+                && import.kind == ImportKind::Selective
+                && import.name == name
+        }) {
+            return None;
+        }
+        imports
+            .iter()
+            .find(|import| import.module == Some(module) && import.kind == ImportKind::Alias)
+            .map(|import| import.name.as_str())
+    };
+    let written: Vec<_> = entry
         .generics
         .iter()
-        .map(|given| given.to_string())
+        .map(|given| given.display_with_aliases(&alias).to_string())
         .collect();
     Some((
         u32::from(name.text_range().end()),
@@ -465,6 +480,20 @@ pub(crate) fn replaced(
         given,
         close: run.call.at.span.end.saturating_sub(1),
     };
+    // RUN-2: a replacement is "a constant checked against the type it
+    // replaces", and a function is no constant (FN-1, FN-17).
+    for Replacement { name, .. } in arguments {
+        if matches!(
+            signature.parameters[entry.place(name)?].ty,
+            Type::Function(_)
+        ) {
+            return Err(format!(
+                "{} takes a function for `{name}`, and a replacement is a constant: the run \
+                 statement gives the function",
+                entry.owner
+            ));
+        }
+    }
     entry.changes(root, arguments, &mut changes)?;
 
     // RUN-6: the configuration what starts the application supplies,
@@ -608,8 +637,8 @@ mod comparison;
 mod tests {
     use super::*;
 
-    /// A module with an entry that takes two arguments and one that
-    /// takes none.
+    /// A module with an entry that takes two arguments, one that takes
+    /// none, a generic one and one that takes a function.
     const TICKS: &str = concat!(
         "module demo.ticks\n",
         "export fn counted(const upto: i64, const every: duration = 1s) -> i64 {\n",
@@ -625,6 +654,10 @@ mod tests {
         "export fn echo<T>(const value: T) -> T {\n",
         "    yield 1s: value\n",
         "}\n",
+        "export const fn square(n: i64) -> i64 => n * n\n",
+        "export fn applied(g: const fn(i64) -> i64, const n: i64) -> i64 {\n",
+        "    yield 1s: g(n)\n",
+        "}\n",
     );
 
     /// The statements of an application that ends with the lines
@@ -633,7 +666,7 @@ mod tests {
     /// the message that says why they are not.
     fn rewritten(statements: &str, arguments: &[&str], config: &[&str]) -> Result<String, String> {
         let application = format!(
-            "application demo.app\nuse demo.ticks::{{counted, once, echo}}\n\
+            "application demo.app\nuse demo.ticks::{{counted, once, echo, square, applied}}\n\
              const opening: datetime = @2026-01-05T09:30:00Z\n{statements}\n"
         );
         let mut sources = SourceMap::new();
@@ -889,6 +922,22 @@ mod tests {
         assert_eq!(
             rewritten("eval once()", &["upto=3"], &[]).unwrap_err(),
             "the entry `once` has no parameter `upto`: it has none"
+        );
+    }
+
+    /// RUN-2, FN-1: a replacement is "a constant checked against the type
+    /// it replaces", and what a function parameter takes is no constant. The
+    /// entry's other arguments are replaced as they are for any entry.
+    #[test]
+    fn a_function_the_entry_takes_is_not_replaced() {
+        assert_eq!(
+            rewritten("eval applied(square, 3)", &["g=square"], &[]).unwrap_err(),
+            "the entry `applied` takes a function for `g`, and a replacement is a constant: the \
+             run statement gives the function"
+        );
+        assert_eq!(
+            rewritten("eval applied(square, 3)", &["n=4"], &[]).unwrap(),
+            "eval applied(square, (4))"
         );
     }
 

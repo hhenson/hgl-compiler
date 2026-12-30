@@ -1934,6 +1934,8 @@ fn a_capture_returns_the_designation_of_its_call() {
         "argument_prices",
         "inner",
         "nested_prices",
+        "inner_kept",
+        "nested_kept",
         "inner_same",
         "nested_argument",
         "failed_prices",

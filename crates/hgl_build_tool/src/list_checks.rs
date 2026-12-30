@@ -117,6 +117,7 @@ const STATIC: &[Check] = &[
             "list_checks::long_steps_need_the_list_checks",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "list_checks::sdk_lists_partition_the_previous_gate",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
@@ -243,7 +244,7 @@ const STATIC: &[Check] = &[
         program: Program::Lib,
         tests: &[
             "natives::tests::every_entry_is_a_native_candidate_of_core",
-            "natives::tests::the_list_of_operations_says_which_bodies_raise",
+            "natives::tests::every_rust_body_has_one_operation",
             "natives::tenors::each_native_has_edges_and_seeded_cases",
         ],
     },
@@ -647,6 +648,18 @@ fn release_paths_select_the_release_note_check() {
             "check-release-notes does not run for {wanted}"
         );
     }
+}
+
+/// The split keeps every case of the pre-split gate exactly once (#4146).
+#[test]
+fn sdk_lists_partition_the_previous_gate() {
+    let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
+    let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let previous = include_str!("list_checks/sdk_gate_4146.txt");
+    let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
+    names.sort_unstable();
+    assert_eq!(names, previous.lines().collect::<Vec<_>>());
+    assert_eq!(integration.lines().count(), 4);
 }
 
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).

@@ -429,16 +429,9 @@ impl Emitter<'_> {
         // invalidated (END-4: "The transition to invalid notifies active
         // subscribers"). Where the body changes an input's activity
         // (END-5), each input is asked whether it is active.
-        let mut changes = false;
-        hgl_analyser::hir::walk_statements(&body.statements, &mut |value| {
-            changes |= matches!(
-                value.kind,
-                ExprKind::Endpoint {
-                    operation: EndpointOperation::Activate | EndpointOperation::Passivate,
-                    ..
-                }
-            );
-        });
+        let changes = [EndpointOperation::Activate, EndpointOperation::Passivate]
+            .into_iter()
+            .any(|operation| hgl_lower::nodes::changes_activity(&body.statements, operation));
         let mut woken: Vec<String> = inputs
             .iter()
             .filter(|local| changes || active.contains(local))

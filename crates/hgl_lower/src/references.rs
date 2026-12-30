@@ -1682,7 +1682,8 @@ impl<'a> RefUseAnalysis<'a> {
             }
             Step::Reduction(fold) => {
                 // EXPR-2: as written, and the captures after them.
-                let mut written = [&fold.list, &fold.seed];
+                let mut written = vec![&fold.list];
+                written.extend(&fold.seed);
                 written.sort_by_key(|parent| parent.position);
                 for parent in written {
                     self.read_result(&parent.binding.from, run, locals, demand);
@@ -2025,6 +2026,10 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             Wired::Capture { capture, .. } => {
+                // ERR-8, EXPR-2: the option is evaluated before the inputs.
+                if let Some(restart) = &capture.restart {
+                    self.read_node(restart, run, locals, demand);
+                }
                 let mut mapped = Vec::with_capacity(capture.inputs.len());
                 for input in &capture.inputs {
                     mapped.push(self.result_node(&input.from, run, locals, demand));
@@ -2883,9 +2888,11 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::Receive {
-                max_burst, call, ..
+                max_burst: option,
+                call,
+                ..
             } => {
-                for value in max_burst.iter().chain(std::iter::once(call)) {
+                for value in option.iter().chain(std::iter::once(call)) {
                     self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
                 }
             }
@@ -2944,7 +2951,11 @@ impl<'a> RefUseAnalysis<'a> {
             // ERR-7, FN-16: `.value` passes on the designation that the call
             // returns. A projection of it is made outside the boundary, and
             // `.error` is an endpoint of the boundary's own.
-            ExprKind::Capture { call, .. } => {
+            ExprKind::Capture { call, restart, .. } => {
+                // ERR-8, EXPR-2: the restart option is evaluated before the call.
+                if let Some(option) = restart {
+                    self.collect_hir_expr(option, None, None, locals, result_type, false, demand);
+                }
                 let passes = self.call_designates(call);
                 let returned = ref_target.filter(|_| passes);
                 self.collect_hir_expr(call, returned, None, locals, result_type, false, demand);
