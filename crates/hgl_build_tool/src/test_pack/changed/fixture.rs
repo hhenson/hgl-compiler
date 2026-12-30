@@ -16,3 +16,12 @@ fn selected() -> std::io::Result<()> {
 fn ignored() {
     panic!("ignored fixture should never run");
 }
+
+#[test]
+fn earlier_in_discovery_order() {
+    assert_eq!(helper(), 1);
+}
+
+fn helper() -> usize {
+    1
+}

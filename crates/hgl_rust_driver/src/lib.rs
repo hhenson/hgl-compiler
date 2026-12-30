@@ -238,8 +238,12 @@ fn run_tests(
         return print_cases(&chosen, Err("the target gave it no outcome"), record, json);
     }
     // The workspace's lock is held until the last test has ended.
-    let built = Workspace::open(arguments.keep.as_deref(), source_paths)
-        .and_then(|workspace| Ok((workspace.build(output, arguments.jobs)?, workspace)));
+    let built = Workspace::open(arguments.keep.as_deref(), source_paths).and_then(|workspace| {
+        Ok((
+            workspace.build(output, arguments.jobs, arguments.optimisation)?,
+            workspace,
+        ))
+    });
     match built {
         Ok((built, workspace)) => {
             let jobs = arguments.jobs.map(|jobs| jobs.to_string());

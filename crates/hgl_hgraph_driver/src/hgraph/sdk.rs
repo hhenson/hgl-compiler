@@ -44,6 +44,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use hgl_driver::target::Optimisation;
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -103,6 +104,9 @@ pub(super) const FLAGS: &str = "HGL_CPP_FLAGS";
 /// The file a prepared toolchain's description is kept in. It is
 /// written last: a directory that holds it is ready.
 const DESCRIPTION: &str = "description.json";
+
+/// The shared settings before a program's precompiled header is built.
+const BASE_DESCRIPTION: &str = "base-description.json";
 
 const TOOLCHAINS: &str = "toolchains";
 const TOOLCHAIN_MARKER: &str = ".hgl-toolchain";
@@ -261,7 +265,17 @@ fn cmake_ninja(ninja: &Path, _: &Path) -> Result<PathBuf, String> {
 
 /// A version of what is made for a toolchain: raised when what this
 /// driver makes changes, so that what an older `hgl` made is not used.
-const FORMAT: u32 = 7;
+const FORMAT: u32 = 9;
+
+/// The compiler flag for a generated program's optimisation level.
+fn optimisation_flag(level: Optimisation) -> String {
+    match level {
+        Optimisation::None => "-O0",
+        Optimisation::Normal => "-O2",
+        Optimisation::Full => "-O3",
+    }
+    .to_string()
+}
 
 /// The family of compilers a platform builds the hgraph target with
 /// (`docs/hgraph-target.md`): GCC on Linux, Apple clang on macOS. Each way
@@ -509,7 +523,7 @@ pub(super) struct Toolchain {
     ninja: Option<PathBuf>,
     /// The selected `ld.lld`'s version, empty if it reports none.
     lld: Option<String>,
-    /// What `HGL_CPP_FLAGS` adds, and for a debug build `-O0 -g`.
+    /// What `HGL_CPP_FLAGS` adds, preceded by the flags of a debug build.
     flags: Vec<String>,
     /// True for a debug build: generated units and the runtime library
     /// are built for debugging, whichever build of hgraph's libraries
@@ -569,9 +583,10 @@ impl Toolchain {
     ) -> Result<Toolchain, String> {
         let mut toolchain = Toolchain::with(hgraph, no_pch, interrupt)?;
         if debug {
-            toolchain
-                .flags
-                .extend(["-O0".to_string(), "-g".to_string()]);
+            toolchain.flags.splice(
+                ..0,
+                [optimisation_flag(Optimisation::None), "-g".to_string()],
+            );
             toolchain.debug = true;
         }
         Ok(toolchain)
@@ -733,8 +748,12 @@ impl Toolchain {
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
         // Two runs that both find the toolchain unprepared make it once.
         let held = lock(&directory)?;
-        let described = directory.join(DESCRIPTION);
-        if let Some(description) = self.prepared(cache, key) {
+        let described = directory.join(if self.no_pch {
+            DESCRIPTION
+        } else {
+            BASE_DESCRIPTION
+        });
+        if let Some(description) = read_cached_description(&described) {
             return Ok(description);
         }
         let cmake = which::which("cmake").map_err(|_| {
@@ -766,7 +785,6 @@ impl Toolchain {
         if kept.is_some() {
             library::add_run_paths(&mut description.link, &description.libraries);
         }
-        description.header = self.precompile(&directory, &description, &held, interrupt)?;
         description.save(&described)?;
         Ok(description)
     }
@@ -774,7 +792,29 @@ impl Toolchain {
     /// Reads a toolchain that has already been prepared. Its description
     /// is published by an atomic rename after preparation succeeds.
     pub(super) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
-        let description = cached_description(&toolchain_directory(cache, key))?;
+        self.prepared_in(&toolchain_directory(cache, key))
+    }
+
+    /// Reads the settings used to build a cached program.
+    pub(super) fn prepared_program(
+        &self,
+        cache: &Path,
+        key: &str,
+        level: Optimisation,
+    ) -> Option<Description> {
+        if !self.no_pch && level != Optimisation::None {
+            return self.prepared_in(&toolchain_directory(cache, key).join(level.name()));
+        }
+        let mut description = self.prepared(cache, key)?;
+        if level != Optimisation::None {
+            *description.compile.first_mut()? = optimisation_flag(level);
+        }
+        Some(description)
+    }
+
+    /// Read the description only if its precompiled header is ready too.
+    fn prepared_in(&self, directory: &Path) -> Option<Description> {
+        let description = cached_description(directory)?;
         match &description.header {
             None if self.no_pch => Some(description),
             Some(header) if !self.no_pch => {
@@ -974,6 +1014,48 @@ impl Toolchain {
         .iter()
         .map(|directory| directory.display().to_string())
         .collect();
+        // Put defaults before CMake's flags, which include the expert overrides.
+        description.compile.splice(
+            ..0,
+            [
+                optimisation_flag(Optimisation::None),
+                "-ffp-contract=off".to_string(),
+            ],
+        );
+        Ok(description)
+    }
+
+    /// Selects the generated program's flags and the matching runtime header.
+    /// The SDK description and linked runtime library are shared across levels.
+    pub(super) fn optimised_description(
+        &self,
+        cache: &Path,
+        key: &str,
+        mut description: Description,
+        level: Optimisation,
+        interrupt: &Interrupt,
+    ) -> Result<Description, String> {
+        if level != Optimisation::None {
+            let flag = description.compile.first_mut().ok_or_else(|| {
+                "the cached C++ toolchain description has no optimisation setting".to_string()
+            })?;
+            *flag = optimisation_flag(level);
+        }
+        if self.no_pch {
+            return Ok(description);
+        }
+        let mut directory = toolchain_directory(cache, key);
+        if level != Optimisation::None {
+            directory.push(level.name());
+        }
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
+        let held = lock(&directory)?;
+        if let Some(cached) = self.prepared_in(&directory) {
+            return Ok(cached);
+        }
+        description.header = self.precompile(&directory, &description, &held, interrupt)?;
+        description.save(&directory.join(DESCRIPTION))?;
         Ok(description)
     }
 
@@ -1638,8 +1720,12 @@ fn mark_toolchain(directory: &Path) -> Result<(), String> {
 
 /// Reads a finished description from a regular file in the cache entry.
 fn cached_description(directory: &Path) -> Option<Description> {
-    let path = directory.join(DESCRIPTION);
-    if !local_regular_file(&path) {
+    read_cached_description(&directory.join(DESCRIPTION))
+}
+
+/// Reads a cached description without following a link to another file.
+fn read_cached_description(path: &Path) -> Option<Description> {
+    if !local_regular_file(path) {
         return None;
     }
     read_description(&fs::read_to_string(path).ok()?)
@@ -3102,8 +3188,21 @@ mod tests {
             fs::write(header.with_extension(family.precompiled_extension()), "").unwrap();
             assert!(normal.prepared(root, &key).is_some());
             assert!(plain.prepared(root, &key).is_none());
-            fs::remove_file(&header).unwrap();
+            let optimised = directory.join("normal");
+            fs::create_dir(&optimised).unwrap();
+            fs::rename(&described, optimised.join(super::DESCRIPTION)).unwrap();
             assert!(normal.prepared(root, &key).is_none());
+            assert!(
+                normal
+                    .prepared_program(root, &key, super::Optimisation::Normal)
+                    .is_some()
+            );
+            fs::remove_file(&header).unwrap();
+            assert!(
+                normal
+                    .prepared_program(root, &key, super::Optimisation::Normal)
+                    .is_none()
+            );
         }
     }
 
@@ -3374,7 +3473,14 @@ mod tests {
             std::os::unix::fs::symlink("../store", cache.join(super::TOOLCHAINS)).unwrap();
         }
         let out = project.path().join("build");
-        let workspace = Workspace::open(Some(&out), &[], &cache, false).unwrap();
+        let workspace = Workspace::open(
+            Some(&out),
+            &[],
+            &cache,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let header = out.join("version.h");
         fs::write(&header, "first").unwrap();
         let key = || toolchain.try_key(&cache).unwrap();

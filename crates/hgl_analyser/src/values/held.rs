@@ -3,7 +3,7 @@
 //! read the list of its values (TYPE-9, TYPE-11); and what a trace holds
 //! (TST-3). Part of the typing pass ([`super`]).
 
-use crate::declared::names_parameter;
+use crate::declared::{MemberTypes, names_parameter};
 use crate::hir;
 use crate::hir::ExprKind;
 use crate::key_types::UnstableFloats;
@@ -20,6 +20,7 @@ use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
+use crate::substitution::{WEIGHT, weight};
 use crate::type_facts::stays_atomic;
 use crate::type_values::TypeStorageLimit;
 
@@ -67,22 +68,27 @@ pub(super) fn candidate_holds_connection<'a>(
     program: &Program,
     signature: &'a Signature,
     pack_entries: impl Iterator<Item = &'a Type>,
-) -> bool {
-    signature
+) -> Result<bool, TypeStorageLimit> {
+    let types = signature
         .result
         .iter()
         .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
         // GEN-10: a heterogeneous pack keeps its entries separately.
         .chain(pack_entries)
-        .filter(|ty| !matches!(ty, Type::Endpoint(_)))
-        .any(|ty| non_ordinary(program, ty))
+        .filter(|ty| !matches!(ty, Type::Endpoint(_)));
+    for ty in types {
+        if non_ordinary(program, ty)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// GEN-1a, TYPE-12: true where a window or an `atomic` stands outside a
 /// `delta`, which asks what TYPE-16 asks. A struct's argument stands where
 /// its fields have the parameter. An `atomic<U>` that may yet normalize
 /// to U is left to the caller that knows U (TYPE-9).
-pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
+pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
     outside_a_delta(
         program,
         ty,
@@ -102,15 +108,53 @@ pub(super) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
 /// `Recent`, is no part of what is published (TYPE-14). A type is left as it
 /// is while a generic parameter still decides.
 pub fn omission_removed<'t>(program: &Program, ty: &'t Type) -> &'t Type {
-    match ty.omission_removed() {
-        Type::Nullable(payload)
-            if payload.any_part(&|part| declared(program, part).is_some(), &|_| false)
-                && (connection_in_ordinary(program, payload)
-                    || struct_with_a_window(program, payload).is_some()) =>
-        {
-            payload
+    checked_omission_removed(program, ty).unwrap_or(ty)
+}
+
+/// TYPE-14: determine whether the outer question mark denotes omission.
+/// An incomplete field walk cannot decide between omission and a null.
+fn checked_omission_removed<'t>(
+    program: &Program,
+    ty: &'t Type,
+) -> Result<&'t Type, TypeStorageLimit> {
+    let present = ty.omission_removed();
+    if let Type::Nullable(payload) = present
+        && payload.any_part(&|part| declared(program, part).is_some(), &|_| false)
+        && (connection_in_ordinary(program, payload)
+            || struct_with_a_window(program, payload)?.is_some())
+    {
+        return Ok(payload);
+    }
+    Ok(present)
+}
+
+/// UNIT-8, GEN-13: check the omission boundary of each declared temporal
+/// input before body typing can use its nullable type to bind a null.
+pub(crate) fn check_omission_limits(
+    program: &Program,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    use crate::program::{DeclarationKind, Role};
+
+    for module in &program.modules {
+        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
+            if declaration.kind.role() != Some(Role::Temporal)
+                && declaration.kind != DeclarationKind::Operator
+            {
+                continue;
+            }
+            let Detail::Callable(signature) = detail else {
+                continue;
+            };
+            for parameter in &signature.parameters {
+                if !parameter.constant
+                    && parameter.pack.is_none()
+                    && checked_omission_removed(program, &parameter.ty).is_err()
+                {
+                    diagnostics.emit(crate::key_types::storage_limit(parameter.at));
+                }
+            }
         }
-        other => other,
     }
 }
 
@@ -134,8 +178,11 @@ pub(super) fn marks_omission(program: &Program, ty: &Type) -> bool {
 }
 
 /// TYPE-12: a connection can also be hidden in a declared field.
-fn non_ordinary(program: &Program, ty: &Type) -> bool {
-    connection_in_ordinary(program, ty) || struct_with_a_window(program, ty).is_some()
+fn non_ordinary(program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
+    if connection_in_ordinary(program, ty) {
+        return Ok(true);
+    }
+    Ok(struct_with_a_window(program, ty)?.is_some())
 }
 
 /// GEN-1a.3: pass over an alternative that becomes no result type. The
@@ -148,17 +195,21 @@ pub(super) fn listed_output(
 ) -> Result<Option<Type>, TypeStorageLimit> {
     let ty = project(written);
     let limited = Cell::new(false);
+    let non_ordinary_here = |ty: &Type| {
+        non_ordinary(program, ty).unwrap_or_else(|_| {
+            limited.set(true);
+            true
+        })
+    };
     let invalid = |part: &Type| match part {
-        Type::Result { value, error } => {
-            non_ordinary(program, value) || non_ordinary(program, error)
-        }
+        Type::Result { value, error } => non_ordinary_here(value) || non_ordinary_here(error),
         Type::Nullable(inner) | Type::Atomic(inner) | Type::RollingWindow { value: inner, .. } => {
-            non_ordinary(program, inner)
+            non_ordinary_here(inner)
         }
         // TYPE-1, TYPE-14: a dictionary's value may be temporal, its key
         // must be an ordinary, non-nullable, stable value.
         Type::Set(key) | Type::Dict { key, .. } => {
-            non_ordinary(program, key)
+            non_ordinary_here(key)
                 || matches!(key.as_ref(), Type::Nullable(_))
                 || program.holds_unstable_float(key).unwrap_or_else(|_| {
                     limited.set(true);
@@ -386,7 +437,10 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
 /// `ty` is taken as the value held first, so a window given as a struct's
 /// argument is its list: `Box<rolling_window<i64, 2>>` is a
 /// `Box<list<i64>>`, and is one.
-pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
+pub(super) fn struct_with_a_window(
+    program: &Program,
+    ty: &Type,
+) -> Result<Option<Type>, TypeStorageLimit> {
     // TYPE-12: this walk skips delta fields. Even if delta<T> needs the
     // original argument, a sibling field of type T holds the list.
     let held = Reading {
@@ -394,6 +448,17 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
         purpose: Purpose::OrdinaryFields,
     }
     .value(ty);
+    written_struct_with_a_window(program, &held)
+}
+
+/// TYPE-12: finds a window in a struct's instantiated fields before
+/// converting a connection to its held value. Fields already rejected for
+/// recursion are excluded from projection.
+pub(crate) fn written_struct_with_a_window(
+    program: &Program,
+    ty: &Type,
+) -> Result<Option<Type>, TypeStorageLimit> {
+    let recursive_fields = &program.rejected_recursive_fields;
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
     let structs = RefCell::new(Vec::new());
@@ -417,20 +482,58 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
             &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }),
         )
     };
-    window_in(&held);
-    // A struct may hold itself (TYPE-6), so each is looked at once. One that
-    // grows through its own arguments stops at the bounds of an instance's
-    // key (GEN-13).
+    window_in(ty);
+    // TYPE-6, GEN-13: visit each distinct instance, bounding its type
+    // weight, key and number of applications per declaration.
+    let mut seen = ListedInstances::default();
     let mut next = 0;
     loop {
-        let structure = structs.borrow().get(next).cloned()?;
+        let Some(application) = structs.borrow().get(next).cloned() else {
+            return Ok(None);
+        };
         next += 1;
-        if struct_key(&structure).is_none() {
+        if weight(&application) > WEIGHT {
             continue;
         }
-        let fields = program.field_types(&structure).unwrap_or_default();
-        if fields.iter().any(&window_in) {
-            return Some(structure);
+        let Some(StructKey {
+            id: owner,
+            arguments,
+            widths,
+            key,
+        }) = struct_key(&application)
+        else {
+            continue;
+        };
+        if !seen.enter(owner, (key, widths.clone()))? {
+            continue;
+        }
+        let Some(read) = structure(program, owner) else {
+            continue;
+        };
+        let has_window = if read
+            .members
+            .iter()
+            .any(|member| recursive_fields.contains(&(owner, member.at)))
+        {
+            // Avoid projecting a rejected recursive field even once. Its
+            // computed arguments may grow before the next instance check.
+            read.members
+                .iter()
+                .enumerate()
+                .filter(|(_, member)| !recursive_fields.contains(&(owner, member.at)))
+                .filter_map(|(index, _)| {
+                    program.specialized_member(read, arguments, widths.as_deref(), index)
+                })
+                .any(|field| window_in(&field))
+        } else {
+            program
+                .field_types(&application)
+                .iter()
+                .flatten()
+                .any(&window_in)
+        };
+        if has_window {
+            return Ok(Some(application));
         }
     }
 }
