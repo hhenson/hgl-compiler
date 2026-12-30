@@ -304,10 +304,20 @@ fn check_ordinary_inputs(
         let ty = program
             .written_of(input.owner, input.used)
             .map_or(&input.ty, |written| &written.ty);
-        if (values::connection_in_ordinary(program, ty)
-            || values::written_struct_with_a_window(program, ty).is_some())
-            && reported.insert((input.at, input.rule))
-        {
+        let invalid = if values::connection_in_ordinary(program, ty) {
+            true
+        } else {
+            match values::written_struct_with_a_window(program, ty) {
+                Ok(window) => window.is_some(),
+                Err(_) => {
+                    if reported.insert((input.at, "GEN-13")) {
+                        diagnostics.emit(key_types::storage_limit(input.at));
+                    }
+                    continue;
+                }
+            }
+        };
+        if invalid && reported.insert((input.at, input.rule)) {
             if input.rule == "TYPE-14" {
                 let body = store.owner(input.owner);
                 for parent in body.parents.ancestors(key.term()) {

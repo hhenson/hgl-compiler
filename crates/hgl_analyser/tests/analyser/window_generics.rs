@@ -185,7 +185,11 @@ fn a_generic_result_cannot_hide_a_window_in_a_struct() {
 #[test]
 fn a_generic_result_does_not_expand_a_rejected_recursive_field() {
     for declaration in [
-        "struct Link<const N: i64> { tail: Link<N + 1>? = null }\n",
+        concat!(
+            "struct Link<const N: i64> { tail: Link<N + 1>? = null }\n",
+            "struct Tag<const K: Type> { value: i64 }\n",
+            "const fn probe(x: Tag<type(empty<Link<0>>())>) -> bool => true\n",
+        ),
         concat!(
             "abstract struct Base<T> { tail: T? = null }\n",
             "struct Link<const N: i64>: Base<Link<N + 1>> { }\n",

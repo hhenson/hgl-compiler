@@ -357,13 +357,16 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
         purpose: Purpose::OrdinaryFields,
     }
     .value(ty);
-    written_struct_with_a_window(program, &held)
+    written_struct_with_a_window(program, &held).ok().flatten()
 }
 
 /// TYPE-12: finds a window in a struct's instantiated fields before
 /// converting a connection to its held value. Fields already rejected for
 /// recursion are excluded from projection.
-pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
+pub(crate) fn written_struct_with_a_window(
+    program: &Program,
+    ty: &Type,
+) -> Result<Option<Type>, TypeStorageLimit> {
     let recursive_fields = &program.rejected_recursive_fields;
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
@@ -390,10 +393,13 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
     };
     window_in(ty);
     // TYPE-6, GEN-13: visit each distinct instance, bounding its type
-    // weight and key without limiting how many structs may be visited.
+    // weight, key and number of applications per declaration.
+    let mut seen = ListedInstances::default();
     let mut next = 0;
     loop {
-        let application = structs.borrow().get(next).cloned()?;
+        let Some(application) = structs.borrow().get(next).cloned() else {
+            return Ok(None);
+        };
         next += 1;
         if weight(&application) > WEIGHT {
             continue;
@@ -402,11 +408,14 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
             id: owner,
             arguments,
             widths,
-            ..
+            key,
         }) = struct_key(&application)
         else {
             continue;
         };
+        if !seen.enter(owner, (key, widths.clone()))? {
+            continue;
+        }
         let Some(read) = structure(program, owner) else {
             continue;
         };
@@ -433,7 +442,7 @@ pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Opti
                 .any(&window_in)
         };
         if has_window {
-            return Some(application);
+            return Ok(Some(application));
         }
     }
 }

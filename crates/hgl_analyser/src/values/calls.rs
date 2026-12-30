@@ -1652,7 +1652,8 @@ impl<'a> Typer<'a> {
             let pack_types =
                 pack.map(|pack| PackTypes::new(&signature.generics, std::slice::from_ref(pack)));
             let program = self.env.program;
-            let unfit = |position: &Type, result: bool| {
+            let mut limit_reached = false;
+            let mut unfit = |position: &Type, result: bool| {
                 if matches!(position, Type::Endpoint(_)) || !mentions(position, &[generic.at]) {
                     return false;
                 }
@@ -1666,8 +1667,19 @@ impl<'a> Typer<'a> {
                 } else {
                     return false;
                 };
-                connection_in_ordinary(program, &placed)
-                    || (result && written_struct_with_a_window(program, &placed).is_some())
+                if connection_in_ordinary(program, &placed) {
+                    return true;
+                }
+                if !result {
+                    return false;
+                }
+                match written_struct_with_a_window(program, &placed) {
+                    Ok(window) => window.is_some(),
+                    Err(_) => {
+                        limit_reached = true;
+                        true
+                    }
+                }
             };
             let rejected = if value {
                 inputs().any(|input| unfit(input, false))
@@ -1677,6 +1689,10 @@ impl<'a> Typer<'a> {
                     matches!(input, Type::Function(function) if function.value && function.types().any(|ty| unfit(ty, false)))
                 })
             };
+            if limit_reached {
+                self.results.diagnostics.emit(crate::key_types::storage_limit(at));
+                return;
+            }
             if !rejected {
                 continue;
             }
