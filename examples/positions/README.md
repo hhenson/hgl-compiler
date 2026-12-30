@@ -634,6 +634,25 @@ test a_feed_switch_keeps_an_uninterrupted_session {
 }
 ```
 
+A trial price follows the chosen instrument ([EXPR-15][expressions]).
+When the desk switches to MSFT, AAPL returns to its market price.
+Switching back removes MSFT because the feed had no price for it.
+
+```hgl
+# EXPR-15, GEN-21g. The desk marks one instrument at a trial price.
+fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str, f64> {
+    var marked = prices
+    marked[instrument] = trial
+    return marked
+}
+
+test a_trial_price_follows_the_instrument {
+    assert eval trial_prices(
+        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+    ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:

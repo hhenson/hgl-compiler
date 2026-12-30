@@ -167,7 +167,16 @@ test unrequested_graph_callback_results {
 const fn generic_apply<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 const fn identity<T>(x: T) -> T => x
 
+# GEN-7b, FN-17: both the function and its input have the selected type.
+operator need<T>(f: const fn(T) -> T, a: T) -> T
+impl const fn need(f: const fn(i64) -> i64, a: i64) -> i64 => f(a) + 1
+impl const fn need(f: const fn(f64) -> f64, a: f64) -> f64 => f(a) + 2.0
+
+const fn relay<T>(f: const fn(T) -> T, a: T) -> T requires T in {i64, f64} => need(f, a)
+
 test unrequested_plain_function_results {
+    assert relay(identity, 3) == 4
+    assert relay(identity, 3.5) == 5.5
     let negative = generic_apply(neg_, 3)
     assert negative == -3
     assert generic_apply(fn(x) => x * 10, 3) == 30

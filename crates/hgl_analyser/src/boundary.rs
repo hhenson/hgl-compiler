@@ -100,6 +100,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidates/public_conditions.rs",
     "values/candidates/slices.rs",
     "values/candidates/tag_tests.rs",
+    "values/candidates/tests.rs",
     "values/reports.rs",
     "values/readings.rs",
     "values/candidate_contracts.rs",
@@ -156,6 +157,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirements/options.rs",
     "values/requirements/pack_instances.rs",
     "values/requirements/pack_keys.rs",
+    "values/requirements/pack_predicates.rs",
     "values/requirements/rejections.rs",
     "values/requirements/solving.rs",
     "values/requirements/stated.rs",
@@ -203,6 +205,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "hgl_program/lookup.rs",
     // Slice 6: instance reads.
     "values/tables.rs",
+    "values/instance_checks.rs",
     "values/instance_requests.rs",
     "obligations.rs",
     "instance.rs",
@@ -331,6 +334,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidates/public_conditions.rs", 0),
     ("values/candidates/slices.rs", 0),
     ("values/candidates/tag_tests.rs", 0),
+    ("values/candidates/tests.rs", 0),
     ("values/reports.rs", 0),
     ("values/readings.rs", 0),
     ("values/candidate_contracts.rs", 0),
@@ -388,6 +392,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/requirements/options.rs", 0),
     ("values/requirements/pack_instances.rs", 0),
     ("values/requirements/pack_keys.rs", 0),
+    ("values/requirements/pack_predicates.rs", 0),
     ("values/requirements/rejections.rs", 0),
     ("values/requirements/solving.rs", 0),
     ("values/requirements/stated.rs", 0),
@@ -436,6 +441,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
+    ("values/instance_checks.rs", 0),
     ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),
