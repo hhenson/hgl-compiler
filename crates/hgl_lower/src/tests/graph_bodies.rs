@@ -42,6 +42,7 @@ fn node(x: f64) -> f64 {
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 128,
+    total: usize::MAX,
     depth: 16,
     growth: 16,
 };

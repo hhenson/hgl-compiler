@@ -10,6 +10,7 @@ use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
+use super::lifting::reference_connection;
 use super::operands::SourceUse;
 use super::operands::written_default_at;
 use super::{Selected, Typer, Written};
@@ -823,23 +824,8 @@ impl<'a> Typer<'a> {
             let read = self.read_source(&value, Some(&parameter.ty));
             let read = self.fit(read, &parameter.ty, &format!("the option `{word}`"));
             if self.category(&read) == ValueCategory::Connection {
-                self.results.diagnostics.emit(error(
-                    Category::Phase,
-                    codes::CONNECTION_AS_CONSTANT,
-                    value.at(),
-                    format!(
-                        "the option `{word}` of `{}` is fixed when the graph is built, and this \
-                         is a connection",
-                        name.text
-                    ),
-                    if mesh {
-                        "MESH-9"
-                    } else if word == INTERFACE_PATH {
-                        "SVC-3"
-                    } else {
-                        "SVC-7"
-                    },
-                ));
+                let report = reference_connection(&name.text, mesh, word, value.at());
+                self.results.diagnostics.emit(report);
                 continue;
             }
             if mesh && word != INTERFACE_PATH {

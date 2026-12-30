@@ -260,7 +260,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
 
     /// Takes a key and its entry out, if it is there: `remove(out, key)`.
     pub fn remove(&mut self, key: K) {
-        if self.edit().remove(&key) {
+        if self.stored().slots().member(&key).is_some() && self.edit().remove(&key) {
             self.settle();
         }
     }

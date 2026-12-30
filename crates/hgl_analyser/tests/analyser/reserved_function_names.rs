@@ -1,8 +1,132 @@
 //! UNIT-10 reserves activation-form names on function declarations.
+//! It also reserves the type query's name on functions and operators.
 
 use crate::common;
 
 use common::check;
+
+/// UNIT-10 and TYPE-18 reserve `type` on callable declarations.
+#[test]
+fn the_type_query_reserves_function_and_operator_names() {
+    let checked = check(&[
+        (
+            "generic.hgl",
+            "module generic_query\nconst fn type<T>(x: T) -> T => x\n",
+        ),
+        (
+            "operator.hgl",
+            "module operator_query\noperator type(x: i64) -> i64\nimpl const fn type(x: i64) -> i64 => x\n",
+        ),
+        (
+            "temporal.hgl",
+            "module temporal_query\nfn type(x: i64) -> i64 => x\n",
+        ),
+        (
+            "value.hgl",
+            "module value_query\nconst fn type(x: i64) -> i64 => x\n",
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "generic.hgl:2:10 name/name.reserved UNIT-10",
+            "operator.hgl:2:10 name/name.reserved UNIT-10",
+            "temporal.hgl:2:4 name/name.reserved UNIT-10",
+            "value.hgl:2:10 name/name.reserved UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-10 and UNIT-12 allow ordinary values and types named `type`.
+#[test]
+fn only_a_function_typed_parameter_conflicts_with_the_type_query() {
+    let checked = check(&[
+        (
+            "binding.hgl",
+            concat!(
+                "module bindings\n",
+                "const type: i64 = 2\n",
+                "struct Record { type: i64 }\n",
+                "const fn keep(type: i64) -> i64 => Record(type: type).type\n",
+                "const fn apply(type: const fn(i64) -> i64) -> i64 => 1\n",
+            ),
+        ),
+        (
+            "enum.hgl",
+            "module enum_query\nenum type { first, second }\n",
+        ),
+        (
+            "struct.hgl",
+            "module struct_query\nstruct type { x: i64 }\n",
+        ),
+        (
+            "channel.hgl",
+            "module channel_query\nchannel type(command: str) -> i64\n",
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["binding.hgl:5:16 name/name.duplicate UNIT-12"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-17 and UNIT-5 require distinct names within each signature.
+#[test]
+fn a_function_type_rejects_a_repeated_parameter_name() {
+    let checked = check(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn by_place(g: const fn(x: i64, x: i64) -> i64) -> i64 => g(1, 2)\n",
+            "const fn distinct(g: const fn(x: i64, y: i64) -> i64) -> i64 => g(x: 1, y: 2)\n",
+            "const fn unnamed(g: const fn(i64, i64) -> i64) -> i64 => g(1, 2)\n",
+            "const fn two(x: i64, x: i64) -> i64 => x\n",
+        ),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:39 name/name.duplicate UNIT-5",
+            "m.hgl:5:22 name/name.duplicate UNIT-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-15 reserves the activation form in aliases, as ERR-13 does for
+/// result forms.
+#[test]
+fn imports_cannot_alias_a_reserved_activation_or_result_form() {
+    let checked = check(&[
+        ("lib.hgl", "module lib\nexport const fn one() -> i64 => 1\n"),
+        (
+            "activation.hgl",
+            "module activation\nuse lib as scheduled\nconst fn a() -> i64 => scheduled::one()\n",
+        ),
+        (
+            "result.hgl",
+            "module result_alias\nuse lib as ok\nconst fn a() -> i64 => ok::one()\n",
+        ),
+        (
+            "ordinary.hgl",
+            "module ordinary_alias\nuse lib as helpers\nconst fn a() -> i64 => helpers::one()\n",
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "activation.hgl:2:12 name/name.duplicate UNIT-15",
+            "result.hgl:2:12 name/name.duplicate ERR-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
 
 /// Value functions, temporal phases, native declarations and test helpers
 /// all use the name of their function declaration (UNIT-10, TIME-9).
