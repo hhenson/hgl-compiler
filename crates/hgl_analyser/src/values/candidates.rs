@@ -124,8 +124,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    default_fails, defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
-    unsaid, widening_input,
+    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list, unsaid,
+    widening_input,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
@@ -1410,7 +1410,8 @@ impl<'a> Typer<'a> {
         };
         let read =
             self.candidate_default_constant(tried.implementation(reading), generic, found, &asked)?;
-        let fails = read.fails(&own, found);
+        let known = (self.env.program, &self.constants);
+        let fails = read.fails(&own, found, known);
         Some((read.constant, fails))
     }
 
@@ -3687,13 +3688,13 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let known = (program, &self.constants);
-            let Some(fails) = crate::constant::unvalued_when_given(&value, &given, known) else {
+            let Some(unvalued) = crate::constant::unvalued_when_given(&value, &given, known) else {
                 continue;
             };
-            let (code, why) = crate::constant::Refused::for_a_call(fails);
+            let (code, why) = unvalued.for_a_call();
             let operator_name =
                 &program.modules[operator.module].declarations[operator.declaration].name;
-            return Some(error(
+            return Some(unvalued.placed_in(error(
                 Category::Type,
                 code,
                 Location::new(self.env.file, node.span()),
@@ -3703,7 +3704,7 @@ impl<'a> Typer<'a> {
                     constant_text(node)
                 ),
                 "GEN-8",
-            ));
+            )));
         }
         None
     }

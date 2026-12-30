@@ -2328,8 +2328,9 @@ impl Reader<'_> {
             let text = walk::text(body, *default);
             let rejected =
                 |why: NoDefault| why.report((&forms[position].1.text, &text), "type", at_name);
-            let value = if crate::constant::fails_when_given(value, &given) {
-                self.diagnostics.emit(rejected(NoDefault::Fails));
+            let known = (self.program, &self.constants);
+            let value = if let Some(why) = crate::constant::default_failure(value, &given, known) {
+                self.diagnostics.emit(rejected(why));
                 ConstantValue::Unknown
             } else {
                 value.substituted(&given)

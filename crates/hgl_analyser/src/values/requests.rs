@@ -11,7 +11,7 @@ use super::fit::{
     fitted_input_pattern, fixed_list_for_parameter, negated, no_context, open, placed, whole,
 };
 use super::held::held_type;
-use super::inference::{defaulted_argument, infer_from_place, mentions, widening_input};
+use super::inference::{Misfit, defaulted_argument, infer_from_place, mentions, widening_input};
 use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
@@ -107,7 +107,8 @@ pub(super) enum Unfit {
     StorageLimit,
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
-    /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
+    /// GEN-2d, GEN-8c: the default, `text`, has no value for what the call
+    /// gives.
     Fails {
         generic: usize,
         text: String,
@@ -550,7 +551,8 @@ impl<'a> Typer<'a> {
                 .is_some_and(|ty| mentions(ty, &[generic.at]))
             {
                 let read = self.read_default(default, ty, (&own_generics, &found));
-                if let Some(why) = read.fault_of_constant(&own_generics, &found) {
+                let known = (self.env.program, &self.constants);
+                if let Some(why) = read.fault_of_constant(&own_generics, &found, known) {
                     return Requested::rejected(Unfit::Fails {
                         generic: *index,
                         text: read.constant.text,
@@ -576,7 +578,9 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let resolved = placed(substitute_within(declared, &map), &own_generics);
-            if let Some(Err(described)) = self.unfit_default(&default, &resolved, declared) {
+            if let Some(Err(Misfit::Type(described))) =
+                self.unfit_default(&default, &resolved, declared)
+            {
                 return Requested::rejected(Unfit::Mismatch {
                     generic: index,
                     described,

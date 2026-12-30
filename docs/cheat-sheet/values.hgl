@@ -637,6 +637,17 @@ test a_nullable_generic_value {
     assert has_limit<null>() == false
 }
 
+# GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
+const fn price_of<const book: dict<str, i64>>(side: str) -> i64 => book[side]
+const fn levels<const sizes: set<i64>>() -> i64 => len(sizes)
+
+test braces_as_generic_values {
+    assert price_of<{"bid": 3, "ask": 4}>("ask") == 4
+    assert price_of("bid", book: {"bid": 3}) == 3
+    assert levels<{1, 2}>() == 2
+    assert levels<{1,}>() == 1
+}
+
 test collections_in_value_code {
     let sizes = [1, 2]
     let more = [3]

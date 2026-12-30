@@ -2196,10 +2196,18 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 match constant {
-                    ConstantValue::List(items) => Self::pass_count(items.len()),
+                    ConstantValue::List(items) | ConstantValue::Set(items, _) => {
+                        Self::pass_count(items.len())
+                    }
                     ConstantValue::StringSet(items) => Self::pass_count(items.len()),
                     _ => None,
                 }
+            }
+            // A substituted dictionary has the parameter's spelling too.
+            (ExprKind::Pairs(items), Type::Dict { .. })
+                if node.view().ungrouped().aggregate().is_none() =>
+            {
+                Self::pass_count(items.len())
             }
             (ExprKind::Pairs(items), ty @ Type::Dict { value, .. }) => {
                 for pair in node.view().ungrouped().entries() {

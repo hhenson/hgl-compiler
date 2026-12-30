@@ -17,7 +17,8 @@ use crate::values::shared_packs::dictionary_entries;
 /// Other parts keep their resolved values, including an implied enum member
 /// whose nominal identity was resolved at the public parameter.
 pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantValue) -> bool {
-    match (public, fitted) {
+    let both = (public, fitted);
+    match both {
         (ConstantValue::Int(_), ConstantValue::Float(_)) => true,
         (ConstantValue::List(public), ConstantValue::List(fitted))
         | (ConstantValue::Tuple(public), ConstantValue::Tuple(fitted)) => {
@@ -26,6 +27,17 @@ pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantV
                     .iter()
                     .zip(fitted)
                     .all(|(public, fitted)| widens_default_literals(public, fitted))
+        }
+        // EXPR-9: the two readings of one literal may hold their entries in
+        // different orders, so each stands beside the one written where it is.
+        (ConstantValue::Set(public, here), ConstantValue::Set(fitted, there))
+        | (ConstantValue::Dict(public, here), ConstantValue::Dict(fitted, there))
+            if here.len() == public.len() && public.len() == fitted.len() =>
+        {
+            let fitted: HashMap<_, _> = there.iter().zip(fitted).collect();
+            here.iter().zip(public).all(|(at, public)| {
+                (fitted.get(at)).is_some_and(|fitted| widens_default_literals(public, fitted))
+            }) || both.0.same(both.1) == Some(true)
         }
         _ => public.same(fitted) == Some(true),
     }
@@ -715,5 +727,54 @@ impl<'a> Typer<'a> {
             .into_iter()
             .find(|value| sides.contains(value))
             .unwrap_or(neither)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_source::{SourceMap, Span};
+
+    use super::*;
+
+    /// EXPR-5, EXPR-9: a set and a dictionary widen entry by entry, also
+    /// where the `f64` reading holds them in another order than the `i64`
+    /// one does: `1e16` stands after `15.0`, and 10000000000000000 before 15.
+    #[test]
+    fn entries_in_braces_widen_where_they_are_written() {
+        let file = SourceMap::new()
+            .add("m.hgl", "{15, 10000000000000000}")
+            .expect("a short source is taken");
+        let at = |start| Location::new(file, Span::new(start, start + 1));
+        let places = |from: u32| vec![at(from), at(from + 4)];
+        fn entries(members: &[ConstantValue]) -> Vec<ConstantValue> {
+            let entry = |key: &ConstantValue| {
+                ConstantValue::Tuple(vec![key.clone(), ConstantValue::Bool(true)])
+            };
+            members.iter().map(entry).collect()
+        }
+        let whole = [15, 10_000_000_000_000_000].map(ConstantValue::Int);
+        let wide = [15.0, 1e16].map(ConstantValue::Float);
+        let other = [ConstantValue::Int(15), ConstantValue::Int(7)];
+        for (public, fitted, another) in [
+            (
+                ConstantValue::set(whole.to_vec(), places(1)),
+                ConstantValue::set(wide.to_vec(), places(1)),
+                ConstantValue::set(other.to_vec(), places(1)),
+            ),
+            (
+                ConstantValue::dictionary(entries(&whole), places(1)),
+                ConstantValue::dictionary(entries(&wide), places(1)),
+                ConstantValue::dictionary(entries(&other), places(1)),
+            ),
+        ] {
+            assert!(widens_default_literals(&public, &fitted));
+            assert!(!widens_default_literals(&fitted, &public));
+            assert!(!widens_default_literals(&public, &another));
+        }
+        // One constant written at two places is itself.
+        let (one, again) = [1, 9]
+            .map(|from| ConstantValue::set(whole.to_vec(), places(from)))
+            .into();
+        assert!(widens_default_literals(&one, &again));
     }
 }

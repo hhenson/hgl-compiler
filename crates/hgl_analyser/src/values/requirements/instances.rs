@@ -2461,7 +2461,7 @@ pub(super) fn argument_fails(
         for constant in computed(argument, declared) {
             let known = (program, constants);
             let unvalued = crate::constant::unvalued_when_given(&constant.value, &given, known);
-            let Some(fails) = unvalued else {
+            let Some(unvalued) = unvalued else {
                 continue;
             };
             let parameter = parameters.get(index).map_or_else(
@@ -2472,8 +2472,8 @@ pub(super) fn argument_fails(
             // names an earlier parameter is no constant for the call instead.
             let taken =
                 matches!(argument, Argument::Constant(_)) && call.defaulted.contains(&index);
-            let (code, why) = crate::constant::Refused::for_a_call(fails);
-            let code = if taken {
+            let (code, why) = unvalued.for_a_call();
+            let code = if taken && !matches!(unvalued, crate::constant::Unvalued::Repeats(_)) {
                 codes::GENERIC_ARGUMENT_CONSTANT
             } else {
                 code
@@ -2491,13 +2491,15 @@ pub(super) fn argument_fails(
                 Argument::NoResult => continue,
             };
             return Some(
-                error(Category::Type, code, call.at, what, "GEN-8").with_related(
-                    call.at,
-                    format!(
-                        "`{callee}` is called here, with the generic arguments this call gives \
+                unvalued
+                    .placed_in(error(Category::Type, code, call.at, what, "GEN-8"))
+                    .with_related(
+                        call.at,
+                        format!(
+                            "`{callee}` is called here, with the generic arguments this call gives \
                          the function it calls"
+                        ),
                     ),
-                ),
             );
         }
     }
