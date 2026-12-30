@@ -1,6 +1,6 @@
 module demo.trace_choices
 
-# eval-run: compiler, 5 tests: Check publication reads before boxing and checked reads of optional recordings.
+# eval-run: compiler, 6 tests: Check publication reads before boxing and the C++ storage of optional recordings.
 # TST-16, CTRL-10, TYPE-8: the selected recording is a publication list
 # before the value function receives it as any.
 fn pass(x: i64) -> i64 => x
@@ -26,6 +26,24 @@ test optional_binding {
     let absent = if false { seen }
     assert matches_first(saved)
     assert raises("value.null") { matches_first(absent) }
+}
+
+# TST-16, TYPE-9, TYPE-16: the recording retains the result wrapper
+# even when the publication cell alone cannot identify it.
+fn batch(v: i64) -> atomic<list<i64>> { when { return [v, 9] } }
+fn list_change(change: delta<list<i64>>) -> delta<list<i64>> {
+    when modified(change) { return delta_value(change) }
+}
+const fn same_publications(x: any, y: any) -> bool => x == y
+
+test optional_collection_results {
+    let seen = eval batch([1])
+    let saved = if true { seen }
+    let alias = saved
+    assert same_publications(alias, seen)
+    let change = eval list_change([delta<list<i64>>(updated: [0: 3], size_modified: 1)])
+    let selected = if true { change }
+    assert same_publications(selected, change)
 }
 
 test conditional {

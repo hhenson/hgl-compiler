@@ -214,6 +214,37 @@ test optional_binding {
     );
 }
 
+/// CTRL-10, TST-16, TYPE-9, TYPE-16: the optional and the run use
+/// identical recording arguments even when the cell loses a wrapper.
+#[test]
+fn optional_recordings_keep_atomic_and_delta_results() {
+    let cpp = written(
+        "fn batch(v: i64) -> atomic<list<i64>> { when { return [v, 9] } }
+fn changed(xs: list<i64>) -> delta<list<i64>> {
+    when modified(xs) { return delta_value(xs) }
+}
+const fn accept(x: any) -> bool => true
+test collections {
+    let seen = eval batch([1])
+    let saved = if true { seen }
+    let alias = saved
+    assert accept(alias)
+    let changes = if true { eval changed([[1]]) }
+    assert accept(changes)
+}",
+    );
+    for wrapper in ["atomic_trace", "list_delta"] {
+        let result = format!("::hglrt::{wrapper}<::hglrt::list<::hgraph::Int>>");
+        let optional = format!("::std::optional<::hglrt::testing::Recording<{result}>>");
+        assert!(
+            cpp.contains(&format!("testing::evaluate<{result}>(")),
+            "{cpp}"
+        );
+        assert!(cpp.contains(&optional), "{cpp}");
+    }
+    assert!(!cpp.contains("testing::Recording<::hglrt::list<"), "{cpp}");
+}
+
 /// CTRL-10, TST-4, TST-16: a block with just a tail preserves the
 /// trace binding and the harness's first-mismatch report.
 #[test]

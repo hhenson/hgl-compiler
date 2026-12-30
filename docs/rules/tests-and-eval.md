@@ -308,7 +308,9 @@ analyser: done
 hgraph: partial
 
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
-  An inferred optional recording is checked for presence before extracting its publications (CTRL-10, ERR-12).
+  An inferred optional recording keeps the run's result type through aliases,
+  including atomic and delta results, and is checked for presence before
+  extracting its publications (CTRL-10, TYPE-9, TYPE-16, ERR-12).
   A dictionary of windows passes the arrival for each updated key and an empty
   dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
   A list, a fixed list and a tuple of windows pass each position's arrival

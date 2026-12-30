@@ -464,9 +464,9 @@ test conditional {
     assert!(crate::print::lowered(&lowered).contains("let seen#0 = value expression"));
 }
 
-/// TST-14, TST-16: an alias needs the recording's result and diagnostic
-/// place. As in a_refused_run_prints_its_reason, simulate a refused eval
-/// and check that neither binding asks the target to write a trace type.
+/// CTRL-10, TST-14, TST-16: aliases and optional bindings follow the
+/// recording's result and diagnostic place. A refused eval supplies
+/// no recording type to any of them.
 #[test]
 fn trace_aliases_follow_the_run_even_when_refused() {
     let source = "module m
@@ -474,6 +474,8 @@ fn pass(x: i64) -> i64 => x
 test copied {
     let seen = eval pass([1])
     let saved = seen
+    let selected = if true { saved }
+    let alias = selected
     assert saved == seen
 }
 ";
@@ -489,12 +491,17 @@ test copied {
     let [
         Stmt::Declare { local: seen, .. },
         Stmt::Declare { local: saved, .. },
+        Stmt::Declare {
+            local: selected, ..
+        },
+        Stmt::Declare { local: alias, .. },
         ..,
     ] = body.statements.as_slice()
     else {
-        panic!("expected a binding and its alias");
+        panic!("expected a recording, an optional choice and their aliases");
     };
-    for &local in [seen, saved] {
+    let bindings = [seen, saved, selected, alias];
+    for &local in bindings {
         let origin = plan.trace_origin(local, &body.locals).unwrap();
         assert_eq!(origin.kind, TraceKind::Recording);
         assert_eq!(origin.at, run.call_at);
@@ -507,7 +514,7 @@ test copied {
         instance: None,
     });
     let plan = runs.test(module, test).unwrap();
-    for &local in [seen, saved] {
+    for &local in bindings {
         assert!(plan.trace_origin(local, &body.locals).is_none());
     }
 }

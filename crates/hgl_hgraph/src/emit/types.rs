@@ -19,12 +19,13 @@
 //! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
 //!
-//! Test-local optional recordings are written by [`Emitter::written_type`].
+//! Test-local optional recordings are written by [`Emitter::storage_type`].
 //! Other temporal types have no ordinary value type here.
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::types::{fixed_list_size, is_nullable, unwidened, visit_applied_structs};
+use hgl_lower::runs::{TestPlan, TraceOrigin};
+use hgl_lower::types::{fixed_list_size, is_optional_trace, visit_applied_structs};
 
 use super::Emitter;
 use super::composites;
@@ -265,18 +266,28 @@ pub(super) fn enum_member(
 }
 
 impl Emitter<'_> {
-    /// The C++ type of `ty`, or, for one not written yet, the reason
-    /// reported at `at` and `None`.
-    pub(super) fn written_type(&mut self, ty: &Type, at: Location) -> Option<String> {
-        // CTRL-10, TST-16: a missing arm can leave a test-local recording
-        // absent. Keep the recording until the value call reads it.
-        if is_nullable(ty)
-            && let Some(result) = unwidened(ty).trace_payload()
+    /// CTRL-10, TST-16: an optional recording needs the same template
+    /// arguments as the eval that produced it, before TYPE-16 took its delta.
+    pub(super) fn storage_type(
+        &mut self,
+        ty: &Type,
+        at: Location,
+        origin: impl FnOnce(&TestPlan) -> Option<TraceOrigin<'_>>,
+    ) -> Option<String> {
+        if is_optional_trace(ty)
+            && let Some(plan) = self.test.and_then(|test| self.runs.test(self.module, test))
+            && let Some(source) = origin(plan)
         {
-            let (_, types) = self.trace_types(&result, at)?;
+            let (_, types) = self.trace_types(source.ty, source.at)?;
             let recording = names::testing("Recording");
             return Some(format!("::std::optional<{recording}<{types}>>"));
         }
+        self.written_type(ty, at)
+    }
+
+    /// The C++ type of `ty`, or, for one not written yet, the reason
+    /// reported at `at` and `None`.
+    pub(super) fn written_type(&mut self, ty: &Type, at: Location) -> Option<String> {
         if self.refuses_native(ty, at) {
             return None;
         }
