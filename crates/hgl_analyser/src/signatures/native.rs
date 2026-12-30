@@ -5,7 +5,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::Predicate;
 use crate::body::{BodyStore, Slot, Term, Use, walk};
-use crate::constant::{self, Constants, Scope};
+use crate::constant::{self, ConstantSubstitution, Constants, Scope};
 use crate::declare::NativeCompletions;
 use crate::declared::{same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
