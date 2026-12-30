@@ -149,3 +149,57 @@ fn a_tuple_index_that_fails_is_a_constant_failure() {
         checked.report
     );
 }
+
+/// EXPR-6, GEN-8, GEN-13, TYPE-14: both calls must read the lifted
+/// comparison, with a separate instance for its negation.
+#[test]
+fn negated_boxed_comparison_keeps_its_key_and_read() {
+    use super::{NONE, body, first_call, instance_called_by};
+    use hgl_analyser::hir::{BinaryOperator, ExprKind, Stmt, UnaryOperator};
+    use hgl_analyser::instance_set::GenericArg;
+
+    let checked = module(
+        r#"const fn missing<T>() -> T? => null
+const I: i64? = missing<i64>()
+const S: str? = missing<str>()
+const A: any? = I
+const B: any? = S
+const fn get_flag<const X: bool>() -> bool => X
+const fn same() -> bool => get_flag<(A == B)>()
+const fn different() -> bool => get_flag<(!(A == B))>()"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let key = |name| {
+        let (_, _, arguments, _) = first_call(body(&checked, name));
+        GenericArg::of(&checked.program, &arguments[0])
+            .text()
+            .unwrap_or_else(|| panic!("missing key for {name}"))
+    };
+    let comparison = key("same");
+    assert_eq!(key("different"), format!("not({comparison})"));
+
+    for name in ["same", "different"] {
+        let instance = instance_called_by(&checked, body(&checked, name));
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = instance.statements.last()
+        else {
+            panic!("expected a return from {name}");
+        };
+        let comparison = match &value.kind {
+            ExprKind::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+            } if name == "different" => operand,
+            ExprKind::Binary { .. } if name == "same" => value,
+            kind => panic!("expected negation, got {kind:?}"),
+        };
+        assert!(matches!(
+            comparison.kind,
+            ExprKind::Binary {
+                operator: BinaryOperator::Equal,
+                ..
+            }
+        ));
+    }
+}

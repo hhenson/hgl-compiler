@@ -24,6 +24,7 @@ use crate::{
 const MANIFEST: &str = "target/debug/programs.json";
 
 mod changed;
+mod fixtures;
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -42,6 +43,8 @@ pub(crate) enum PackCommand {
     },
     /// Run tests from the build's NUL-delimited list of changed paths.
     Changed,
+    /// Check changed HGL fixture programs with the packed compiler.
+    CheckFixtures,
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate, integration or full suite of SDK cases.
@@ -617,6 +620,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let mut report = Report::default();
     let programs = match mode {
         PackCommand::Changed => unreachable!(),
+        PackCommand::CheckFixtures => return fixtures::run(&tree),
         PackCommand::All { shard, shards, .. } => {
             report = Report::from_env()?;
             if shard == 0 || shard > shards {

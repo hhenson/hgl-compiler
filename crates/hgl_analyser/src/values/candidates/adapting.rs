@@ -346,51 +346,108 @@ fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<Generi
 /// each of its arguments through the function's result. `None` for one whose
 /// type the result does not say.
 pub(super) fn call_places(program: &Program, value: &Expr, ty: &Type) -> Vec<Option<Type>> {
-    let Some(GenericParts {
-        generics,
-        result: Some(mut result),
-        places,
-        arguments,
-    }) = generic_parts(program, value)
-    else {
+    let Some(parts) = generic_parts(program, value) else {
         return Vec::new();
     };
-    if let Type::Result { value, .. } = result
-        && !matches!(ty, Type::Result { .. })
-    {
-        result = value;
-    }
-    let mut found = vec![None; generics.len()];
-    let result = not_null(Some(result)).unwrap_or(result);
-    infer(result, ty, generics, &mut found);
-    let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
-    for (generic, found) in generics.iter().zip(&found) {
-        match found {
-            Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
-                packs.push((generic.at, types.clone()));
+    parts
+        .result_bindings(ty)
+        .map_or_else(Vec::new, |found| parts.written_places(&found))
+}
+
+/// GEN-5h.4: the result places may differ only through written arguments.
+/// A result-only generic and every omitted parameter must agree throughout.
+pub(super) fn literal_call_places(
+    program: &Program,
+    value: &Expr,
+    types: &[&Type],
+) -> Option<Vec<Vec<Option<Type>>>> {
+    let parts = generic_parts(program, value)?;
+    let readings: Option<Vec<_>> = types
+        .iter()
+        .map(|ty| parts.result_bindings(not_null(Some(ty))?))
+        .collect();
+    let readings = readings?;
+    for (index, generic) in parts.generics.iter().enumerate() {
+        if readings
+            .iter()
+            .all(|found| found[index] == readings[0][index])
+        {
+            continue;
+        }
+        let mut written = false;
+        for (slot, place) in parts.places.iter().enumerate() {
+            if mentions(place, &[generic.at]) {
+                if !parts
+                    .arguments
+                    .iter()
+                    .any(|arg| arg.parameter == Some(slot))
+                {
+                    return None;
+                }
+                written = true;
             }
-            Some(found) if !is_pack(generic) => map.push((generic.at, found)),
-            _ => open.push(generic.at),
+        }
+        if !written {
+            return None;
         }
     }
-    (arguments.iter().enumerate())
-        .map(|(index, argument)| {
-            let slot = argument.parameter?;
-            let place = *places.get(slot)?;
-            if mentions(place, &open) {
-                return None;
+    Some(
+        readings
+            .iter()
+            .map(|found| parts.written_places(found))
+            .collect(),
+    )
+}
+
+impl GenericParts<'_, '_> {
+    /// GEN-2b: infer the function's generic arguments from the expected result.
+    fn result_bindings(&self, ty: &Type) -> Option<Vec<Option<Argument>>> {
+        let mut result = self.result?;
+        let generics = self.generics;
+        if let Type::Result { value, .. } = result
+            && !matches!(ty, Type::Result { .. })
+        {
+            result = value;
+        }
+        let mut found = vec![None; generics.len()];
+        let result = not_null(Some(result)).unwrap_or(result);
+        infer(result, ty, generics, &mut found);
+        Some(found)
+    }
+
+    /// Apply the inferred bindings in the order the arguments were written.
+    fn written_places(&self, found: &[Option<Argument>]) -> Vec<Option<Type>> {
+        let (generics, arguments, places) = (self.generics, self.arguments, &self.places);
+        let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
+        for (generic, found) in generics.iter().zip(found) {
+            match found {
+                Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
+                    packs.push((generic.at, types.clone()));
+                }
+                Some(found) if !is_pack(generic) => map.push((generic.at, found)),
+                _ => open.push(generic.at),
             }
-            let Some(pack) = bare_parameter(place, generics).filter(|at| is_pack(&generics[*at]))
-            else {
-                return Some(with_written_packs(place, &map, &packs));
-            };
-            // FN-8: each entry of a pack has the type at its position.
-            let before = arguments[..index].iter();
-            let position = before.filter(|other| other.parameter == Some(slot)).count();
-            let (_, types) = packs.iter().find(|(at, _)| *at == generics[pack].at)?;
-            types.get(position).cloned()
-        })
-        .collect()
+        }
+        (arguments.iter().enumerate())
+            .map(|(index, argument)| {
+                let slot = argument.parameter?;
+                let place = *places.get(slot)?;
+                if mentions(place, &open) {
+                    return None;
+                }
+                let Some(pack) =
+                    bare_parameter(place, generics).filter(|at| is_pack(&generics[*at]))
+                else {
+                    return Some(with_written_packs(place, &map, &packs));
+                };
+                // FN-8: each entry of a pack has the type at its position.
+                let before = arguments[..index].iter();
+                let position = before.filter(|other| other.parameter == Some(slot)).count();
+                let (_, types) = packs.iter().find(|(at, _)| *at == generics[pack].at)?;
+                types.get(position).cloned()
+            })
+            .collect()
+    }
 }
 
 /// Whether `value`, read with nothing expected of it, takes generic

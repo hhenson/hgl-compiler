@@ -992,7 +992,7 @@ impl Emitter<'_> {
         let holds_sink = selection
             .branches
             .iter()
-            .any(|branch| branch.body.holds_sink);
+            .any(|branch| self.holds_sink_for(&branch.body));
         // CTRL-7: branches need the original input shapes during composition.
         // SVC-23, SVC-39: filter the sources only after every branch
         // (including the fallback) has recorded its reads.
