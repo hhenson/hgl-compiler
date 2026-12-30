@@ -601,8 +601,8 @@ fn composition_ranges_counted_when_built_give_unsized_lists() {
 /// EXPR-16, EXPR-17, TYPE-10, CTRL-16 (#2605): a place that takes
 /// `list<T, N>` rejects a range counted when the graph is built, whatever
 /// the initializer of its bound. A connection is no bound (FN-3). The name
-/// of a pass over a compile-time range is a constant, which gives no
-/// `list<T>`: that count is not worked out yet, and is reported alone.
+/// of a pass over a compile-time range is a constant, so a range that it
+/// bounds has a known count in each pass (#1277).
 #[test]
 fn a_range_counted_when_built_has_no_size_and_an_ordinary_name() {
     let checked = module(concat!(
@@ -635,7 +635,6 @@ fn a_range_counted_when_built_has_no_size_and_an_ordinary_name() {
             ("[for i in 0..<n: i + offset]", "type/type.mismatch"),
             ("[for i in 0..<n: offset + i]", "type/type.mismatch"),
             ("n", "phase/connection.as_constant"),
-            ("0..<i", "type/list.size"),
             ("i == 0", "type/type.mismatch"),
         ],
         "{}",

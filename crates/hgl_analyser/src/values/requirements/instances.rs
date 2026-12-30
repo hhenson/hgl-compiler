@@ -10,11 +10,12 @@ use crate::values::inference::ContextualPacks;
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::operands::DeclarationOperands;
 use crate::values::tables::BranchTables;
+use crate::values::type_queries::InstanceQueries;
 use std::borrow::Cow;
 
 use super::branch_types::InstanceBranches;
 use super::*;
-use crate::body::TermKey;
+use crate::body::{Term, TermKey, terms::IterationKind};
 use crate::instance_set::called_or_referenced;
 use crate::values::law_calls::{LexicalLaws, callback_law, function_laws};
 use crate::values::{self, lifting};
@@ -509,7 +510,8 @@ pub(in crate::values) fn instances_hold(
                 // FN-19 and GEN-7: in a body that forwards packs, a call
                 // given an entry not yet read has a type no instance has.
                 // Each instance reads the entry, and the forwarding walk
-                // finds the call there with its type.
+                // finds the call there with its type. So with a call that a
+                // range's name gives a constant (CTRL-16, GEN-7j).
                 let of_line = lines.as_ref().filter(|_| line_calls.contains(&call_index));
                 let forwards = if call_index < body_calls {
                     forwarding
@@ -517,7 +519,7 @@ pub(in crate::values) fn instances_hold(
                     of_line.is_some_and(|lines| lines.forwarding)
                 };
                 if call.rejected_struct(program, diagnostics)
-                    || forwards && reads_pending_entry(&call)
+                    || awaits_pass(program, module, position, forwards, &call)
                 {
                     continue;
                 }
@@ -1006,7 +1008,7 @@ pub(in crate::values) fn instances_hold(
                     &paths,
                 );
             }
-            let given = (&map[..], &enclosing_packs);
+            let given = (&map[..], &enclosing_packs, checked);
             branches.applied(program, &made, given, &mut instance_calls);
             if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
                 continue;
@@ -1394,6 +1396,65 @@ pub(in crate::values) fn instances_hold(
         }
     }
     rejected_calls.emit(diagnostics);
+}
+
+/// Whether a call or an application that `module`'s declaration at `position`
+/// makes is known only in the passes that are read for it. One that is
+/// `forwarding`, in a body that forwards packs, can be given a pack entry not
+/// yet read (FN-19), and in any a generic argument can name what a range binds
+/// (CTRL-16, GEN-7j).
+fn awaits_pass(
+    program: &Program,
+    module: &crate::Module,
+    position: usize,
+    forwarding: bool,
+    call: &Made,
+) -> bool {
+    if forwarding && reads_pending_entry(call) {
+        return true;
+    }
+    if call.generics.is_empty() && call.type_packs.is_empty() {
+        return false;
+    }
+    let integer = Type::Scalar(crate::types::Scalar::I64);
+    let ranges: Vec<Location> = (module.bodies.get(position))
+        .and_then(Option::as_ref)
+        .into_iter()
+        .flat_map(|body| &body.locals)
+        .filter(|local| local.kind == LocalKind::Iteration && local.ty == integer)
+        .map(|local| local.at)
+        .collect();
+    passes_on(&call.generics, &ranges)
+        || packs_pass_on(&call.type_packs, &ranges)
+        || (call.generics.iter()).any(|argument| left_to_passes(program, argument))
+}
+
+/// CTRL-16, TYPE-18: whether `argument`, as it is written in a type inside a
+/// loop, is still open: each pass that reads the type resolves it for its own
+/// HIR alone, and holds it to the struct's `requires`.
+fn left_to_passes(program: &Program, argument: &Argument) -> bool {
+    let unread = |constant: &Constant| {
+        let ConstantValue::DeferredTypeQuery(at) = constant.value else {
+            return false;
+        };
+        program.declared_query(at).is_some_and(|(_, _, written)| {
+            let body = written.body();
+            body.parents.ancestors(written.used.term).any(|around| {
+                matches!(
+                    body.term(around.term),
+                    Term::Iterate {
+                        kind: IterationKind::Each,
+                        ..
+                    }
+                )
+            })
+        })
+    };
+    match argument {
+        Argument::Constant(constant) => unread(constant),
+        Argument::Type(ty) => ty.any_part(&|_| false, &unread),
+        Argument::NoResult => false,
+    }
 }
 
 /// Whether a call's generic arguments hold a type not yet known: in a
@@ -3639,13 +3700,20 @@ fn answered_in(
 }
 
 /// The types that `owner` writes, but for those in a branch that only an
-/// instance selects (GEN-7j, condition 2), whose reading judges them.
+/// instance selects (GEN-7j, condition 2), whose reading judges them, and
+/// those of each loop pass that was read (CTRL-16).
 fn unselected_types(
     program: &Program,
     owner: crate::body::OwnerId,
 ) -> impl Iterator<Item = (Location, &Type)> {
     let branches = values::tables::unjudged_branches(program, owner);
-    program.owner_types(owner, branches)
+    let passes = (program.module_of(owner)).and_then(|module| module.pass_types.get(&owner));
+    (program.owner_types(owner, branches)).chain(
+        passes
+            .into_iter()
+            .flatten()
+            .map(|written| (written.at, &written.ty)),
+    )
 }
 
 #[cfg(test)]

@@ -946,6 +946,10 @@ pub struct Module {
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
     pub written: Vec<WrittenType>,
+    /// CTRL-16: each written type that names what a loop's pass gives, as each
+    /// pass that was read has it, by the owner that writes it.
+    /// [`Module::written`] keeps it open.
+    pub pass_types: HashMap<OwnerId, Vec<WrittenType>>,
     /// The owner and term of each annotation in publication order.
     pub annotation_keys: Vec<TermKey>,
     /// First publication of a written type, including cold queries (TYPE-18).

@@ -754,6 +754,10 @@ pub mod codes {
         /// (SVC-13, SVC-40).
         pub const CHANNEL_CALL: &str = "channel.call";
 
+        /// A graph's loop over a range whose name is a constant in each pass
+        /// (CTRL-16), of more passes than this compiler reads one by one.
+        pub const RANGE_PASSES: &str = "range.passes";
+
         /// `burst` or `conflate` given what is no channel call with a
         /// result, or a `max_burst` that is no constant expression or not
         /// more than zero (SVC-16).
@@ -775,7 +779,7 @@ pub mod codes {
         pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 29] = [
+        pub const ALL: [&str; 30] = [
             TRACE_TOLERANCE_UNSUPPORTED,
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
@@ -801,6 +805,7 @@ pub mod codes {
             ADAPTOR_IMPLEMENTATION,
             CHANNEL_TYPE,
             CHANNEL_CALL,
+            RANGE_PASSES,
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,

@@ -157,6 +157,7 @@ impl PairScope {
             lifted_call: typer.modes.lifted_call(),
             range_bindings: typer.flow.unrolled_range_bindings().to_vec(),
             generic_bindings: typer.flow.bound().to_vec(),
+            pass_bindings: typer.flow.field_passes().to_vec(),
             instance: typer.env.inputs.arguments.clone(),
             evaluation: PairEvaluation::of(typer),
             returned: typer.flow.returned(),
@@ -253,6 +254,7 @@ impl PairScope {
             && self.lifted_call == typer.modes.lifted_call()
             && self.range_bindings == typer.flow.unrolled_range_bindings()
             && self.generic_bindings == typer.flow.bound()
+            && self.pass_bindings == typer.flow.field_passes()
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()
             && self
                 .evaluation
