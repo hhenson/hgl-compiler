@@ -248,4 +248,27 @@ test equal_calls_are_two_clients {
     assert eval both(value: [4]) == [_, _, "1:1:true 1:1:true"]
     assert eval one(value: [4, 4]) == [_, _, "1:0:true", "1:0:true"]
 }
-# eval-run: compiler, 10 tests: Emitted clients in children, as functions, generic and at two paths (SVC-3 to SVC-6, SVC-9, #1999)
+
+# FN-3, CTRL-5, SVC-9: a branch with a client, wired up to what follows it before the
+# later branch's own store call, and then whole. Its twin has no such call.
+fn unrehearsed(open: bool, value: i64) -> i64 {
+    var from = value
+    if open { from = scaled(value) + asked(value) } else { return 0 }
+    return from + limit()
+}
+fn rehearsed(open: bool, value: i64) -> i64 {
+    inject global_state
+    var from = value
+    if open { from = scaled(value) + asked(value) } else {
+        put(global_state, "served_order", 1)
+        return 0
+    }
+    put(global_state, "served_order", 2)
+    return from + limit()
+}
+test clients_of_a_rehearsed_branch {
+    bind desk
+    assert eval unrehearsed(open: [true, _, _, false], value: [3]) == [_, _, 136, 0]
+    assert eval rehearsed(open: [true, _, _, false], value: [3]) == [_, _, 136, 0]
+}
+# eval-run: compiler, 11 tests: Emitted clients in children, as functions, generic and at two paths (SVC-3 to SVC-6, SVC-9, #1999)

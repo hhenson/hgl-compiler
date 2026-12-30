@@ -32,7 +32,7 @@ pub type Lowering = Result<GraphBody, Unwritten>;
 pub(crate) struct Expansions {
     // GEN-2: several instances can have the same source location. Compare
     // their typed bodies too, including copies of anonymous functions.
-    bodies: HashMap<hgl_diagnostics::Location, Vec<(WrittenBody, Rc<Body>)>>,
+    bodies: HashMap<Option<hgl_diagnostics::Location>, Vec<(WrittenBody, Rc<Body>)>>,
 }
 
 /// GEN-13, UNIT-13: a placed NaN must match its copy, while positive
@@ -54,8 +54,8 @@ impl WrittenBody {
 
 impl Expansions {
     fn record(&mut self, written: &Body, expanded: Body) -> Rc<Body> {
-        // An expanded loop always has at least its iteration local.
-        let bodies = self.bodies.entry(written.locals[0].at).or_default();
+        let first = written.locals.first().map(|first| first.at);
+        let bodies = self.bodies.entry(first).or_default();
         let key = WrittenBody::of(written);
         if let Some((_, body)) = bodies.iter().find(|(original, _)| *original == key) {
             return Rc::clone(body);
@@ -67,11 +67,8 @@ impl Expansions {
 
     /// The body that selection lowering used, with pass-local bindings.
     pub(crate) fn get<'a>(&'a self, written: &'a Body) -> &'a Body {
-        let Some(bodies) = written
-            .locals
-            .first()
-            .and_then(|first| self.bodies.get(&first.at))
-        else {
+        let first = written.locals.first().map(|first| first.at);
+        let Some(bodies) = self.bodies.get(&first) else {
             return written;
         };
         // Only copy the query for a candidate with float literals,
@@ -95,9 +92,9 @@ impl Expansions {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct GraphBody {
-    /// The typed body with the passes of its returning loops written out,
-    /// which have locals of their own (CTRL-5, CTRL-15). `None` where it has
-    /// no such loop: `graph` then names the locals of the body as analysed.
+    /// The typed body with the passes of its returning loops written out, and
+    /// with a `let` for each returning argument that is held, which have locals
+    /// of their own (CTRL-5, CTRL-15, FN-3). `None` where it has neither: `graph` then names the locals of the body as analysed.
     pub expanded: Option<Rc<Body>>,
     /// The graph.
     pub graph: Graph,

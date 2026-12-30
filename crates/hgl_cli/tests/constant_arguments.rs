@@ -138,7 +138,7 @@ test defaults {
         2
     );
     let (before_echo, _) = unit
-        .split_once("::hgl_native::probe_hgl::n_::echo_hgl(true)")
+        .split_once("::hglrt::provided<&::hgl_native::probe_hgl::n_::echo_hgl>(true)")
         .unwrap();
     let (_, argument) = before_echo.rsplit_once(held).unwrap();
     assert!(!argument.contains("constant_value"), "{argument}");

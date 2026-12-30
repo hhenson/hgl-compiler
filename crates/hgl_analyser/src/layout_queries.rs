@@ -128,15 +128,17 @@ impl Program {
         splits_pack(read, arguments, &|at| self.is_type_pack(at))
     }
 
-    /// The already-checked Type tag in a struct layout. Open applications
+    /// The checked Type or boxed value tag in a struct layout. Open applications
     /// retain the query and its bindings for generic target templates.
     pub fn checked_layout_query(
         &self,
         value: &ConstantValue,
         arguments: &[(Location, &Argument)],
     ) -> ConstantValue {
-        self.project_query(value, arguments, &|at, args| {
-            self.checked_layout_identity(at, args)
+        self.project_constant(value, arguments, &|descriptor| {
+            self.project_query(descriptor, arguments, &|at, args| {
+                self.checked_layout_identity(at, args)
+            })
         })
     }
 }

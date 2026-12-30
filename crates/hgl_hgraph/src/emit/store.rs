@@ -8,6 +8,7 @@ use hgl_analyser::hir::{Body, Expr, ExprKind};
 use hgl_lower::store;
 
 use super::Emitter;
+use super::graphs::WIRING;
 use super::names;
 use super::statements::Scope;
 use super::values::INDENT;
@@ -95,6 +96,16 @@ impl Keys {
             "\n{INDENT}static void prepare([[maybe_unused]] const ::hgraph::NodeView& node_)\n{INDENT}{{\n{checks}{INDENT}}}\n"
         ))
     }
+}
+
+/// The C++ that binds `name` to the run's store in a graph being wired
+/// (FN-9). hgraph gives the wiring of a child graph a store of its own, so the
+/// library finds the run's.
+pub(super) fn binding(indent: &str, name: &str) -> String {
+    let library = runtime::NAMESPACE;
+    format!(
+        "{indent}[[maybe_unused]] const ::{library}::GlobalState {name}{{::{library}::run_store({WIRING})}};\n"
+    )
 }
 
 /// The C++ that hands `value` on to a store operation as its key, checked

@@ -38,6 +38,12 @@ pub fn is_nullable(ty: &Type) -> bool {
     matches!(ty, Type::Nullable(_))
 }
 
+/// TYPE-8, TYPE-14: only an optional box can represent absence
+/// separately from a present box holding a typed null.
+pub fn is_nullable_any(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(hgl_analyser::Scalar::Any))
+}
+
 /// CTRL-10, TST-16: a conditional recording with a missing path.
 pub fn is_optional_trace(ty: &Type) -> bool {
     matches!(ty, Type::Nullable(inner) if matches!(**inner, Type::Trace { .. }))
