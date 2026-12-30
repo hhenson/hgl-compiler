@@ -46,7 +46,7 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::substitute_within;
-use crate::type_facts::{symbolic, temporal_type};
+use crate::type_facts::{contains_query, symbolic, temporal_type};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -67,6 +67,13 @@ enum Step {
 }
 
 impl Step {
+    fn project(&self, base: &ConstantValue, projection: ProjectionType) -> ConstantValue {
+        match self {
+            Self::Field(name) => ConstantValue::field_of(base, name, projection),
+            Self::Entry(key) => ConstantValue::entry_of(base, &key.value, projection),
+        }
+    }
+
     /// True where the evaluation of its index or key fails, and so the
     /// read that takes it (ERR-9).
     fn fails(&self) -> bool {
@@ -380,10 +387,28 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
             nullable: index == 0 && matches!(ty, Type::Nullable(_)),
             boxed: index == 0 && ty.is_any_box(),
         };
-        held = match step {
-            Step::Field(name) => ConstantValue::field_of(&held, name, projection),
-            Step::Entry(key) => ConstantValue::entry_of(&held, &key.value, projection),
-        };
+        let mut selected = step.project(&held, projection);
+        // EXPR-7, TYPE-8: braces alone lack the dictionary's declared
+        // types. Keep the path to the declaration when a named key defers
+        // the lookup until execution. A parameter alone can still fold.
+        if matches!(held, ConstantValue::Dict(..))
+            && let ConstantValue::Entry(of, key, _) = &mut selected
+            && matches!(**of, ConstantValue::Dict(..))
+            && (named_key(key) || held.entries().any(|(stored, _)| named_key(stored)))
+            && super::worked_out(&held)
+            && let Some((module, declaration)) = names_constant_of(base, scope)
+        {
+            **of = ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out: false,
+                nullable: false,
+            };
+            for prior in steps[index + 1..].iter().rev() {
+                **of = prior.project(of, ProjectionType::default());
+            }
+        }
+        held = selected;
     }
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
@@ -408,6 +433,10 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         ConstantValue::Unevaluated => Err(Fault::NotConstant),
         held => Ok(Typed::of(held, Some(ty))),
     }
+}
+
+fn named_key(key: &ConstantValue) -> bool {
+    contains_query(key, &|part| matches!(part, ConstantValue::Named { .. }))
 }
 
 /// The type of what `steps`, the last first, take of a value whose place has
