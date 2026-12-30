@@ -98,6 +98,9 @@ pub(super) struct Typer<'a> {
     /// The callee whose `requires` is being judged, and which of its generic
     /// parameters the call leaves to defaults ([`Typer::with_defaulted`]).
     pub(super) defaulted: Option<((usize, usize), Vec<usize>)>,
+    /// The conjuncts of a callee's `requires` that name what only an instance
+    /// knows, while the others are judged ([`Typer::leaving_to_instance`]).
+    pub(super) left_to_instance: Vec<crate::body::Site>,
     /// UNIT-8: generic defaults already being checked against a resolved type.
     pub(super) checking_defaults: Vec<Location>,
     /// The slices that wait for their place while an operand is read for its
@@ -245,6 +248,8 @@ impl<'a> Typer<'a> {
     ) -> Typer<'a> {
         let declaration = env.declaration;
         let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
+        let constants = crate::constant::Constants::default();
+        constants.see(env.test_candidates);
         Typer {
             results: Results::new(selecting, diagnostics)
                 .with_warning_reads(&env.module.warning_reads),
@@ -265,12 +270,13 @@ impl<'a> Typer<'a> {
             flow: Flow::default(),
             solver: Solver::default(),
             defaulted: None,
+            left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),
             selection: Selector::default(),
-            constants: Default::default(),
+            constants,
             type_query_locations: Vec::new(),
             tested_types: HashMap::new(),
         }

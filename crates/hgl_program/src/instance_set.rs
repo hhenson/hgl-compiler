@@ -79,6 +79,7 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Expansion { pattern: inner, .. }
             | Type::RollingWindow { value: inner, .. } => inside(inner),
@@ -1608,6 +1609,7 @@ pub(crate) fn by_value(ty: &Type) -> Type {
         Type::Atomic(inner) => Type::Atomic(part(inner)),
         Type::Delta(inner) => Type::Delta(part(inner)),
         Type::Nullable(inner) => Type::Nullable(part(inner)),
+        Type::Keyed(inner, parts) => Type::Keyed(part(inner), parts.clone()),
         Type::Trace { cell, style } => Type::Trace {
             cell: part(cell),
             style: *style,
@@ -1672,7 +1674,8 @@ impl CheckedInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnswerKey, GenericArg, TypeKey};
+    use super::{AnswerKey, GenericArg, TypeKey, bounded_instance_key};
+    use crate::types::{Argument, Constant, ConstantValue, Type};
 
     fn candidate(requirements: Vec<AnswerKey>) -> AnswerKey {
         AnswerKey::Candidate {
@@ -1708,5 +1711,28 @@ mod tests {
         let open = candidate(vec![candidate(vec![AnswerKey::Stated(0)])]);
         assert!(!open.is_whole());
         assert_eq!(open.text(), None);
+    }
+
+    /// TYPE-25.6 preserves selector identity. GEN-13 and UNIT-13 compare
+    /// constant arguments by value across equivalent spellings.
+    #[test]
+    fn instance_keys_keep_selectors_and_compare_inner_arguments_by_value() {
+        let key = |text: &str, selector: &str| {
+            let tag = Type::Named {
+                widths: None,
+                name: "Tag".to_string(),
+                module: 0,
+                declaration: 1,
+                arguments: vec![Argument::Constant(Constant {
+                    text: text.to_string(),
+                    value: ConstantValue::Int(2),
+                })],
+                kind: crate::types::NamedKind::Struct,
+            };
+            let argument = Type::Keyed(Box::new(tag), vec![selector.to_string()]);
+            bounded_instance_key((0, 2), &[Argument::Type(argument)], &[], &[]).unwrap()
+        };
+        assert_eq!(key("2", ".id"), key("1 + 1", ".id"));
+        assert_ne!(key("2", ".id"), key("2", "type"));
     }
 }

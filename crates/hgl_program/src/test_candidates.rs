@@ -6,7 +6,7 @@
 //! are private" (UNIT-14): each application is a program of its own, made
 //! of the modules and that application.
 
-use crate::program::{Declaration, Module, Program};
+use crate::program::{Declaration, Module, OperatorRef, Program, Role};
 
 /// The view a body is read in, where it is not the ordinary one: a
 /// module's testing run, or one application of several.
@@ -124,6 +124,26 @@ impl TestCandidateScope {
             View::Application => format!("application candidates[{module}]"),
         }
     }
+}
+
+/// GEN-5: the candidates of `operator` that the program declares, with
+/// their module and position: the value ones, and the temporal ones too
+/// where `all`. Which of them a call sees is for
+/// [`TestCandidateScope::sees`].
+pub fn operator_candidates(
+    program: &Program,
+    operator: OperatorRef,
+    all: bool,
+) -> impl Iterator<Item = (usize, usize, &Declaration)> {
+    (program.modules.iter().enumerate()).flat_map(move |(module, declared)| {
+        (declared.declarations.iter().enumerate())
+            .filter(move |(_, candidate)| match candidate.kind.candidate() {
+                Some((Role::Value, Some(of))) => of == operator,
+                Some((Role::Temporal, Some(of))) => all && of == operator,
+                _ => false,
+            })
+            .map(move |(declaration, candidate)| (module, declaration, candidate))
+    })
 }
 
 /// The application whose candidates the ordinary view has.

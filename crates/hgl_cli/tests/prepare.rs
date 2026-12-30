@@ -740,8 +740,44 @@ fn the_header_scan_reports_a_denied_root_lookup() {
     fs::set_permissions(&native, permissions).unwrap();
     let error = text(&output.stderr);
     assert!(
-        error.contains("looking for headers") && error.contains("native/hgraph"),
+        error.contains("looking for headers") && error.contains("native/hgl.toml"),
         "{error}"
+    );
+}
+
+/// #2488: a failed ownership lookup skips that directory while the scan
+/// continues through the rest of the project's tree.
+#[cfg(unix)]
+#[test]
+fn the_header_scan_reports_a_denied_nested_lookup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    prepare(dir, &[], 0);
+    write(dir, "hgl.toml", "source = []\n");
+    let readable = "native/hgraph/other/text.hpp";
+    write(dir, readable, &read(dir, HEADER));
+
+    let nested = dir.join("native/hgraph/demo");
+    let permissions = fs::metadata(&nested).unwrap().permissions();
+    fs::set_permissions(&nested, fs::Permissions::from_mode(0o600)).unwrap();
+    if nested.join("hgl.toml").try_exists().is_ok() {
+        // A privileged user can still search this directory.
+        fs::set_permissions(&nested, permissions).unwrap();
+        return;
+    }
+    let output = prepare(dir, &[], 2);
+    fs::set_permissions(&nested, permissions).unwrap();
+    let error = text(&output.stderr);
+    assert!(
+        error.contains("looking for headers") && error.contains("native/hgraph/demo/hgl.toml"),
+        "{error}"
+    );
+    assert_eq!(
+        text(&output.stdout),
+        format!("nothing to prepare for hgraph\nunneeded   {readable}\n")
     );
 }
 

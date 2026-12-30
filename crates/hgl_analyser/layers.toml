@@ -7,7 +7,7 @@
 # root with its private children.
 
 # Files that hold their private children: one unit each.
-families = ["hgl_program", "values/candidates", "values/inference", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
+families = ["hgl_program", "values/candidates", "values/forwarded_packs", "values/inference", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
 # R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
@@ -121,6 +121,7 @@ results_writers = 1
 # 5 Constants
 "constant" = 5
 "constant/left_out" = 5
+"constant/operator_calls" = 5
 "constant/parts" = 5
 "constant_terms" = 5
 "known_constants" = 5
@@ -167,6 +168,7 @@ results_writers = 1
 "values/lifting" = 8
 "values/capabilities" = 8
 "values/constants" = 8
+"values/collection_constants" = 8
 "values/places" = 8
 "values/invalidated" = 8
 "values/references" = 8
@@ -227,7 +229,6 @@ results_writers = 1
 "values/anonymous" = 11
 "values/member_captures" = 11
 "values/endpoints" = 11
-"values/collection_constants" = 11
 "values/receiving" = 11
 # 12 Typing: statements and flow
 "values/statements" = 12

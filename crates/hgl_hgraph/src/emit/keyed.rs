@@ -142,6 +142,20 @@ pub(super) fn id(program: &Program, ty: &Type) -> bool {
         && capability_type(program, *module, *declaration).is_some()
 }
 
+/// CSVC-6: a request key is the client's id followed by the request's id.
+pub(super) fn request_key(program: &Program, ty: &Type) -> bool {
+    let Type::Tuple(parts) = ty else {
+        return false;
+    };
+    let [client, request] = parts.as_slice() else {
+        return false;
+    };
+    id(program, client)
+        && id(program, request)
+        && matches!(client, Type::Named { name, .. } if name == "requestor_id")
+        && matches!(request, Type::Named { name, .. } if name == "request_id")
+}
+
 /// True where `ty` is a dictionary's value whose form the library
 /// converts (`keyed_form`): a scalar's, a window's, a set's, a
 /// dictionary's, and a tuple's of such positions, whose form is the
