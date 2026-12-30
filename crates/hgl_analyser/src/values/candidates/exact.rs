@@ -5,9 +5,9 @@
 use super::adapting::{adapted_widening, adapts, alone_match};
 use super::*;
 use crate::body::terms::Operand;
+use crate::hir::dictionary_entries;
 use crate::values::Written;
 use crate::values::operands::SourceOperands;
-use crate::values::shared_packs::dictionary_entries;
 
 impl<'a> Typer<'a> {
     /// GEN-5: the exact match wins where it takes an argument as it is

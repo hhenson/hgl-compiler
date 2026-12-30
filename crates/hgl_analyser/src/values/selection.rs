@@ -13,15 +13,13 @@ use petgraph::{
 };
 
 use crate::declared::{names_parameter, substitute_with_packs};
-use crate::hir::{Expr, ExprKind, TypePackArgument, Value, ValueCategory};
+use crate::hir::{Expr, ExprKind, TypePackArgument, Value, ValueCategory, dictionary_entries};
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
 };
-
-use super::shared_packs::dictionary_entries;
 
 /// A value candidate of an operator: the positions of its module and of
 /// its declaration there, and its signature.

@@ -2,19 +2,25 @@ module demo.tagged_places
 
 # GEN-5l, GEN-5d, TYPE-16, ERR-2 (#4502): a candidate that takes a written
 # tag as the result it is comes before one that widens it to a delta.
-operator passed<T>(item: T) -> str
-impl const fn passed<V>(item: result<V, error>) -> str => "exact"
-impl const fn passed(item: delta<result<i64, error>?>) -> str => "delta"
+operator passed<T, U>(item: T, other: U) -> str
+impl const fn passed<V>(item: result<i64, V>, other: V) -> str => "exact"
+impl const fn passed(item: delta<result<i64, str>?>, other: str) -> str => "delta"
 
-operator failed<T>(item: T) -> str
-impl const fn failed<V>(item: result<str, V>) -> str => "exact"
-impl const fn failed(item: delta<result<str, i64>?>) -> str => "delta"
+operator failed<T, U>(item: T, other: U) -> str
+impl const fn failed<V>(item: result<V, i64>, other: V) -> str => "exact"
+impl const fn failed(item: delta<result<str, i64>?>, other: str) -> str => "delta"
+
+operator unbound<T>(item: T) -> str
+impl const fn unbound<V>(item: result<V, error>) -> str => "exact"
+impl const fn unbound(item: delta<result<i64, error>?>) -> str => "delta"
 
 test a_delta_widens_a_tag {
+    assert passed(ok(1), "a") == "exact"
+    assert failed(err(1), "a") == "exact"
     let held: result<i64, error> = ok(1)
-    assert passed(held) == "exact"
-    assert passed(ok(1)) == "exact"
-    assert failed(err(1)) == "exact"
+    assert unbound(held) == "exact"
+    # ERR-2, GEN-2b: the payload alone does not bind `V`.
+    assert unbound(ok(1)) == "delta"
 }
 
 # CTRL-10, GEN-5l: a block and an `if` pass their place to the tag.

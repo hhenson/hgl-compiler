@@ -6,11 +6,11 @@
 use super::adapting::{WrittenTypes, adapts, literal_call_places};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
+use crate::hir::dictionary_entries;
 use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
-use crate::values::shared_packs::dictionary_entries;
 
 /// A contextual read may widen an integer literal at any depth (EXPR-5).
 /// The constant reader decides whether each expression fits the new type.

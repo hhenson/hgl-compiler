@@ -1240,13 +1240,21 @@ fn a_nullable_delta_widens_a_tagged_value() {
 abstract struct Near : Base {}
 struct Leaf : Near {}
 
-operator passed<T>(item: T) -> str
-impl const fn passed<V>(item: result<V, error>) -> str => "exact"
-impl const fn passed(item: delta<result<i64, error>?>) -> str => "delta"
+operator passed<T, U>(item: T, other: U) -> str
+impl const fn passed<V>(item: result<i64, V>, other: V) -> str => "exact"
+impl const fn passed(item: delta<result<i64, str>?>, other: str) -> str => "delta"
 
-operator failed<T>(item: T) -> str
-impl const fn failed<V>(item: result<str, V>) -> str => "exact"
-impl const fn failed(item: delta<result<str, i64>?>) -> str => "delta"
+operator failed<T, U>(item: T, other: U) -> str
+impl const fn failed<V>(item: result<V, i64>, other: V) -> str => "exact"
+impl const fn failed(item: delta<result<str, i64>?>, other: str) -> str => "delta"
+
+operator whole<T>(item: T) -> str
+impl const fn whole(item: result<i64, error>) -> str => "exact"
+impl const fn whole(item: delta<result<i64, error>?>) -> str => "delta"
+
+operator unbound<T>(item: T) -> str
+impl const fn unbound<V>(item: result<V, error>) -> str => "exact"
+impl const fn unbound(item: delta<result<i64, error>?>) -> str => "delta"
 
 operator only<T>(item: T) -> str
 impl const fn only(item: delta<result<i64, error>?>) -> str => "delta"
@@ -1260,13 +1268,20 @@ impl const fn parent(item: delta<result<Base, error>?>) -> str => "base"
 impl const fn parent(item: delta<result<Near, error>?>) -> str => "near"
 
 const fn calls(held: result<i64, error>) {
-    let a = passed(ok(1))
-    let b = failed(err(1))
-    let c = passed({ ok(1) })
-    let d = passed(held)
-    let e = only(ok(1))
-    let f = inner(err(1))
-    let g = parent(ok(Leaf(count: 1)))
+    let a = passed(ok(1), "a")
+    let b = passed({ ok(1) }, "a")
+    let c = failed(err(1), "a")
+    let d = failed({ err(1) }, "a")
+    let e = whole(ok(1))
+    let f = unbound(held)
+    let g = only(ok(1))
+    let h = inner(err(1))
+    let i = parent(ok(Leaf(count: 1)))
+}
+# ERR-2, GEN-2b: the payload alone binds no parameter of a result, so only
+# the delta takes this tag.
+const fn payload_alone() {
+    let a = unbound(ok(1))
 }
 "#,
     );
@@ -1274,14 +1289,20 @@ const fn calls(held: result<i64, error>) {
     assert_eq!(
         selected(&checked, "calls"),
         [
-            "passed(result<V, error>)",
-            "failed(result<str, V>)",
-            "passed(result<V, error>)",
-            "passed(result<V, error>)",
+            "passed(result<i64, V>, V)",
+            "passed(result<i64, V>, V)",
+            "failed(result<V, i64>, V)",
+            "failed(result<V, i64>, V)",
+            "whole(result<i64, error>)",
+            "unbound(result<V, error>)",
             "only(delta<result<i64, error>?>)",
             "inner(delta<result<str, i64>?>)",
             "parent(delta<result<Near, error>?>)",
         ]
+    );
+    assert_eq!(
+        selected(&checked, "payload_alone"),
+        ["unbound(delta<result<i64, error>?>)"]
     );
 }
 
