@@ -84,7 +84,7 @@ pub(crate) fn build<'a>(
                 if private {
                     for test in data.tests.iter().filter(|test| !test.documentation_example) {
                         let part = &data.files[test.file];
-                        let written = view::test(program, test, signatures);
+                        let written = view::test(program, &data.path, test, signatures);
                         declarations.push((
                             (test.file, test.at.span.start),
                             Declaration {
@@ -95,7 +95,7 @@ pub(crate) fn build<'a>(
                                 exported: false,
                                 signature: written.signature,
                                 source: reader.source(&data.path, part, test.at),
-                                documentation: written.comment.map(Into::into),
+                                documentation: written.comment,
                                 interface: Interface::default(),
                                 members: Vec::new(),
                                 candidates: Vec::new(),
@@ -104,10 +104,23 @@ pub(crate) fn build<'a>(
                     }
                 }
                 declarations.sort_by_key(|(position, _)| *position);
+                let mut code_comments = HashMap::new();
+                let parts = data
+                    .files
+                    .iter()
+                    .map(|part| {
+                        let (at, documentation) =
+                            view::module_file(program, part, private, &mut code_comments);
+                        Part {
+                            name: part.part.as_deref(),
+                            source: reader.source(&data.path, part, at),
+                            documentation,
+                        }
+                    })
+                    .collect();
                 // ERR-16, SDOC-10: error codes are not exported, so they
                 // appear only when private items are requested.
                 let error_codes = if private {
-                    let mut code_comments = view::error_codes(program, data);
                     data.error_codes
                         .iter()
                         .map(|entry| {
@@ -115,7 +128,7 @@ pub(crate) fn build<'a>(
                             ErrorCode {
                                 code: &entry.code,
                                 source: reader.source(&data.path, part, entry.at),
-                                documentation: code_comments.remove(&entry.at).map(Into::into),
+                                documentation: code_comments.remove(&entry.at),
                             }
                         })
                         .collect()
@@ -125,11 +138,7 @@ pub(crate) fn build<'a>(
                 Module {
                     name: &data.path,
                     application: data.application,
-                    parts: data
-                        .files
-                        .iter()
-                        .map(|part| reader.part(&data.path, part))
-                        .collect(),
+                    parts,
                     error_codes,
                     declarations: declarations.into_iter().map(|(_, item)| item).collect(),
                 }
@@ -160,21 +169,12 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
         }
     }
 
-    fn part(&self, module: &'a str, part: &'a ModuleFile) -> Part<'a> {
-        let (at, comment) = view::module_file(self.program, part);
-        Part {
-            name: part.part.as_deref(),
-            source: self.source(module, part, at),
-            documentation: comment.map(Into::into),
-        }
-    }
-
     fn declaration(&self, (module, index): Id) -> Declaration<'a> {
         let data = &self.program.modules[module];
         let declaration = &data.declarations[index];
         let part = &data.files[declaration.file];
         let detail = data.details.get(index);
-        let mut written = view::declaration(self.program, declaration, self.signatures);
+        let mut written = view::declaration(self.program, &data.path, declaration, self.signatures);
         // GEN-4: a candidate's canonical name belongs to the operator,
         // whereas its file and text belong to the implementing module.
         let owner = declaration
@@ -272,7 +272,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
             exported: declaration.is_public(),
             signature: written.item.signature,
             source: self.source(&data.path, part, declaration.at),
-            documentation: written.item.comment.map(Into::into),
+            documentation: written.item.comment,
             interface,
             members,
             candidates: Vec::new(),
@@ -318,7 +318,7 @@ impl<'a, F: Fn(FileId) -> String> MemberContainer<'a, '_, '_, F> {
             exported: self.exported,
             signature: written.signature,
             source: self.reader.source(self.module, self.part, at),
-            documentation: written.comment.map(Into::into),
+            documentation: written.comment,
             interface: Interface {
                 ty,
                 default: written.initializer,
