@@ -28,7 +28,7 @@ hgraph::TimeSeriesReference sample_parts(const hgraph::TimeSeriesReference& refe
             const auto* child = bundle ? schema->fields()[i].type : schema->element_ts();
             children.push_back(sample_parts(reference[i], child, now));
         }
-        return hgraph::TimeSeriesReference{std::move(children)};
+        return hgraph::TimeSeriesReference{schema, std::move(children)};
     }
     if (!reference.is_peered()) {
         return reference;
