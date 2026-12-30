@@ -861,7 +861,7 @@ impl<'a> Typer<'a> {
                 .collect();
             let ty = substitute_within(&public.parameters[slot].ty, &bindings);
             if whole(&ty) && !no_context(&ty) && !mentions(&ty, &own) {
-                schemas[slot] = Some(ty);
+                schemas[slot] = Some(self.collection_context(ty));
             } else {
                 schemas[slot] =
                     self.argument_brace_schema((operator, public), slot, written, expected);
@@ -991,6 +991,22 @@ impl<'a> Typer<'a> {
         given
     }
 
+    /// GEN-7d, GEN-7e: a bound such as T in {list<V>} supplies the
+    /// collection shape now and leaves V for each instance to fill in.
+    fn collection_context(&self, pattern: Type) -> Type {
+        if matches!(
+            super::fit::not_null(Some(&pattern)),
+            Some(Type::Parameter { .. })
+        ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
+            && whole(&shape)
+            && collection_pattern(&shape)
+        {
+            self.results.defer_type_fit();
+            return shape;
+        }
+        pattern
+    }
+
     /// EXPR-9: a known public collection selects which reading of the
     /// literal the candidate can take. GEN-8 fixes the element types only
     /// where a written argument determines the collection.
@@ -1013,7 +1029,8 @@ impl<'a> Typer<'a> {
             if !argument.by_place {
                 continue;
             }
-            let pattern = substitute_within(&parameter.ty, &public_bindings);
+            let pattern =
+                self.collection_context(substitute_within(&parameter.ty, &public_bindings));
             if !known_collection(&pattern, public, fixed) {
                 continue;
             }
@@ -2290,7 +2307,7 @@ impl<'a> Typer<'a> {
                         symbolic_place: None,
                     }
                 } else {
-                    let hint = written_branch_collection(public, said, &key, &node);
+                    let hint = written_branch_collection(self, public, said, &key, &node);
                     self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
                 }
             })
@@ -2708,6 +2725,11 @@ impl<'a> Typer<'a> {
         for (argument, parameter) in inputs {
             let ty = packs.project(&parameter.ty, &bindings);
             let ty = placed(ty.unwrap_or(Type::Unknown), &own);
+            let ty = if argument.retried {
+                self.collection_context(ty)
+            } else {
+                ty
+            };
             if !whole(&ty) || open(&ty) {
                 continue;
             }
@@ -3573,6 +3595,7 @@ fn written_collection_literal(pattern: &Type, node: &SourceUse, fixed: bool) -> 
 /// Give their literals the written element types already, or a mismatch
 /// such as `[7]` beside a `list<f64>?` prevents the contextual reread.
 fn written_branch_collection(
+    typer: &Typer<'_>,
     public: &Signature,
     said: &[Option<Argument>],
     key: &Key,
@@ -3591,7 +3614,7 @@ fn written_branch_collection(
     if !mentions(&parameter.ty, &places) {
         return None;
     }
-    let pattern = substitute_within(&parameter.ty, &bindings);
+    let pattern = typer.collection_context(substitute_within(&parameter.ty, &bindings));
     if !written_collection_literal(&pattern, &node, true) {
         return None;
     }

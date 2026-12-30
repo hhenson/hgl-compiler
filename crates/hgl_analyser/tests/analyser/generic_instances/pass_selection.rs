@@ -95,6 +95,39 @@ test boxed_types {
     );
 }
 
+/// GEN-7d, GEN-7e, GEN-8, EXPR-5: the written argument names the
+/// entire list. Its bound supplies the element type before boxing.
+#[test]
+fn a_constrained_list_boxes_the_same_entries_as_a_direct_call() {
+    let checked = module(
+        r#"operator store<U>(xs: ...U) -> any
+impl const fn store(xs: ...any) -> any => xs[0]
+const fn boxed<T, V>() -> any
+requires T in {list<V>} && V in {f64, i64}
+=> store<T>([7])
+const fn direct_real() -> any => store<list<f64>>([7])
+const fn direct_integer() -> any => store<list<i64>>([7])
+const fn real() -> any => boxed<list<f64>, f64>()
+const fn integer() -> any => boxed<list<i64>, i64>()"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    for (caller, direct, ty) in [
+        ("real", "direct_real", "f64"),
+        ("integer", "direct_integer", "i64"),
+    ] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        for read in [body(&checked, direct), &instance] {
+            assert_eq!(called(&checked, read), ["store(any)"], "{caller}");
+            let input = operand(read);
+            assert_eq!(input.ty.to_string(), format!("list<{ty}>"), "{caller}");
+            let ExprKind::Sequence(entries) = &input.kind else {
+                panic!("expected a list in {caller}");
+            };
+            assert_eq!(entries[0].ty.to_string(), ty, "{caller}");
+        }
+    }
+}
+
 /// GEN-7e, CTRL-12/16: each deferred operator uses its own field type.
 #[test]
 fn heterogeneous_field_passes_keep_their_selected_candidates() {

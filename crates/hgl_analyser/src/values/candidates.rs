@@ -3448,7 +3448,7 @@ impl<'a> Typer<'a> {
                 let mut fixed_collection = false;
                 if let Some(schema) = &given.explicit {
                     let projected = in_place(schema);
-                    if super::fit::collection_pattern(schema) {
+                    if super::fit::collection_pattern(&projected) {
                         if names_parameter(schema) && !given.by_place {
                             given.by_place = super::fit::has_any_slot(&projected);
                             fixed_collection = !given.by_place;
