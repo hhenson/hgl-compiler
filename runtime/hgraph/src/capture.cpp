@@ -492,6 +492,19 @@ std::optional<hgraph::WiringPortRef> captured_designation(hgraph::Wiring& wiring
     return hgraph::WiringPortRef::peered_source(last.peered_node(), std::move(path), port.schema);
 }
 
+hgraph::WiringPortRef designated_parts(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    if (!port.is_structural_source()) {
+        return captured_designation(wiring, port).value_or(port);
+    }
+    const auto& parts = port.structural_children();
+    std::vector<hgraph::WiringPortRef> children;
+    children.reserve(parts.size());
+    for (const auto& part : parts) {
+        children.push_back(designated_parts(wiring, part));
+    }
+    return hgraph::WiringPortRef::structural_source(port.schema, std::move(children));
+}
+
 bool designates_reference(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
     if (!port.is_peered_source() || port.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
         return false;

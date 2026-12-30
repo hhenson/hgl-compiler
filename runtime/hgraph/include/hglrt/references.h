@@ -87,6 +87,10 @@ struct MadeReference {
 /// an element of either at a live index or key, which another node selects.
 std::optional<hgraph::WiringPortRef> captured_designation(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port);
 
+/// EXPR-9, FN-16: keep the structure of a made connection, taking each
+/// capture's returned designation wherever it occurs among the parts.
+hgraph::WiringPortRef designated_parts(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port);
+
 } // namespace detail
 
 /// `port` as a `REF` input is given it. TIME-10: "a connection given to a
@@ -104,7 +108,8 @@ hgraph::Port<S> designated(hgraph::Wiring& wiring, const hgraph::Port<S>& port) 
         }
         return port;
     }
-    return hgraph::wire<detail::MadeReference<S>>(wiring, port, port).template as<S>();
+    const hgraph::Port<S> parts{wiring, detail::designated_parts(wiring, port.erased())};
+    return hgraph::wire<detail::MadeReference<S>>(wiring, parts, parts).template as<S>();
 }
 
 // ---- A child of a reference (FN-16, TIME-10) -------------------------------
