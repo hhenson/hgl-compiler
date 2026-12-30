@@ -967,7 +967,7 @@ fn struct_fault(
         deferred.iter().find_map(|deferred| {
             let fault = member_fault(program, &deferred.applied()?, deferred.member, at, seen)?;
             // One that the parent has as it is written is reported there.
-            let written = deferred.written().and_then(|written| {
+            let written = deferred.declared().and_then(|written| {
                 member_fault(program, &written, deferred.member, at, &mut Vec::new())
             });
             written.is_none().then_some(fault)

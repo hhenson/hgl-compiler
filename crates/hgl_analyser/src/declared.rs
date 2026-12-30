@@ -743,7 +743,7 @@ pub(crate) struct DeferredMember<'p> {
     /// The parent with the arguments of the child's application.
     applied: Type,
     /// The parent as the child's declaration applies it.
-    written: Type,
+    declared: Type,
     parent: &'p StructType,
     /// The member as the parent has it.
     pub(crate) member: &'p Member,
@@ -760,8 +760,8 @@ impl DeferredMember<'_> {
     }
 
     /// The parent's parameters as the child's declaration gives them.
-    pub(crate) fn written(&self) -> Option<MemberBinding<'_>> {
-        binding_in(self.parent, &self.written)
+    pub(crate) fn declared(&self) -> Option<MemberBinding<'_>> {
+        binding_in(self.parent, &self.declared)
     }
 }
 
@@ -779,7 +779,7 @@ fn binding_in<'a>(read: &'a StructType, application: &'a Type) -> Option<MemberB
 /// The parents of the struct `read` that have its `member`, in order, without
 /// those in `line`: a struct that inherits from itself has been reported
 /// (TYPE-6). `place` gives a parent `read` writes as [`DeferredMember::applied`]
-/// and as [`DeferredMember::written`].
+/// and as [`DeferredMember::declared`].
 fn parents_with<'p>(
     program: &'p Program,
     (read, member): (&StructType, &Member),
@@ -808,10 +808,10 @@ fn parents_with<'p>(
         let open = holds_unknown(&member.ty)
             || binding_in(above, parent)
                 .is_none_or(|binding| binding.leaves_open(program, &held.ty));
-        let [applied, written] = place(parent);
+        let [applied, declared] = place(parent);
         Some(DeferredMember {
             applied,
-            written,
+            declared,
             parent: above,
             member: held,
             open,
@@ -1171,18 +1171,18 @@ impl Program {
             let known = visited.iter().any(|other| {
                 other.open == step.open
                     && other.applied == step.applied
-                    && other.written == step.written
+                    && other.declared == step.declared
             });
             if known {
                 continue;
             }
             if let Some(applied) = step.applied() {
-                let written = step.written();
+                let declared = step.declared();
                 let place = |parent: &Type| {
-                    let written = written.as_ref();
+                    let declared = declared.as_ref();
                     [
                         self.specialize_member(&applied, parent),
-                        written
+                        declared
                             .map_or(Type::Unknown, |given| self.specialize_member(given, parent)),
                     ]
                 };
