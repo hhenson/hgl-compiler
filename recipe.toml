@@ -110,7 +110,7 @@ paths = [
     "crates/hgl_rust*/**", "crates/hgl_driver/**", "crates/hgl_runner/**",
     "crates/hgl_lower/**", "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_parser/**",
     "crates/hgl_lexer/**", "crates/hgl_diagnostics/**", "crates/hgl_source/**",
-    "crates/hgl_value_rules/**",
+    "crates/hgl_value_rules/**", "crates/hgl_test_paths/**",
 ]
 # Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
 # does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
@@ -160,10 +160,8 @@ needs = ["tool:git"]
 # It serves steps with different `on` and `paths`, so it has neither and always runs. On
 # macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
 #
-# The tests have paths of the checkout compiled in: CARGO_MANIFEST_DIR, CARGO_BIN_EXE_hgl
-# and CARGO_TARGET_TMPDIR. `packed-rustc` compiles them with a path of a fixed length in
-# place of the checkout's. On the tester, `hgl-tests` moves the sources to a directory
-# whose path has that length and writes it into the programs, until #2548.
+# hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
+# hgl_test_paths resolves Cargo paths there without modifying executables.
 [[step]]
 name = "test-programs"
 run = '''

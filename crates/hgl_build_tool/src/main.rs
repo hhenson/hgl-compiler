@@ -116,7 +116,7 @@ enum Mode {
         no_pins: bool,
         /// Without either: compare the analyser's layer table and release
         /// notes with the merge base, and run the pins' checks when `spec/`
-        /// or a list that follows it differs from that base.
+        /// or a list or test helper named by check-lists-pins differs.
         #[arg(long, default_value = "origin/main")]
         base: String,
         /// Run the test programs built into this directory, without Cargo.
