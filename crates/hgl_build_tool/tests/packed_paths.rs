@@ -1,0 +1,66 @@
+//! Exercise the packed runner with a small archive and this test as its harness.
+#![cfg(unix)]
+
+use std::env;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::process::Command;
+
+use hgl_test_paths::path;
+
+/// #2548: all three paths must follow the extraction, even with the builder's
+/// executable still present. A marker distinguishes the child from its parent.
+#[test]
+fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
+    if env::var_os("HGL_PATH_PROBE").is_some() {
+        let manifest = env::current_dir()?;
+        let tree = manifest.parent().unwrap().parent().unwrap();
+        assert_eq!(path!("CARGO_MANIFEST_DIR"), manifest);
+        assert_eq!(path!("CARGO_TARGET_TMPDIR"), tree.join("target/tmp"));
+        assert_eq!(fs::read(path!("CARGO_BIN_EXE_hgl_build_tool"))?, b"packed");
+        return fs::write(path!("CARGO_TARGET_TMPDIR").join("passed"), "");
+    }
+
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().canonicalize()?;
+    let tree = root.join("tree");
+    let debug = tree.join("target/debug");
+    fs::create_dir_all(tree.join("crates/hgl_build_tool"))?;
+    fs::create_dir_all(debug.join("tests"))?;
+    fs::write(debug.join("hgl_build_tool"), "packed")?;
+    // Keep the archive small. The runner executes the original harness.
+    symlink(env::current_exe()?, debug.join("tests/probe"))?;
+    fs::write(
+        debug.join("programs.json"),
+        r#"{"programs":[{"crate_dir":"crates/hgl_build_tool","kind":"test","label":"probe","path":"target/debug/tests/probe"}]}"#,
+    )?;
+    let destination = root.join("a longer checkout");
+    fs::create_dir(&destination)?;
+    assert!(
+        Command::new("tar")
+            .current_dir(&root)
+            .args(["-cf", "pack.tar", "tree"])
+            .status()?
+            .success()
+    );
+    assert!(
+        Command::new("tar")
+            .current_dir(&destination)
+            .args(["-xf", "../pack.tar"])
+            .status()?
+            .success()
+    );
+    let launcher = destination.join("hgl-tests");
+    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
+    let output = Command::new(launcher)
+        .env("HGL_PATH_PROBE", "1")
+        .args(["packed", "crate", "hgl_build_tool"])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        fs::read_dir(destination)?
+            .flatten()
+            .any(|entry| entry.path().join("target/tmp/passed").is_file())
+    );
+    Ok(())
+}

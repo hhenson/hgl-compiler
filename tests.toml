@@ -39,7 +39,7 @@ parser = "cargo"
 needs = ["tool:tar", "tool:git"]
 
 # The pins' checks run the pinned cases that Cargo leaves to nightly.
-# The build tool reads this step's paths for the local check-lists command.
+# Local check-lists uses these paths too, including the analyser test helper.
 [[step]]
 name = "check-lists-pins"
 on = ["main", "pull-request", "workflow-dispatch"]

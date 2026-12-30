@@ -293,7 +293,7 @@ fn the_other_commands_are_declined() {
             format!("hgl: the hgl-rust target does not write what `{command}` makes yet\n")
         );
     }
-    let mut prepare = std::process::Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut prepare = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     prepare
         .args(["prepare", "--target", "hgl-rust"])
         .current_dir(&project);

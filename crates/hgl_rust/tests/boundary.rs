@@ -4,7 +4,6 @@
 //! `crates/hgl_hgraph/tests/graph_boundary.rs`, whose counts only fall.
 
 use std::fs;
-use std::path::Path;
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 
@@ -32,7 +31,7 @@ fn reads(stream: TokenStream) -> usize {
 
 #[test]
 fn no_source_reads_an_expression_or_a_callee() {
-    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut directories = vec![hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src")];
     let mut seen = 0;
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(directory).unwrap() {

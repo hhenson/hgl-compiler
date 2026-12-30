@@ -635,8 +635,7 @@ fn roots_location_newlines_and_destination_preserve_model_bytes() {
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn pinned_core_has_a_model_of_its_own_source_parts() {
-    let core_root =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core_root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let core_root = argument(&core_root);
     let bytes = document(&[&core_root]);
     let model: Value = serde_json::from_slice(&bytes).unwrap();
