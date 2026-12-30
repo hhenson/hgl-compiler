@@ -4,5 +4,4 @@ set -eu
 export CXX=g++-15
 export LD_LIBRARY_PATH="$HGL_SDK_HGRAPH_DEPS/lib"
 export HGL_CPP_FLAGS=
-tar -xf artifacts/test-programs/test-programs.tar.gz
-exec ./with-sdk ./hgl-tests packed sdk "$1"
+exec ./target/debug/hgl_build_tool packed-sdk "$1"

@@ -9,9 +9,10 @@
 //! [`analyse_store`] runs the passes over it in order: each reads what the
 //! passes before it leave in the program and the store.
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
 
@@ -286,11 +287,68 @@ fn resolve_store(
     (program, before_bodies)
 }
 
+/// Checks ordinary positions once inherited fields and declaration-level
+/// type queries have been resolved (TYPE-12).
+fn check_ordinary_inputs(
+    program: &Program,
+    inputs: Vec<read::OrdinaryInput>,
+    diagnostics: &mut Diagnostics,
+) {
+    let store = &program.body_tree;
+    let mut enclosing_invalid_nullable = HashSet::new();
+    let mut reported = HashSet::new();
+    // The reader queues named types after reading their arguments, so a
+    // malformed nullable argument is reported before its enclosing type.
+    for input in inputs {
+        let key = store.annotation_key(input.owner, input.used);
+        if enclosing_invalid_nullable.contains(&key) {
+            continue;
+        }
+        let ty = program
+            .written_of(input.owner, input.used)
+            .map_or(&input.ty, |written| &written.ty);
+        let invalid = if values::connection_in_ordinary(program, ty) {
+            true
+        } else {
+            match values::written_struct_with_a_window(program, ty) {
+                Ok(window) => window.is_some(),
+                Err(_) => {
+                    if reported.insert((input.at, "GEN-13")) {
+                        diagnostics.emit(crate::key_types::storage_limit(input.at));
+                    }
+                    continue;
+                }
+            }
+        };
+        if invalid && reported.insert((input.at, input.rule)) {
+            if input.rule == "TYPE-14" {
+                let body = store.owner(input.owner);
+                for parent in body.parents.ancestors(key.term()) {
+                    let parent = body::TermKey::new(input.owner, parent.term);
+                    if !enclosing_invalid_nullable.insert(parent) {
+                        break;
+                    }
+                }
+            }
+            diagnostics.emit(crate::error(
+                Category::Type,
+                crate::codes::TYPE_NOT_ORDINARY,
+                input.at,
+                format!(
+                    "`{ty}` is not an ordinary value type, and {} is one",
+                    input.what
+                ),
+                input.rule,
+            ));
+        }
+    }
+}
+
 /// Read declarations up to the point where GEN-6 can judge a call.
 fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
     let selected = program.body_tree.clone();
     let store = &selected;
-    read::read(program, diagnostics);
+    let ordinary_inputs = read::read(program, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);
@@ -304,6 +362,8 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     // their places and their queries have are known.
     values::settle_served_arguments(program, diagnostics);
     declared::check(program, &structs, diagnostics);
+    check_ordinary_inputs(program, ordinary_inputs, diagnostics);
+    values::check_omission_limits(program, diagnostics);
     signatures::check_defaults(program, store, diagnostics);
     laws::check_requirements(program, store, diagnostics);
     values::check_requirement_operands(program, diagnostics);

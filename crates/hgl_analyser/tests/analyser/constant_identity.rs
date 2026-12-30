@@ -962,3 +962,88 @@ fn folded_and_explicit_string_sets_have_one_key() {
         &["3 set.duplicate_member", "5 delta.overlap"],
     );
 }
+
+/// TYPE-25, EXPR-9: so is a default set of other members, and a default
+/// dictionary, one inside a tuple too. TYPE-8: a member that is boxed in one
+/// is compared with the type in its box.
+#[test]
+fn folded_and_explicit_braces_have_one_key() {
+    expect(
+        concat!(
+            "const NONE_I: i64? = null\n",
+            "const NONE_S: str? = null\n",
+            "struct Group { ids: set<i64> = {2, 10, 1}\n by: dict<str, i64> = {\"b\": 1, \"a\": 2} }\n",
+            "struct Boxes { of: set<any> = {1, \"a\"}\n names: set<any> = {\"a\", \"b\"}\n none: set<any> = {NONE_I,} }\n",
+            "struct Pair { of: tuple<set<i64>, i64> = ({3, 4}, 1) }\n",
+            "const fn a() -> set<Group with key {.ids}> => {Group(), Group(ids: {1, 2, 10})}\n",
+            "const fn b() -> set<Group with key {.by}> => {Group(), Group(by: {\"a\": 2, \"b\": 1})}\n",
+            "const fn c() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {\"a\", 1})}\n",
+            "const fn d() -> set<Boxes with key {.names}> => {Boxes(), Boxes(names: {\"b\", \"a\"})}\n",
+            "const fn e() -> set<Boxes with key {.none}> => {Boxes(), Boxes(none: {NONE_I,})}\n",
+            "const fn f() -> set<Pair with key {.of}> => {Pair(), Pair(of: ({4, 3}, 1))}\n",
+            "const fn g() -> set<Group with key {.ids}> => {Group(), Group(ids: {1, 2})}\n",
+            "const fn h() -> set<Group with key {.by}> => {Group(), Group(by: {\"a\": 1, \"b\": 2})}\n",
+            "const fn i() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {1.0, \"a\"})}\n",
+            "const fn j() -> set<Boxes with key {.none}> => {Boxes(), Boxes(none: {NONE_S,})}\n",
+        ),
+        &[
+            "10 set.duplicate_member",
+            "11 set.duplicate_member",
+            "12 set.duplicate_member",
+            "13 set.duplicate_member",
+            "14 set.duplicate_member",
+            "15 set.duplicate_member",
+        ],
+    );
+}
+
+/// TYPE-25, NUM-5: the two zeros are one value in a key, however it holds
+/// them: in a set, from a default or written out, alone or with another member
+/// between them, and in a field, a tuple, a struct or a dictionary. TYPE-1: a
+/// key takes no `set<f64>`. An `f64` in an `any` fails when the program runs.
+#[test]
+fn the_two_zeros_are_one_value_in_a_key() {
+    let shared = concat!(
+        "struct Inner { v: any }\n",
+        "struct Held { of: set<any> = {-0.0, 0.0}\n far: set<any> = {-0.0, -1.0, 0.0}\n one: any = -0.0\n",
+        " two: tuple<any, i64> = (-0.0, 1)\n deep: set<Inner> = {Inner(v: -0.0),}\n by: dict<str, any> = {\"a\": -0.0}\n",
+        " keys: dict<any, i64> = {-0.0: 1} }\n",
+    );
+    for (field, value, repeated) in [
+        ("of", "{0.0, -0.0}", true),
+        ("of", "{-0.0,}", true),
+        ("of", "{0.0,}", true),
+        ("of", "{0.0, 1.0}", false),
+        ("of", "{0,}", false),
+        ("far", "{-1.0, -0.0}", true),
+        ("far", "{-1.0, 0.0}", true),
+        ("far", "{0.0,}", false),
+        ("one", "0.0", true),
+        ("one", "0", false),
+        ("two", "(0.0, 1)", true),
+        ("two", "(0.0, 2)", false),
+        ("deep", "{Inner(v: 0.0),}", true),
+        ("deep", "{Inner(v: 1.0),}", false),
+        ("by", "{\"a\": 0.0}", true),
+        ("keys", "{0.0: 1}", true),
+        ("keys", "{0.0: 2}", false),
+    ] {
+        let source = format!(
+            "{shared}const fn f() -> set<Held with key {{.{field}}}> => \
+             {{Held(), Held({field}: {value})}}\n"
+        );
+        let expected: &[&str] = if repeated {
+            &["10 set.duplicate_member"]
+        } else {
+            &[]
+        };
+        expect(&source, expected);
+    }
+    expect(
+        concat!(
+            "struct Rates { of: set<f64> = {-0.0, 0.0} }\n",
+            "const fn a() -> set<Rates with key {.of}> => {Rates(), Rates(of: {0.0,})}\n",
+        ),
+        &["2 key.unstable", "3 key.unstable", "3 set.duplicate_member"],
+    );
+}

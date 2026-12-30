@@ -4,11 +4,11 @@
 use super::*;
 use crate::body::Term;
 use crate::body::terms::{Head, Operand, Predicate, Primitive, TermId};
-use crate::constant::{ConstantSubstitution, NoDefault};
+use crate::constant::{ConstantSubstitution, Constants, NoDefault, Repeated};
 use crate::substitution::Specialization;
 use crate::values::inference::generic_value_place;
 use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
-use crate::values::requirements::{contains_location, tests_its_body};
+use crate::values::requirements::{PredicateReads, contains_location, tests_its_body};
 
 /// GEN-5, EXPR-5: follow only the part of the requested result that
 /// reaches this operation. A sibling's place may already be fixed.
@@ -178,7 +178,7 @@ pub(in crate::values) struct TakenDefault {
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
-    required: bool,
+    pub(super) required: bool,
     /// Whether an instance of the enclosing declaration may fail one, and
     /// whether the candidate's admission reads such a one.
     left: bool,
@@ -200,9 +200,9 @@ pub(in crate::values) enum Read {
 pub(in crate::values) struct ReadDefault {
     /// The value it comes to, of the parameters it names.
     pub(in crate::values) constant: Constant,
-    /// Whether it fails whatever those are, read in the type the call
+    /// Why it has no value whatever those are, read in the type the call
     /// resolves: `9223372036854775807 + 1` is an `f64`, and no `i64`.
-    fails: bool,
+    failure: Option<NoDefault>,
     /// Whether it comes to no value where it is read (LEX-12), and that is
     /// because it reads a zoned datetime with no offset.
     left_out: bool,
@@ -254,6 +254,76 @@ pub(in crate::values) type Implementation<'c> = (
     (&'c Declaration, &'c Signature),
     (&'c Declaration, &'c Signature),
 );
+
+impl<'a> Typer<'a> {
+    /// The default a candidate takes, and how far what the call says reads
+    /// it (GEN-2, GEN-6).
+    pub(super) fn taken_default(
+        &mut self,
+        reading: &AdmissionReading<'_, 'a>,
+        tried: &BoundCandidate<'_, 'a>,
+        taken: &TakenCandidate<'a>,
+        admits: &Admits,
+    ) -> TakenDefault {
+        let signature = tried.signature;
+        let wanted = reading.wanted;
+        // GEN-6g: keep public-only omissions from the same lazy reading
+        // that judges the operator's defaults. A candidate's own option
+        // takes precedence over the public option of the same name.
+        let public_slots = std::cell::Cell::new(Vec::new());
+        let judged = self.judged_defaults(
+            tried.implementation(reading),
+            (&taken.generics, &taken.defaulted),
+            &|| {
+                let (arguments, slots) =
+                    reading.asked_arguments(self, &taken.signature, &tried.given);
+                public_slots.set(slots);
+                arguments
+            },
+        );
+        let mut operator_slots = public_slots.into_inner();
+        operator_slots.retain(|&slot| {
+            signature
+                .generics
+                .iter()
+                .all(|own| own.name != reading.public.generics[slot].name)
+        });
+        for &slot in &taken.defaulted {
+            if let Some((Some(index), _)) = self
+                .candidate_default_source(tried.implementation(reading), &signature.generics[slot])
+            {
+                operator_slots.push(index);
+            }
+        }
+        let mut read = Vec::new();
+        if judged.iter().any(JudgedDefault::in_doubt) {
+            read = self.read_by_admission(
+                &reading.trial(tried, taken),
+                wanted.said,
+                *admits != Admits::PublicRefusal,
+            );
+        }
+        TakenDefault::new(
+            judged,
+            (&reading.operator_declaration.name, tried.candidate.at),
+            &|name| {
+                let declared = signature.generics.iter().chain(&reading.public.generics);
+                if *admits == Admits::Yes
+                    && fitted_type_reads(signature, &tried.bound, wanted.place, name)
+                {
+                    return Read::Yes;
+                }
+                declared
+                    .filter(|generic| generic.name == name)
+                    .flat_map(|generic| read.iter().filter(|(at, _)| *at == generic.at))
+                    .map(|&(_, read)| read)
+                    .max()
+                    .unwrap_or(Read::No)
+            },
+        )
+        .of(&taken.defaulted, operator_slots)
+    }
+}
 
 /// GEN-6g: the implementation supplies no slot for these public defaults.
 /// Admission and evaluation separately decide which ones the call takes.
@@ -383,6 +453,9 @@ impl Typer<'_> {
                     .default_expression_fits(trial, written, &default, resolved, true))
                 .then_some(false),
                 Ok(_) => None,
+                // EXPR-9: it is of the type, and repeats a member or a key
+                // in it. `judged_defaults` reports that at the call (GEN-2d).
+                Err(Fault::Duplicate { .. }) if names_parameter(declared) => None,
                 // LEX-12, GEN-2d.7: one that reads a zoned datetime with no
                 // offset has the call rejected for it where its value is
                 // required, whatever a `requires` reads.
@@ -658,25 +731,28 @@ impl Typer<'_> {
         } else {
             whole(&place).then_some(&place)
         };
-        // One that is not of that type is reported as such, not here.
         let mut unvalued = false;
         let mut read = |expected: Option<&Type>| {
-            let read = match self.typed_value(default.view(), expected) {
-                Ok(read) => read,
-                Err(fault) => {
-                    unvalued = fault == Fault::NotConstant;
-                    return None;
-                }
-            };
+            let read = (self.typed_value(default.view(), expected))
+                .inspect_err(|fault| unvalued = *fault == Fault::NotConstant)?;
             // Where the type is the declaration's, it is reported there.
             let fails = dependent && expected.is_some() && read.evaluation_failed();
-            let value = crate::constant::fit(read, expected, program).ok()?;
+            let value = crate::constant::fit(read, expected, program)?;
             unvalued = !crate::constant::worked_out(&value);
-            Some((value, fails))
+            Ok((value, fails.then_some(NoDefault::Fails)))
         };
-        let (mut value, fails) = read(expected)
-            .or_else(|| read(None).filter(|_| dependent))
-            .unwrap_or((ConstantValue::Unknown, false));
+        let (mut value, failure) = read(expected).unwrap_or_else(|fault: Fault| {
+            let nothing = (ConstantValue::Unknown, None);
+            if !dependent {
+                return nothing;
+            }
+            // EXPR-9: two that are one in the type the call gives.
+            if let Some(repeated) = Repeated::of(&fault) {
+                return (ConstantValue::Unknown, Some(NoDefault::Repeats(repeated)));
+            }
+            // One that is not of that type is reported as such, not here.
+            read(None).unwrap_or(nothing)
+        });
         let by_call = dependent || default.generic_reads(program).next().is_some();
         let left_out = unvalued && self.reads_left_out(default, &value, given);
         // LEX-12, ERR-9: one that no call decides is reported where it is
@@ -690,7 +766,7 @@ impl Typer<'_> {
                 text: constant_text(default),
                 value,
             },
-            fails,
+            failure,
             left_out: left_out && by_call,
             declared,
         }
@@ -795,7 +871,9 @@ impl Typer<'_> {
                 _ => None,
             }
         };
-        read.fails |= crate::constant::fails_when_given(&read.constant.value, &given);
+        let known = (self.env.program, &self.constants);
+        read.failure = (read.failure)
+            .or_else(|| crate::constant::default_failure(&read.constant.value, &given, known));
         read.constant.value = read.constant.value.substituted(&given);
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
@@ -861,7 +939,7 @@ impl Typer<'_> {
                      read: ReadDefault,
                      default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            let fault = read.fault(&own, found);
+            let fault = read.fault(&own, found, (program, &self.constants));
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
@@ -949,13 +1027,14 @@ impl Typer<'_> {
         &mut self,
         trial: &CandidateTrial<'_>,
         said: Option<&[Option<Argument>]>,
+        candidate_guard: bool,
     ) -> Vec<(Location, Read)> {
         let program = self.env.program;
         let declared = |(module, declaration): (usize, usize)| {
             &program.modules[module].declarations[declaration]
         };
         let mut read = Vec::new();
-        if let Some(condition) = declared(trial.candidate).requirement(program) {
+        if candidate_guard && let Some(condition) = declared(trial.candidate).requirement(program) {
             let (laws, options) = self.candidate_condition_facts(trial, &condition);
             read = self.read_by_requirement(
                 trial.candidate,
@@ -1028,7 +1107,8 @@ impl Typer<'_> {
         let mut read = Vec::new();
         let mut conditions = Vec::new();
         part.visit(|node| {
-            // What the body of a quantifier joins is judged as here.
+            // GEN-10a: judge a known domain with each entry bound.
+            // An unresolved domain leaves the body to the instance.
             let joined = matches!(node.predicate(), Some(Predicate::And | Predicate::Or))
                 && node.predicate_pair().is_some();
             let value = !joined && node.value_connective().is_some();
@@ -1038,7 +1118,19 @@ impl Typer<'_> {
                 conditions.push((node.clone(), Read::Yes));
             } else if let Some(body) = body {
                 match tests_its_body(program, own, generics, node) {
-                    Some(true) => conditions.push((body, Read::Yes)),
+                    Some(true) => {
+                        let trace = PredicateReads::default();
+                        let mark = self.mark();
+                        let _ = self.condition_part_with_reads(
+                            callee,
+                            generics,
+                            facts,
+                            node,
+                            Some(&trace),
+                        );
+                        self.take_back(mark, false);
+                        read.extend(self.quantified_reads(node, &given, trace));
+                    }
                     Some(false) => {}
                     None => conditions.push((body, Read::InSomeInstance)),
                 }
@@ -1051,6 +1143,63 @@ impl Typer<'_> {
             let condition = self.read_by_requirement(callee, generics, facts, &condition);
             read.extend(condition.into_iter().map(|(at, read)| (at, read.min(most))));
         }
+        read
+    }
+
+    /// GEN-2d, GEN-10a: one pass can require a value for a given length.
+    /// Only a read required at every length is required before specialization.
+    fn quantified_reads(
+        &self,
+        node: &SourceUse,
+        given: &[(Location, &Argument)],
+        trace: PredicateReads,
+    ) -> Vec<(Location, Read)> {
+        if trace.incomplete.get() {
+            // An unvisited length may either reach or skip any body read.
+            return node
+                .generic_reads(self.env.program)
+                .map(|at| (at, Read::InSomeInstance))
+                .collect();
+        }
+        let mut read = Vec::new();
+        for leaf in trace.leaves.into_inner() {
+            let most = if leaf.conditional {
+                Read::InSomeInstance
+            } else {
+                Read::Yes
+            };
+            let mut bound = given.to_vec();
+            bound.extend(
+                leaf.quantifier_arguments
+                    .iter()
+                    .map(|(at, argument)| (*at, argument)),
+            );
+            let values = self.read_by_value(&leaf.node, &bound);
+            read.extend(values.into_iter().map(|(at, read)| (at, read.min(most))));
+        }
+        let lengths = trace.lengths.into_inner();
+        let total = lengths.len();
+        let mut required = HashMap::new();
+        for trial in lengths {
+            // Count a parameter once even if several keys read it.
+            let mut seen = HashSet::new();
+            for (at, how) in self.quantified_reads(node, given, trial) {
+                let count = required.entry(at).or_insert(0usize);
+                if how == Read::Yes && seen.insert(at) {
+                    *count += 1;
+                }
+            }
+        }
+        read.extend(required.into_iter().map(|(at, count)| {
+            (
+                at,
+                if count == total {
+                    Read::Yes
+                } else {
+                    Read::InSomeInstance
+                },
+            )
+        }));
         read
     }
 
@@ -1175,7 +1324,7 @@ fn bindings<'f>(own: &[Location], found: &'f [Option<Argument>]) -> Vec<(Locatio
 /// Whether a type the call is fitted against names the candidate's generic
 /// value parameter `name`: that of a parameter given an argument, or the
 /// result where the call has a `place`.
-pub(super) fn fitted_type_reads(
+fn fitted_type_reads(
     signature: &Signature,
     bound: &[Place],
     place: Option<&Type>,
@@ -1206,7 +1355,7 @@ impl Chosen<'_> {
 
 impl TakenDefault {
     /// With the parameters it is of, `slots`.
-    pub(super) fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
+    fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
         TakenDefault {
             slots: slots.to_vec(),
             operator_slots: operator_slots.into_boxed_slice(),
@@ -1278,8 +1427,13 @@ impl JudgedDefault {
 impl ReadDefault {
     /// GEN-2d, item 7: whether it gives no compile-time constant to a call
     /// that has `found` for the parameters at `own` it may name.
-    pub(in crate::values) fn fails(&self, own: &[Location], found: &[Option<Argument>]) -> bool {
-        self.fault(own, found).is_some()
+    pub(in crate::values) fn fails(
+        &self,
+        own: &[Location],
+        found: &[Option<Argument>],
+        known: (&Program, &Constants),
+    ) -> bool {
+        self.fault(own, found, known).is_some()
     }
 
     /// Why [`ReadDefault::fails`], where it does.
@@ -1287,24 +1441,26 @@ impl ReadDefault {
         &self,
         own: &[Location],
         found: &[Option<Argument>],
+        known: (&Program, &Constants),
     ) -> Option<NoDefault> {
-        if self.fails {
-            return Some(NoDefault::Fails);
-        }
-        self.fault_of_constant(own, found)
+        self.failure
+            .or_else(|| self.fault_of_constant(own, found, known))
     }
 
     /// [`ReadDefault::fault`] of the constant alone, short of a failure that
-    /// only the type the call resolves makes.
+    /// only the type the call resolves makes. An entry that repeats another
+    /// in that type is one of the constant's.
     pub(in crate::values) fn fault_of_constant(
         &self,
         own: &[Location],
         found: &[Option<Argument>],
+        known: (&Program, &Constants),
     ) -> Option<NoDefault> {
-        if default_fails(&self.constant, own, found) {
-            return Some(NoDefault::Fails);
-        }
-        self.left_out.then_some(NoDefault::LeftOut)
+        let given = crate::constant::given_to(own, found);
+        self.failure
+            .filter(|why| matches!(why, NoDefault::Repeats(_)))
+            .or_else(|| crate::constant::default_failure(&self.constant.value, &given, known))
+            .or_else(|| self.left_out.then_some(NoDefault::LeftOut))
     }
 
     /// GEN-2d, item 8: whether it is no compile-time constant whatever a
@@ -1348,6 +1504,9 @@ impl<'s> Admissions<'s> {
     /// instance may yet drop that candidate, where `pending`. Any other
     /// default is required only of the candidate selected.
     fn required_failure(&mut self, pending: bool) -> Option<Chosen<'s>> {
+        if let Some(refused) = self.refused_default.take() {
+            return Some(*refused);
+        }
         let fails =
             |chosen: &Chosen<'_>| chosen.default.failed.is_some() && chosen.default.required;
         if let Some(at) = self.known.iter().position(|(_, chosen)| fails(chosen)) {

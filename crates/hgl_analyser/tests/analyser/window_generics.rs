@@ -159,3 +159,72 @@ fn a_generic_window_can_supply_a_delta() {
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
+
+/// FN-1, GEN-1: a generic result still has to be an ordinary value
+/// when the call has no connection arguments.
+#[test]
+fn a_generic_result_cannot_hide_a_window_in_a_struct() {
+    let checked = module(concat!(
+        "struct Quote { w: rolling_window<i64, 2> }\n",
+        "const fn empty<T>() -> list<T> => []\n",
+        "const fn count() -> i64 => len(empty<Quote>())\n",
+    ));
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|finding| finding.ends_with("type/type.not_ordinary FN-1")),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-6, FN-1: a rejected recursive field must not be expanded while
+/// checking an instantiated value result, whether the rejection points
+/// to the field itself or to the parent application that introduced it.
+#[test]
+fn a_generic_result_does_not_expand_a_rejected_recursive_field() {
+    for (declaration, early_query) in [
+        (
+            concat!(
+                "struct Link<const N: i64> { tail: Link<N + 1>? = null }\n",
+                "struct Tag<const K: Type> { value: i64 }\n",
+                "const fn probe(x: Tag<type(empty<Link<0>>())>) -> bool => true\n",
+            ),
+            true,
+        ),
+        (
+            concat!(
+                "abstract struct Base<T> { tail: T? = null }\n",
+                "struct Link<const N: i64>: Base<Link<N + 1>> { }\n",
+            ),
+            false,
+        ),
+    ] {
+        let checked = module(&format!(
+            "{declaration}{}",
+            concat!(
+                "const fn empty<T>() -> list<T> => []\n",
+                "const fn count() -> i64 => len(empty<Link<0>>())\n",
+            )
+        ));
+        let summary = checked.summary();
+        if early_query {
+            assert!(
+                summary.iter().any(|finding| {
+                    finding.starts_with("m.hgl:4:")
+                        && finding.ends_with("type/generic.instance_limit GEN-13")
+                }),
+                "{}",
+                checked.report
+            );
+        }
+        assert!(
+            summary
+                .iter()
+                .any(|finding| finding.ends_with("type/field.recursive TYPE-6")),
+            "{}",
+            checked.report
+        );
+    }
+}

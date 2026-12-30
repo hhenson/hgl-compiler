@@ -7,11 +7,11 @@
 //! | --- | --- |
 //! | A temporal value of `set<K>`, of `dict<K, V>` | hgraph's `TSS<K>`, `TSD<K, V'>`, `V'` the form of `V` |
 //! | A set or dictionary used as a constant connection (FN-3) | `::hglrt::constant<T, Schema>` publishes its whole membership or entries once |
-//! | A read of one whole in a hook (TIME-1) | `::hglrt::keyed_value(view)`: an `::hglrt::set` or `::hglrt::dict`, which fails with `value.unset_read` where it is not valid |
-//! | `return value`, `out = value`, of a whole value or a delta (TIME-7) | `::hglrt::keyed_publish(view, value);`: hgraph's whole write of the one, its write of a delta of the other |
+//! | A read of one whole in a hook (TIME-1) | `::hglrt::checked_whole(view)`: an `::hglrt::set` or `::hglrt::dict`, which fails with `value.unset_read` where it is not valid |
+//! | `return value`, `out = value`, of a whole value or a delta (TIME-7) | `::hglrt::publish(view, value);`: hgraph's whole write of the one, its write of a delta of the other |
 //! | `delta_value(view)` (END-3, TYPE-16, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked`: an `::hglrt::set_delta`, `::hglrt::dict_delta` |
 //! | `all_valid(book)` (TIME-9) | `::hglrt::fn_all_valid(book)` |
-//! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::keyed_entry_value(book, key)`, `keyed_entry_result`: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
+//! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::checked_whole(::hglrt::keyed_child(book, key))`, with `read_as::result` for a result: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
 //! | `valid(book[key])`, `modified`, `last_modified`, `delta_value` of an entry (TIME-9) | `::hglrt::keyed_entry_valid(book, key)` and the like: an entry the dictionary does not hold is not valid |
 //! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms; no write follows it in one evaluation (TIME-7) |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
@@ -240,30 +240,6 @@ impl Family for Keyed {
         ))
     }
 
-    // TIME-1: "A dictionary and an unsized list hold what they hold: a
-    // read of one whole requires its `valid` and no more", as a set's does.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        schema(emitter, ty)?;
-        Some(format!("::{}::keyed_value({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "a complete value of the result's type T, published whole,
-    // or a `delta<T>` (TYPE-16), published as that change": the library
-    // tells the two apart by their C++ types.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        schema(emitter, ty)?;
-        Some(format!(
-            "::{}::keyed_publish({view}, {value});",
-            runtime::NAMESPACE
-        ))
-    }
-
     // END-5 updates one publication through the evaluation; TIME-7
     // leaves a valid keyed result silent if those changes cancel.
     fn evaluation(
@@ -445,11 +421,13 @@ impl Family for Keyed {
                 scope.read = true;
                 scope.acted = true;
                 let native = if *result {
-                    "keyed_entry_result"
+                    "checked_whole<::hglrt::read_as::result>"
                 } else {
-                    "keyed_entry_value"
+                    "checked_whole"
                 };
-                Some(format!("::{library}::{native}({view}, {key})"))
+                Some(format!(
+                    "::{library}::{native}(::{library}::keyed_child({view}, {key}))"
+                ))
             }
             ExprKind::Index { .. } if nested_child(emitter, scope, value) => {
                 let view = emitter.read_endpoint_view(scope, value)?;
@@ -459,7 +437,7 @@ impl Family for Keyed {
                 // TIME-9: an optional position that is not valid is null.
                 let entry = matches!(&value.kind, ExprKind::Index { base, .. } if matches!(base.ty, Type::Dict { .. }));
                 let native = if !entry && optional_child(emitter, scope, value) {
-                    "admitted_value"
+                    "checked_whole<::hglrt::read_as::admitted_value>"
                 } else {
                     "checked_whole"
                 };
@@ -472,7 +450,9 @@ impl Family for Keyed {
                 };
                 scope.read = true;
                 scope.acted = true;
-                Some(format!("::{library}::keyed_entry_value({view}, {key})"))
+                Some(format!(
+                    "::{library}::checked_whole(::{library}::keyed_child({view}, {key}))"
+                ))
             }
             _ => None,
         }

@@ -1688,6 +1688,7 @@ impl<'a> Typer<'a> {
                         constant: None,
                         key,
                         by_place: typed_by_place(&node),
+                        alone: None,
                         by_function: false,
                         type_evidence: true,
                         gives_on: None,
@@ -2008,6 +2009,8 @@ impl<'a> Typer<'a> {
     /// first reading was taken back is read again with the other's
     /// type before it.
     fn operands_as_written(&mut self, left: Given, right: Given, presence: bool) -> (Expr, Expr) {
+        let left = self.operand_beside(left, &right.value.ty);
+        let right = self.operand_beside(right, &left.value.ty);
         let left_null = presence && written_null(left.source());
         let right_null = presence && written_null(right.source());
         // An operand read again: as the other's type where it takes its
@@ -2151,6 +2154,10 @@ impl<'a> Typer<'a> {
         let retried = (by_place || !whole(&value.ty))
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        let alone = (clean && !by_place && !retried)
+            .then(|| self.alone(&node, &value))
+            .flatten();
         if retried {
             self.take_back(mark, true);
         }
@@ -2158,6 +2165,7 @@ impl<'a> Typer<'a> {
             constant: None,
             key: Key::Position(position),
             by_place,
+            alone,
             by_function: false,
             type_evidence: true,
             gives_on: None,

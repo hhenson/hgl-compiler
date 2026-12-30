@@ -385,6 +385,7 @@ impl Emitter<'_> {
             (&choice.on.value.ty, choice.at, choice.binds.clone()),
             |emitter, scope| emitter.ordinary(scope, &choice.on),
             cases,
+            |emitter, scope, label| emitter.expression(scope, label),
             otherwise,
             |emitter, scope, body, depth, text| emitter.body(scope, body, depth, text),
             depth,
@@ -783,7 +784,8 @@ impl Emitter<'_> {
             })
             .collect();
         // SVC-13: the children that hold a client of a service.
-        let holds = self.holds(at, &[ChildKind::If, ChildKind::Switch]);
+        let kinds = &[ChildKind::If, ChildKind::Switch];
+        let holds = self.holds(at, kinds);
         if given && holds.any() {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
@@ -923,7 +925,8 @@ impl Emitter<'_> {
                     "{}:{what} on line {line}:branch {position}",
                     program.modules[self.module].path
                 ));
-                let compose = composer(&graph, &signature, Some("shaped_.shapes"), given, &holds);
+                let later = self.holds_with_inputs(at, kinds, Some(&branch.inputs));
+                let compose = composer(&graph, &signature, Some("shaped_.shapes"), given, &later);
                 // CTRL-13, FN-9: hgraph composes this branch once it is
                 // selected, so its boundary says before that its terminal may
                 // forward. A result the `switch_` owns could not follow it.

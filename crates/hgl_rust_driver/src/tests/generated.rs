@@ -30,7 +30,9 @@ fn run_probe(directory: &Path, output: &mut Output, source: &str) {
     program.uses.push("hgl_engine".into());
 
     let workspace = Workspace::open(Some(directory), &[]).unwrap();
-    let built = workspace.build(output, None).unwrap();
+    let built = workspace
+        .build(output, None, hgl_driver::target::Optimisation::None)
+        .unwrap();
     let ran = std::process::Command::new(built.executable)
         .output()
         .unwrap();

@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal value of `T?`, T a scalar, an enum, a `result` or an `error` (TYPE-13, TYPE-14) | hgraph's `TS<Optional<T>>`, whose published null is a value that holds nothing: valid and modified (TYPE-15: "A present null is ordinary data, distinct from an invalid temporal input or silence") |
-//! | A read of its payload in a hook (TIME-1) | `::hglrt::nullable_value(view)`, a `std::optional<T>`, checked when it runs |
+//! | A read of its payload in a hook (TIME-1) | `::hglrt::checked_whole(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
 //! | A temporal value of `S?`, S a bundled struct whose fields (at any depth) are scalars, enums, optional scalars or enums, service IDs, request keys, nested structs or atomic structs (TYPE-14, TYPE-15, CSVC-6) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
@@ -14,7 +14,7 @@
 //! | A supported nullable connection, including `atomic<T?>`, compared with null in a graph (TYPE-9, TYPE-14, TYPE-15) | `::hglrt::CompareNull` publishes a Boolean on each input publication, and reads an input that loses its value as null (FN-11) |
 //! | `==`, `!=` of two connections of one nullable type in a graph (OPS-2, TYPE-14, TYPE-15) | `::hglrt::CompareNullable` compares them whole on each publication of either, the lifted `eq_<T>` and `ne_<T>` (FN-6) |
 //! | A connection refined to its payload in a graph (ERR-12) | `::hglrt::ProjectNullablePayload` reads the optional port and publishes its present value as the payload's form takes it, a tuple's position by position |
-//! | `return value`, `out = value` (TIME-7) | `::hglrt::publish_nullable(view, value);`: "`return null` for an `i64?` result a null, as `return delta<i64?>()` does" |
+//! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(view, value);`: "`return null` for an `i64?` result a null, as `return delta<i64?>()` does" |
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, the optional that is `delta<T?>`, or `fn_delta_value_checked` where its place takes a `result` |
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds |
 //!
@@ -405,31 +405,6 @@ fn nullable_input(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Loca
 impl Family for Nullables {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         payload(emitter, ty).map(|written| format!("::hgraph::TS<::hgraph::Optional<{written}>>"))
-    }
-
-    // TIME-1: "A payload read requires admission/readability", checked
-    // again when it runs; the payload of a nullable is the optional,
-    // which holds nothing for a published null.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        payload(emitter, ty)?;
-        Some(format!("::{}::nullable_value({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "a value that is a T is published whole ... `return null`
-    // for an `i64?` result a null, as `return delta<i64?>()` does": a
-    // nullable's delta is the optional of what was published.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        payload(emitter, ty)?;
-        Some(format!(
-            "::{}::publish_nullable({view}, {value});",
-            runtime::NAMESPACE
-        ))
     }
 
     // END-3: "For a nullable scalar it is the optional that type gives

@@ -28,7 +28,7 @@ fn hook(word: str) -> str {
         "return ::hglrt::getitem__str_i64(part_0_hgl, part_1_hgl);",
         "return ::hglrt::getitem__bytes_i64(part_0_hgl, 0);",
         "return ::hglrt::item(part_0_hgl, part_1_hgl);",
-        "::hglrt::getitem__str_i64(::hglrt::checked_value(word_hgl), 0)",
+        "::hglrt::getitem__str_i64(::hglrt::checked_whole(word_hgl), 0)",
     ] {
         assert_eq!(unit.matches(line).count(), 1, "`{line}` in:\n{unit}");
     }

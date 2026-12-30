@@ -308,7 +308,7 @@ struct Take {
             channels::publish_net(out, book.merged(now), here);
         } else {
             for (const auto& change : book.take(1, now)) {
-                publish_as_form(out, change, here);
+                hglrt::publish(out, change, here);
             }
         }
     }
@@ -580,6 +580,7 @@ void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Po
     const hgraph::WiringPortRef node = detail::add<detail::GiveBeside<S, R>>(
         wiring, detail::channel_of<S, R>(instance), detail::chosen_at(name, site), argument);
     instance.beside.push_back(node.peered_node());
+    detail::note_beside(name, site, instance.beside.back());
 }
 
 /// The call of the channel `name` in the form `F`, as what the compiler calls a

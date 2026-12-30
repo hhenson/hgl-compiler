@@ -27,8 +27,9 @@ analyser: partial
   alongside the pack before checking the constraint (GEN-2b, GEN-7, GEN-10).
   A direct constructor reports `result.context_type` if an ordinary type
   parameter remains unconstrained.
-  An inferred type pack that needs the constructor to supply its entry type
-  remains unresolved at the call (`generic.unresolved`, GEN-8).
+  The payload of a direct constructor decides a type pack that its side
+  names, `ok((1, 2))` for a `result<tuple<...Ps>, str>` (GEN-2b). A pack on
+  the other side remains unresolved (`generic.unresolved`, GEN-8).
 - Left: when inference leaves a generic call unresolved, the call can still
   report `generic.unresolved` for contexts outside these direct arguments.
 
@@ -519,6 +520,9 @@ hgraph: partial
 - ERR-4, FN-3: calls whose configurations hold the same errors, their
   contexts and places included, share a node. Errors that differ only there
   keep two. Tested by `demo.configurations` and `sources_tests`.
+- ERR-4, FN-3: constant connections compare error provenance when sharing
+  nodes, including errors in tuples, fixed lists and nested structs. Tested
+  by `demo.constant_connections` and `sources_tests`.
 - Left: user native temporal functions are unsupported by this target.
   Cross-target coverage still depends on the other targets.
 

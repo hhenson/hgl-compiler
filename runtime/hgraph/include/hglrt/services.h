@@ -558,7 +558,10 @@ struct Set {
     std::vector<Instance*> group{};
     std::optional<std::size_t> building{};
     std::map<std::size_t, std::set<Instance*>> calls{};
-    /// SVC-23 alone follows a request from its argument to its result.
+    /// SVC-40 item 6: sends placed beside children, by potential call
+    /// site until the enclosing adaptor has composed its choices.
+    std::map<std::pair<std::string, std::size_t>, const hgraph::WiringInstance*> sent_beside{};
+    /// Timing alone follows request arguments and the sends of a child.
     std::map<const hgraph::WiringInstance*, std::vector<const hgraph::WiringInstance*>> arguments{};
 };
 
@@ -594,6 +597,8 @@ void count_call(const hgraph::Wiring& wiring, std::string_view name, std::size_t
 /// The site `site` of the graph that calls the instance `name`; null where that
 /// graph calls the channel at one place.
 [[nodiscard]] CallSite* site_of(std::string_view name, std::size_t site);
+/// Record the argument for timing when the child holding this site is named.
+void note_beside(std::string_view name, std::size_t site, const hgraph::WiringInstance* send);
 /// The same, whose call is composed: it is the graph's call. Fails the
 /// construction where another site's is composed too (SVC-13, item 2; RUN-4).
 CallSite* composed_site(std::string_view name, std::size_t site);
@@ -725,7 +730,7 @@ struct RequestEntries {
             delta.removed.insert(key);
         }
         if (!out.valid() || !delta.updated.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -768,7 +773,7 @@ struct KeyEntries {
     static void eval(InstanceOf<KeyBook<K>> instance, hgraph::Out<hgraph::TSS<K>> out) {
         const set_delta<K> delta = instance.value().book->entries();
         if (!out.valid() || !delta.added.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -852,12 +857,11 @@ struct Receive {
             return;
         }
         const auto here = std::source_location::current();
-        hglrt::detail::publish_part(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
-        hglrt::detail::publish_part(child<1>(out),
-                                    response->outcome
-                                        ? *static_cast<const result<Resp>*>(response->outcome.get())
-                                        : result<Resp>{std::unexpected(timed_out())},
-                                    here);
+        hglrt::publish(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
+        hglrt::publish(child<1>(out),
+                       response->outcome ? *static_cast<const result<Resp>*>(response->outcome.get())
+                                         : result<Resp>{std::unexpected(timed_out())},
+                       here);
     }
 };
 
@@ -1136,6 +1140,11 @@ class SelectionReads {
     static const hgraph::Port<S>& read(std::size_t local, const hgraph::Port<S>& port) {
         if (current_) {
             current_->observe(local);
+            // CTRL-7, TIME-2: a composed read takes the whole input,
+            // even if a helper uses only the declared fields or none.
+            if constexpr (requires { port.own(); }) {
+                static_cast<void>(port.own());
+            }
         }
         return port;
     }

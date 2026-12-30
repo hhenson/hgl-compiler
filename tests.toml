@@ -203,7 +203,7 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-full"
@@ -223,7 +223,7 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 [[step]]
 name = "sdk-integration"
 on = ["train"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && ./run-linux-sdk-suite integration"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run /bin/sh scripts/pack/run-linux-sdk-suite integration"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1" }
 cargo_group = "sdk"
@@ -238,7 +238,7 @@ needs = ["step:check-lists", "step:sdk-plain", "sdk:hgraph-deps", "tool:g++-15",
 [[step]]
 name = "sdk-remaining"
 on = ["train"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && ./run-linux-sdk-suite remaining"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run /bin/sh scripts/pack/run-linux-sdk-suite remaining"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", HGL_SDK_CASE_THREADS = "3", HGL_SDK_DOCUMENT_THREADS = "1", HGL_SDK_NATIVE_JOBS = "8" }
 cargo_group = "sdk"
@@ -343,7 +343,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["step:check-lists", "step:test", "sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-full"

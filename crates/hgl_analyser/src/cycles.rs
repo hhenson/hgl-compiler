@@ -69,9 +69,9 @@ use crate::hir::{
 };
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::types::{Detail, NamedKind, Type};
+use crate::values::forwarding_walk::ForwardingInstance;
 use crate::values::{
-    ForwardingInstance, OperatorDefaultReads, ParameterDefaultRead, has_forwarded_calls,
-    reread_parameter_default,
+    OperatorDefaultReads, ParameterDefaultRead, has_forwarded_calls, reread_parameter_default,
 };
 use crate::{codes, error};
 use callbacks::CallbackUses;

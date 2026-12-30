@@ -36,7 +36,6 @@ use crate::values::reports::EqualityRecords;
 use crate::values::tables::InstanceSiteReads;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
@@ -44,8 +43,8 @@ use crate::body::{BodyStore, OwnerId, TermKey};
 use crate::formatting;
 use crate::hir::{self, Argument, Body, Callee, Expr, ExprKind};
 use crate::program::{
-    Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, PatternKey, PendingPattern,
-    Phase, Program, ReportedPart, Role,
+    Declaration, DeclarationKind, DirectAnonymous, Module, PatternKey, PendingPattern, Phase,
+    Program, ReportedPart, Role,
 };
 pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
@@ -71,7 +70,7 @@ pub(crate) use requirements::{
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
-pub(crate) use anonymous::remap_locals;
+pub(crate) use anonymous::{remap_locals, used_function_parameters};
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
 pub(crate) use application_views::declared_in_view;
@@ -135,15 +134,17 @@ mod format_calls;
 // The form a result takes from its place, and a `T?` read where a T is expected (ERR-12, ERR-15).
 mod forms;
 mod forwarded_packs;
-pub(crate) use forwarded_packs::{
-    ForwardingInstance, defer_pack_branch_reports, has_forwarded_calls,
-};
+pub(crate) use forwarded_packs::{defer_pack_branch_reports, has_forwarded_calls};
+pub(crate) mod forwarding_walk;
 mod function_arguments;
 // Fits destinations whose graph values become known only in an instance (GEN-7).
 mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+pub(crate) use held::{
+    check_omission_limits, connection_in_ordinary, written_struct_with_a_window,
+};
 pub use held::{held_type, omission_removed};
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
@@ -220,6 +221,8 @@ mod position_selection;
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
+// The passes of a graph's loop over a range of constant bounds (CTRL-16).
+mod range_passes;
 mod read_flow;
 pub(crate) use read_flow::non_null_read;
 mod read_results;
@@ -232,7 +235,7 @@ mod reports;
 pub(crate) use read_results::Reports;
 // Methods that the units outside `values` call too.
 pub(crate) use call_terms::SelectingTerms;
-pub(crate) use constants::FieldDefaults;
+pub(crate) use constants::{ConstantExpressions, FieldDefaults};
 pub(crate) use control::CaseLabels;
 pub use defaults::FieldDefaultInstances;
 pub use endpoints::EndpointShapes;
@@ -1856,47 +1859,6 @@ impl<'a> Typer<'a> {
         let mut typer = Self::bare(program, module, declaration, signature, tables, diagnostics);
         typer.prepare_body();
         typer
-    }
-
-    /// Reads a body after the lexical parameter and application checks.
-    fn read(
-        env: Env<'a>,
-        selecting: &'a RefCell<Vec<Selecting>>,
-        diagnostics: &'a mut Diagnostics,
-    ) -> Typer<'a> {
-        let mut typer = Self::from_env(
-            Env {
-                body: BodyKind::Ordinary,
-                inputs: InstanceInputs::default(),
-                ..env.clone()
-            },
-            selecting,
-            diagnostics,
-        );
-        typer.prepare_body();
-        // Header checks use the lexical types. The body gets its fixed inputs afterwards.
-        typer.env = Rc::new(env);
-        typer
-    }
-
-    fn prepare_body(&mut self) {
-        for parameter in &self.env.signature.parameters {
-            // What a pack holds is for the pass that reads calls.
-            let ty = match parameter.pack {
-                Some(_) => Type::Unknown,
-                None => parameter.ty.without_declared_key(),
-            };
-            // FN-15: "In the function the parameter is a `var`, whose
-            // first value is the place's".
-            let kind = if parameter.var {
-                LocalKind::Var
-            } else {
-                LocalKind::Parameter
-            };
-            self.declare(&parameter.name, parameter.at, kind, ty, true);
-        }
-        self.bind_required();
-        self.applications();
     }
 
     /// Records resolved non-generic body written types so `Module::written`

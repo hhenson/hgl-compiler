@@ -124,9 +124,10 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
             | ConstantValue::Entry(left, right)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
             ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
-            ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                waiting.extend(values);
-            }
+            ConstantValue::List(values)
+            | ConstantValue::Tuple(values)
+            | ConstantValue::Set(values, _)
+            | ConstantValue::Dict(values, _) => waiting.extend(values),
             _ => {}
         }
     }
@@ -369,6 +370,8 @@ fn may_fail(value: &ConstantValue) -> bool {
         | ConstantValue::RangeLength(..) => symbolic(value),
         ConstantValue::Choice(parts) => parts.iter().any(may_fail),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(may_fail),
+        // EXPR-9: an instance may make two members or two keys the same.
+        ConstantValue::Set(..) | ConstantValue::Dict(..) => symbolic(value),
         _ => false,
     }
 }
@@ -412,9 +415,10 @@ fn evaluates(value: &ConstantValue, part: &ConstantValue) -> bool {
             let [guard, then, otherwise] = &**parts;
             evaluates(guard, part) || evaluates(then, part) && evaluates(otherwise, part)
         }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().any(|value| evaluates(value, part))
-        }
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(|value| evaluates(value, part)),
         _ => false,
     }
 }
@@ -481,7 +485,7 @@ fn after(
 
 /// What fails where it is evaluated, as an entry of an empty list does, and
 /// only there (`parts::read_out`).
-fn failing() -> ConstantValue {
+pub(super) fn failing() -> ConstantValue {
     ConstantValue::Entry(
         Box::new(ConstantValue::List(Vec::new())),
         Box::new(ConstantValue::Int(0)),
@@ -1004,7 +1008,7 @@ fn last(
         Term::Leave {
             target: ReturnScope::Owner,
             value: Some(given),
-        } if result.is_some() => Ok(End::Return(value(at.to(*given), result, scope)?)),
+        } if result.is_some() => Ok(End::Return(given_by(at.to(*given), result, scope)?)),
         Term::Leave { .. } => Err(Fault::NotConstant),
         Term::Select {
             subject: None,
@@ -1015,13 +1019,30 @@ fn last(
                 None => Ok(End::Done(ConstantValue::Bool(true))),
             })
         }
-        _ => Ok(End::Tail(value(at, expected, scope)?)),
+        _ => Ok(End::Tail(given_by(at, expected, scope)?)),
     }
 }
 
-/// The expression `at` as a value of `expected`, its place's type.
+/// The value at `at` that a region ends with. EXPR-9: in a function that is
+/// followed, braces that repeat a member or a key with what this call gives
+/// fail (ERR-9). The function itself is right, and is not reported.
+fn given_by(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let calls = scope.constants.followed.as_ref();
+    match value(at, expected, scope) {
+        Err(Fault::Duplicate { .. }) if calls.is_some_and(|calls| calls.nodes.get() > 0) => {
+            Ok(failure(expected))
+        }
+        read => read,
+    }
+}
+
+/// The expression `at` as a value of `expected`, its place's type. Braces
+/// that repeat a member or a key fail ([`given_by`]).
 fn held(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    let read = value(at, expected, scope).map_err(unfit)?;
+    let read = match value(at, expected, scope) {
+        Err(Fault::Duplicate { .. }) => failure(expected),
+        read => read.map_err(unfit)?,
+    };
     fitted(read, expected, scope)
 }
 

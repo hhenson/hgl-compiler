@@ -417,6 +417,10 @@ impl Checker {
         self.path.pop();
         if !whole {
             self.space("statement", &statement.steps, tail, scope);
+        } else if !tail.is_empty() {
+            // Such a step gives no temp, and what is taken after it is held to
+            // the same as after any other.
+            self.space("statement", &[], tail, scope);
         }
     }
 
@@ -1071,7 +1075,7 @@ fn block(
     block_code: &crate::code::Block,
     evaluating: bool,
 ) -> Result<bool, &'static str> {
-    use crate::code::StatementKind;
+    use crate::code::{Append, Bind, Effect, Otherwise, Over, StatementKind};
     use crate::nodes::Role;
     let mut exits = false;
     for (index, statement) in block_code.statements.iter().enumerate() {
@@ -1137,6 +1141,87 @@ fn block(
                     expression(code, value, evaluating)?;
                 }
                 exits = true;
+            }
+            StatementKind::Var { local, value } => {
+                if !code.gives || *local >= code.locals.len() {
+                    return Err("invalid variable");
+                }
+                if let Some(value) = value {
+                    exits |= expression(code, value, evaluating)?;
+                }
+            }
+            StatementKind::Set { local, value }
+            | StatementKind::Do {
+                effect: Effect::Store(local),
+                value,
+            } => {
+                if !code.gives || *local >= code.locals.len() {
+                    return Err("invalid assignment");
+                }
+                exits |= expression(code, value, evaluating)?;
+            }
+            StatementKind::Do { value, .. } => {
+                if !code.gives {
+                    return Err("unexpected call for effect");
+                }
+                exits |= expression(code, value, evaluating)?;
+            }
+            StatementKind::Append { local, kind, parts } => {
+                if !code.gives
+                    || *local >= code.locals.len()
+                    || parts.is_empty()
+                    || (matches!(kind, Append::Bytes(_)) && parts.len() != 1)
+                {
+                    return Err("invalid append");
+                }
+                for part in parts {
+                    exits |= expression(code, part, evaluating)?;
+                }
+            }
+            StatementKind::While { cond, body, .. } => {
+                if !code.gives || !is_condition(cond) {
+                    return Err("invalid while condition");
+                }
+                exits |= expression(code, cond, evaluating)?;
+                exits |= block(code, body, evaluating)?;
+            }
+            StatementKind::For { binds, over, body } => {
+                if !code.gives
+                    || binds.is_empty()
+                    || binds.iter().any(|(id, _)| *id >= code.locals.len())
+                {
+                    return Err("invalid loop binding");
+                }
+                match over {
+                    Over::Range { from, to } => {
+                        if !matches!(binds.as_slice(), [(_, Bind::Own)]) {
+                            return Err("invalid range binding");
+                        }
+                        exits |= expression(code, from, evaluating)?;
+                        exits |= expression(code, to, evaluating)?;
+                    }
+                    Over::Values { value, .. } => exits |= expression(code, value, evaluating)?,
+                }
+                exits |= block(code, body, evaluating)?;
+            }
+            StatementKind::Switch {
+                reserve,
+                on,
+                cases,
+                otherwise,
+            } => {
+                if !code.gives {
+                    return Err("unexpected switch");
+                }
+                exits |= block(code, reserve, evaluating)?;
+                exits |= expression(code, on, evaluating)?;
+                for (label, arm) in cases {
+                    exits |= expression(code, label, evaluating)?;
+                    exits |= block(code, arm, evaluating)?;
+                }
+                if let Otherwise::Default(arm) = otherwise {
+                    exits |= block(code, arm, evaluating)?;
+                }
             }
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
