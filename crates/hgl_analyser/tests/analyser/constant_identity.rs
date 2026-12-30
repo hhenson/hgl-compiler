@@ -845,3 +845,31 @@ fn folded_and_explicit_braces_have_one_key() {
         ],
     );
 }
+
+/// TYPE-25, NUM-5: the two zeros are one member of a set in a key, from a
+/// default and written out, and where another member stands between them. A
+/// key takes no `set<f64>` (TYPE-1), and a `set<any>` that holds them.
+#[test]
+fn both_zeros_are_one_member_of_a_set_in_a_key() {
+    expect(
+        concat!(
+            "struct Boxes { of: set<any> = {-0.0, 0.0}\n far: set<any> = {-0.0, -1.0, 0.0} }\n",
+            "const fn a() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {0.0, -0.0})}\n",
+            "const fn b() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {-0.0,})}\n",
+            "const fn c() -> set<Boxes with key {.far}> => {Boxes(), Boxes(far: {-1.0, -0.0})}\n",
+            "const fn d() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {-0.0, 1.0})}\n",
+        ),
+        &[
+            "4 set.duplicate_member",
+            "5 set.duplicate_member",
+            "6 set.duplicate_member",
+        ],
+    );
+    expect(
+        concat!(
+            "struct Rates { of: set<f64> = {-0.0, 0.0} }\n",
+            "const fn a() -> set<Rates with key {.of}> => {Rates(), Rates(of: {0.0, -0.0})}\n",
+        ),
+        &["2 key.unstable", "3 key.unstable", "3 set.duplicate_member"],
+    );
+}

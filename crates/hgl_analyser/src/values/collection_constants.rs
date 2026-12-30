@@ -66,9 +66,7 @@ impl KeyRead<'_> {
 fn projected_leaf(of: &ConstantValue) -> ConstantValue {
     match of {
         ConstantValue::StringSet(names) => {
-            let mut values: Vec<_> = names.iter().cloned().map(ConstantValue::Str).collect();
-            values.sort_by_cached_key(ConstantValue::key);
-            ConstantValue::List(values)
+            projected_set(names.iter().cloned().map(ConstantValue::Str).collect())
         }
         ConstantValue::List(values) => {
             ConstantValue::List(values.iter().map(projected_leaf).collect())
@@ -76,14 +74,13 @@ fn projected_leaf(of: &ConstantValue) -> ConstantValue {
         ConstantValue::Tuple(values) => {
             ConstantValue::Tuple(values.iter().map(projected_leaf).collect())
         }
-        // EXPR-9: in no order of their own, as `KeyValue::project` has them.
-        ConstantValue::Set(values, _) | ConstantValue::Dict(values, _) => {
+        ConstantValue::Set(values, _) => projected_set(values.iter().map(projected_leaf).collect()),
+        // EXPR-9: in the order of its keys, as `KeyValue::project` has it.
+        ConstantValue::Dict(values, _) => {
             let mut values: Vec<_> = values.iter().map(projected_leaf).collect();
-            values.sort_by_cached_key(|value| match value {
-                ConstantValue::Tuple(entry) if matches!(of, ConstantValue::Dict(..)) => {
-                    entry.first().and_then(ConstantValue::key)
-                }
-                value => value.key(),
+            values.sort_by_cached_key(|entry| match entry {
+                ConstantValue::Tuple(entry) => entry.first().and_then(ConstantValue::key),
+                _ => None,
             });
             ConstantValue::List(values)
         }
@@ -91,9 +88,23 @@ fn projected_leaf(of: &ConstantValue) -> ConstantValue {
     }
 }
 
+/// EXPR-9: the set of `values` as a part of a key: in one order, and with one
+/// of those that the language's `==` holds equal, as `-0.0` and `0.0` are
+/// (NUM-5). Two such constants are written apart, and need not be neighbours.
+fn projected_set(mut values: Vec<ConstantValue>) -> ConstantValue {
+    values.sort_by_cached_key(ConstantValue::key);
+    let mut kept: Vec<ConstantValue> = Vec::new();
+    for value in values {
+        if !kept.iter().any(|kept| kept.equals(&value) == Some(true)) {
+            kept.push(value);
+        }
+    }
+    ConstantValue::List(kept)
+}
+
 /// TYPE-8: whether a folded constant of type `ty` still says what each `any`
-/// in it contains. A tuple, a list, a set or a dictionary has only the values of its entries, and
-/// an `any` read from a field or an entry only its value.
+/// in it contains. A tuple, a list, a set or a dictionary has only the values
+/// of its entries, and an `any` read from a field or an entry only its value.
 fn keeps_contents(contained: Option<&str>, value: &ConstantValue, ty: &Type) -> bool {
     let any = Type::Scalar(Scalar::Any);
     if matches!(
@@ -198,15 +209,15 @@ impl KeyValue {
                     Type::Set(element) => (element, true),
                     _ => return None,
                 };
-                let mut values = items
+                let values = items
                     .iter()
                     .map(|item| item.project(Some(element), read))
                     .collect::<Option<Vec<_>>>()?;
-                if unordered {
-                    values.sort_by_cached_key(ConstantValue::key);
-                    values.dedup_by(|a, b| a.equals(b) == Some(true));
-                }
-                Some(ConstantValue::List(values))
+                Some(if unordered {
+                    projected_set(values)
+                } else {
+                    ConstantValue::List(values)
+                })
             }
             Self::Pairs(actual, items) => {
                 let Type::Dict { key, value } = ty.unwrap_or(actual) else {

@@ -317,17 +317,28 @@ impl ConstantValue {
 /// Whether two sets, or the entries of two dictionaries, hold the same, in
 /// any order (EXPR-9). [`ConstantValue::set`] gives one order to known
 /// members, and one that waits for a parameter may stand elsewhere in the
-/// other.
+/// other. Members that `floats` makes one count once: `{-0.0, 0.0}` holds one
+/// number, and is no `{0.0, 1.0}` (NUM-5).
 fn unordered(
     left: &[ConstantValue],
     right: &[ConstantValue],
     floats: &dyn Fn(f64, f64) -> bool,
 ) -> Option<bool> {
+    let distinct = |values: &'_ [ConstantValue]| {
+        let mut kept: Vec<ConstantValue> = Vec::new();
+        for value in values {
+            if !(kept.iter()).any(|kept| kept.compared(value, floats) == Some(true)) {
+                kept.push(value.clone());
+            }
+        }
+        kept
+    };
+    let (left, right) = (distinct(left), distinct(right));
     if left.len() != right.len() {
         return Some(false);
     }
     let mut told = true;
-    for value in left {
+    for value in &left {
         let answers: Vec<Option<bool>> = right
             .iter()
             .map(|other| value.compared(other, floats))
@@ -1129,5 +1140,34 @@ impl Type {
             | Type::Expansion { .. }
             | Type::Unknown => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NUM-5, UNIT-13: the two zeros are one number and two constants, so a
+    /// set of both equals neither a longer set nor, as a constant, a set of
+    /// one of them. The answer is the same from either side.
+    #[test]
+    fn sets_with_both_zeros_are_compared_by_what_they_hold() {
+        let set = |members: &[f64]| {
+            let members = members.iter().copied().map(ConstantValue::Float);
+            ConstantValue::set(members.collect(), Vec::new())
+        };
+        let zeros = set(&[-0.0, 0.0]);
+        for (other, equal, same) in [
+            (set(&[0.0, 1.0]), false, false),
+            (set(&[0.0]), true, false),
+            (set(&[-0.0]), true, false),
+            (set(&[0.0, -0.0]), true, true),
+            (set(&[-0.0, 1.0, 0.0]), false, false),
+        ] {
+            for (left, right) in [(&zeros, &other), (&other, &zeros)] {
+                assert_eq!(left.equals(right), Some(equal), "{left:?} == {right:?}");
+                assert_eq!(left.same(right), Some(same), "{left:?} is {right:?}");
+            }
+        }
     }
 }
