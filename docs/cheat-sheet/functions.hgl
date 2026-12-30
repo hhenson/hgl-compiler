@@ -18,6 +18,13 @@ const fn ordinary(type: i64) -> i64 => type
 # expect-error(name, "name.duplicate")
 const fn duplicate_labels(f: const fn(x: i64, x: i64) -> i64) -> i64 => f(1, 2)
 
+# FN-4, SDOC-8: one name in a documentation comment links to both functions.
+export const fn double_lots(lots: i64) -> i64 => lots * 2
+export fn double_lots(lots: i64) -> i64 => lots * 2
+
+/** Uses `double_lots`. */
+export const fn double_a_lot() -> i64 => double_lots(1)
+
 operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => f(...args)
