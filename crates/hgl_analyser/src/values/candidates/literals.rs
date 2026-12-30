@@ -44,8 +44,8 @@ pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantV
 }
 
 /// True when an integer literal was widened among the entries of a
-/// sequence or a tuple written out, or the arguments of a constructor or a
-/// function's call that takes its generic arguments from its place, at any
+/// sequence, a tuple or a tagged payload, or the arguments of a constructor or
+/// a function's call that takes its generic arguments from its place, at any
 /// depth. A literal widened inside another call by name among the entries is
 /// that call's, and is not counted; one widened under a symbol that is
 /// core's own arithmetic is. `value` is what `node` was read as.
@@ -98,6 +98,17 @@ impl Widening<'_, '_> {
             // CTRL-10, ERR-12: taking the payload of a nullable conditional
             // still counts any literal widened while fitting its branches.
             ExprKind::NullRead { value, .. } => self.found(first, value),
+            // ERR-2: compare the same written payload in both readings.
+            ExprKind::Tagged { success, payload } => {
+                let first = match first.map(|first| &first.kind) {
+                    Some(ExprKind::Tagged {
+                        success: first_success,
+                        payload: first,
+                    }) if first_success == success => Some(first.as_ref()),
+                    _ => None,
+                };
+                self.found(first, payload)
+            }
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
                 let first = match first.map(|first| &first.kind) {
                     Some(ExprKind::Sequence(first) | ExprKind::Tuple(first)) => {
@@ -245,6 +256,7 @@ fn retain_float_entries(
                 ExprKind::Tuple(_)
                 | ExprKind::Sequence(_)
                 | ExprKind::Pairs(_)
+                | ExprKind::Tagged { .. }
                 | ExprKind::Construct {
                     infer_types: true, ..
                 } => {
@@ -262,6 +274,33 @@ fn retain_float_entries(
     }
     if aggregates.is_empty() {
         return literal;
+    }
+    if matches!(aggregates[0].kind, ExprKind::Tagged { .. }) {
+        // ERR-2: successes and failures have separate payload places.
+        let mut successes = Vec::new();
+        let mut failures = Vec::new();
+        for entry in aggregates {
+            match &entry.kind {
+                ExprKind::Tagged { success, payload } => {
+                    let entries = if *success {
+                        &mut successes
+                    } else {
+                        &mut failures
+                    };
+                    entries.push(payload.as_ref());
+                }
+                _ => return false,
+            }
+        }
+        return [(true, successes), (false, failures)]
+            .into_iter()
+            .all(|(success, entries)| {
+                parts(types, |ty| match ty {
+                    Type::Result { value, error } => Some(if success { value } else { error }),
+                    _ => None,
+                })
+                .is_some_and(|types| retain_float_entries(program, entries, &types, widest))
+            });
     }
     if let ExprKind::Construct {
         module,
