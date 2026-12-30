@@ -1,7 +1,25 @@
 module sheet.nullable_results
 
+struct Quote { bid: i64 }
+
+const fn bump(var bid: i64) { bid += 1 }
+
+# GEN-20g, FN-15.
+const fn revised(price: i64, input: Quote?) -> Quote? {
+    var quote = input
+    quote.bid = price
+    bump(quote.bid)
+    return quote
+}
+
+test nullable_assignment {
+    assert revised(4, Quote(bid: 1)).bid == 5
+    assert raises("value.null") { let lost = revised(4, null) }
+}
+
 # GEN-7d, TYPE-14. An equality and a singleton membership give null its type.
 const fn none<P>() -> P requires P == i64? => null
+const fn missing_like<P, T>(x: T) -> P requires P == T? => null
 const fn absent<P>() -> P requires P in {i64?} { return null }
 const fn cleared<P>(x: P, clear: bool) -> P requires P == i64? =>
     if clear { null } else { x }
@@ -18,6 +36,7 @@ const fn width(item: str) -> i64 => 1
 test nullable_results {
     let inferred = none()
     assert inferred == null
+    assert missing_like<str?, str>("example") == null
     assert absent<i64?>() == null
     assert cleared<i64?>(7, true) == null
     assert cleared<i64?>(7, false) == 7

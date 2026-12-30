@@ -292,6 +292,9 @@ pub enum Head {
 /// declares no identity for (body-tree design).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Primitive {
+    /// GEN-14: comparison entries replacing a single list entry.
+    /// Resolution splices them into their enclosing application.
+    Entries,
     /// Aggregate construction.
     Aggregate(Aggregate),
     /// Type construction, one per type constructor.

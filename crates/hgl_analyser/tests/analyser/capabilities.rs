@@ -1915,3 +1915,54 @@ fn node(value: i64) -> i64 {
         assert_eq!(finding.rule, "NATIVE-6");
     }
 }
+
+/// TIME-12, CAP-6: the entry's callback shares the application's key types.
+#[test]
+fn store_keys_in_entry_callbacks() {
+    let checked = check(&[(
+        "app.hgl",
+        r#"application app
+
+fn ticks(const n: i64) -> i64 { yield 1s: n }
+fn chosen(g: fn(i64) -> i64, const n: i64) -> i64 => g(ticks(n))
+
+inject global_state
+put(global_state, "k", "text")
+eval chosen(fn(x) {
+    inject global_state
+    put(global_state, "k", 1)
+    return x
+}, 3)
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["app.hgl:10:5 injectable/store.key_type TIME-12"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TIME-12: two callbacks in a module share the same key.
+#[test]
+fn store_keys_in_sibling_callbacks() {
+    let checked = common::module(
+        r#"
+fn chosen(g: fn(i64) -> i64, x: i64) -> i64 => g(x)
+fn both(x: i64) -> i64 {
+    let first = chosen(fn(n) {
+        inject global_state
+        put(global_state, "k", "text")
+        return n
+    }, x)
+    return chosen(fn(n) {
+        inject global_state
+        put(global_state, "k", 1)
+        return n
+    }, first)
+}
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "injectable/store.key_type");
+}

@@ -65,7 +65,9 @@ pub trait Reads {
             ExprKind::Index { base, index } => {
                 self.may_fail_here(index) || self.indexed_may_fail(base)
             }
-            ExprKind::Field { base, .. } => self.indexed_may_fail(base),
+            ExprKind::Field { base, .. } | ExprKind::NullRead { value: base, .. } => {
+                self.indexed_may_fail(base)
+            }
             _ => false,
         }
     }
