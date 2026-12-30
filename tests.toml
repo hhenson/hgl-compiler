@@ -174,7 +174,8 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 # --- Programs that hgl compiles with the SDK ---
 # The plain gate runs the Core packs (including Linux doc examples) and
-# the SDK harness side by side. Each tester step has a private SDK path,
+# the SDK harness side by side in separate cargo groups.
+# Each tester step has a private SDK path,
 # part of hgl's runtime key, and prepares its own runtime library (#3791).
 # The SDK harness uses gate.txt. Integration waits for both gate steps and
 # runs integration.txt serially. Nightly and release run the full suites.
@@ -185,7 +186,7 @@ on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
-cargo_group = "sdk"
+cargo_group = "gate-core"
 parallel_safe = true
 memory_per_job_mib = 1280
 job_budget_mib = 15360
@@ -324,7 +325,7 @@ on = ["main", "train", "workflow-dispatch"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
-cargo_group = "sdk"
+cargo_group = "gate-core"
 parallel_safe = true
 memory_per_job_mib = 1280
 job_budget_mib = 15360

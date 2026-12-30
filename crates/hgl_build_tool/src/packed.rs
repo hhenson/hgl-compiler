@@ -293,10 +293,11 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
 }
 
-/// #4451: the steps selected on each platform must cover the whole reported gate.
+/// #4451: independent steps on each platform must cover the whole reported gate.
 #[test]
 fn split_steps_cover_the_packed_gate() {
     use clap::ValueEnum;
+    use std::collections::HashSet;
 
     let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
     let steps = tests["step"].as_array().unwrap();
@@ -307,12 +308,27 @@ fn split_steps_cover_the_packed_gate() {
     expected.sort();
     for (platform, prefix) in [("linux", ""), ("macos", "macos-")] {
         let mut groups = Vec::new();
-        for suffix in ["core", "sdk"] {
+        let mut cargo_groups = HashSet::new();
+        for (suffix, peer) in [("core", "sdk"), ("sdk", "core")] {
             let name = format!("{prefix}gate-{suffix}");
             let step = steps
                 .iter()
                 .find(|step| step["name"].as_str() == Some(name.as_str()))
                 .unwrap_or_else(|| panic!("missing {name}"));
+            let cargo_group = step["cargo_group"].as_str().unwrap();
+            assert!(
+                cargo_groups.insert(cargo_group),
+                "{name} shares cargo_group {cargo_group} with the other gate step"
+            );
+            let peer_need = format!("step:{prefix}gate-{peer}");
+            assert!(
+                !step["needs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|need| need.as_str() == Some(peer_need.as_str())),
+                "{name} depends on {peer_need}"
+            );
             let platforms = step["platforms"].as_array().unwrap();
             assert_eq!(platforms.len(), 1, "{name} platforms");
             assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");
