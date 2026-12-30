@@ -33,17 +33,21 @@ fn show(root: &Path, commit: &str, path: &str) -> Option<String> {
 /// The commit where this change left `base`, and the file `path` as it has it.
 /// Without them nothing can be compared: the error says what to do.
 pub(super) fn base_file(root: &Path, base: &str, path: &str) -> Result<(String, String), String> {
+    // Git walks into parent repositories. A packed tree must never
+    // compare its lists with a checkout surrounding the extraction.
+    if !root.join(".git").exists() {
+        return Err(format!(
+            "{path} of the base `{base}` cannot be read: this is no Git checkout, so give --pins or --no-pins"
+        ));
+    }
     let found = merge_base(root, base).and_then(|commit| {
         let text = show(root, &commit, path)?;
         Some((commit, text))
     });
     found.ok_or_else(|| {
-        let advice = if root.join(".git").exists() {
-            "fetch the base, or name it with --base"
-        } else {
-            "this is no Git checkout, so give --pins or --no-pins, which compare nothing with it"
-        };
-        format!("{path} of the base `{base}` cannot be read: {advice}")
+        format!(
+            "{path} of the base `{base}` cannot be read: fetch the base, or name it with --base"
+        )
     })
 }
 

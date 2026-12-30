@@ -16,7 +16,7 @@ const LIST: &str = include_str!("../../../../runtime/rust/ci/passing_cases.toml"
 /// TST-14, SDOC-9: supply core's source just once, alongside its own pack,
 /// so the documentation examples run there. TST-17 leaves integration out.
 fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core");
     let mut args = arguments(&core.join("tests").join(pack), keep);
     if pack == CORE {
         args.roots.push(SourcePath::given(core.join("hgl")));
