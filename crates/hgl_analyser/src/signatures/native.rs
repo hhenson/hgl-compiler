@@ -532,7 +532,10 @@ impl ValueConstraint {
     ) -> Option<bool> {
         let (value, other) = match (&self.tested, &other.tested) {
             (None, None) => return Some(true),
-            (Some(value), None) | (None, Some(value)) => return value.key().map(|_| false),
+            (Some(value), None) | (None, Some(value)) => {
+                value.key()?;
+                return value.equals(value).map(|equal| !equal);
+            }
             (Some(value), Some(other)) => (value, other.substituted(&rename)),
         };
         if value.same(&other) == Some(true) {
@@ -825,6 +828,11 @@ fn subject_value(
     optional_box: bool,
 ) -> Option<ConstantValue> {
     use ConstantValue as V;
+    // UNIT-13: even a box or aggregate containing NaN has a constant
+    // identity, but no subject can equal it under language equality.
+    if operand.equals(&operand) == Some(false) && operand.key().is_some() {
+        return None;
+    }
     if expected.is_any_box() || expected.identity().is_none() {
         return Some(operand);
     }
@@ -843,13 +851,12 @@ fn subject_value(
     let Type::Scalar(subject @ (Scalar::I64 | Scalar::F64)) = subject else {
         return Some(value);
     };
-    // A cast only proposes a candidate. Exact equality rejects rounding,
-    // saturation at the i64 bounds, and NaN.
+    // A cast only proposes a candidate. Exact equality rejects rounding
+    // and saturation at the i64 bounds.
     #[allow(clippy::cast_possible_truncation)]
     let candidate = match (subject, &value) {
         (Scalar::I64, V::Float(real)) => V::Int(*real as i64),
         (Scalar::F64, V::Int(whole)) => V::Float(*whole as f64),
-        (Scalar::F64, V::Float(real)) if real.is_nan() => return None,
         _ => return Some(value),
     };
     matches!(

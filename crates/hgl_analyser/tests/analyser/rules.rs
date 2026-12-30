@@ -1597,6 +1597,8 @@ fn native_parts_compare_boxed_booleans_and_strings() {
                 "native const fn wrong_str<const N: str>() -> i64 requires N != B\n",
                 "native const fn lifted<const N: bool?>() -> i64 requires N != OPT\n",
                 "native const fn whole<const N: bool?>() -> i64 requires N != B\n",
+                "native const fn items<const N: list<f64>>() -> i64 requires N != B\n",
+                "native const fn finite<const N: list<f64>>() -> i64 requires N != B\n",
             ),
         ),
         (
@@ -1611,6 +1613,8 @@ fn native_parts_compare_boxed_booleans_and_strings() {
                 "native const fn wrong_str<const N: str>() -> i64 requires N != \"item\" {}\n",
                 "native const fn lifted<const N: bool?>() -> i64 requires N != true {}\n",
                 "native const fn whole<const N: bool?>() -> i64 requires N != true {}\n",
+                "native const fn items<const N: list<f64>>() -> i64 requires N != [0.0 / 0.0] {}\n",
+                "native const fn finite<const N: list<f64>>() -> i64 requires N != [1.0] {}\n",
             ),
         ),
     ]);
@@ -1622,6 +1626,7 @@ fn native_parts_compare_boxed_booleans_and_strings() {
             "provider.hgl:6:17 name/native.signature NATIVE-2",
             "provider.hgl:7:17 name/native.signature NATIVE-2",
             "provider.hgl:9:17 name/native.signature NATIVE-2",
+            "provider.hgl:11:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report
