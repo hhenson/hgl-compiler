@@ -1629,9 +1629,7 @@ impl<'a> Typer<'a> {
                     return false;
                 };
                 connection_in_ordinary(program, &placed)
-                    || (result
-                        && written_struct_with_a_window(program, &placed, &HashSet::new())
-                            .is_some())
+                    || (result && written_struct_with_a_window(program, &placed).is_some())
             };
             let rejected = if value {
                 inputs().any(|input| unfit(input, false))

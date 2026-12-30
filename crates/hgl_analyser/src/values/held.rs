@@ -11,7 +11,6 @@ use crate::types::{Argument, Detail, NamedKind, Scalar, Signature, StructType, T
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 use super::fit::{nullable, window_value};
 use crate::instance_set::bounded_instance_key;
@@ -206,17 +205,14 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
         purpose: Purpose::OrdinaryFields,
     }
     .value(ty);
-    written_struct_with_a_window(program, &held, &HashSet::new())
+    written_struct_with_a_window(program, &held)
 }
 
 /// TYPE-12: finds a window in a struct's instantiated fields before
 /// converting a connection to its held value. Fields already rejected for
 /// recursion are excluded from projection.
-pub(crate) fn written_struct_with_a_window(
-    program: &Program,
-    ty: &Type,
-    recursive_fields: &HashSet<Location>,
-) -> Option<Type> {
+pub(crate) fn written_struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
+    let recursive_fields = &program.rejected_recursive_fields;
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
     let structs = RefCell::new(Vec::new());

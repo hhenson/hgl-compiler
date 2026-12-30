@@ -178,3 +178,22 @@ fn a_generic_result_cannot_hide_a_window_in_a_struct() {
         checked.report
     );
 }
+
+/// TYPE-6, FN-1: a rejected recursive field must not be expanded while
+/// checking an instantiated value result.
+#[test]
+fn a_generic_result_does_not_expand_a_rejected_recursive_field() {
+    let checked = module(concat!(
+        "struct Link<const N: i64> { tail: Link<N + 1>? = null }\n",
+        "const fn empty<T>() -> list<T> => []\n",
+        "const fn count() -> i64 => len(empty<Link<0>>())\n",
+    ));
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|finding| finding.ends_with("type/field.recursive TYPE-6")),
+        "{}",
+        checked.report
+    );
+}

@@ -103,6 +103,12 @@ pub(crate) fn check(program: &mut Program, ids: &[Id], diagnostics: &mut Diagnos
         structs.fields(id);
     }
     structs.recursion(ids);
+    program.rejected_recursive_fields = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|report| report.code == hgl_diagnostics::Code::Catalogued(codes::FIELD_RECURSIVE))
+        .map(|report| report.primary)
+        .collect();
     crate::type_values::check_deltas(program, diagnostics);
     crate::key_types::check_declared(program, diagnostics);
 }

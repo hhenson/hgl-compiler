@@ -291,14 +291,6 @@ fn check_ordinary_inputs(
     inputs: Vec<read::OrdinaryInput>,
     diagnostics: &mut Diagnostics,
 ) {
-    let recursive_fields = diagnostics
-        .as_slice()
-        .iter()
-        .filter(|report| {
-            report.code == hgl_diagnostics::Code::Catalogued(crate::codes::FIELD_RECURSIVE)
-        })
-        .map(|report| report.primary)
-        .collect();
     let store = &program.body_tree;
     let mut enclosing_invalid_nullable = HashSet::new();
     let mut reported = HashSet::new();
@@ -313,7 +305,7 @@ fn check_ordinary_inputs(
             .written_of(input.owner, input.used)
             .map_or(&input.ty, |written| &written.ty);
         if (values::connection_in_ordinary(program, ty)
-            || values::written_struct_with_a_window(program, ty, &recursive_fields).is_some())
+            || values::written_struct_with_a_window(program, ty).is_some())
             && reported.insert((input.at, input.rule))
         {
             if input.rule == "TYPE-14" {

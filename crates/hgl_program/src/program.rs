@@ -190,6 +190,7 @@ impl Program {
             layout_queries: _,
             type_value_storage: _,
             float_key_storage: _,
+            rejected_recursive_fields: _,
             runtime_store_key_owners: _,
             // Not written through a shared reference.
             dispatch_tables: _,
@@ -329,6 +330,8 @@ pub struct Program {
     pub type_value_storage: crate::program_tables::Summary<crate::program_tables::TypeStorage>,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
+    /// Fields rejected by the declaration recursion check (TYPE-6).
+    pub rejected_recursive_fields: HashSet<Location>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element depends on generic parameters or packs (TYPE-1).
     pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<TermKey>>,
