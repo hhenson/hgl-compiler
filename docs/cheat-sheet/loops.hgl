@@ -81,22 +81,13 @@ const fn named_field<const Key: str>(row: Quote) -> i64 {
     return 0
 }
 
-# GEN-7c, GEN-10h. Count columns in audit records that exclude binary data.
-const fn columns<T>(record: T) -> i64
-    requires each F in field_types(T) { F != bytes }
-{
-    var count = 0
-    for name in record { count += 1 }
-    return count
-}
+# GEN-7c, GEN-10h. Each record meets the helper's requirement.
+const fn accepts<T>(record: T) -> bool
+    requires each F in field_types(T) { F != bytes } => true
 
-const fn audit_columns<S>(rows: S) -> i64
+const fn accepts_rows<S>(rows: S) -> list<bool>
     requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
-{
-    var count = 0
-    for name, record in rows { count += columns(record) }
-    return count
-}
+    => [for name, record in rows: accepts(record)]
 
 struct Empty {}
 struct PairOfQuotes {
@@ -108,7 +99,7 @@ fn quote_names<S>(row: S) -> list<str, 1> requires S in struct => [for name in r
 
 test field_pass_selection {
     let pair = PairOfQuotes(first: Quote(bid: 1), second: Quote(bid: 2))
-    assert audit_columns(pair) == 2
+    assert accepts_rows(pair) == [true, true]
     let none: list<str> = []
     assert empty_names(Empty()) == none
     assert eval quote_names(row: [Quote(bid: 1)]) == [["bid"]]

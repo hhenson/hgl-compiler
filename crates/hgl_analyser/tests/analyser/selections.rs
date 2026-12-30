@@ -1552,16 +1552,37 @@ fn mixed_operator_default() {
     let wrap = "const fn wrap<T>(x: T) -> T => x\n";
     let tagged = "const fn tagged<T>(x: T) -> result<T, error> => ok(x)\n";
     let one = "const fn one<T>(x: T) -> list<T> => [x]\n";
-    for (helper, second, nested, slot, shape) in [
-        ("", "2", 0, "T", plain),
-        ("", "seed(2)", 1, "T", plain),
-        ("", "2", 0, "T?", nullable),
-        ("", "if true { 2 } else { 3 }", 0, "T", plain),
-        ("", "if true { seed(2) } else { seed(3) }", 2, "T", plain),
-        (wrap, "wrap(2)", 0, "T", plain),
-        (wrap, "wrap(seed(2))", 1, "T", plain),
-        (tagged, "tagged(seed(2))", 1, "result<T, error>", fallible),
-        (one, "one(seed(2))", 1, "list<T>", listed),
+    let identity = "operator relay<A, B>(x: tuple<A, B>) -> tuple<A, B>
+impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
+";
+    let counted = "operator relay<T, const N: i64>(x: tuple<f64, list<T, N>>) -> tuple<f64, T>
+impl const fn relay<T, const N: i64>(x: tuple<f64, list<T, N>>) -> tuple<f64, T> => (x[0], x[1][0])
+";
+    for (relay, helper, second, nested, slot, shape) in [
+        (counted, "", "[seed(2)]", 1, "T", plain),
+        (identity, "", "2", 0, "T", plain),
+        (identity, "", "seed(2)", 1, "T", plain),
+        (identity, "", "2", 0, "T?", nullable),
+        (identity, "", "if true { 2 } else { 3 }", 0, "T", plain),
+        (
+            identity,
+            "",
+            "if true { seed(2) } else { seed(3) }",
+            2,
+            "T",
+            plain,
+        ),
+        (identity, wrap, "wrap(2)", 0, "T", plain),
+        (identity, wrap, "wrap(seed(2))", 1, "T", plain),
+        (
+            identity,
+            tagged,
+            "tagged(seed(2))",
+            1,
+            "result<T, error>",
+            fallible,
+        ),
+        (identity, one, "one(seed(2))", 1, "list<T>", listed),
     ] {
         let field = format!("value: tuple<f64, {slot}> = relay((seed(1), {second}))");
         let text = format!(
@@ -1569,9 +1590,7 @@ fn mixed_operator_default() {
 operator seed<A, R>(x: A) -> R
 impl const fn seed(x: i64) -> i64 => x
 impl const fn seed(x: f64) -> f64 => x
-operator relay<A, B>(x: tuple<A, B>) -> tuple<A, B>
-impl const fn relay<A, B>(x: tuple<A, B>) -> tuple<A, B> => x
-{helper}struct Box<T> {{
+{relay}{helper}struct Box<T> {{
  marker: T
  {field}
 }}
@@ -1716,27 +1735,4 @@ fn a_configured_link_narrows_no_selection_in_its_right_operand() {
     ] {
         assert_eq!(picked(body), whole, "{body}");
     }
-}
-
-/// GEN-2, GEN-7, UNIT-8: an unsupplied size alongside a symbolic type
-/// leaves the closed operand's selection intact.
-#[test]
-fn mixed_default_with_an_inferred_count() {
-    let text = r#"module m
-operator seed<A, R>(x: A) -> R
-impl const fn seed(x: i64) -> i64 => x
-impl const fn seed(x: f64) -> f64 => x
-operator relay<T, const N: i64>(x: tuple<f64, list<T, N>>) -> tuple<f64, T>
-impl const fn relay<T, const N: i64>(x: tuple<f64, list<T, N>>) -> tuple<f64, T> => (x[0], x[1][0])
-struct Box<T> {
- marker: T
- value: tuple<f64, T> = relay((seed(1), [seed(2)]))
-}
-"#;
-    let (_, calls) = checked_program(text, &[]);
-    assert_eq!(written_calls(text, &calls), ["seed(1)"]);
-    assert_eq!(
-        selected(&calls[0]).result.given,
-        Some(hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64))
-    );
 }

@@ -27,7 +27,7 @@ use super::Typer;
 use super::dependent_packs::{
     PackTypes, bind, dependent_slot, pack_exclusions, reflected_argument,
 };
-use super::inference::{mentions, reference_equations, unsaid};
+use super::inference::{mentions, partial_bindings, reference_equations, unknown_argument};
 use super::operands::generic_default;
 use super::requirements::{conjoined_terms, pack_view};
 use super::selection::{Specific, alternative_specificity};
@@ -149,21 +149,7 @@ impl CallbackEvidence {
                 .zip(&found)
                 .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
                 .collect();
-            let unknown_type = Argument::Type(Type::Unknown);
-            let unknown_value = Argument::Constant(unsaid());
-            let partial: Vec<_> = signature
-                .generics
-                .iter()
-                .zip(&found)
-                .map(|(generic, value)| {
-                    let unknown = if matches!(generic.kind, GenericKind::Value(_)) {
-                        &unknown_value
-                    } else {
-                        &unknown_type
-                    };
-                    (generic.at, value.as_ref().unwrap_or(unknown))
-                })
-                .collect();
+            let partial = partial_bindings(&signature.generics, &found);
             let written_at = |node: &SourceUse| {
                 program
                     .written_of(node.owner, node.used)
@@ -562,21 +548,7 @@ impl EnclosingBindings {
         }) {
             return Err(());
         }
-        let unknown_type = Argument::Type(Type::Unknown);
-        let unknown_value = Argument::Constant(unsaid());
-        let partial: Vec<_> = self
-            .generics
-            .iter()
-            .zip(&found)
-            .map(|(generic, value)| {
-                let unknown = if matches!(generic.kind, GenericKind::Value(_)) {
-                    &unknown_value
-                } else {
-                    &unknown_type
-                };
-                (generic.at, value.as_ref().unwrap_or(unknown))
-            })
-            .collect();
+        let partial = partial_bindings(&self.generics, &found);
         if let Some(shape) = self
             .result
             .as_ref()
@@ -1174,19 +1146,10 @@ impl<'a> Typer<'a> {
             let Some(Detail::Callable(actual)) = declared.map(|index| &unit.details[index]) else {
                 continue;
             };
-            let unknown_type = Argument::Type(Type::Unknown);
-            let unknown_value = Argument::Constant(unsaid());
             let placeholders: Vec<_> = actual
                 .generics
                 .iter()
-                .map(|generic| {
-                    let value = if matches!(generic.kind, GenericKind::Value(_)) {
-                        &unknown_value
-                    } else {
-                        &unknown_type
-                    };
-                    (generic.at, value)
-                })
+                .map(|generic| (generic.at, unknown_argument(&generic.kind)))
                 .collect();
             let packs: Vec<_> = actual
                 .generics
