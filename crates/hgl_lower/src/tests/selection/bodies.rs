@@ -154,6 +154,7 @@ fn a_loop_over_a_pack_takes_its_parts() {
         &program,
         crate::instances::CallableLimits {
             size: 128,
+            total: usize::MAX,
             depth: 16,
             growth: 16,
         },

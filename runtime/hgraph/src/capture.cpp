@@ -55,7 +55,7 @@ struct Attempt {
 
     void remember_origin(hgraph::GraphValue* graph, const error& failure, hgraph::DateTime now,
                          const std::optional<CaptureRun::Raised>& event) {
-        replacement.reset();
+        replacement = failure;
         // An inner graph owns its own slots. Never attribute its failure
         // to a similarly named node of this graph.
         if (!event || event->operation.graph != graph || event->propagated ||
@@ -65,7 +65,6 @@ struct Attempt {
         const auto& identity = failure.context->node;
         const auto& first = origins.try_emplace(event->operation.slot, identity).first->second;
         if (first != identity) {
-            replacement = failure;
             replacement->context->node = first;
         }
     }
@@ -101,7 +100,7 @@ struct Attempt {
     }
 };
 
-void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateTime now) {
+void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
     // ERR-8, ERR-17: context describes the original error, not the phase
     // raising it now. Keep the exception across every enclosing SDK catch.
     auto* run = CaptureRun::active;
@@ -109,11 +108,14 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
         std::rethrow_exception(run->escaping);
     }
     const auto event = run ? run->pending : std::nullopt;
+    if (event) {
+        raised.place = event->place;
+    }
     const bool propagated = event ? event->propagated : !run && propagated_failure();
     if ((event && event->operation.hook) ||
         (!propagated && raised.context && raised.context->phase != "evaluate")) {
         if (run) {
-            const auto where = event ? event->where : std::source_location{};
+            const auto where = event ? event->place.where : std::source_location{};
             run->escaping = std::make_exception_ptr(Failure{raised, where});
             std::rethrow_exception(run->escaping);
         }
@@ -148,6 +150,9 @@ void finish(const hgraph::NodeView& selector, const error& raised, hgraph::DateT
         if (run) {
             // The evaluation failure is caught. A stop failure now
             // starts a separate, escaping operation (ERR-17).
+            if (event) {
+                contain_evaluation_failure();
+            }
             run->pending.reset();
         }
         try {
@@ -192,13 +197,12 @@ struct CaptureResult {
     static void publish_error(const hgraph::TSOutputView& output, const hgraph::TSInputView& source,
                               const hgraph::TSInputView& key, hgraph::DateTime now) {
         auto& attempt = Attempt::of(key.bound_output().owner_node());
-        if (attempt.replacement) {
-            const hgraph::Value value{*attempt.replacement};
-            static_cast<void>(output.begin_mutation(now).copy_value_from(value.view()));
-            attempt.replacement.reset();
-        } else {
-            hgraph::forward_delta(output, source);
-        }
+        // ERR-4: a capture owns its event until its public output ticks,
+        // even if another sibling has already failed in the same cycle.
+        auto event = std::exchange(attempt.replacement, std::nullopt);
+        const hgraph::Value value{event ? std::move(*event)
+                                        : error::from_sdk(source.value().checked_as<hgraph::CanonicalError>())};
+        static_cast<void>(output.begin_mutation(now).copy_value_from(value.view()));
     }
 
     static void evaluate(const hgraph::NodeView& node, hgraph::DateTime now) {
@@ -237,7 +241,7 @@ struct CaptureResult {
         } else if (value.valid() && value.modified()) {
             if (value.schema()->kind == hgraph::TSTypeKind::TS ||
                 value.schema()->kind == hgraph::TSTypeKind::REF) {
-                hgraph::forward_delta(held, value);
+                forward_change(held, value);
             } else if (state.following) {
                 keyed_detail::forward_map_entry(held, value);
             } else {
@@ -445,8 +449,10 @@ std::optional<hgraph::WiringPortRef> selected_designation(hgraph::Wiring& wiring
     struct DesignatedElement {};
     auto builder = selector.builder;
     builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(schema->input_schema, inputs));
+    // ERR-17: with the place of the index, which a failed selection reports.
+    hgraph::Value configured = selector.builder.scalars();
     const hgraph::WiringPortRef element = hgraph::graph_wiring_detail::add_concrete_node(
-        wiring, typeid(DesignatedElement), std::move(builder), inputs, hgraph::Value{});
+        wiring, typeid(DesignatedElement), std::move(builder), inputs, std::move(configured));
     return hgraph::WiringPortRef::peered_source(element.peered_node(), port.peered_path(), port.schema);
 }
 
@@ -560,7 +566,7 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     }
 }
 
-void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::NodeView node,
+void EndCapture::eval(hgraph::In<"failure", hgraph::TS<hgraph::CanonicalError>> failure, hgraph::NodeView node,
                       hgraph::DateTime now) {
     if (!failure.modified()) {
         return;
@@ -570,7 +576,7 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<error>> failure, hgraph::
     // The old initial host can still wake when its inputs change. It
     // must never end a successor now running in the switch (ERR-8.3).
     if (part && part->view().as_nested().parent_node().graph_value() == node.graph_value()) {
-        finish(selector, checked_value(failure), now);
+        finish(selector, error::from_sdk(failure.value()), now);
     }
 }
 
@@ -621,6 +627,7 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
                                      const hgraph::WiringPortRef* moved,
+                                     const hgraph::TSValueTypeMetaData* output,
                                      const hgraph::WiringPortRef* designation) {
     std::vector<hgraph::WiringPortRef> inputs{std::move(initial), key.erased(), std::move(branch)};
     auto& types = hgraph::TypeRegistry::instance();
@@ -642,7 +649,7 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
                        : types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                              {"branch", inputs[2].schema}, {"designation", inputs[3].schema}});
     }
-    auto descriptor = cached_compute<CaptureResult>(result_name, schema, inputs[0].schema, active);
+    auto descriptor = cached_compute<CaptureResult>(result_name, schema, output, active);
     descriptor.callbacks.start = &CaptureResult::start;
     return hgraph::graph_wiring_detail::add_concrete_node(
         wiring, typeid(CaptureResult), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),

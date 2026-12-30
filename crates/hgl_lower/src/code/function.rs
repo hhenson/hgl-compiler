@@ -10,13 +10,13 @@
 //! The body of a function written in place stays typed: its call holds it
 //! ([`super::Target::Anonymous`]).
 
-use super::{Block, Calls, Lower, Pending, Propagation, Returns, Value};
+use super::{Bind, Block, Calls, Lower, Pending, Propagation, Reads, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::nodes::{Local, Role};
 use crate::operations::Operations;
-use hgl_analyser::hir::{Body, Expectations};
-use hgl_analyser::{DeclarationKind, Program, Role as Declared, Type};
+use hgl_analyser::hir::{Body, Callee, Expectations, ExprKind, Node, Stmt, walk_statement_nodes};
+use hgl_analyser::{DeclarationKind, LocalKind, Program, Role as Declared, Type};
 use hgl_diagnostics::Location;
 
 /// One concrete value function (GEN-2).
@@ -26,6 +26,17 @@ pub struct FunctionId {
     pub declaration: (usize, usize),
     /// The instance suffix within that declaration, if specialised.
     pub instance: Option<String>,
+}
+
+/// FN-12: one use of a list as a parameter of another call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListCall {
+    /// Identifies arguments of the same invocation within this function.
+    pub site: usize,
+    /// The selected function and concrete instance.
+    pub function: FunctionId,
+    /// The argument's slot after binding names and expanding packs.
+    pub parameter: usize,
 }
 
 /// What a call of a value function runs: its checks in the order written,
@@ -52,6 +63,9 @@ pub struct Function {
     /// Which contextual reads in the checks and the body end the function
     /// with its own error (ERR-5).
     pub propagates: Propagation,
+    /// FN-12: per parameter, the calls that also receive the list.
+    /// None for parameters needing ownership or of another type.
+    pub list_calls: Vec<Option<Vec<ListCall>>>,
     /// The statements in execution order.
     pub body: Block,
 }
@@ -149,6 +163,14 @@ impl Function {
         expectations: Option<&Expectations>,
     ) -> Self {
         let mut propagates = Propagation::of(&lower.body.statements);
+        let mut list_calls: Vec<_> = lower
+            .signature
+            .parameters
+            .iter()
+            .map(|p| (!p.var && matches!(p.ty, Type::List { size: None, .. })).then(Vec::new))
+            .collect();
+        let mut site = 0;
+        list_uses(lower, &mut list_calls, &mut site);
         let mut checks = Vec::new();
         let mut checked = Vec::new();
         if let Some(lines) = expectations.filter(|lines| !lines.lines.is_empty()) {
@@ -161,6 +183,8 @@ impl Function {
                 copies: &copies,
                 ..*lower
             };
+            // FN-20: guards share the parameters but have their own locals.
+            list_uses(&guard, &mut list_calls, &mut site);
             for line in &lines.lines {
                 line.condition.walk(&mut |part| propagates.observe(part));
                 checks.push(Check {
@@ -182,7 +206,116 @@ impl Function {
             checked,
             raises: Raises::of(lower.signature.result.as_ref()),
             propagates,
+            list_calls,
             body: lower.block(&lower.body.statements),
+        }
+    }
+}
+
+/// FN-12, CTRL-12, EXPR-7, EXPR-17: every read must be a supported source,
+/// an index, a reference binding or an argument to another reader.
+fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usize) {
+    if calls.iter().all(Option::is_none) {
+        return;
+    }
+    let locals = &lower.body.locals;
+    let instances = lower.calls.instances;
+    let mut roots = vec![None; locals.len()];
+    for (slot, uses) in calls.iter().enumerate() {
+        if uses.is_some() {
+            roots[slot] = Some(slot);
+        }
+    }
+    let mut reads = vec![0; calls.len()];
+    let mut supported = vec![0; calls.len()];
+    walk_statement_nodes(&lower.body.statements, &mut |node| {
+        let root = |expr: &hgl_analyser::hir::Expr| roots[expr.local_read()?];
+        match node {
+            Node::Statement(Stmt::Declare {
+                local,
+                value: Some(value),
+            }) => {
+                let Some(slot) = root(value) else {
+                    return;
+                };
+                let binding = &locals[*local];
+                if binding.kind != LocalKind::Let || binding.ty != value.ty {
+                    return;
+                }
+                let bind = lower.bind(lower.program, lower.copies, *local, &binding.ty, value);
+                if bind == Bind::Refer {
+                    roots[*local] = Some(slot);
+                    supported[slot] += 1;
+                }
+            }
+            Node::Statement(Stmt::For { sequence, .. }) => {
+                if let Some(slot) = root(sequence) {
+                    supported[slot] += 1;
+                }
+            }
+            Node::Expression(expr) => match &expr.kind {
+                ExprKind::Index { base, .. }
+                | ExprKind::ListComprehension { sequence: base, .. } => {
+                    if let Some(slot) = root(base) {
+                        supported[slot] += 1;
+                    }
+                }
+                ExprKind::StaticCallable(callee) => {
+                    reject_captures(callee, &roots, calls);
+                }
+                ExprKind::Call {
+                    callee, arguments, ..
+                } => {
+                    *site += 1;
+                    reject_captures(callee, &roots, calls);
+                    for arg in arguments {
+                        let Some(slot) = root(&arg.value) else {
+                            continue;
+                        };
+                        let Some(declaration) = callee.declaration() else {
+                            continue;
+                        };
+                        let made = instances.find_call(lower.program, callee, arguments);
+                        let parameter = match made {
+                            Some(instance) => instance.parameter(arg),
+                            None => arg.parameter,
+                        };
+                        if let (Some(parameter), Some(uses)) = (parameter, &mut calls[slot]) {
+                            uses.push(ListCall {
+                                site: *site,
+                                function: FunctionId {
+                                    declaration,
+                                    instance: made.map(|instance| instance.suffix.clone()),
+                                },
+                                parameter,
+                            });
+                            supported[slot] += 1;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(slot) = expr.named_local().and_then(|local| roots[local]) {
+                        reads[slot] += 1;
+                    }
+                }
+            },
+            _ => {}
+        }
+    });
+    for (slot, uses) in calls.iter_mut().enumerate() {
+        if reads[slot] != supported[slot] {
+            *uses = None;
+        }
+    }
+}
+
+/// FN-14: a closure captures a local without an explicit read.
+fn reject_captures(callee: &Callee, roots: &[Option<usize>], calls: &mut [Option<Vec<ListCall>>]) {
+    if let Callee::Anonymous(function) = callee {
+        for &local in &function.captures {
+            if let Some(slot) = roots[local] {
+                calls[slot] = None;
+            }
         }
     }
 }

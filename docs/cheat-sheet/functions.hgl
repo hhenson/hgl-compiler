@@ -1,5 +1,30 @@
 module sheet.functions
 
+# UNIT-15: an import alias cannot use the wake form's name.
+# expect-error(name, "name.duplicate")
+use sheet.nodes as scheduled
+
+# UNIT-10, TYPE-18: the type query reserves the name on functions.
+# expect-error(name, "name.reserved")
+const fn type(x: i64) -> i64 => x
+
+# UNIT-12: a callback parameter cannot use the query's name.
+# expect-error(name, "name.duplicate")
+const fn use_callback(type: const fn(i64) -> i64) -> i64 => 1
+
+const fn ordinary(type: i64) -> i64 => type
+
+# FN-17, UNIT-5: written names in one callback signature must be distinct.
+# expect-error(name, "name.duplicate")
+const fn duplicate_labels(f: const fn(x: i64, x: i64) -> i64) -> i64 => f(1, 2)
+
+# FN-4, SDOC-8: one name in a documentation comment links to both functions.
+export const fn double_lots(lots: i64) -> i64 => lots * 2
+export fn double_lots(lots: i64) -> i64 => lots * 2
+
+/** Uses `double_lots`. */
+export const fn double_a_lot() -> i64 => double_lots(1)
+
 operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => f(...args)
@@ -18,12 +43,29 @@ const fn adjust_lots(lots: i64) -> i64 =>
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 const fn reverse(lots: i64) -> i64 => transform(neg_, lots)
 
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 test a_function_written_in_place {
+    assert read_lots(signed_lots, 5) == -5
     assert reverse(3) == -3
     # FN-17c, GEN-2b: the body supplies the open result type.
     let lots = 3
     let adjusted = transform(fn(n) => n + 1, lots)
     assert adjusted == 4
+    # FN-17c, CTRL-10: a null beside an i64 return gives i64?.
+    let positive = transform(fn(n) {
+        if n > 0 { return n }
+        return null
+    }, lots)
+    assert positive != null
+    assert positive == lots
     # With the result open, transform(fn(n) => ([], n), lots) rejects at [].
     # EXPR-1, FN-17: grouping preserves the named callee.
     assert (one_more)(3) == 4
@@ -83,12 +125,31 @@ const fn use_fixed_origin<const Saved: tuple<i64, str>>() -> bool => fixed_origi
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 
+# GEN-7c, GEN-18b: a body that gives its pack on states what the callee requires.
+const fn folded<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) => f(...args)
+
+const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) => folded(f, ...args)
+
+test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
+
 const fn forward_named<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
 
 test forwarding_keys {
     assert forward_named((10,), a: 20) == 1
 }
+
+# GEN-7c, GEN-10, GEN-17: both branches guarantee an integer at every key.
+const fn increment<T>(value: T) -> i64 requires T == i64 => value + 1
+
+const fn increment_entry<U, const key: str, ...Ps>(
+    f: const fn(...{Ps}) -> i64, example: U, value: Ps[key]
+) -> i64
+    requires (U in {i64} && each k in arg_keys(Ps) { Ps[k] in {U} })
+        || each k in arg_keys(Ps) { Ps[k] == i64 }
+    => increment<Ps[key]>(value)
 
 # GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
 const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool

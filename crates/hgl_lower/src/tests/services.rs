@@ -10,6 +10,7 @@ use crate::instances::{CallableLimits, Instances};
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 1000,
+    total: usize::MAX,
     depth: 64,
     growth: 4,
 };

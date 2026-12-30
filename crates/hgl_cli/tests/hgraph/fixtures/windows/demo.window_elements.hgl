@@ -45,7 +45,7 @@ fn keep_dict(value: atomic<dict<str, i64>>) -> rolling_window<dict<str, i64>, 3,
 fn count_dicts(value: atomic<dict<str, i64>>) -> i64 => size_dicts(keep_dict(value))
 
 test dictionaries {
-    assert eval count_dicts([["a": 1], ["a": 1]]) == [1, 2]
+    assert eval count_dicts([{"a": 1}, {"a": 1}]) == [1, 2]
 }
 
 fn size_prices(window: rolling_window<f64?, 3, 1>) -> i64 { when { return len(window) } }
@@ -112,7 +112,7 @@ fn size_second(windows: list<rolling_window<f64?, 3, 1>, 2>) -> i64 {
 fn count_second(value: f64?) -> i64 => size_second(keep_second(value))
 
 fn keep_named(value: f64?) -> dict<str, rolling_window<f64?, 3, 1>> {
-    when { return delta<dict<str, rolling_window<f64?, 3, 1>>>(updated: ["a": delta_value(value)]) }
+    when { return delta<dict<str, rolling_window<f64?, 3, 1>>>(updated: {"a": delta_value(value)}) }
 }
 fn size_named(windows: dict<str, rolling_window<f64?, 3, 1>>) -> i64 {
     when modified(windows) { if all_valid(windows["a"]) { return len(windows["a"]) } }

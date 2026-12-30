@@ -18,6 +18,7 @@ use crate::services::{BodyId, ChildKind, Composed, ServicePlan};
 
 pub(super) const LIMITS: CallableLimits = CallableLimits {
     size: 1000,
+    total: usize::MAX,
     depth: 64,
     growth: 4,
 };
@@ -280,14 +281,11 @@ fn a_test_with_no_bind_fails() {
     );
 }
 
-/// A module whose `VENUE` is a constant (UNIT-13) that a branch of a helper
-/// gives, which lowering does not work out.
+/// A module whose `VENUE` is a constant (UNIT-13) that a generic helper
+/// gives, which the constant reader does not follow.
 const UNREAD: &str = r#"module m
-const fn pick(prod: bool) -> str {
-    if prod { return "venue.a" }
-    return "venue.b"
-}
-const VENUE: str = pick(true)
+const fn same<T>(value: T) -> T => value
+const VENUE: str = same("venue.a")
 subscribe quotes(symbol: str) -> f64
 channel wire(send: i64) -> i64
 fn all(keys: set<str>) -> dict<str, f64> { when { } }
@@ -366,12 +364,9 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
 /// A graph or an adaptor called with `N` has an instance, which reads it, and
 /// one called with `N + 1` has none (GEN-2, UNIT-13).
 const UNMADE: &str = r#"module m
-const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
-const M: i64 = two(false)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
+const M: i64 = same(3)
 subscribe quotes(symbol: str) -> f64
 subscribe lots<const K: i64>(symbol: str) -> f64
 subscribe second<const K: i64>(symbol: str) -> f64
@@ -684,7 +679,7 @@ fn a_child_that_is_not_asked_for_is_admitted() {
         );
         failures(&[("m.hgl", &text)])
     };
-    let dict = ("dict<str, f64>", "[\"a\": 1.0]");
+    let dict = ("dict<str, f64>", "{\"a\": 1.0}");
     let row = ("list<f64, 2>", "[1.0, 2.0]");
     for (body, (input, given)) in [
         ("map(send<f64>, xs)\n    1.0", row),
@@ -714,6 +709,31 @@ fn a_client_in_a_graph_past_the_limits_fails() {
     assert_eq!(
         unmade("", entry),
         ["admission.not_bound SVC-11 `quotes(s)`"]
+    );
+}
+
+/// FN-17, SVC-11 item 7: an earlier instance spends the budget. The
+/// service report names the crossing call and the pass-wide limit.
+#[test]
+fn a_service_call_past_the_total_copy_limit_reports_the_budget() {
+    let text = format!(
+        "{UNMADE}fn earlier(s: str) -> f64 => once(plain<2>, s)\n\
+         fn entry(s: str) -> f64 => beside(plain<3>, s)\n\
+         test t {{ let seen = eval entry([\"x\"]) }}\n"
+    );
+    let (sources, program) = analysed(&[("m.hgl", &text)]);
+    let mut diagnostics = Diagnostics::new();
+    let limits = CallableLimits { total: 7, ..LIMITS };
+    crate::admit(&program, limits, &mut diagnostics);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(report.code.as_str(), "admission.graph_unmade");
+    let at = report.primary;
+    assert_eq!(sources.file(at.file).slice(at.span), "beside(plain<3>, s)");
+    assert_eq!(
+        report.notes,
+        ["specializing this call would take the total above 7 copied nodes"]
     );
 }
 
@@ -1264,11 +1284,8 @@ fn an_unmade_bound_adaptor_checks_gen7_body_and_channel_sites() {
     let gen7 = |header: &str, ty: &str, arg: &str, body_call: &str, footer: &str| {
         format!(
             r#"{header}
-const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 feed numbers<T, const K: i64>() -> T
 fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
@@ -1317,11 +1334,8 @@ fn entry() -> {ty} => numbers<{ty}, {arg}>()
     let channels = |bind: &str, arg: &str| {
         format!(
             r#"module m
-const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 feed heard<const K: i64, const M: i64>() -> i64
 channel wire(send: i64) -> i64
 adaptor repeated<const K: i64, const M: i64> serves heard<K, M> {{

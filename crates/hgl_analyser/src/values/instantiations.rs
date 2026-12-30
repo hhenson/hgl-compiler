@@ -12,6 +12,7 @@
 //! default, retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
+use crate::constant::NoDefault;
 use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 
@@ -31,9 +32,7 @@ use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
-use super::inference::{
-    defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
-};
+use super::inference::{defaulted_argument, generic_value_place, mentions, unsaid};
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
@@ -107,61 +106,10 @@ fn materialize_module(
             let mut rejected = Vec::new();
             let mut accepted = false;
             for check in checks {
-                let callee_module = &program.modules[check.callee.0];
-                let callee_decl = &callee_module.declarations[check.callee.1];
-                let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1)
-                else {
-                    continue;
-                };
                 let mark = typer.mark();
                 let before = typer.results.diagnostics.len();
-                let trial = typer.with_requirement_root(check.at, |typer| {
-                    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
-                    if typer.results.diagnostics.as_slice()[before..]
-                        .iter()
-                        .any(|report| report.severity == Severity::Error)
-                    {
-                        return Vec::new();
-                    }
-                    // GEN-8, TYPE-3: check inheritance and applied structs
-                    // inside this role's trial, before materialization.
-                    let given = signature.written_generics().into_iter().zip(&arguments);
-                    if typer.misforwarded(
-                        &callee_decl.name,
-                        &signature.generics,
-                        given.enumerate().map(|(index, (slot, argument))| {
-                            (slot, argument, move || {
-                                crate::read::generic_location(body, check.request, index, check.at)
-                            })
-                        }),
-                    ) {
-                        return Vec::new();
-                    }
-                    match callee_decl.kind {
-                        DeclarationKind::Function(_)
-                        | DeclarationKind::Mesh
-                        | DeclarationKind::Dispatch => materialize_function(
-                            typer,
-                            check.at,
-                            check.callee,
-                            signature,
-                            &arguments,
-                        )
-                        .into_iter()
-                        .collect(),
-                        DeclarationKind::Operator => materialize_operator(
-                            typer,
-                            check.at,
-                            OperatorRef {
-                                module: check.callee.0,
-                                declaration: check.callee.1,
-                            },
-                            signature,
-                            &arguments,
-                        ),
-                        _ => Vec::new(),
-                    }
-                });
+                let trial = typer
+                    .with_requirement_root(check.at, |typer| trial_request(typer, check, before));
                 let reports = &typer.results.diagnostics.as_slice()[before..];
                 if reports
                     .iter()
@@ -193,6 +141,81 @@ fn materialize_module(
         }
         for request in selected {
             push_unique(&mut requests, request);
+        }
+    }
+    requests
+}
+
+/// GEN-8: resolve one role of a request and check the keys of its instance
+/// only after the role's requirements have been judged.
+fn trial_request(
+    typer: &mut Typer<'_>,
+    check: &crate::types::InstantiationCheck,
+    before: usize,
+) -> Vec<InstantiationRequest> {
+    let program = typer.env.program;
+    let body = program.body_tree.owner(check.owner);
+    let callee_module = &program.modules[check.callee.0];
+    let callee_decl = &callee_module.declarations[check.callee.1];
+    let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1) else {
+        return Vec::new();
+    };
+    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
+    if typer.results.diagnostics.as_slice()[before..]
+        .iter()
+        .any(|report| report.severity == Severity::Error)
+    {
+        return Vec::new();
+    }
+    // GEN-8, TYPE-3: check inheritance and applied structs
+    // inside this role's trial, before materialization.
+    let given = signature.written_generics().into_iter().zip(&arguments);
+    if typer.misforwarded(
+        &callee_decl.name,
+        &signature.generics,
+        given.enumerate().map(|(index, (slot, argument))| {
+            (slot, argument, move || {
+                crate::read::generic_location(body, check.request, index, check.at)
+            })
+        }),
+    ) {
+        return Vec::new();
+    }
+    let requests = match callee_decl.kind {
+        DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch => {
+            materialize_function(typer, check.at, check.callee, signature, &arguments)
+                .into_iter()
+                .collect()
+        }
+        DeclarationKind::Operator => materialize_operator(
+            typer,
+            check.at,
+            OperatorRef {
+                module: check.callee.0,
+                declaration: check.callee.1,
+            },
+            signature,
+            &arguments,
+        ),
+        _ => Vec::new(),
+    };
+    // GEN-3, ERR-9: a failed requirement ends this role's
+    // trial before any instance-specific body checks.
+    if !typer.results.diagnostics.as_slice()[before..]
+        .iter()
+        .any(|report| report.severity == Severity::Error)
+    {
+        let mut keys = Diagnostics::new();
+        crate::key_types::check_instantiation(
+            program,
+            check,
+            signature,
+            &arguments,
+            check_branch_keys,
+            &mut keys,
+        );
+        for report in keys.as_slice() {
+            typer.results.diagnostics.emit(report.clone());
         }
     }
     requests
@@ -260,12 +283,11 @@ fn is_concrete_type(ty: &Type) -> bool {
         })
 }
 
-/// True when `argument` is fully concrete and ready to identify an instance
-/// in lowering (no `_` hole, no unresolved generic parameter, no `any`, and no
-/// unevaluated constant).
-fn is_concrete_argument(argument: &Argument) -> bool {
+/// GEN-8a.3: a written `any` fills its slot for judging a requirement.
+/// A retained parameter or an unevaluated constant leaves it open.
+fn is_resolved_argument(argument: &Argument) -> bool {
     match argument {
-        Argument::Type(ty) => is_concrete_type(ty),
+        Argument::Type(ty) => whole(ty),
         Argument::Constant(constant) => {
             crate::constant::worked_out(&constant.value)
                 && !matches!(
@@ -278,6 +300,14 @@ fn is_concrete_argument(argument: &Argument) -> bool {
                 )
         }
         Argument::NoResult => true,
+    }
+}
+
+/// Lowering needs a concrete instance identity, which excludes `any` (TYPE-8).
+fn is_concrete_argument(argument: &Argument) -> bool {
+    match argument {
+        Argument::Type(ty) => is_concrete_type(ty),
+        _ => is_resolved_argument(argument),
     }
 }
 
@@ -316,7 +346,7 @@ fn materialize_function(
     } else {
         arguments
     };
-    if !arguments[..fixed_count].iter().all(is_concrete_argument) {
+    if !arguments[..fixed_count].iter().all(is_resolved_argument) {
         return None;
     }
 
@@ -346,7 +376,7 @@ fn materialize_function(
             let Argument::Type(ty) = argument else {
                 return None;
             };
-            if !is_concrete_type(ty) {
+            if !whole(ty) {
                 return None;
             }
             pack_types.push(ty.clone());
@@ -360,7 +390,7 @@ fn materialize_function(
     if let Some((condition, held, _)) =
         typer.requires_told_with_packs(callee, &generics, &type_packs, None)
     {
-        if held == Some(false) && !typer.results.diagnostics.has_errors() {
+        if held == Some(false) && !has_error_in(typer.results.diagnostics, at) {
             typer
                 .results
                 .diagnostics
@@ -372,7 +402,10 @@ fn materialize_function(
             return None;
         }
     }
-    if program.modules[callee.0].bodies.get(callee.1)?.is_none()
+    // GEN-8a.3: only after admission do we ask whether lowering can
+    // materialize this request without a call.
+    if !arguments.iter().all(is_concrete_argument)
+        || program.modules[callee.0].bodies.get(callee.1)?.is_none()
         || !supports_standalone_instance(signature)
     {
         return None;
@@ -414,7 +447,7 @@ fn with_defaults(
 
 /// CTRL-16, GEN-7j: check branch keys with the request's completed
 /// arguments (GEN-2d) and return the branches to skip in the body check.
-pub(crate) fn check_branch_keys(
+fn check_branch_keys(
     program: &Program,
     callee: (usize, usize),
     map: &[(Location, &Argument)],
@@ -800,7 +833,7 @@ impl<'r> Requested<'r> {
                     return Err(Box::new(unfit.diagnostic(public, at)));
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
-                if !read.fails(&own, asked) {
+                let Some(why) = read.fault(&own, asked) else {
                     return Ok(defaulted_argument(
                         typer.env.program,
                         read.constant,
@@ -808,15 +841,15 @@ impl<'r> Requested<'r> {
                         &own,
                         asked,
                     ));
-                }
+                };
                 if public
                     .result
                     .as_ref()
                     .is_some_and(|ty| mentions(ty, &[generic.at]))
                 {
-                    return Err(Box::new(failing_default(
-                        &generic.name,
-                        &read.constant.text,
+                    return Err(Box::new(why.report(
+                        (&generic.name, &read.constant.text),
+                        "call",
                         at,
                     )));
                 }
@@ -1414,6 +1447,13 @@ fn fill_defaults(
         if crate::laws::predicate(default.body(), default.used).is_some() {
             return None;
         }
+        let asked = || request.public_arguments(typer, implementation, found);
+        // LEX-12: one that gives no constant is of no type to judge.
+        if let Some(read) = typer.candidate_default_constant(implementation, generic, found, &asked)
+            && read.fault(&own, found) == Some(NoDefault::LeftOut)
+        {
+            return Some((read.constant, true));
+        }
         let expected = generic_value_place(declared, &own, found);
         if !matches!(
             typer.unfit_default(&default, &expected, declared),
@@ -1421,7 +1461,6 @@ fn fill_defaults(
         ) {
             return None;
         }
-        let asked = || request.public_arguments(typer, implementation, found);
         let read = typer.candidate_default_constant(implementation, generic, found, &asked)?;
         let fails = read.fails(&own, found);
         Some((read.constant, fails))

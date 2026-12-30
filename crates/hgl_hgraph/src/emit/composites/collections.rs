@@ -40,7 +40,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// `[key: value, ...]` where a dictionary is expected (EXPR-9): each
+    /// `{key: value, ...}`, a dictionary (EXPR-9): each
     /// key and each value evaluated in the order written. Where an entry
     /// after the first runs statements, which may change what an earlier
     /// one read, each is first held as a value of its own. Where the
@@ -134,6 +134,7 @@ impl Emitter<'_> {
         {
             return "0".to_string();
         }
+        let site = self.index_location(index);
         if self.held_read(base, index) {
             let Some(ty) = self.written_type(&value.ty, value.at) else {
                 return "0".to_string();
@@ -155,14 +156,14 @@ impl Emitter<'_> {
             let book = names::temporary("book", self.temporary());
             let key = names::temporary("key", self.temporary());
             return format!(
-                "[&]() -> {ty} {{ {held} {book} = {base}; const {key_type} {key} = {index}; return ::{}::entry_at({book}, {key}); }}()",
+                "[&]() -> {ty} {{ {held} {book} = {base}; const {key_type} {key} = {index}; return ::{}::entry_at({book}, {key}{site}); }}()",
                 runtime::NAMESPACE
             );
         }
         let base = self.expression(scope, base);
         let index = self.expression(scope, index);
         scope.acted = true;
-        format!("::{}::entry_at({base}, {index})", runtime::NAMESPACE)
+        format!("::{}::entry_at({base}, {index}{site})", runtime::NAMESPACE)
     }
 
     /// `book[key]` as a place (EXPR-3): "A key the dictionary has not is
@@ -185,6 +186,7 @@ impl Emitter<'_> {
         {
             return None;
         }
+        let site = self.index_location(index);
         let function = format!(
             "::{}::{}",
             runtime::NAMESPACE,
@@ -205,9 +207,9 @@ impl Emitter<'_> {
             scope
                 .before
                 .push(format!("const {key_type} {key} = {written};"));
-            return Some(format!("{function}({listed}, {key})"));
+            return Some(format!("{function}({listed}, {key}{site})"));
         }
-        Some(format!("{function}({listed}, {written})"))
+        Some(format!("{function}({listed}, {written}{site})"))
     }
 
     /// CTRL-12: bind a list or set member, or a dictionary entry, for one
@@ -225,7 +227,7 @@ impl Emitter<'_> {
         let names: Vec<_> = bound.iter().map(|&local| scope.local(local)).collect();
         // TIME-9a.3: "What the loop binds for an entry, an element or a field
         // is the child itself".
-        if let Some(view) = self.structure_view(scope, sequence) {
+        if let Some(view) = self.structure_read_view(scope, sequence) {
             let binding = match (&sequence.ty, names.as_slice()) {
                 (Type::List { .. }, [name]) => name.clone(),
                 (Type::Dict { .. }, [key, value]) => format!("[{key}, {value}]"),

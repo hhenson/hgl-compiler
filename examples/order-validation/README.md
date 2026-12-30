@@ -65,7 +65,7 @@ export struct Order {
 }
 
 /** The size of one lot of each instrument we trade. */
-const lots: dict<str, i64> = ["AAPL": 100, "MSFT": 50]
+const lots: dict<str, i64> = {"AAPL": 100, "MSFT": 50}
 ```
 
 The codes of the module's own refusals are declared in one `errors` block
@@ -153,6 +153,18 @@ export fn accepted(order: atomic<Order>) -> i64 => checked(order)
   `was_acknowledged` tests a `tuple<>?` connection against `null`.
 - `accepted` expects `i64`, so a refusal raises its error and fails the
   node in that cycle ([ERR-5][errors]).
+
+An order update can carry an order or hold null. A quantity revision writes
+through the nullable field in a local copy. An update with no order fails
+with `value.null` ([GEN-20g][generics]).
+
+```hgl
+const fn revised(update: OrderUpdate, quantity: i64) -> OrderUpdate {
+    var amended = update
+    amended.order.quantity = quantity
+    return amended
+}
+```
 
 A connection of a result does not go where one of a plain value is expected
 ([ERR-15][errors]). Core's filters give a reader one side of it, with no
@@ -332,6 +344,9 @@ impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
 /** Whether an order is worth the desk's time: its size and its price, by the desk's policy. */
 export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
+
+# EXPR-6, ERR-12: compare a lot count in the branch where it is present.
+export fn fills_batch(count: i64?) -> bool => count != null && count >= 3
 ```
 
 ```hgl
@@ -341,14 +356,16 @@ test a_policy_combines_two_checks {
     assert !worthwhile(small)
     assert worthwhile{lenient: true}(small)
     assert !worthwhile{lenient: true}(small_and_cheap)
+    assert eval fills_batch(count: [null, 3, 2]) == [false, true, false]
 }
 ```
 
 A link with an option evaluates both sides, since only the candidate says
 what the option makes of the left one ([EXPR-20][expressions]). So these two
 checks do not depend on each other. A check that protects the next one, such
-as a test against `null`, takes a plain `&&` or an `if`
-([EXPR-6][expressions]).
+as a test against `null`, takes a plain `&&` or an `if`.
+In the graph `fills_batch`, the comparison runs where a lot count is present
+([EXPR-6][expressions], [ERR-12][errors]).
 
 To keep the stream alive when `accepted` fails, wrap the call in `capture`
 ([ERR-7][errors]). A refusal stops the node and ticks `.error`. The next

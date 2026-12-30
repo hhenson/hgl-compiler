@@ -68,6 +68,7 @@ sdk_tests! {
     the_payments_desk_example_runs_as_shown: "examples/payments-desk/README.md";
     the_weather_station_example_runs_as_shown: "examples/weather-station/README.md";
     the_message_frames_example_runs_as_shown: "examples/message-frames/README.md";
+    the_settlement_dates_example_runs_as_shown: "examples/settlement-dates/README.md";
     the_venue_link_example_runs_as_shown: "examples/venue-link/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
     the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";
@@ -93,6 +94,7 @@ sdk_tests! {
 const UNIX_SDK_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
+    "build_reuse::packed_objects_match_uncached_builds",
     "build_reuse::named_tests_extend_partial_builds",
     "build_reuse::runs_extend_the_application_inventory",
     "build_reuse::build_debug_reports_the_application_launch",

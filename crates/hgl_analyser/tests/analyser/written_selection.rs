@@ -126,7 +126,10 @@ const fn good() -> bool => pick(false)"
         "{operator}impl const fn pick{{fallback: bool}}(value: bool) -> bool => fallback
 const fn bad() -> bool => pick(false)"
     ));
-    assert_eq!(checked.summary(), ["m.hgl:2:32 type/type.mismatch EXPR-5"]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:27 operator/operator.no_candidate GEN-5"]
+    );
 }
 
 /// GEN-8c, GEN-8d: a value written after the operator's name is the
@@ -316,6 +319,138 @@ const fn probe() -> i64 => real<i64>({input})"
         );
         accepted(&source.replace("real<i64>", "real<f64>"));
     }
+}
+
+/// GEN-8, GEN-5h, EXPR-9: an any candidate keeps the public collection
+/// type. TYPE-1 permits a fixed list of integers as a set member.
+#[test]
+fn written_braces_keep_their_types_through_any() {
+    let checked = accepted(
+        r#"operator box_dict<T>(xs: dict<str, T>) -> any
+impl const fn box_dict(xs: any) -> any => xs
+operator box_set<T>(xs: set<T>) -> any
+impl const fn box_set(xs: any) -> any => xs
+const fn book() -> any => box_dict<f64>({"a": 7})
+const fn members() -> any => box_set<i64>({7,})
+const fn empty() -> any => box_set<str>({,})
+const fn rows() -> any => box_set<list<i64, 1>>({[7],})
+test braced_written_elements {
+    assert box_dict<f64>({"a": 7}) == {"a": 7.0}
+}"#,
+    );
+    for (name, expected) in [
+        ("book", "dict<str, f64>"),
+        ("members", "set<i64>"),
+        ("empty", "set<str>"),
+        ("rows", "set<list<i64, 1>>"),
+    ] {
+        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+            panic!("expected a call in {name}");
+        };
+        assert_eq!(arguments[0].value.ty.to_string(), expected, "{name}");
+    }
+}
+
+/// CTRL-10, GEN-8: the literal takes its type before the arms join.
+#[test]
+fn written_braces_join_a_nullable_branch() {
+    let checked = accepted(
+        r#"operator box_dict<T>(xs: dict<str, T>?) -> any
+impl const fn box_dict(xs: any) -> any => xs
+const fn book(q: bool, v: dict<str, f64>?) -> any =>
+    box_dict<f64>(if q { v } else { {"a": 7} })
+const fn reversed(q: bool, v: dict<str, f64>?) -> any =>
+    box_dict<f64>({ if q { {"a": 7} } else { v } })"#,
+    );
+    for name in ["book", "reversed"] {
+        let ExprKind::Call { arguments, .. } = &returned(&checked, name).kind else {
+            panic!("expected a call in {name}");
+        };
+        // TYPE-8: the whole nullable value is boxed in any.
+        let ExprKind::Widen(value) = &arguments[0].value.kind else {
+            panic!("expected a boxed nullable dictionary in {name}");
+        };
+        assert_eq!(value.ty.to_string(), "dict<str, f64>?", "{name}");
+    }
+}
+
+/// GEN-5k, GEN-5l, GEN-8: the public place may be nullable even when
+/// the literal's own type is required. Only a nullable arm needs R4.
+#[test]
+fn written_braces_rank_the_operand_not_the_nullable_place() {
+    let checked = accepted(
+        r#"operator pick<T>(xs: dict<str, T>?) -> i64
+impl const fn pick(xs: dict<str, f64>) -> i64 => 1
+impl const fn pick(xs: dict<str, f64>?) -> i64 => 2
+operator hold<T>(xs: set<T>?) -> i64
+impl const fn hold<U>(xs: U) -> i64 => 1
+const fn direct() -> i64 => pick<f64>({"a": 7})
+const fn branch(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { {"b": 8} })
+const fn optional(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { null })
+const fn members() -> i64 => hold<i64>({7,})"#,
+    );
+    for name in ["direct", "branch"] {
+        assert_eq!(selected(&checked, name), ["pick(dict<str, f64>)"], "{name}");
+    }
+    assert_eq!(selected(&checked, "optional"), ["pick(dict<str, f64>?)"]);
+    let ExprKind::Call { callee, .. } = &returned(&checked, "members").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(callee.generics()[0].to_string(), "set<i64>");
+}
+
+/// FN-8, GEN-8, CTRL-10: pack entries have no per-parameter brace
+/// schema. Each takes the written type before its branches join.
+#[test]
+fn written_braces_in_a_homogeneous_pack() {
+    let checked = accepted(
+        r#"operator gather<T>(xs: ...dict<str, T>?) -> i64
+impl const fn gather(xs: ...dict<str, f64>) -> i64 => 1
+impl const fn gather(xs: ...dict<str, f64>?) -> i64 => 2
+operator store<T>(xs: ...dict<str, T>) -> i64
+impl const fn store(xs: ...any) -> i64 => 1
+const fn boxed() -> i64 => store<f64>({"a": 7}, {"b": 8})
+const fn direct() -> i64 => gather<f64>({"a": 7}, {"b": 8})
+const fn branch(q: bool, v: dict<str, f64>?) -> i64 =>
+    gather<f64>({"a": 7}, { if q { v } else { {"b": 8} } })"#,
+    );
+    assert_eq!(selected(&checked, "direct"), ["gather(dict<str, f64>)"]);
+    assert_eq!(selected(&checked, "branch"), ["gather(dict<str, f64>?)"]);
+    let ExprKind::Call { arguments, .. } = &returned(&checked, "boxed").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(arguments.len(), 2);
+    for argument in arguments {
+        assert_eq!(argument.value.ty.to_string(), "dict<str, f64>");
+    }
+}
+
+/// GEN-7b, GEN-17: a runtime entry can still be typed in each trial.
+#[test]
+fn written_braces_in_membership_trials() {
+    accepted(
+        r#"const fn same<T>(x: T, y: T) -> bool requires T in {i64, f64} =>
+    {"a": x} == {"a": y}
+const fn same_set<T>(x: T, y: T) -> bool requires T in {i64, str} =>
+    {x,} == {y,}"#,
+    );
+}
+
+/// GEN-8, GEN-5h: a candidate cannot widen a fixed dictionary value.
+#[test]
+fn written_braces_exclude_a_different_candidate() {
+    let checked = module(
+        r#"operator real_dict<T>(xs: dict<str, T>) -> i64
+impl const fn real_dict(xs: dict<str, f64>) -> i64 => 1
+const fn probe() -> i64 => real_dict<i64>({"a": 7})"#,
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
@@ -557,7 +692,7 @@ const fn rejected(q: bool) -> i64 => real<i64>(7)",
     );
 }
 
-/// FN-8, GEN-8: forwarded elements also fit the written public pack type.
+/// FN-8, GEN-2b, GEN-8: forwarded elements must fit the written public pack type.
 #[test]
 fn a_forwarded_float_fits_no_public_integer_pack() {
     let checked = module(
@@ -569,8 +704,131 @@ const fn rejected() -> i64 => relay(2.0)",
     let summary = checked.summary();
     let mismatched = summary
         .iter()
-        .any(|line| line.contains("type/type.mismatch"));
+        .any(|line| line.contains("operator/operator.no_candidate"));
     assert!(mismatched, "{summary:?}");
+}
+
+/// GEN-2b.5, GEN-5: a typed input that disagrees with a written
+/// generic rules out the operator's candidates.
+#[test]
+fn an_input_that_disagrees_with_a_written_generic_rules_out_the_operator() {
+    let checked = module(
+        "operator g<T>(a: T, b: T) -> T
+impl const fn g<T>(a: T, b: T) -> T => a
+const fn accepts_literals() -> f64 => g<f64>(1, 2)
+const fn invalid(n: i64) -> f64 => g<f64>(n, 2)",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// ERR-9, GEN-2b: an error inside a block operand belongs to the block.
+#[test]
+fn a_written_generic_keeps_an_error_in_an_operand_block() {
+    let checked = module(
+        "operator take_value<T>(x: T) -> T
+impl const fn take_value<T>(x: T) -> T => x
+const fn rejected() -> f64 => take_value<f64>({
+    let item: i64 = \"wrong\"
+    2
+})",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:21 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// ERR-9: a contextual type can reject a nested call's input without
+/// making that diagnostic an input fit error of the enclosing operator.
+#[test]
+fn a_written_generic_keeps_an_error_in_a_contextual_inner_call() {
+    let checked = module(
+        "operator take_value<T>(x: T) -> T
+impl const fn take_value<T>(x: T) -> T => x
+const fn keep_input<T>(x: T) -> T => x
+const fn rejected(n: i64) -> tuple<f64, bool> => take_value<tuple<f64, bool>>((keep_input(n), true))",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(finding.primary, "n", "{}", checked.report);
+}
+
+/// GEN-2b, TYPE-10: a list count fixed by a written operator input
+/// pattern is checked as part of fitting that input.
+#[test]
+fn a_written_operator_input_rejects_a_nested_list_of_the_wrong_size() {
+    let checked = module(
+        "operator two_items<T>(x: tuple<list<T, 2>, bool>) -> i64
+impl const fn two_items<T>(x: tuple<list<T, 2>, bool>) -> i64 => 1
+const fn fits() -> i64 => two_items<i64>(([1, 2], true))
+const fn rejects() -> i64 => two_items<i64>(([1], true))",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(
+        finding.code, "operator/operator.no_candidate",
+        "{}",
+        checked.report
+    );
+    assert_eq!(finding.primary, "two_items", "{}", checked.report);
+}
+
+/// GEN-2b.5, GEN-8: a written input type checks collection entries
+/// uniformly in both literal spellings, including inside tuples.
+#[test]
+fn written_operator_input_checks_braced_and_bracketed_collections() {
+    let checked = module(
+        "operator take_dict<T>(x: dict<str, list<T>>) -> i64
+impl const fn take_dict<T>(x: dict<str, list<T>>) -> i64 => 1
+operator take_set<T>(x: set<T>) -> i64
+impl const fn take_set<T>(x: set<T>) -> i64 => 1
+operator take_tuple_dict<T>(x: tuple<dict<str, list<T>>, bool>) -> i64
+impl const fn take_tuple_dict<T>(x: tuple<dict<str, list<T>>, bool>) -> i64 => 1
+operator take_tuple_set<T>(x: tuple<set<T>, bool>) -> i64
+impl const fn take_tuple_set<T>(x: tuple<set<T>, bool>) -> i64 => 1
+const fn dict_braces(row: list<str, 2>) -> i64 => take_dict<i64>({\"row\": row})
+const fn dict_brackets(row: list<str, 2>) -> i64 => take_dict<i64>([\"row\": row])
+const fn set_braces(row: str) -> i64 => take_set<i64>({row})
+const fn set_brackets(row: str) -> i64 => take_set<i64>([row])
+const fn tuple_dict_braces(row: list<str, 2>) -> i64 => take_tuple_dict<i64>(({\"row\": row}, true))
+const fn tuple_dict_brackets(row: list<str, 2>) -> i64 => take_tuple_dict<i64>(([\"row\": row], true))
+const fn tuple_set_braces(row: str) -> i64 => take_tuple_set<i64>(({row}, true))
+const fn tuple_set_brackets(row: str) -> i64 => take_tuple_set<i64>(([row], true))",
+    );
+    let diagnostics: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [
+            ("take_dict", "operator/operator.no_candidate"),
+            ("take_dict", "operator/operator.no_candidate"),
+            ("take_set", "operator/operator.no_candidate"),
+            ("take_set", "operator/operator.no_candidate"),
+            ("take_tuple_dict", "operator/operator.no_candidate"),
+            ("take_tuple_dict", "operator/operator.no_candidate"),
+            ("take_tuple_set", "operator/operator.no_candidate"),
+            ("take_tuple_set", "operator/operator.no_candidate"),
+        ],
+        "{}",
+        checked.report,
+    );
 }
 
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written
@@ -996,12 +1254,17 @@ fn a_listed_type_the_call_does_not_write_binds_no_result() {
     assert_ne!(codes(declarations, function), Vec::<String>::new());
 }
 
-/// GEN-1a, condition 3, TYPE-13: a `result` with a window for either payload
-/// is no type, at any depth, so it is passed over: an open result is the
-/// window listed after it.
+/// GEN-1a, TYPE-9, TYPE-11 to TYPE-14: a window in an ordinary position
+/// makes the alternative no type. The window alone is still a result.
 #[test]
-fn a_result_of_a_window_is_no_listed_type() {
+fn a_window_in_an_ordinary_position_rules_out_a_listed_type() {
     for listed in [
+        "T?",
+        "list<T?>",
+        "set<T>",
+        "dict<T, str>",
+        "atomic<T>",
+        "rolling_window<T, 3>",
         "result<T, error>",
         "result<i64, T>",
         "list<result<T, error>>",
@@ -1072,4 +1335,172 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
         locals(&checked, "bound"),
         ["price: f64", "window: rolling_window<f64, 3>"]
     );
+}
+
+/// GEN-5c.5, GEN-7: membership trials and instances need both window sizes.
+#[test]
+fn a_generic_call_keeps_its_written_window() {
+    for condition in ["", " requires T in {f64, i64}"] {
+        accepted(&format!(
+            "{WINDOWED}fn counted<T>(price: T) -> i64{condition} {{\n\
+             \x20   let window = convert<rolling_window<T, 3>>(price)\n\
+             \x20   return len(window)\n}}\n\
+             fn count(price: f64) -> i64 => counted(price)\n"
+        ));
+    }
+}
+
+/// GEN-1a, TYPE-12, TYPE-13: a struct's fields count even without arguments.
+#[test]
+fn a_struct_with_a_window_cannot_be_a_result_payload() {
+    let checked = accepted(concat!(
+        "struct Recent { prices: rolling_window<f64, 3> }\n",
+        "operator read<T, O>(price: f64) -> O requires O in {result<T, error>, T}\n",
+        "native fn window_of<E>(price: f64) -> E\n",
+        "impl fn read<E>(price: f64) -> E => window_of<E>(price)\n",
+        "fn bound(price: f64) -> i64 {\n",
+        "    let kept = read<Recent>(price)\n    return 0\n}\n",
+    ));
+    assert_eq!(locals(&checked, "bound"), ["price: f64", "kept: Recent"]);
+}
+
+/// GEN-12b.2: sharing alone decides only when all fixed parts agree.
+#[test]
+fn different_fixed_arguments_prevent_a_sharing_preference() {
+    let call = "const fn calls() -> str => p(\"a\", \"b\", null, null)\n";
+    for (one, two) in [("Sc<1>", "Sc<2>"), ("list<i64, 1>", "list<i64, 2>")] {
+        let declarations = format!(
+            "struct Sc<const k: i64> {{ v: f64 }}\n\
+             operator p<A, B, C, D>(a: A, b: B, c: C, d: D) -> str\n\
+             impl const fn p<T>(a: T, b: T, c: {one}?, d: {two}?) -> str => \"shared\"\n\
+             impl const fn p<A, B>(a: A, b: B, c: {two}?, d: {one}?) -> str => \"independent\"\n"
+        );
+        module(&format!("{declarations}{call}")).assert_ambiguous(1);
+    }
+}
+
+/// GEN-5h.4, GEN-5l.2: integer division already gives an f64.
+#[test]
+fn a_float_result_does_not_make_its_operands_float_literals() {
+    let declarations = concat!(
+        "operator label<T>(v: T) -> i64\n",
+        "impl const fn label(v: tuple<f64?, f64>) -> i64 => 1\n",
+        "impl const fn label(v: tuple<any, f64>) -> i64 => 2\n",
+    );
+    for entry in ["1 / 2", "0.5"] {
+        let call = format!("const fn call() -> i64 => label(({entry}, 1))\n");
+        assert_eq!(codes(declarations, &call), ["operator/operator.ambiguous"]);
+    }
+}
+
+/// ERR-9, GEN-7, TYPE-1: selection and literal fitting see the same bad key.
+#[test]
+fn a_symbol_in_a_generic_graph_reports_its_unstable_key_once() {
+    for (candidate, expression) in [
+        ("add_<V>(a: set<V>, b: i64)", "{1, chosen} + 1"),
+        ("neg_<V>(a: set<V>)", "-{1, chosen}"),
+    ] {
+        for (entry, expected) in [("2", &[][..]), ("1.5", &["type/key.unstable"][..])] {
+            let checked = module(&format!(
+                "operator predicate<T>(input: T) -> bool\n\
+                 impl const fn predicate<T>(input: T) -> bool => true\n\
+                 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+                 impl const fn {candidate} -> bool => true\n\
+                 fn wrapper<T>(const input: T) -> bool {{\n\
+                 \x20   let chosen = if predicate(input) {{ {entry} }}\n\
+                 \x20   return {expression}\n}}\n\
+                 fn run_it() -> bool => wrapper(1)\n"
+            ));
+            let codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, expected, "{expression}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-41, GEN-12b.2: two unrelated parents differ even when both admit
+/// the same child and neither outranks the other.
+#[test]
+fn different_parents_prevent_a_sharing_preference() {
+    let declarations = concat!(
+        "abstract struct Left {}\nabstract struct Right {}\n",
+        "struct Both : Left, Right {}\n",
+        "operator side<A, B, C>(a: A, b: B, c: C) -> str\n",
+        "impl const fn side<T>(a: T, b: T, c: Left) -> str => \"left\"\n",
+        "impl const fn side<A, B>(a: A, b: B, c: Right) -> str => \"right\"\n",
+    );
+    let call = "const fn pick(c: Both) -> str => side(1, 1, c)\n";
+    assert_eq!(codes(declarations, call), ["operator/operator.ambiguous"]);
+}
+
+/// GEN-3, GEN-5c.5, GEN-7: each instance intersects the two lists with
+/// its own U. Neither concrete list equals list<U> at the declaration.
+#[test]
+fn listed_results_intersect_after_binding_the_callers_type() {
+    accepted(concat!(
+        "operator read<T, O>(x: T) -> O requires O in {list<T>, str} && ",
+        "O in {list<i64>, list<f64>}\n",
+        "impl const fn read<X>(x: X) -> list<X> => [x]\n",
+        "const fn count<U>(x: U) -> i64 requires U in {i64, f64} {\n",
+        "    let kept = read<U>(x)\n    return 0\n}\n",
+        "const fn ints() -> i64 => count(1)\n",
+        "const fn floats() -> i64 => count(1.5)\n",
+    ));
+}
+
+/// GEN-7: the two sets alone can carry the dependency on U.
+#[test]
+fn a_listed_result_can_be_the_calls_only_generic_dependency() {
+    accepted(concat!(
+        "operator empty<T, O>(x: str) -> O requires O in {list<T>, str} && ",
+        "O in {list<i64>, list<f64>}\n",
+        "impl const fn empty<X>(x: str) -> list<X> => []\n",
+        "const fn wrapper<U>(x: U) -> bool requires U in {i64, f64} {\n",
+        "    let kept = empty<U>(\"label\")\n    return true\n}\n",
+        "const fn used() -> bool => wrapper(1)\n",
+    ));
+}
+
+/// GEN-1a.3, TYPE-12 to TYPE-14: a field can hold a window directly,
+/// including as an optional field, but a result payload cannot.
+#[test]
+fn listed_structs_check_the_positions_of_substituted_fields() {
+    let window = "rolling_window<f64, 3>";
+    let atomic = "atomic<list<i64>>";
+    for (field, argument, expected) in [
+        ("result<V, error>", window, window),
+        ("V", window, "Boxed<rolling_window<f64, 3>>"),
+        ("V?", window, "Boxed<rolling_window<f64, 3>>"),
+        ("atomic<V>", atomic, atomic),
+        ("atomic<V>", "list<i64>", "Boxed<list<i64>>"),
+    ] {
+        let checked = accepted(&format!(
+            "struct Boxed<V> {{ item: {field} }}\n\
+             operator read<T, O>(price: f64) -> O requires O in {{Boxed<T>, T}}\n\
+             native fn window_of<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             fn bound(price: f64) -> i64 {{\n\
+             \x20   let kept = read<{argument}>(price)\n    return 0\n}}\n"
+        ));
+        assert_eq!(locals(&checked, "bound")[1], format!("kept: {expected}"));
+    }
+}
+
+/// ERR-9, GEN-7: reporting one parameter's key must leave the other
+/// operand's independent key fault visible.
+#[test]
+fn a_graph_symbol_reports_both_invalid_operands() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "impl const fn add_<A, B>(a: set<A>, b: set<B>) -> bool => true\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let real = if predicate(input) { 1.5 }\n",
+        "    let number = if predicate(input) { 2 }\n",
+        "    return {1, real} + {1, number, null}\n}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    let mut codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["type/key.unstable", "type/nullable.key"]);
 }

@@ -55,6 +55,36 @@ fn a_requirement_that_states_no_use_is_warned_of() {
     );
 }
 
+/// GEN-16i, condition 3, GEN-7b, condition 6: a candidate can rely on
+/// a quantified requirement for an indexed member or the whole pack.
+#[test]
+fn a_requirement_in_each_is_warned_of_without_removal_advice() {
+    let checked = assert_found(
+        &[
+            "operator allowed<T>(x: T) -> bool",
+            "impl const fn allowed(x: i64) -> bool => true",
+            "operator one<T>(x: T) -> str",
+            "impl const fn one<T>(x: T) -> str requires allowed(T) -> bool => \"one\"",
+            "operator whole<T>(x: T) -> str",
+            "impl const fn whole<...Ts{1:*}>(x: tuple<...Ts>) -> str",
+            "    requires each T in types(Ts) { allowed(T) -> bool } => \"whole\"",
+            "const fn member<...Us{1:*}>(x: tuple<...Us>) -> str",
+            "    requires each U in types(Us) { allowed(U) -> bool } => one(x[0])",
+            "const fn pack<...Us{1:*}>(x: tuple<...Us>) -> str",
+            "    requires each U in types(Us) { allowed(U) -> bool } => whole(x)",
+        ],
+        &[
+            "m.hgl:10:36 warning/requires.unused GEN-16i",
+            "m.hgl:12:36 warning/requires.unused GEN-16i",
+        ],
+    );
+    assert!(
+        !checked.report.contains("leave this out"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-16i, condition 3: one requirement of an operator states a use and
 /// another none, and an integer literal is no operand of a type that takes
 /// none (EXPR-5).
@@ -1334,9 +1364,14 @@ fn a_dependent_option_can_rule_out_a_repeat() {
 /// FN-17b.1, GEN-7b.4: fallback to a requirement still needs agreement.
 #[test]
 fn a_plain_arrow_cannot_widen_for_a_callback() {
-    for candidate in [
-        "impl const fn measure(x: i64) -> i64 => x",
-        "impl const fn measure<T>(x: T) -> i64 => 1",
+    // GEN-7b: only the second candidate works for every T. It supplies
+    // the declared nullable result independently of the plain arrow.
+    for (candidate, expected) in [
+        (
+            "impl const fn measure(x: i64) -> i64 => x",
+            &["m.hgl:5:69 type/type.mismatch FN-17"][..],
+        ),
+        ("impl const fn measure<T>(x: T) -> i64 => 1", &[]),
     ] {
         assert_found(
             &[
@@ -1346,7 +1381,7 @@ fn a_plain_arrow_cannot_widen_for_a_callback() {
                 "const fn bad<T>(x: T) -> i64? requires measure(T) -> i64 => run_val(measure, x)",
                 "const fn good<T>(x: T) -> i64? requires measure(T) -> i64 => measure(x)",
             ],
-            &["m.hgl:5:69 type/type.mismatch FN-17"],
+            expected,
         );
     }
 }

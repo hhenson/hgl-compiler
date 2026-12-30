@@ -145,16 +145,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
-        "examples.key_parts",
-        "TYPE-25: `with key` (#3884)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.key_places",
-        "TYPE-25: nested key types and dotted key parts (#3884)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
         "examples.whole_keys",
         "TYPE-1: unstable whole abstract-struct keys (#3878)",
     ),
@@ -189,26 +179,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
     ),
     (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "examples.fixed_reads",
-        "FN-1, UNIT-13: a call, an `if` or a constructor on constants given to a `const` parameter (#2414)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.assignment_through",
-        "GEN-20g, FN-15: a place reached through a `T?` given to a `var` parameter (#2589)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_requires_of_callee",
-        "GEN-7c: reject a body that gives its function and pack on and does not state what the callee requires (#2367)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_value_given",
-        "GEN-8c, UNIT-13: a call on constants given to a generic value parameter (#2414)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_whole_read",
         "TIME-7, GEN-7q: an input returned to a result of its type passes on its delta (#2417)",
@@ -229,19 +199,9 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-3b, GEN-7: a listed type or value that the same `requires` rules out (#2404)",
     ),
     (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_integer_literals",
-        "GEN-5h: a literal given to a constructor (#2277)",
-    ),
-    (
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
-    ),
-    (
-        "hgl_spec/spec/language/types-and-values.md",
-        "examples.date_parts",
-        "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",

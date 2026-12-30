@@ -1235,12 +1235,50 @@ fn a_key_uses_only_the_pack_in_its_field() {
             a: list<tuple<...As, ...Ps>>
         }
         const fn direct() -> bool {
-            let s = S(left: [(true,): 1], a: [(true, [1], 1.5)])
+            let s = S(left: {(true,): 1}, a: [(true, [1], 1.5)])
             let keys: dict<tuple<bool>, i64> = s.left
             return true
         }\n",
     );
     assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// TYPE-25.8, GEN-10d: each argument keeps a key's parts only where its own
+/// pack is used in a key, by the inferred split and not by its position.
+#[test]
+fn an_inferred_split_keeps_key_parts_in_the_pack_that_uses_them() {
+    use hgl_analyser::{Argument, Type};
+    let checked = common::module(
+        "struct Bond { id: str }
+        struct S<...As, ...Ps> {
+            left: tuple<...As>
+            right: set<tuple<...Ps>>
+        }
+        const fn f(b: Bond, held: set<tuple<Bond with key {.id}, Bond with key {.id}>>) -> bool {
+            let s = S(left: (b,), right: held)
+            let one: tuple<Bond> = s.left
+            let back: set<tuple<Bond with key {.id}, Bond with key {.id}>> = s.right
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let local = common::body(&checked, "f")
+        .locals
+        .iter()
+        .find(|local| local.name == "s")
+        .unwrap();
+    let Type::Named {
+        arguments, widths, ..
+    } = &local.ty
+    else {
+        panic!("expected the inferred struct")
+    };
+    assert_eq!(widths.as_deref(), Some(&[1, 2][..]));
+    let keyed: Vec<_> = arguments
+        .iter()
+        .map(|argument| matches!(argument, Argument::Type(Type::Keyed(..))))
+        .collect();
+    assert_eq!(keyed, [false, true, true]);
 }
 
 /// UNIT-7, TYPE-5, GEN-10d: a default inherited through an ordinary
@@ -2169,6 +2207,72 @@ fn the_help_for_a_result_counts_no_named_pack() {
         "{}",
         checked.report
     );
+}
+
+#[test]
+fn a_tuple_bound_named_pack_reports_the_first_extra_key() {
+    // GEN-32: the tuple fixes the width, so the third key is in excess.
+    assert_eq!(
+        only(concat!(
+            "const fn defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool => true\n",
+            "const fn t() -> bool => defaulted((0, \"\"), size: 2, side: \"bid\", more: 1)",
+        )),
+        ("type/pack.cardinality".into(), "more".into())
+    );
+    // GEN-10 and GEN-32: the declared bound supplies the same limit.
+    assert_eq!(
+        only(concat!(
+            "const fn bounded<...Ks>(kwargs: ...{Ks}{2}) -> bool => true\n",
+            "const fn t() -> bool => bounded(size: 2, side: \"bid\", more: 1)",
+        )),
+        ("type/pack.cardinality".into(), "more".into())
+    );
+}
+
+#[test]
+fn a_constructor_and_a_function_report_their_own_pack_bound_codes() {
+    // GEN-10: mismatched inferred width is diagnosed at the callee.
+    for bound in ["{2}", "{1:2}"] {
+        assert_eq!(
+            only(&format!(
+                "struct BoundedRow<...Ts{bound}> {{ c: tuple<...Ts> }}\n\
+                 const fn made() -> i64 {{\n let r = BoundedRow(c: (1, 2, 3))\n return 1\n}}",
+            )),
+            ("type/generic.argument_count".into(), "BoundedRow".into())
+        );
+        assert_eq!(
+            only(&format!(
+                "const fn sized<...Ts{bound}>(c: tuple<...Ts>) -> i64 => 1\n\
+                 const fn made() -> i64 => sized((1, 2, 3))",
+            )),
+            ("type/pack.cardinality".into(), "sized".into())
+        );
+    }
+}
+
+#[test]
+fn a_tuple_shape_mismatch_takes_precedence_over_missing_type_arguments() {
+    // GEN-2b and GEN-31: each mismatch prevents inference but is itself
+    // enough to reject the argument.
+    for (generics, pattern, input, argument) in [
+        (
+            "...Ts",
+            "tuple<...list<Ts>>",
+            "x: tuple<list<i64>, i64>",
+            "x",
+        ),
+        ("A", "tuple<bool, A>", "", "(true, 2, 3)"),
+        ("...Ts", "tuple<bool, ...Ts, bool>", "", "(true,)"),
+    ] {
+        assert_eq!(
+            only(&format!(
+                "const fn f<{generics}>(v: {pattern}) -> i64 => 1\n\
+                 const fn t({input}) -> i64 => f({argument})",
+            )),
+            ("type/type.mismatch".into(), argument.into()),
+            "{pattern}, {argument}"
+        );
+    }
 }
 
 /// GEN-10d, GEN-29: a call that writes the pack of its caller and spreads the

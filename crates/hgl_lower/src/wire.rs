@@ -21,8 +21,8 @@ pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
 pub(crate) use dispatch::programs;
 pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
-pub use lifting::{Admits, Lifted};
-pub(crate) use lifting::{binary_symbol, lifted};
+pub(crate) use lifting::lifted;
+pub use lifting::{Admits, Lifted, binary_symbol};
 pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
@@ -256,6 +256,8 @@ pub struct Call {
     /// those of its body (SVC-13). It is the step's own place, but for a
     /// captured call, which is at the name it calls (ERR-17.3).
     pub site: Location,
+    /// ERR-17.3: the operator symbol, call name or captured callable.
+    pub operation: Location,
     /// The concrete position in Instances (GEN-2).
     pub instance: Option<usize>,
     /// Runtime inputs in parameter order.
@@ -867,6 +869,9 @@ impl<'a, 'p> Builder<'a, 'p> {
                 ))
             }
             ExprKind::Call { .. } if expr.is_lifted() => {
+                if let Some(conditional) = lifting::guarded_logic(site.program, expr) {
+                    return self.port(&conditional);
+                }
                 self.lift(expr, expr.at, &[], &[], Some(&expr.ty), None)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } if property(expr).is_none() => self

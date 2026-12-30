@@ -245,6 +245,157 @@ fn optional_boxes_keep_their_contents_in_constant_equality() {
     );
 }
 
+/// Functions that give, forward and choose boxes, and a comparison's result
+/// as a type. A case starts on line 28.
+const COMPUTED_BOXES: &str = "\
+struct Flag<const X: bool> { v: i64 }
+const NO_I: i64? = null
+const NO_S: str? = null
+const fn yes() -> bool => true
+const fn one() -> any => 1
+const fn point() -> any => 1.0
+const fn pass(x: any) -> any => x
+const fn local(x: any) -> any {
+    let y: any = x
+    let z = y
+    return z
+}
+const fn nested(x: any, y: any) -> any {
+    let z: any = pass(y)
+    return pass(x)
+}
+const fn lift(x: any) -> any? => x
+const fn absent() -> any? => null
+const fn defaulted(x: any = one()) -> any => x
+const fn same(x: any, y: any) -> bool => x == y
+const fn pick(first: bool) -> any {
+    if first { return 1 }
+    return 1.0
+}
+const YES: any = yes()
+const TRUE: any = true
+";
+
+/// TYPE-8, UNIT-13: a box that a value function computes keeps the type it
+/// holds, through its parameters, its `let`s and its result, as a literal's
+/// does.
+#[test]
+fn a_computed_box_keeps_the_type_it_holds() {
+    let holds = |declared: &str, comparison: &str, result: bool| {
+        let text = format!(
+            "{COMPUTED_BOXES}{declared}\n\
+             const fn check(x: Flag<({comparison})>) -> Flag<{result}> => x\n"
+        );
+        expect(&text, &[]);
+    };
+    holds("", "YES == TRUE", true);
+    for made in [
+        "one()",
+        "pass(1)",
+        "pass(one())",
+        "local(1)",
+        "local(pass(1))",
+        "nested(1, 1.0)",
+        "defaulted()",
+        "pick(true)",
+        "if yes() { 1 } else { 1.0 }",
+    ] {
+        let declared = format!(
+            "const A: any = {made}\nconst ALIAS: any = A\nconst I: any = 1\nconst F: any = 1.0"
+        );
+        holds(&declared, "A == I", true);
+        holds(&declared, "ALIAS == I", true);
+        holds(&declared, "A != F", true);
+        holds(&declared, "ALIAS == F", false);
+    }
+    // Two computed boxes, and one compared inside a function.
+    holds(
+        "const A: any = one()\nconst B: any = point()",
+        "A == B",
+        false,
+    );
+    holds("const R: bool = same(1, one())", "R", true);
+    holds("const R: bool = same(1, 1.0)", "R", false);
+    holds("const R: bool = same(local(1), pass(1.0))", "R", false);
+}
+
+/// TYPE-8, TYPE-14: a computed box of a typed null differs from an absent
+/// one, and from a null of another type.
+#[test]
+fn a_computed_optional_box_keeps_its_contents() {
+    expect(
+        &format!(
+            "{COMPUTED_BOXES}\
+             const I: any? = lift(NO_I)\n\
+             const S: any? = lift(NO_S)\n\
+             const BOX: any = NO_I\n\
+             const LITERAL: any? = BOX\n\
+             const ABSENT: any? = absent()\n\
+             const fn a(x: Flag<(I == LITERAL)>) -> Flag<true> => x\n\
+             const fn b(x: Flag<(I == S)>) -> Flag<false> => x\n\
+             const fn c(x: Flag<(I == ABSENT)>) -> Flag<false> => x\n\
+             const fn d(x: Flag<(ABSENT == null)>) -> Flag<true> => x\n"
+        ),
+        &[],
+    );
+}
+
+/// ERR-12, UNIT-13: an absent box that a function gives fails where a
+/// required one reads it, a parameter of a function that is followed too.
+#[test]
+fn a_computed_absent_box_fails_at_a_required_one() {
+    expect(
+        &format!(
+            "{COMPUTED_BOXES}\
+             const A: any = absent()\n\
+             const B: any = pass(absent())\n\
+             const C: any? = absent()\n"
+        ),
+        &["28 constant.failure", "29 constant.failure"],
+    );
+}
+
+/// TYPE-8, GEN-7l: a choice that an instance makes between two boxes has the
+/// type both hold. Where they hold two, no comparison of it is known.
+#[test]
+fn a_choice_of_boxes_compares_only_where_both_hold_one_type() {
+    let case = |otherwise: &str| {
+        let checked = module(&format!(
+            "{COMPUTED_BOXES}\
+             const fn take<const X: bool>() -> bool => X\n\
+             const fn a<const N: i64>() -> bool =>\n\
+             take<same(if N > 0 {{ 1 }} else {{ {otherwise} }}, 1.0)>()\n"
+        ));
+        found(&checked)
+    };
+    assert_eq!(case("2"), Vec::<String>::new());
+    assert_eq!(case("2.0"), ["30 generic.argument_constant"]);
+}
+
+/// TYPE-8, GEN-8: two boxes whose contained types are not known are not equal
+/// for having equal contents: typed nulls that two choices swap, and nulls
+/// in a list of boxes. One parameter is one box, whatever it holds.
+#[test]
+fn boxes_of_unknown_types_are_equal_only_where_they_are_one() {
+    expect(
+        &format!(
+            "{COMPUTED_BOXES}\
+             const I: any = NO_I\n\
+             const S: any = NO_S\n\
+             const XS: list<any> = [NO_I, NO_S]\n\
+             const fn take<const X: bool>() -> bool => X\n\
+             const fn swapped<const N: i64>() -> bool =>\n\
+             take<same(if N > 0 {{ I }} else {{ S }}, if N > 0 {{ S }} else {{ I }})>()\n\
+             const fn entries() -> bool => take<(XS[0] == XS[1])>()\n\
+             const fn itself<const N: any>(x: Flag<(N == N)>) -> Flag<(N == N)> => x\n"
+        ),
+        &[
+            "33 generic.argument_constant",
+            "34 generic.argument_constant",
+        ],
+    );
+}
+
 /// UNIT-13: "How a constant is written is kept with it, for diagnostics
 /// ... and is never compared: a constant has one value however it is
 /// written." TYPE-18, FMT-5: a message names each type by its canonical
@@ -418,8 +569,8 @@ fn case_one_beside_case_hexadecimal_one_is_a_duplicate() {
 fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
     expect(
         concat!(
-            "const fn s() -> delta<set<f64>> => delta<set<f64>>(added: [0.0], removed: [-0.0])\n",
-            "const fn d() -> delta<dict<f64, i64>> => delta<dict<f64, i64>>(updated: [-0.0: 1], removed: [0.0])\n",
+            "const fn s() -> delta<set<f64>> => delta<set<f64>>(added: {0.0,}, removed: {-0.0,})\n",
+            "const fn d() -> delta<dict<f64, i64>> => delta<dict<f64, i64>>(updated: {-0.0: 1}, removed: {0.0,})\n",
         ),
         &[
             "2 key.unstable",
@@ -431,7 +582,383 @@ fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
         ],
     );
     expect(
-        "const fn n() -> delta<set<f64>> => delta<set<f64>>(added: [0.0 / 0.0], removed: [0.0 / 0.0])\n",
+        "const fn n() -> delta<set<f64>> => delta<set<f64>>(added: {0.0 / 0.0,}, removed: {0.0 / 0.0,})\n",
         &["2 key.unstable", "2 key.unstable"],
+    );
+}
+
+#[test]
+fn projected_constants_use_nested_fields_defaults_and_null_paths() {
+    expect(
+        concat!(
+            "struct Bond { id: str = \"A\"\n rate: f64 }\n",
+            "struct Leg { what: Bond? = null\n side: i64 }\n",
+            "const fn nested() -> set<Leg with key {.what.id}> => {Leg(what: Bond(rate: 1.0), side: 1), Leg(what: Bond(id: \"A\", rate: 2.0), side: 2)}\n",
+            "const fn missing() -> dict<Leg with key {.what.id}, i64> => {Leg(side: 1): 1, Leg(what: null, side: 2): 2}\n",
+            "const fn pair() -> set<tuple<str, Bond with key {.id}>> => {(\"x\", Bond(rate: 1.0)), (\"x\", Bond(rate: 2.0))}\n",
+            "const fn items() -> set<list<Bond with key {.id}>> => {[Bond(rate: 1.0)], [Bond(rate: 2.0)]}\n",
+        ),
+        &[
+            "6 set.duplicate_member",
+            "7 dict.duplicate_key",
+            "8 set.duplicate_member",
+            "9 set.duplicate_member",
+        ],
+    );
+}
+
+#[test]
+fn projected_deltas_and_generic_discriminators_use_collection_identity() {
+    expect(
+        concat!(
+            "abstract struct Base { id: str }\n",
+            "struct Child<T> : Base { value: T }\n",
+            "const fn distinct() -> set<Base with key {type}> => {Child(id: \"A\", value: 1), Child(id: \"A\", value: \"x\")}\n",
+            "struct Bond { id: str\n rate: f64 }\n",
+            "const fn change() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: \"A\", rate: 1.0)], removed: [Bond(id: \"A\", rate: 2.0)])\n",
+            "const fn update() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: [Bond(id: \"A\", rate: 1.0): 1], removed: [Bond(id: \"A\", rate: 2.0)])\n",
+        ),
+        &["7 delta.overlap", "8 delta.overlap"],
+    );
+}
+
+/// TYPE-16h, TYPE-25, GEN-7l: a part of a key that a generic argument decides
+/// is compared in each instance, and one that is no part of the key is not.
+#[test]
+fn projected_deltas_are_compared_in_each_instance() {
+    expect(
+        concat!(
+            "struct Bond { id: i64\n rate: i64 }\n",
+            "const fn change<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: K, rate: 1)], removed: [Bond(id: 1, rate: 2)])\n",
+            "const fn update<const K: i64>() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: [Bond(id: 1, rate: 1): 1], removed: [Bond(id: K + 1, rate: 2)])\n",
+            "const fn rated<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: 1, rate: K)], removed: [Bond(id: 2, rate: K)])\n",
+            "const fn set_ok() -> delta<set<Bond with key {.id}>> => change<2>()\n",
+            "const fn dict_ok() -> delta<dict<Bond with key {.id}, i64>> => update<1>()\n",
+            "const fn rate_ok() -> delta<set<Bond with key {.id}>> => rated<1>()\n",
+            "const fn set_bad() -> delta<set<Bond with key {.id}>> => change<1>()\n",
+            "const fn dict_bad() -> delta<dict<Bond with key {.id}, i64>> => update<0>()\n",
+        ),
+        &["10 delta.overlap", "11 delta.overlap"],
+    );
+}
+
+#[test]
+fn projected_keys_use_implicit_null_and_applied_defaults() {
+    expect(
+        concat!(
+            "struct Bond { id: str }\n",
+            "struct Leg { what: Bond?\n side: i64 }\n",
+            "const fn legs() -> set<Leg with key {.what.id}> => {Leg(side: 1), Leg(what: null, side: 2)}\n",
+            "struct Tag<const N: i64> { id: i64 = N }\n",
+            "const fn tags() -> set<Tag<1> with key {.id}> => {Tag<1>(), Tag<1>(id: 1)}\n",
+        ),
+        &["5 set.duplicate_member", "7 set.duplicate_member"],
+    );
+}
+
+/// EXPR-9, TYPE-8, TYPE-25: an `any` that a key selects, or that stands beside
+/// one, is compared with the type that it contains, however it was given.
+#[test]
+fn projected_keys_compare_what_a_box_contains() {
+    let source = |body: &str| {
+        format!(
+            r#"module m
+const NONE_I: i64? = null
+const NONE_S: str? = null
+const ALIAS: any = NONE_I
+const ONE: any = 1
+const LIST: any = [1]
+struct Tag {{
+    id: any
+    rate: f64
+}}
+struct Named {{
+    id: any = NONE_I
+    rate: f64
+}}
+struct Bond {{
+    id: str
+    rate: f64
+}}
+{body}
+"#
+        )
+    };
+    let tags = |first: &str, second: &str| {
+        format!(
+            "const fn f() -> set<Tag with key {{.id}}> => \
+             {{Tag(id: {first}, rate: 1.0), Tag(id: {second}, rate: 2.0)}}"
+        )
+    };
+    let named = |second: &str| {
+        format!(
+            "const fn f() -> dict<Named with key {{.id}}, i64> => \
+             {{Named(rate: 1.0): 1, Named({second}rate: 2.0): 2}}"
+        )
+    };
+    let pairs = |first: &str, second: &str| {
+        format!(
+            "const fn f() -> set<tuple<any, Bond with key {{.id}}>> => \
+             {{({first}, Bond(id: \"a\", rate: 1.0)), ({second}, Bond(id: \"a\", rate: 2.0))}}"
+        )
+    };
+    for (body, repeated) in [
+        (tags("NONE_I", "NONE_S"), false),
+        (tags("NONE_I", "ALIAS"), true),
+        (tags("ALIAS", "NONE_S"), false),
+        (tags("1", "ONE"), true),
+        (tags("1", "1.0"), false),
+        (tags("[1]", "LIST"), true),
+        (tags("[1]", "[1.0]"), false),
+        (named("id: NONE_S, "), false),
+        (named("id: ALIAS, "), true),
+        (named(""), true),
+        (pairs("NONE_I", "NONE_S"), false),
+        (pairs("NONE_I", "ALIAS"), true),
+        (pairs("1", "ONE"), true),
+    ] {
+        let checked = check(&[("m.hgl", &source(&body))]);
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        let code = if body.contains("dict<") {
+            "type/dict.duplicate_key"
+        } else {
+            "type/set.duplicate_member"
+        };
+        let expected: &[&str] = if repeated { &[code] } else { &[] };
+        assert_eq!(codes, expected, "{body}\n{}", checked.report);
+    }
+}
+
+/// EXPR-9, TYPE-8, TYPE-25: a composite default is the same key as its value
+/// written out, and each `any` in it keeps the type that it contains. So does
+/// one read from a field or an entry of a constant.
+#[test]
+fn projected_composite_defaults_compare_what_their_boxes_contain() {
+    let header = r#"const NONE_I: i64? = null
+const NONE_S: str? = null
+const PAIR: tuple<any, i64> = (NONE_I, 0)
+struct Box { v: any }
+const BOX_I: Box = Box(v: NONE_I)
+const BOX_S: Box = Box(v: NONE_S)
+struct Held { p: tuple<any, i64> }
+const HELD_I: Held = Held(p: (NONE_I, 0))
+const HELD_S: Held = Held(p: (NONE_S, 0))
+const DEEP_I: tuple<tuple<any, i64>, i64> = ((NONE_I, 0), 1)
+const DEEP_S: tuple<tuple<any, i64>, i64> = ((NONE_S, 0), 1)
+const LIST: list<tuple<any, i64>> = [(NONE_I, 0), (NONE_S, 0)]
+const BOXES: list<any> = [NONE_I, NONE_S]
+const TABLE: dict<str, tuple<any, i64>> = {"i": (NONE_I, 0), "s": (NONE_S, 0)}
+const NEST: tuple<dict<str, any>, i64> = ({"i": NONE_I, "s": NONE_S}, 0)
+const PLACES: dict<tuple<i64, i64>, tuple<any, i64>> = {(1, 2): (NONE_I, 0), (2, 1): (NONE_S, 0)}
+const MIXED: dict<any, any> = {1: NONE_I, 1.0: NONE_S}
+struct Spot { x: i64
+ note: str }
+const S1: Spot = Spot(x: 1, note: "a")
+const WHOLE: dict<Spot, any> = {S1: NONE_I, Spot(x: 1, note: "b"): NONE_S}
+const PARTS: dict<Spot with key {.x}, any> = {S1: NONE_I, Spot(x: 2, note: "a"): NONE_S}
+struct Pair { id: tuple<any, i64> = (NONE_I, 0) }
+struct Named { id: tuple<any, i64> = PAIR }
+struct Items { id: list<any> = [NONE_I, 1] }
+struct Members { id: set<any> = {NONE_I, 1} }
+struct Entries { id: dict<str, any> = {"a": NONE_I} }
+struct Whole { id: any = PAIR }
+struct Read { id: any = BOX_I.v }
+struct Inner { id: Box = Box(v: NONE_I) }
+struct Outcome { id: result<any, str> = ok(NONE_I) }
+struct Applied<T, const N: i64> { id: tuple<any, list<T>, i64> = (NONE_I, [], N) }
+struct Plain { id: set<i64> = {1, 2} }
+"#;
+    // The struct, the value of a second key, and whether it is the default.
+    let cases = [
+        ("Pair", "(NONE_I, 0)", true),
+        ("Pair", "(NONE_S, 0)", false),
+        ("Pair", "PAIR", true),
+        ("Pair", "HELD_I.p", true),
+        ("Pair", "HELD_S.p", false),
+        ("Pair", "DEEP_I[0]", true),
+        ("Pair", "DEEP_S[0]", false),
+        // EXPR-7: a position below zero counts from the end.
+        ("Pair", "DEEP_I[-2]", true),
+        ("Pair", "DEEP_S[-2]", false),
+        ("Pair", "LIST[0]", true),
+        ("Pair", "LIST[-2]", true),
+        ("Pair", "LIST[-1]", false),
+        ("Pair", "TABLE[\"i\"]", true),
+        ("Pair", "TABLE[\"s\"]", false),
+        ("Pair", "(BOX_I.v, 0)", true),
+        ("Pair", "(BOX_S.v, 0)", false),
+        ("Named", "(NONE_I, 0)", true),
+        ("Named", "(NONE_S, 0)", false),
+        ("Items", "[NONE_I, 1]", true),
+        ("Items", "[NONE_S, 1]", false),
+        ("Members", "{1, NONE_I}", true),
+        ("Members", "{1, NONE_S}", false),
+        ("Entries", "{\"a\": NONE_I}", true),
+        ("Entries", "{\"a\": NONE_S}", false),
+        ("Whole", "PAIR", true),
+        ("Whole", "HELD_S.p", false),
+        ("Read", "NONE_I", true),
+        ("Read", "BOX_S.v", false),
+        ("Read", "BOXES[-2]", true),
+        ("Read", "BOXES[-1]", false),
+        ("Read", "NEST[-2][\"i\"]", true),
+        ("Read", "NEST[-2][\"s\"]", false),
+        // TYPE-25, TYPE-8: an index is compared as the dictionary's keys are.
+        ("Pair", "PLACES[(1, 2)]", true),
+        ("Pair", "PLACES[(2, 1)]", false),
+        ("Read", "MIXED[1]", true),
+        ("Read", "MIXED[1.0]", false),
+        ("Read", "WHOLE[Spot(x: 1, note: \"a\")]", true),
+        ("Read", "WHOLE[Spot(x: 1, note: \"b\")]", false),
+        ("Read", "PARTS[Spot(x: 1, note: \"z\")]", true),
+        ("Read", "PARTS[Spot(x: 2, note: \"z\")]", false),
+        ("Inner", "Box(v: NONE_I)", true),
+        ("Inner", "Box(v: NONE_S)", false),
+        ("Outcome", "ok(NONE_I)", true),
+        ("Outcome", "ok(NONE_S)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 3)", true),
+        ("Applied<str, 3>", "(NONE_S, [], 3)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 4)", false),
+        ("Plain", "{2, 1}", true),
+        ("Plain", "{2, 3}", false),
+    ];
+    let mut source = header.to_string();
+    // `module m` is the first line of what is checked.
+    let mut expected = Vec::new();
+    for (index, (of, second, repeated)) in cases.into_iter().enumerate() {
+        let line = source.lines().count() + 2;
+        source.push_str(&format!(
+            "const fn f{index}() -> dict<{of} with key {{.id}}, i64> => \
+             {{{of}(): 1, {of}(id: {second}): 2}}\n"
+        ));
+        if repeated {
+            expected.push(format!("{line} dict.duplicate_key"));
+        }
+    }
+    let line = source.lines().count() + 2;
+    for removed in ["NONE_I", "NONE_S"] {
+        source.push_str(&format!(
+            "const fn change_{removed}() -> delta<set<Pair with key {{.id}}>> => \
+             delta<set<Pair with key {{.id}}>>(added: [Pair()], removed: [Pair(id: ({removed}, 0))])\n"
+        ));
+    }
+    expected.push(format!("{line} delta.overlap"));
+    // A default can hold keys that read defaults of their own.
+    let line = source.lines().count() + 2;
+    source.push_str(
+        "struct Outer { keys: set<Pair with key {.id}> = {Pair(), Pair(id: (NONE_I, 0))} }\n",
+    );
+    expected.push(format!("{line} set.duplicate_member"));
+    let expected: Vec<_> = expected.iter().map(String::as_str).collect();
+    expect(&source, &expected);
+}
+
+/// UNIT-7, TYPE-5: a default of another module's struct, or of its parent, is
+/// read in that module's scope with the arguments applied.
+#[test]
+fn projected_composite_defaults_of_an_imported_struct_are_compared() {
+    let defaults = r#"module a
+export const NONE_I: i64? = null
+export const NONE_S: str? = null
+export struct Pair { id: tuple<any, i64> = (NONE_I, 0) }
+export struct Applied<T, const N: i64> { id: tuple<any, list<T>, i64> = (NONE_I, [], N) }
+export struct Items<T> { id: list<T> = [] }
+export struct Members<T> { id: set<T> = [] }
+export abstract struct Base<T> { id: tuple<any, list<T>> = (NONE_I, []) }
+export struct Child: Base<i64> { }
+"#;
+    let mut source =
+        "module m\nuse a::{NONE_I, NONE_S, Pair, Applied, Items, Members, Child}\n".to_string();
+    let mut expected = Vec::new();
+    for (index, (of, second, repeated)) in [
+        ("Pair", "(NONE_I, 0)", true),
+        ("Pair", "(NONE_S, 0)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 3)", true),
+        ("Applied<str, 3>", "(NONE_S, [], 3)", false),
+        ("Applied<str, 3>", "(NONE_I, [], 4)", false),
+        ("Items<any>", "[]", true),
+        ("Items<any>", "[1]", false),
+        ("Members<any>", "[]", true),
+        ("Members<any>", "[1]", false),
+        ("Child", "(NONE_I, [])", true),
+        ("Child", "(NONE_S, [])", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = source.lines().count() + 1;
+        source.push_str(&format!(
+            "const fn f{index}() -> dict<{of} with key {{.id}}, i64> => \
+             {{{of}(): 1, {of}(id: {second}): 2}}\n"
+        ));
+        if repeated {
+            expected.push(format!("{line} dict.duplicate_key"));
+        }
+    }
+    let checked = check(&[("a.hgl", defaults), ("m.hgl", &source)]);
+    assert_eq!(found(&checked), expected, "{source}\n{}", checked.report);
+}
+
+#[test]
+fn projected_keys_preserve_unordered_collections_and_result_arms() {
+    expect(
+        concat!(
+            "struct Bond { id: i64\n rate: i64 }\n",
+            "struct Group { ids: set<i64> }\n",
+            "const fn groups() -> set<Group with key {.ids}> => {Group(ids: [1, 2]), Group(ids: [2, 1])}\n",
+            "const fn books() -> set<dict<str, Bond with key {.id}>> => {[\"a\": Bond(id: 1, rate: 2)], [\"a\": Bond(id: 1, rate: 3)]}\n",
+            "const fn outcomes() -> set<result<Bond with key {.id}, str>> => {ok(Bond(id: 1, rate: 2)), ok(Bond(id: 1, rate: 3))}\n",
+        ),
+        &[
+            "5 set.duplicate_member",
+            "6 set.duplicate_member",
+            "7 set.duplicate_member",
+        ],
+    );
+}
+
+/// TYPE-25, EXPR-9, EXPR-22 and TYPE-16h.2,4 apply the same selected
+/// fields to repeated dictionary keys, set members and overlapping deltas.
+#[test]
+fn named_keys_share_repeated_children_and_keep_the_initializer_source() {
+    let mut source = String::from(
+        "struct Node { id: i64\n left: Node?\n right: Node? }\nconst N0: Node = Node(id: 1 + 1, left: null, right: null)\n",
+    );
+    for i in 1..=30 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "const N{i}: Node = Node(id: 1 + 1, left: N{prior}, right: N{prior})\n"
+        ));
+    }
+    source.push_str("const fn roots() -> set<Node with key {.id}> => {N30, N0}\n");
+    source.push_str(concat!(
+        "const fn children() -> set<Node with key {.left}> => {N14, N14}\n",
+        "const fn distinct() -> set<Node with key {.left}> => {N14, N15}\n",
+        "const fn same_child() -> dict<Node with key {.left}, i64> => {N14: 1, Node(id: 3, left: N13, right: null): 2}\n",
+        "const fn change() -> delta<set<Node with key {.left}>> => delta<set<Node with key {.left}>>(added: [N14], removed: [N15, N14])\n",
+    ));
+    expect(
+        &source,
+        &[
+            "36 set.duplicate_member",
+            "37 set.duplicate_member",
+            "39 dict.duplicate_key",
+            "40 delta.overlap",
+        ],
+    );
+}
+
+/// TYPE-25, EXPR-22 and TYPE-16h.2,4 compare a default set and an
+/// explicit set by their members, regardless of order.
+#[test]
+fn folded_and_explicit_string_sets_have_one_key() {
+    expect(
+        concat!(
+            "struct Group { ids: set<str> = {\"a\", \"b\"} }\n",
+            "const fn groups() -> set<Group with key {.ids}> => {Group(), Group(ids: {\"b\", \"a\"})}\n",
+            "const fn distinct() -> set<Group with key {.ids}> => {Group(), Group(ids: {\"a\", \"c\"})}\n",
+            "const fn change() -> delta<set<Group with key {.ids}>> => delta<set<Group with key {.ids}>>(added: [Group()], removed: [Group(ids: {\"b\", \"a\"})])\n",
+        ),
+        &["3 set.duplicate_member", "5 delta.overlap"],
     );
 }

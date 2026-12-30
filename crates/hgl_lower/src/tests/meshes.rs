@@ -743,6 +743,41 @@ test t { assert eval entry(what: [Share(id: "a")]) == [_, ok(0)] }
     });
 }
 
+/// GEN-40, TYPE-25.7: the parts of a key are of the mesh as declared. The table
+/// that lowering reads is that of the plain key, in its block, in a candidate
+/// and for a key whose type chooses nothing.
+#[test]
+fn a_key_with_parts_lowers_as_the_plain_one() {
+    let made = |instrument: &str, bond: &str| {
+        let text = format!(
+            r#"module m
+abstract struct Instrument {{ id: str }}
+struct Share : Instrument {{}}
+struct Option : Instrument {{}}
+struct Bond {{ id: str }}
+mesh price(what: atomic<Instrument>{instrument}) -> result<i64, error> => ok(0)
+impl fn price(what: atomic<Option>) -> result<i64, error> => ok(1)
+mesh quote<T>(what: atomic<Bond>{bond}) -> result<T, error> {{ return quote<T>(what) }}
+impl fn quote(what: atomic<Bond>) -> result<i64, error> => ok(1)
+fn entry(what: atomic<Instrument>) -> result<i64, error> => price(what)
+fn count(what: atomic<Bond>) -> result<i64, error> => quote<i64>(what)
+fn text(what: atomic<Bond>) -> result<str, error> => quote<str>(what)
+test t {{
+    assert eval entry(what: [Share(id: "a")]) == [_, ok(0)]
+    assert eval count(what: [Bond(id: "a")]) == [_, ok(1)]
+    assert eval text(what: [Bond(id: "a")]) == [_, ok("a")]
+}}
+"#
+        );
+        let mut found = String::new();
+        lowered(&text, |lowered| found = printed(lowered));
+        found
+    };
+    let plain = made("", "");
+    assert!(plain.contains("m::price"), "{plain}");
+    assert_eq!(made(" with key {type, .id}", " with key {.id}"), plain);
+}
+
 /// MESH-8, condition 1: a candidate of the mesh joins what it asks, and an ask
 /// in a graph that it calls counts as its own.
 #[test]
@@ -1058,18 +1093,62 @@ test t {
     assert eval entry(id: ["a"]) == [_, ok(1.0)]
 }
 "#;
-    lowered(text, |lowered| {
-        let (_, _, plan) = lowered.services.plans().next().expect("one run");
-        let host = |name| Composition::Host(plan.host(id(lowered.program, name)).expect("host"));
-        assert_eq!(
-            plan.composition,
-            [host("base"), Composition::Adaptor(0), host("price")]
-        );
-    });
     let joined = text.replace("=> ok(own_of(id))", "{ base(id)\n return ok(own_of(id)) }");
     let direct = text.replace("owned(base(", "owned(price(");
-    for cycle in [joined, direct] {
-        let rejected = failures(&[("m.hgl", &cycle)]);
+
+    // GEN-39e.5, MESH-8: a plain dispatch calls only the selected host.
+    let dispatched = text
+        .replace(
+            "adaptor quotes",
+            r#"abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> {
+    when { return Share(id: "a") }
+}
+dispatch ask_price(what: atomic<Instrument>) -> result<f64, error>
+impl fn ask_price(what: atomic<Share>) -> result<f64, error> => base(what.id)
+adaptor quotes"#,
+        )
+        .replace("owned(base(\"a\"))", "owned(ask_price(make_share()))");
+    // GEN-39g.6: the inner call refers back to this layout. There is
+    // no nonrecursive arm, but wiring still includes the outside ask.
+    let recursive = dispatched
+        .replace(
+            "Instrument {}",
+            "Instrument { inner: atomic<Share?> = null }",
+        )
+        .replace(
+            "=> base(what.id)",
+            "{
+    base(what.id)
+    let inner: atomic<Share> = not_null(what.inner)
+    return ask_price(inner)
+}",
+        );
+    for separate in [text, &dispatched, &recursive] {
+        lowered(separate, |lowered| {
+            let (_, _, plan) = lowered.services.plans().next().expect("one run");
+            let host =
+                |name| Composition::Host(plan.host(id(lowered.program, name)).expect("host"));
+            assert_eq!(
+                plan.composition,
+                [host("base"), Composition::Adaptor(0), host("price")]
+            );
+        });
+    }
+    let candidate = dispatched.replace("=> base(what.id)", "=> price(what.id)");
+    let replaced = candidate
+        .replace("=> price(what.id)", "=> ok(1.0)")
+        .replace("\nimpl fn", " => price(what.id)\nimpl fn");
+    let files = [("m.hgl", replaced.as_str())];
+    assert!(failures(&files).is_empty());
+    assert!(reports(&files).is_empty());
+
+    let recursive_cycle = recursive.replace("base(what.id)", "price(what.id)");
+    for cycle in [joined, direct, candidate, recursive_cycle] {
+        let files = [("m.hgl", cycle.as_str())];
+        let rejected = failures(&files);
+        assert_eq!(rejected, reports(&files));
         assert_eq!(rejected.len(), 1, "{rejected:?}");
         assert!(
             rejected[0].starts_with("admission.call_cycle SVC-39"),

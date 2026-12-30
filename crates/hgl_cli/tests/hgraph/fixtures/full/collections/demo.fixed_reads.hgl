@@ -28,7 +28,7 @@ test fixed_projections {
     assert from_constant() == "x"
     assert from_nested((Settings(pattern: "nested", width: 7), 8)) == "nested"
     assert from_list(["first", "second"]) == "second"
-    assert from_dictionary(["key": "entry"]) == "entry"
+    assert from_dictionary({"key": "entry"}) == "entry"
 }
 
 test projected_formats {

@@ -65,8 +65,8 @@ pub(crate) use control::{
 };
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
-    MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
-    warn_unmatched,
+    MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
+    instance_name, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
@@ -74,6 +74,7 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
+pub(crate) use application_views::declared_in_view;
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -141,7 +142,7 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
-pub use held::held_type;
+pub use held::{held_type, omission_removed};
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
 mod invalidated;
 // How many positions a node's lists have since then (TYPE-16e).
@@ -157,7 +158,7 @@ pub use dispatch::entry_name;
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
-pub(crate) use instantiations::{check_branch_keys, materialize as materialize_instantiations};
+pub(crate) use instantiations::materialize as materialize_instantiations;
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
@@ -186,6 +187,7 @@ pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
 use written::Written;
 mod modes;
+pub(crate) use expectations::has_dependent_failure;
 #[cfg(test)]
 pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;
@@ -234,7 +236,7 @@ pub use endpoints::EndpointShapes;
 pub(crate) use forwarded_packs::CallPackInputs;
 pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
-pub(crate) use operands::DeclarationOperands;
+pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
 pub(crate) use operator_defaults::OperatorDefaultReads;
 pub use part_equalities::PartEqualities;
@@ -555,6 +557,7 @@ pub(crate) fn check(
                     header_signature,
                     found,
                     reports.filter(|reports| reports.every_call()),
+                    diagnostics,
                     |slot, value| {
                         headers.insert(((index, position), slot), value);
                     },
@@ -1434,12 +1437,15 @@ fn read_instance_body<'e>(
     })
 }
 
-/// Read the body as declared, leaving provisional call results unknown.
-/// Any calls still concrete in this reading have independent input types.
-fn independent_source_body(
+/// Read `part` of a declaration, its body or its `expect` lines as one body
+/// (FN-20), as declared, leaving the results of the calls at `unsettled`
+/// unknown. Any calls still concrete in this reading have independent input
+/// types. What it reports, the ordinary reading has told.
+fn independent_source(
     program: &Program,
     module: &Module,
     position: usize,
+    part: crate::body::Slot,
     unsettled: &HashSet<crate::body::Site>,
 ) -> Option<hir::Body> {
     let Detail::Callable(signature) = &module.details[position] else {
@@ -1466,7 +1472,12 @@ fn independent_source_body(
             found,
         )
     };
-    Typer::read(env, found.selecting, &mut diagnostics).body_at_phase(module.phases[position])
+    let phase = module.phases[position];
+    if part == crate::body::Slot::Body {
+        return Typer::read(env, found.selecting, &mut diagnostics).body_at_phase(phase);
+    }
+    let lines = Typer::from_env(env, found.selecting, &mut diagnostics).expectations(phase);
+    Some(lines.as_body())
 }
 
 /// FMT-3 and UNIT-13: retry only native module-constant patterns left
@@ -1591,7 +1602,7 @@ fn retry_module_patterns(
                 }
                 let callee = match &mut value.kind {
                     ExprKind::Call { callee, .. } => callee,
-                    ExprKind::StaticCallable(callee) => callee.as_mut(),
+                    ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
                     _ => return,
                 };
                 if let Callee::Anonymous(function) = callee {
@@ -1906,7 +1917,7 @@ impl<'a> Typer<'a> {
             // What a pack holds is for the pass that reads calls.
             let ty = match parameter.pack {
                 Some(_) => Type::Unknown,
-                None => parameter.ty.clone(),
+                None => parameter.ty.without_declared_key(),
             };
             // FN-15: "In the function the parameter is a `var`, whose
             // first value is the place's".

@@ -14,7 +14,6 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Location, Severity};
-use hgl_source::Span;
 
 use super::Typer;
 use super::fit::{
@@ -223,7 +222,13 @@ impl<'a> Typer<'a> {
             && let GenericKind::Pack { minimum, maximum } = pack.kind
         {
             let width = structure.taken(slot, arguments.len()).len() as u64;
-            self.check_pack_count_at(at, &pack.name, (minimum, maximum), width);
+            self.report_pack_width(
+                codes::GENERIC_ARGUMENT_COUNT,
+                at,
+                &pack.name,
+                (minimum, maximum),
+                width,
+            );
         }
     }
 
@@ -659,9 +664,9 @@ impl<'a> Typer<'a> {
             let pack = slot.and_then(|index| {
                 filled[index] = true;
                 slots[index].pack.map(|kind| {
-                    let site = name.as_ref().map_or(at, |name| {
-                        Location::new(self.env.file, Span::new(name.span.start, value.span().end))
-                    });
+                    let site = name
+                        .as_ref()
+                        .map_or(at, |name| Location::new(self.env.file, name.span));
                     capture_key(&mut pack_locations[index], kind, name_text, site)
                 })
             });
@@ -880,6 +885,18 @@ impl<'a> Typer<'a> {
         (minimum, maximum): (u64, Option<u64>),
         count: u64,
     ) {
+        self.report_pack_width(codes::PACK_CARDINALITY, at, name, (minimum, maximum), count);
+    }
+
+    /// GEN-10 uses the generic argument count code for a struct's pack.
+    pub(super) fn report_pack_width(
+        &mut self,
+        code: &'static str,
+        at: Location,
+        name: &str,
+        (minimum, maximum): (u64, Option<u64>),
+        count: u64,
+    ) {
         let (bound, direction) = if let Some(maximum) = maximum
             && count > maximum
         {
@@ -897,7 +914,7 @@ impl<'a> Typer<'a> {
         let arguments = if bound == 1 { "argument" } else { "arguments" };
         self.results.diagnostics.emit(error(
             Category::Type,
-            codes::PACK_CARDINALITY,
+            code,
             at,
             format!("the pack `{name}` takes {direction} {bound} {arguments} and is given {count}"),
             "GEN-10",
@@ -1053,8 +1070,14 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
-                self.check_constant_input(node, &value, slot, takes);
-                self.fit_argument(value, slot, traced, takes)
+                if slot.name.is_empty()
+                    && let Some(index) = parameter
+                {
+                    // FN-17e: a fixed input of a function type can be unnamed.
+                    self.fit_argument_as(value, slot, traced, takes, Some(index + 1))
+                } else {
+                    self.fit_argument(value, slot, traced, takes)
+                }
             }
         };
         hir::Argument {
@@ -1064,34 +1087,13 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// ERR-9, GEN-7l: a fixed argument can still fail. Revisit
-    /// a symbolic constant when the instance supplies its value.
-    pub(super) fn check_constant_input(
-        &mut self,
-        node: &SourceUse,
-        value: &Expr,
-        slot: &Slot,
-        takes: Takes,
-    ) {
-        if takes == Takes::Parameters
-            && slot.constant
-            && !self.modes.graph()
-            && !self.modes.value_code()
-            && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
-            && !self.defer_value_check(&read.value, node.view())
-            && read.evaluation_failed()
-        {
-            self.report_failed_constant(node.view(), &value.ty, value.at, "a constant argument");
-        }
-    }
-
     /// The trace given to a parameter of an eval's call, where it is a
     /// `null` or the parameter is a `signal`.
     ///
     /// TST-5: a signal "takes a trace of ticks, written out where it is
     /// given", so a trace that is bound is none. A `null` is no trace for
     /// any parameter (TYPE-14); one that leaves its input out has not come
-    /// this far (UNIT-8, [`null_is_omission`](super::slots::null_is_omission)).
+    /// this far (UNIT-8, [`null_is_omission`](super::held::null_is_omission)).
     pub(super) fn written_trace(&mut self, node: &SourceUse, slot: &Slot) -> Expr {
         let ticks = takes_ticks(&slot.ty);
         if written_null(node) {
@@ -1246,7 +1248,7 @@ impl<'a> Typer<'a> {
     /// The caller decides whether the parameter accepts any size (GEN-2b).
     /// Keep the original connection for FN-12 admission.
     pub(super) fn fixed_list_input(&self, expected: &Type, listed: bool, value: &Expr) -> bool {
-        fixed_list_for_parameter(expected, &value.ty)
+        fixed_list_for_parameter(expected, self.omission_removed(&value.ty))
             || listed && self.lifted_fixed_list(expected, value)
     }
 
@@ -1297,12 +1299,23 @@ impl<'a> Typer<'a> {
         traced: bool,
         takes: Takes,
     ) -> Expr {
+        self.fit_argument_as(value, slot, traced, takes, None)
+    }
+
+    fn fit_argument_as(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        traced: bool,
+        takes: Takes,
+        position: Option<usize>,
+    ) -> Expr {
         let value = if slot.listed {
             publications(value)
         } else {
             value
         };
-        self.fit_prepared_argument(value, slot, traced, takes)
+        self.fit_prepared_argument_as(value, slot, traced, takes, position)
     }
 
     /// Fits an argument whose publication read has already been chosen.
@@ -1312,6 +1325,17 @@ impl<'a> Typer<'a> {
         slot: &Slot<'_>,
         traced: bool,
         takes: Takes,
+    ) -> Expr {
+        self.fit_prepared_argument_as(value, slot, traced, takes, None)
+    }
+
+    fn fit_prepared_argument_as(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        traced: bool,
+        takes: Takes,
+        position: Option<usize>,
     ) -> Expr {
         // FN-12: a window's connection given to a value function's
         // `list<V>` in composition (`lifted_window`), and an atomic
@@ -1323,18 +1347,26 @@ impl<'a> Typer<'a> {
         // parameter of a value function, or one declared `const`, takes
         // its entries in order. A connection's fixed list is taken by
         // an unsized input too, and a lifted value function waits for
-        // it whole (FN-12).
+        // it whole (FN-12). An earlier argument that decides the list
+        // type also decides its size (GEN-2b).
         let fixed_list = takes == Takes::Parameters
-            && if self.composes(&value) {
-                slot.any_size
-            } else {
-                slot.listed || slot.constant
-            }
+            && slot.any_size
+            && (self.composes(&value) || slot.listed || slot.constant)
             && self.fixed_list_input(&slot.ty, slot.listed, &value);
-        if lifted || fixed_list || (!traced && holds_trace(&value.ty)) {
+        // TYPE-14, TST-5: each publication of T can replay at a T? input.
+        // Preserve the trace's original cell type and notation.
+        let nullable_trace = traced
+            && matches!(
+                (slot.ty.trace_payload(), value.ty.trace_payload()),
+                (Some(Type::Nullable(payload)), Some(actual)) if *payload == actual
+            );
+        if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value.ty)) {
             value
         } else {
-            let place = format!("the {} `{}`", takes.noun(), slot.name);
+            let place = position.map_or_else(
+                || format!("the {} `{}`", takes.noun(), slot.name),
+                |position| format!("argument {position}"),
+            );
             if takes == Takes::Parameters {
                 self.fit_input(value, &slot.ty, &place)
             } else if !self.composes(&value) && is_atomic_field(&slot.ty) {
@@ -1364,6 +1396,15 @@ impl<'a> Typer<'a> {
             Takes::Fields => "it is stored in no field",
             Takes::Parameters => "it is a temporal argument only of an eval",
         };
+        self.report_trace_escape(at, how);
+    }
+
+    /// TST-3: a trace cannot be stored inside an ordinary value.
+    pub(super) fn trace_storage(&mut self, at: Location) {
+        self.report_trace_escape(at, "it is stored in no ordinary value");
+    }
+
+    fn report_trace_escape(&mut self, at: Location, how: &str) {
         self.results.diagnostics.emit(
             error(
                 Category::Type,
@@ -1437,8 +1478,8 @@ pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
 }
 
 /// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
-/// Only these Core calls and a service's (SVC-3, SVC-7) keep their sites
-/// through the call checks.
+/// These Core calls, a service's (SVC-3, SVC-7) and one of a function with a
+/// `const` parameter (FN-1) keep their sites through the call checks.
 #[derive(Default)]
 pub(super) enum CheckedArguments {
     /// No source check on this call.
@@ -1459,22 +1500,32 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
 }
 
 impl CheckedArguments {
-    /// Native renderers, schedule, services and meshes have a source-based
-    /// call check.
+    /// The call checks that read the source: those of [`Self::settles`], and
+    /// what a `const` parameter is given.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
+        let constant = matches!(
+            &program.modules[module].details[declaration],
+            Detail::Callable(signature)
+                if signature.parameters.iter().any(|parameter| parameter.constant)
+        );
+        if constant || Self::settles(program, module, declaration) {
+            Self::Bound(Vec::new())
+        } else {
+            Self::Skip
+        }
+    }
+
+    /// Native renderers, schedule, services and meshes have a source-based
+    /// check that a graph makes again once the call settles.
+    pub(super) fn settles(program: &Program, module: usize, declaration: usize) -> bool {
         let declared = &program.modules[module].declarations[declaration];
-        let checked = declared.kind.interface().is_some()
+        declared.kind.interface().is_some()
             || declared.kind == crate::program::DeclarationKind::Mesh
             || Some(module) == program.core()
                 && matches!(
                     declared.name.as_str(),
                     "schedule" | "format" | "_format" | "_format_value"
-                );
-        if checked {
-            Self::Bound(Vec::new())
-        } else {
-            Self::Skip
-        }
+                )
     }
 
     /// Keep the position of an unwritten witness too (GEN-6).

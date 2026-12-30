@@ -4,6 +4,7 @@
 //! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
 use crate::declared::MemberTypes;
+use crate::obligations::Need;
 use crate::values::deltas::DeltaProperties;
 use crate::values::written::OperandUses;
 use std::collections::HashSet;
@@ -44,6 +45,8 @@ use crate::{codes, error};
 pub(super) enum Projection {
     /// An element of a scalar or window.
     Element,
+    /// A property of a scalar (TYPE-2, TYPE-24).
+    Property,
     /// Tuple or fixed-list children, accessible through a nullable.
     Children,
     /// A slice lifted over the whole row.
@@ -393,23 +396,12 @@ impl Typer<'_> {
     }
 
     /// TIME-1: check the child when the projection ends.
-    pub(super) fn child_read(
-        &mut self,
-        node: Written<'_>,
-        value: Expr,
-        fit: ExpressionFit,
-    ) -> Expr {
+    pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
         if !self.reads_children() || self.continues_chain(node, &value.ty) {
             return value;
         }
         let names_fields = self.names_fields(node, &value.ty);
-        self.read_child_leaf(
-            node,
-            value,
-            fit,
-            names_fields,
-            Self::requires_whole_admission,
-        )
+        self.read_child_leaf(node, value, names_fields, Self::requires_whole_admission)
     }
 
     /// FN-1: only a reread with substituted inputs can need the original
@@ -521,7 +513,12 @@ impl<'a> Typer<'a> {
                     variant_proven && self.category(&base) == ValueCategory::Unsettled
                 }
                 // ERR-15 cannot take an implicit success until its type settles.
-                Type::Result { .. } => !whole(ty),
+                Type::Result { .. } if !whole(ty) => true,
+                // GEN-19e, condition 3: a property of a wrapped scalar is
+                // read of an ordinary value, and rejects of a connection.
+                Type::Scalar(_) | Type::Nullable(_) | Type::Result { .. } => {
+                    self.wrapped_property_unsettled(&base, name)
+                }
                 // TYPE-4, TYPE-9, GEN-7: an `atomic<...>` struct field reads
                 // as its payload on an ordinary value and keeps `atomic<...>`
                 // on a connection; wait when the base's category is unsettled.
@@ -579,6 +576,18 @@ impl<'a> Typer<'a> {
         resolved
     }
 
+    /// True where `name` is a property of a scalar (TYPE-2, TYPE-24) under
+    /// the `T?` or the `result` that `base` is, in a graph that has yet to
+    /// settle whether `base` is a connection.
+    fn wrapped_property_unsettled(&self, base: &Expr, name: &str) -> bool {
+        matches!(base.ty, Type::Nullable(_) | Type::Result { .. })
+            && matches!(super::places::owner_shape(&base.ty),
+                Type::Scalar(scalar) if scalar.property(name).is_some())
+            && !self.env.testing()
+            && self.modes.hook().is_none()
+            && self.category(base) == ValueCategory::Unsettled
+    }
+
     /// GEN-7 I9, TYPE-16a: record a hook's provisional optional delta
     /// selection, or recognize that same selection in an instance.
     fn rechecks_nullable_delta_member(
@@ -600,7 +609,7 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() {
             if matches!(ty, Type::Delta(of)
                 if matches!(of.as_ref(), Type::Nullable(payload)
-                    if matches!(payload.as_ref(), Type::Parameter { .. } | Type::PackMember { .. })))
+                    if crate::declared::names_parameter(payload)))
             {
                 program.defer_to_instances(owner, origin, DeltaMember, at);
             }
@@ -647,6 +656,9 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
+        if self.modes.graph() && self.wrapped_property_unsettled(base, name) {
+            return None;
+        }
         let origin = self
             .retained_operand(Read::Member, at)
             .map(|source| (source.owner, source.used));
@@ -673,12 +685,51 @@ impl<'a> Typer<'a> {
         ) {
             return false;
         }
+        self.defer_member(origin, at);
+        true
+    }
+
+    /// GEN-7, TYPE-16a: a property of the delta of a `V?`, read or given to its
+    /// constructor. Where a generic parameter can make V no ordinary value,
+    /// the `?` marks omission and the delta has V's own properties, so each
+    /// instance judges the use again.
+    pub(super) fn defer_optional_delta(
+        &self,
+        of: &Type,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) {
+        let Type::Nullable(payload) = of else { return };
+        if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) {
+            // In a hook a bare T is left to the shape of the input it is read
+            // from (`node_endpoint_reads`).
+            if self.modes.hook().is_none() {
+                self.defer_member_where(Need::Omission, origin, at);
+            }
+        } else if crate::declared::names_parameter(payload) {
+            self.defer_member(origin, at);
+        }
+    }
+
+    /// Leaves the member written at `at` to the instances of the declaration.
+    fn defer_member(&self, origin: Option<(crate::body::OwnerId, crate::body::Use)>, at: Location) {
+        self.defer_member_where(Need::Always, origin, at);
+    }
+
+    /// [`Typer::defer_member`], to the instances that `need` names: every one,
+    /// or those where a `?` marks omission.
+    fn defer_member_where(
+        &self,
+        need: Need,
+        origin: Option<(crate::body::OwnerId, crate::body::Use)>,
+        at: Location,
+    ) {
         if self.env.signature.generics.is_empty()
             || !self.env.instance().is_empty()
             || self.modes.reading_default()
             || self.modes.type_query()
         {
-            return true;
+            return;
         }
         let declaration = self.env.declaration.typing_owner();
         if self.modes.expecting() {
@@ -690,7 +741,16 @@ impl<'a> Typer<'a> {
                     at,
                 );
             }
-            return true;
+            return;
+        }
+        if need == Need::Omission {
+            self.env.program.defer_omission_to_instances(
+                declaration,
+                origin.map_or((declaration, None), |(owner, used)| (owner, Some(used))),
+                crate::obligations::Entry::ResultUse,
+                at,
+            );
+            return;
         }
         match origin {
             Some(origin) => self.env.program.defer_to_instances(
@@ -705,7 +765,6 @@ impl<'a> Typer<'a> {
                 at,
             ),
         }
-        true
     }
 
     /// Resolve a member against a known value, retaining its implicit reads.
@@ -771,14 +830,17 @@ impl<'a> Typer<'a> {
                 }
                 Type::Delta(of) => {
                     let of = of.clone();
+                    self.defer_optional_delta(&of, origin, at);
                     return self.delta_property(base, name, at, &of);
                 }
                 _ => break,
             }
         }
-        // TYPE-24: `is_contiguous` is the one member of a `bytes`.
-        if base.ty == Type::Scalar(Scalar::Bytes) {
-            return self.bytes_member(base, name, at);
+        // TYPE-2, TYPE-24: a scalar with properties has no other member.
+        if let Type::Scalar(scalar) = base.ty
+            && !scalar.properties().is_empty()
+        {
+            return self.scalar_member(base, scalar, name, at, writing);
         }
         // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary
         // V": an `atomic<Quote>` holds whole quotes, and its field is
@@ -909,24 +971,37 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// TYPE-24, condition 2: the member `name` of `base`, a `bytes`, which has
-    /// `is_contiguous` and no other.
-    fn bytes_member(&mut self, base: Expr, name: &str, at: Location) -> (ExprKind, Type) {
-        if name != crate::hir::IS_CONTIGUOUS {
+    /// The member `name` of `base`, a `scalar` that has properties: a date or
+    /// clock property (TYPE-2, core's IDX-8), or `is_contiguous` of a `bytes`
+    /// (TYPE-24, condition 2). GEN-19, condition 6: it has no other.
+    fn scalar_member(
+        &mut self,
+        base: Expr,
+        scalar: Scalar,
+        name: &str,
+        at: Location,
+        writing: bool,
+    ) -> (ExprKind, Type) {
+        let Some((member, property)) = scalar.property(name) else {
+            let rule = scalar.properties()[0].rule();
             self.results.diagnostics.emit(error(
                 Category::Name,
                 codes::MEMBER_UNKNOWN,
                 at,
-                format!("`bytes` has no property `{name}`"),
-                "TYPE-24",
+                format!("`{}` has no property `{name}`", scalar.as_str()),
+                rule,
             ));
             return (ExprKind::Unread, Type::Unknown);
+        };
+        // An assigned property is `binding.immutable` whatever holds it.
+        if !writing {
+            self.check_connection_read(&base, Projection::Property);
         }
         let kind = ExprKind::Field {
             base: Box::new(base),
-            member: 0,
+            member,
         };
-        (kind, Type::Scalar(Scalar::Bool))
+        (kind, property.ty())
     }
 
     /// GEN-19: ask the candidates of the call that a dot denotes.
@@ -1104,7 +1179,7 @@ impl<'a> Typer<'a> {
             // FN-20: a node's condition reads an entry as a hook does,
             // its payload (FN-12, TYPE-11).
             let ty = if input && (self.modes.hook().is_some() || self.node_condition()) {
-                hook_payload_type(&ty)
+                hook_payload_type(super::held::omission_removed(self.env.program, &ty))
             } else {
                 ty
             };
@@ -1162,7 +1237,7 @@ impl<'a> Typer<'a> {
         let expected = index_operand(collection).map_or(&Type::Unknown, |(ty, _)| ty);
         self.expression_with_fit(
             &index.retain(),
-            Some(expected),
+            Some(&expected.without_key_parts()),
             ValueUse::Required,
             ExpressionFit::Value,
         )
@@ -1180,6 +1255,7 @@ impl<'a> Typer<'a> {
         let Some((expected, place)) = index_operand(collection) else {
             return value;
         };
+        let expected = &expected.without_key_parts();
         let received = received_type(&value.ty, |_| false);
         if matches!(atomic_payload(collection), Type::Dict { .. })
             && self.modes.graph()
@@ -1580,6 +1656,7 @@ impl<'a> Typer<'a> {
         }
         let (action, rule) = match projection {
             Projection::Element => ("an element is read from", "GEN-19"),
+            Projection::Property => ("a property is read from", "GEN-19"),
             Projection::Slice | Projection::Children => ("a slice is taken of", "GEN-21"),
         };
         self.results.diagnostics.emit(error(
@@ -1646,6 +1723,7 @@ fn named_key(value: &ConstantValue) -> bool {
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             named_key(left) || named_key(right)
         }
+        ConstantValue::Choice(parts) => parts.iter().any(named_key),
         _ => false,
     }
 }
@@ -1667,8 +1745,8 @@ pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
 }
 
 /// True when a value of `ty` has members that `value.member` reads: a
-/// struct's fields, a native type's properties, a result's payloads, an
-/// error's and its context's parts, and a delta's properties. An
+/// struct's fields, a native type's or a scalar's properties, a result's
+/// payloads, an error's and its context's parts, and a delta's properties. An
 /// `atomic<S>` under a `?` is an input that may be omitted, and is not
 /// one (TYPE-14).
 pub(super) fn has_members(ty: &Type) -> bool {
@@ -1677,10 +1755,9 @@ pub(super) fn has_members(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Struct | NamedKind::Native,
             ..
-        } | Type::Scalar(Scalar::Bytes)
-            | Type::Result { .. }
+        } | Type::Result { .. }
             | Type::Error
             | Type::ErrorContext
             | Type::Delta(_)
-    )
+    ) || !ty.scalar_properties().is_empty()
 }

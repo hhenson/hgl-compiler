@@ -12,7 +12,7 @@ use crate::values::Typer;
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::fit::{not_null, unsized_list};
-use crate::values::forms::{indexed_payload, is_row};
+use crate::values::forms::{is_row, owns_slice};
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 
@@ -53,8 +53,7 @@ impl Typer<'_> {
         self.projection_operator(CoreName::Slice, (operator.module, &[operator.declaration]))
             .is_some()
             && (given.iter()).any(|given| {
-                given.key.public_parameter(public) == sequence(public)
-                    && is_row(indexed_payload(given.ty()))
+                given.key.public_parameter(public) == sequence(public) && owns_slice(given.ty())
             })
     }
 
@@ -77,13 +76,15 @@ impl Typer<'_> {
             return;
         }
         for given in given {
-            if given.key.public_parameter(public) == sequence(public)
-                && !given.by_place
-                && !self.composes(&given.value)
-            {
+            if given.key.public_parameter(public) == sequence(public) && !given.by_place {
                 let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, given.value.at);
                 let value = std::mem::replace(&mut given.value, unread);
-                given.value = self.index_receiver(value);
+                let value = if self.composes(&value) {
+                    value
+                } else {
+                    self.index_receiver(value)
+                };
+                given.value = self.slice_payload(value);
             }
         }
     }

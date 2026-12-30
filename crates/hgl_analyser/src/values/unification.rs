@@ -20,6 +20,100 @@ pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
     }
 }
 
+/// GEN-2b.8: a position in a collection key decides even the absence
+/// of parts. A suffix on T supplies its own parts and leaves T plain.
+pub(super) fn key_mentions(pattern: &Type, at: Location) -> bool {
+    pattern.any_part(
+        &|part| match part {
+            Type::Set(key) | Type::Dict { key, .. } => key.any_part_within(
+                &|ty| matches!(ty, Type::Parameter { at: parameter, .. } if *parameter == at),
+                &|_| false,
+                &|ty| !matches!(ty, Type::Keyed(..) | Type::Named { .. }),
+            ),
+            _ => false,
+        },
+        &|_| false,
+    )
+}
+
+/// GEN-2b.8: a result such as list<Bond> fixes the value type, but
+/// set<T> can still supply the parts of Bond's key. Infer separately
+/// so a key never changes the underlying type or a fixed argument.
+pub(super) fn infer_key_parts(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    fixed: &[Location],
+    found: &mut [Option<Argument>],
+) {
+    if !actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+        return;
+    }
+    let mut keys = vec![None; generics.len()];
+    collect_key_bindings(pattern, actual, generics, &mut keys, false);
+    for (index, key) in keys.into_iter().enumerate() {
+        if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
+            && !fixed.contains(&generics[index].at)
+            && key_mentions(pattern, generics[index].at)
+            && key != *previous
+            && key.without_key_parts() == *previous
+        {
+            found[index] = Some(Argument::Type(key));
+        }
+    }
+}
+
+/// Visit matching positions without letting an ordinary occurrence
+/// bind the parameter before its collection key (GEN-2b.8).
+fn collect_key_bindings(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    in_key: bool,
+) {
+    match (pattern, actual) {
+        (Type::Set(key), Type::Set(given)) => {
+            collect_key_bindings(key, given, generics, found, true)
+        }
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: given,
+                value: other,
+            },
+        ) => {
+            collect_key_bindings(key, given, generics, found, true);
+            collect_key_bindings(value, other, generics, found, in_key);
+        }
+        (Type::Tuple(items), Type::Tuple(values)) if items.len() == values.len() => {
+            for (item, value) in items.iter().zip(values) {
+                collect_key_bindings(item, value, generics, found, in_key);
+            }
+        }
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: other,
+                error: fault,
+            },
+        ) => {
+            collect_key_bindings(value, other, generics, found, in_key);
+            collect_key_bindings(error, fault, generics, found, in_key);
+        }
+        (Type::List { element: item, .. }, Type::List { element: value, .. })
+        | (Type::Nullable(item), Type::Nullable(value))
+        | (Type::Atomic(item), Type::Atomic(value))
+        | (Type::Delta(item), Type::Delta(value)) => {
+            collect_key_bindings(item, value, generics, found, in_key)
+        }
+        (Type::Parameter { .. }, _) if in_key => {
+            infer_with_parts(pattern, actual, generics, found, &mut |_, _| {})
+        }
+        _ => {}
+    }
+}
+
 /// Finds what generic parameters stand for from a field's type,
 /// `pattern`, and the type of the value the field is given, `actual`:
 /// `T` is `i64` when `list<T>` is given a `list<i64>`, and `N` is 2
@@ -32,6 +126,9 @@ pub(super) fn infer(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    if actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+        collect_key_bindings(pattern, actual, generics, found, false);
+    }
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
 }
 
@@ -76,13 +173,7 @@ pub(super) fn infer_from_place<'r, 'p>(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) -> Option<(&'r Type, &'p Type)> {
-    let (result, fallible) = if let Type::Result { value, error } = result
-        && !matches!(not_null(Some(requested)), Some(Type::Result { .. }))
-    {
-        (value.as_ref(), **error == Type::Error)
-    } else {
-        (result, false)
-    };
+    let (result, place, fallible) = result_match(result, requested, written);
     if !written && matches!(result, Type::Parameter { .. }) {
         if fallible {
             return Some((result, requested));
@@ -91,13 +182,30 @@ pub(super) fn infer_from_place<'r, 'p>(
             return None;
         }
     }
+    infer(result, place, generics, found);
+    None
+}
+
+/// GEN-5, ERR-12: match the same payloads when inferring from a result
+/// and when locating the slot that supplied an inferred constant.
+pub(super) fn result_match<'r, 'p>(
+    result: &'r Type,
+    requested: &'p Type,
+    written: bool,
+) -> (&'r Type, &'p Type, bool) {
+    let (result, fallible) = if let Type::Result { value, error } = result
+        && !matches!(not_null(Some(requested)), Some(Type::Result { .. }))
+    {
+        (value.as_ref(), **error == Type::Error)
+    } else {
+        (result, false)
+    };
     let place = if written || matches!(result, Type::Nullable(_)) {
         requested
     } else {
         not_null(Some(requested)).unwrap_or(requested)
     };
-    infer(result, place, generics, found);
-    None
+    (result, place, fallible)
 }
 
 /// GEN-2, FN-17d: a partial type never decides an argument. A callback
@@ -253,9 +361,19 @@ pub(super) fn infer_with_parts(
                 _ => {}
             }
         }
+        // TYPE-25.8: explicit parts constrain the key but do not bind T.
+        (Type::Keyed(pattern, wanted), Type::Keyed(actual, parts)) if wanted == parts => {
+            infer_with_parts(pattern, actual, generics, found, partial)
+        }
+        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_with_parts(
+            &pattern.without_key_parts(),
+            &actual.without_key_parts(),
+            generics,
+            found,
+            partial,
+        ),
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
-        | (Type::Atomic(pattern), Type::Atomic(actual))
         | (Type::Delta(pattern), Type::Delta(actual)) => {
             infer_with_parts(pattern, actual, generics, found, partial)
         }
@@ -276,7 +394,13 @@ pub(super) fn infer_with_parts(
         (Type::Atomic(pattern), actual)
             if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
         {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_with_parts(
+                &pattern.without_key_parts(),
+                actual,
+                generics,
+                found,
+                partial,
+            )
         }
         (
             Type::Dict { key, value },
@@ -322,6 +446,58 @@ pub(super) fn infer_with_parts(
     }
 }
 
+/// GEN-31: the width equation for a tuple with expanded type packs.
+pub(super) enum TupleSplit {
+    /// All widths are known and fit.
+    Known,
+    /// The width of the only unknown pack is determined.
+    Inferred { index: usize, width: usize },
+    /// No distribution of the remaining entries fits.
+    Impossible,
+    /// Several unknown packs can share the remaining entries.
+    Ambiguous,
+}
+
+/// Solve the tuple's width equation without binding any types (GEN-31).
+pub(super) fn tuple_split(
+    patterns: &[Type],
+    count: usize,
+    pack: impl Fn(&Type) -> Option<usize>,
+    width: impl Fn(usize) -> Option<usize>,
+) -> TupleSplit {
+    let mut unknown = Vec::new();
+    let mut fixed = 0usize;
+    for pattern in patterns {
+        if let Some(index) = pack(pattern) {
+            if let Some(width) = width(index) {
+                fixed = fixed.saturating_add(width);
+            } else {
+                unknown.push(index);
+            }
+        } else {
+            fixed = fixed.saturating_add(1);
+        }
+    }
+    let Some(remaining) = count.checked_sub(fixed) else {
+        return TupleSplit::Impossible;
+    };
+    match unknown.as_slice() {
+        [] if remaining == 0 => TupleSplit::Known,
+        [] => TupleSplit::Impossible,
+        [first, ..] if unknown.iter().all(|index| index == first) => {
+            if remaining.is_multiple_of(unknown.len()) {
+                TupleSplit::Inferred {
+                    index: *first,
+                    width: remaining / unknown.len(),
+                }
+            } else {
+                TupleSplit::Impossible
+            }
+        }
+        _ => TupleSplit::Ambiguous,
+    }
+}
+
 /// GEN-10: a pack in a tuple captures a sequence, while an ordinary
 /// type parameter captures one element. A repeated pack keeps one length
 /// and one binding; unresolved distinct packs do not guess a partition.
@@ -335,29 +511,14 @@ fn infer_tuple(
     partial: &mut dyn FnMut(Location, &Type),
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
-    let mut unknown = Vec::new();
-    let mut fixed = 0usize;
-    for pattern in patterns {
-        if let Some(index) = pack(pattern) {
-            if let Some(Argument::Type(Type::Tuple(types))) = &found[index] {
-                fixed = fixed.saturating_add(types.len());
-            } else {
-                unknown.push(index);
-            }
-        } else {
-            fixed = fixed.saturating_add(1);
-        }
-    }
-    let count = match unknown.first() {
-        Some(first)
-            if unknown.iter().all(|index| index == first)
-                && actuals.len() >= fixed
-                && (actuals.len() - fixed).is_multiple_of(unknown.len()) =>
-        {
-            (actuals.len() - fixed) / unknown.len()
-        }
-        None if actuals.len() == fixed => 0,
-        _ => return,
+    let width = |index| match &found[index] {
+        Some(Argument::Type(Type::Tuple(types))) => Some(types.len()),
+        _ => None,
+    };
+    let count = match tuple_split(patterns, actuals.len(), pack, width) {
+        TupleSplit::Known => 0,
+        TupleSplit::Inferred { width, .. } => width,
+        TupleSplit::Impossible | TupleSplit::Ambiguous => return,
     };
     let mut position = 0;
     for pattern in patterns {
@@ -579,6 +740,32 @@ fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
 /// The generic parameter of a heterogeneous value pack (FN-8).
 pub(super) fn type_pack(parameter: &Parameter, generics: &[GenericParameter]) -> Option<usize> {
     parameter.type_pack(generics)
+}
+
+/// A value pack observes its own bounds, those of its type pack, and
+/// the length of any type sequence the call writes (GEN-10, #336).
+pub(super) fn pack_bounds(
+    parameter: &Parameter,
+    generics: &[GenericParameter],
+    written: Option<&hir::TypePackArgument>,
+) -> (u64, Option<u64>) {
+    let (mut minimum, mut maximum) = parameter.pack_bounds;
+    if let Some(index) = type_pack(parameter, generics) {
+        if let GenericKind::Pack {
+            minimum: lower,
+            maximum: upper,
+        } = generics[index].kind
+        {
+            minimum = minimum.max(lower);
+            maximum = maximum.into_iter().chain(upper).min();
+        }
+        if let Some(written) = written.filter(|pack| pack.parameter == index) {
+            let count = written.types.len() as u64;
+            minimum = minimum.max(count);
+            maximum = Some(maximum.map_or(count, |maximum| maximum.min(count)));
+        }
+    }
+    (minimum, maximum)
 }
 
 /// The length range of a tuple capture, including repeated forwarded packs.

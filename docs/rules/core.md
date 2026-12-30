@@ -308,6 +308,8 @@ hgraph: partial
   result compares its tags, then the active value or error. Each compared type is one
   helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
   list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
+- Boxing into `any` refuses a struct whose selected program equality would
+  be bypassed by the erased box's comparison (TYPE-8, #2083).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -581,7 +583,7 @@ hgraph: unscheduled
 analyser: partial
 
 - Hook child reads keep their endpoint paths, guards and bindings. A result owns `value` and `error`, including after graph selection (TIME-9, ERR-3, #3120). Tested in `element_reads` and `value_code`.
-- Excluding every language property from candidate selection through wrappers still needs coverage, including nullable date properties (#2157).
+- Excluding every language property from candidate selection through wrappers still needs coverage (#2157). Nullable date properties have it (`date_parts`, #2499).
 
 hgraph: partial
 
@@ -656,13 +658,13 @@ hgraph: unscheduled
 
 ## IDX-8
 
-analyser: planned
+analyser: done
 
-- The date and clock properties, each an `i64` (#2499).
+- The date and clock properties, each an `i64`, by `getattr_` too; the read of a connection lifts. None is assigned (#2499). Tests: `date_parts`.
 
-hgraph: planned
+hgraph: done
 
-- Reads each property in UTC, in the value's zone or as written (#2499).
+- Reads each property in UTC, in the value's zone or as written, and ticks with the input (#2499). Tests: `date_parts`, `demo.date_parts`.
 
 ## IDX-9
 
@@ -1053,7 +1055,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held, or a dictionary's slot at its last generation, stays until the next cycle. The value of any other dictionary entry is dropped when its key returns (#3741).
+- An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held stays until the next cycle. Retired dictionary payloads, including those in exhausted slots, are released when the dictionary begins its first in-place edit in a later cycle. Removing an absent key leaves cleanup pending (#3741, #3959).
 - Hand-wired references name an entry of a dictionary by its table, slot and generation, whatever type its keys have (#3724). A saved position expires when a list shrinks past it. See `graph::refs`, `graph::keys`, `graph::selections` and `table::endpoint`.
 - Left: generated code.
 
@@ -1068,7 +1070,7 @@ analyser: partial
 
 hgraph: partial
 
-- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
+- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::newly_given`, CTRL-2, #2049). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
 - Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
@@ -1154,6 +1156,11 @@ hgraph: done
 - Supplies the evaluation clock and its four distinct observations, including the cycle
   interval.
 
+hgl-rust: partial
+
+- The hand-wired engine checks `clock.now` against the datetime domain (TYPE-2).
+  Emitting clock reads remains open.
+
 ## CAP-4
 
 analyser: done
@@ -1167,11 +1174,17 @@ lowering: done
 hgraph: done
 
 - Supplies scheduler state and writes schedule, cancellation and reset using the SDK
-  adapter. Distinguishes due scheduler wakes from input ticks.
+  adapter. Distinguishes due scheduler wakes from input ticks. A cancellation
+  with an omitted or null tag removes only the earliest untagged pending wake.
 - Drops a nonfuture dated request in graph time, except for the node's first
   evaluation when asked at the current time in `start`. Logs the node's
   display name and the requested time on its first drop, then counts later
   drops at stop (TIME-8).
+
+hgl-rust: partial
+
+- A dated wall-clock request checks the clock and the resulting wake before
+  replacing a pending wake (TYPE-2). Emitting scheduler calls remains open.
 
 ## CAP-5
 
@@ -1265,11 +1278,19 @@ hgraph: done
 
 ## CAP-8
 
-hgraph: planned
+hgraph: partial
 
-- The meanings of the clock's, the scheduler's and the logger's members are the engine's, reached
-  through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
-  examples of core's comments run them once examples run as tests (#458).
+- The runtime selects the earliest untagged wake for bare cancellation.
+  The SDK continues to supply pending queries across all wakes, named
+  cancellation, reset and delivery. Tests: `scheduler_tests.cpp`.
+- Coverage for the clock and logger entries is tracked with CAP-2 and CAP-3.
+  Core's comment examples still need to run as tests (#458).
+
+hgl-rust: partial
+
+- The engine reads UTC in real time and adds elapsed cycle time in simulation.
+  UTC fractions before 1970 round down to the preceding microsecond.
+  See `graph::given` and `given::tests`. Generated capability access remains open.
 
 ## CAP-9
 
@@ -1568,7 +1589,7 @@ hgraph: partial
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
-- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole (EXPR-7, EXPR-9, EXPR-15, #2617). Left: one made outside a branch that reads the part (#2049).
+- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
 - Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
@@ -2348,6 +2369,7 @@ analyser: done
 hgraph: done
 
 - `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
+- A nullable struct can hold a required request key or either ID (TYPE-9, TYPE-14, #2854).
 
 hgl-rust: partial
 

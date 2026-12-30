@@ -31,7 +31,7 @@
 use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Answer, Callee, ExprKind};
 use hgl_analyser::{
-    DeclarationKind, Detail, PartEquality, Program, Role, TestCandidateScope, Type,
+    DeclarationKind, Detail, NamedKind, PartEquality, Program, Role, TestCandidateScope, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -91,6 +91,32 @@ impl Comparison {
 }
 
 impl Emitter<'_> {
+    /// TYPE-8, OPS-2: a box's erased comparison uses C++ equality. Refuse
+    /// a struct whose HGL equality selects a program candidate, including
+    /// in a boxed collection or other composite.
+    pub(super) fn check_boxed_equality(&mut self, ty: &Type, at: Location) -> bool {
+        let mut walk = PartWalk::new(ty);
+        while let Some(part) = walk.waiting.pop() {
+            if matches!(
+                part,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ) && self
+                .equality
+                .has_declared_equality(&part, self.candidate_scope)
+            {
+                self.refuse(at, reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]));
+                return false;
+            }
+            for child in boxed_parts(self.program, &part) {
+                walk.visit(child);
+            }
+        }
+        true
+    }
+
     /// Core's structural `==` of two values of `ty`, where a part of
     /// `ty` at some depth has an equality the program declares
     /// (module docs), as a lambda of the two; `scope` is the test
@@ -400,6 +426,44 @@ impl Emitter<'_> {
     }
 }
 
+/// The parts reached by C++ equality inside an erased box (TYPE-8).
+fn boxed_parts(program: &Program, ty: &Type) -> Vec<Type> {
+    match ty {
+        Type::Set(key) => vec![(**key).clone()],
+        Type::Dict { key, value } => vec![(**key).clone(), (**value).clone()],
+        Type::Delta(of) => hgl_lower::types::delta_properties(program, of)
+            .into_iter()
+            .flatten()
+            .map(|slot| slot.ty)
+            .collect(),
+        _ => program.equality_parts(ty),
+    }
+}
+
+/// A worklist that schedules each reachable type once, even in cycles.
+struct PartWalk {
+    /// Types already scheduled, including those already expanded.
+    visited: Vec<Type>,
+    /// Types whose outgoing edges are still to be read.
+    waiting: Vec<Type>,
+}
+
+impl PartWalk {
+    fn new(root: &Type) -> Self {
+        Self {
+            visited: vec![root.clone()],
+            waiting: vec![root.clone()],
+        }
+    }
+
+    fn visit(&mut self, ty: Type) {
+        if !self.visited.contains(&ty) {
+            self.visited.push(ty.clone());
+            self.waiting.push(ty);
+        }
+    }
+}
+
 /// The comparisons `each`, all of which hold.
 fn all(each: &[String]) -> String {
     if each.is_empty() {
@@ -433,11 +497,10 @@ fn parts_declare(
     if let Some((_, found)) = declares.iter().find(|(seen, _)| seen == ty) {
         return *found;
     }
-    let mut visited = vec![ty.clone()];
-    let mut waiting = vec![ty.clone()];
+    let mut walk = PartWalk::new(ty);
     let mut found = false;
     // `'walk:` labels the loop, so `break 'walk` leaves it from inside the `for`.
-    'walk: while let Some(next) = waiting.pop() {
+    'walk: while let Some(next) = walk.waiting.pop() {
         *reads += 1;
         for part in program.equality_parts(&next) {
             match program.part_equality(&part, scope) {
@@ -452,11 +515,7 @@ fn parts_declare(
                         break 'walk;
                     }
                     Some((_, false)) => {}
-                    None if visited.contains(&part) => {}
-                    None => {
-                        visited.push(part.clone());
-                        waiting.push(part);
-                    }
+                    None => walk.visit(part),
                 },
             }
         }
@@ -464,7 +523,7 @@ fn parts_declare(
     if found {
         declares.push((ty.clone(), true));
     } else {
-        declares.extend(visited.into_iter().map(|seen| (seen, false)));
+        declares.extend(walk.visited.into_iter().map(|seen| (seen, false)));
     }
     found
 }

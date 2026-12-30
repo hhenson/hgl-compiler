@@ -20,7 +20,7 @@
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
 //! | A call that may return a designation: a `ref` result, or a graph that gives on one, an argument, a part of one or a selection (ERR-7, FN-16) | the graph of the call gives it apart, `::hglrt::designating<S>(wiring_, value)`, and a `REF` input given `seen.value` takes it (`::hglrt::designated`) |
 //! | A call whose only designations are those of its arguments, `capture(same, price)` (ERR-8, FN-16) | `passes_designation` in its graph says which: the runtime keeps the designation apart only where one of them is given a reference, so `.value` of an ordinary argument is the boundary's own output |
-//! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which is hgraph's `CanonicalError`; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
+//! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which includes private source locations; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
 //! | A cell of a trace of either (TST-5) | the value, `::hglrt::result<::hgraph::Int>{...}`, compared by its own equality, which excludes an error's provenance |
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
 //! | `failure.context`, and its `.node`, `.phase`, `.evaluation_time` (ERR-4) | `(failure).context`, a `std::optional` of hgraph's `ErrorContext`; its members of those names |
@@ -41,7 +41,7 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
-use hgl_analyser::{DeclarationKind, Scalar, Type};
+use hgl_analyser::{DeclarationKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
 use hgl_lower::references::Demand;
@@ -282,12 +282,12 @@ impl Emitter<'_> {
                     };
                     format!("({value}).{member}")
                 }
-                // NATIVE-6: the module's function of the property.
-                ReadKind::Property(_) if read.input == Type::Scalar(Scalar::Bytes) => {
-                    super::composites::contiguous(&value)
-                }
+                // TYPE-2, TYPE-24: a property of a scalar is the library's
+                // own. NATIVE-6: the module's function of the property.
                 ReadKind::Property(member) => {
-                    self.native_property_read(&read.input, member, &value, read.at)
+                    super::composites::scalar_property(&read.input, member, &value).unwrap_or_else(
+                        || self.native_property_read(&read.input, member, &value, read.at),
+                    )
                 }
                 // ERR-3: the tag of the whole result; a success holding
                 // null is still a success.
@@ -464,7 +464,7 @@ impl Emitter<'_> {
                     roles.push(Role::Config);
                     let configured = printer.supply(self, scope, &input.from);
                     let configured = self.input_value(input, configured)?;
-                    unique |= super::nodes::opaque_float_configuration(program, ty);
+                    unique |= super::nodes::unique_configuration(program, ty);
                     labels.push(Some(lifted_scope.local_names.label(&body.locals, id)));
                     super::configuration::given(
                         program,

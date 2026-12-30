@@ -33,6 +33,8 @@ function compares two values of any struct field by field.
   ([GEN-4][generics], [GEN-5][generics]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
+- In `positive_fills`, the callback returns the fill count or null.
+  Its two returns give `transform` an `i64?` result ([FN-17c][functions], [CTRL-10][control]).
 - The helper `latest<C>` reads the last element of a list with
   `getitem_(batch, -1)`, even though the module declares a generic candidate
   that returns zero ([GEN-7][generics], [GEN-19][generics]).
@@ -44,6 +46,7 @@ function compares two values of any struct field by field.
   default multiplies each reading by `1.0` ([GEN-6g][generics], [FN-6][functions]).
 - A generic struct, `Summary<T>` ([TYPE-3][types], [GEN-1][generics],
   [GEN-2][generics]).
+- A generic record of a change, `Revision<T>` ([TYPE-16a][types]).
 - A generic node, `summary<T>`, taking and returning an `atomic<...>`
   connection ([TYPE-9][types]), keeping nullable `state`
   ([FN-2][functions], [TYPE-14][types], [ERR-12][errors],
@@ -54,8 +57,16 @@ function compares two values of any struct field by field.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- A size that a `const fn` computes from a constant,
+  `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
+  [FN-1][functions]).
+- The helper `start_batch` wraps a first reading in a list whose element type
+  is the reading's type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
+  lets it call `reduce(add_, fills)` without a start value. The example
+  supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
@@ -71,6 +82,9 @@ function compares two values of any struct field by field.
   trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- `audit_label`, which labels an audit row with the name of its first value,
+  bound by an `any` over the keys of a named pack ([GEN-10b][generics],
+  [GEN-17a][generics]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -296,9 +310,30 @@ const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bo
 }
 ```
 
-The same constant-name read can select an endpoint in a temporal hook.
-`observed_minor` fits the name to `"minor"` on `Money`. The hook publishes
-that amount once the selected field is valid ([GEN-19][generics]).
+`audit_label` gives a row its leading label: the name of the first value
+it is called with. An `any` over the keys of a named pack binds `label` to
+the first key that meets the equality, and a key of a named pack is a `str`
+([GEN-10b][generics], [GEN-17a][generics]). The same `any` over a positional
+pack binds an `i64`, the position:
+
+```hgl
+/** The leading label of an audit row: the name of its first value. */
+export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
+    requires any key in arg_keys(Ts) { label == key } => label
+
+/** The position of the first value given without a name. */
+const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
+    requires any key in arg_keys(Ts) { position == key } => position
+
+test an_audit_row_is_led_by_its_first_name {
+    assert audit_label(currency: "GBP", minor: 500) == "currency"
+    assert first_position(7) == 0
+}
+```
+
+The constant-name read of `amount_field_changed` can also select an
+endpoint in a temporal hook. `observed_minor` fits the name to `"minor"` on
+`Money`. The hook publishes that amount once the selected field is valid ([GEN-19][generics]).
 
 ```hgl
 fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
@@ -434,8 +469,15 @@ impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 test a_pair_of_readings_has_its_own_candidate {
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
+    # GEN-5h. The second candidate widens the differing literal in closing.
+    assert closing_reading(ReadingBounds(opening: 2, closing: 5)) == 5.0
 }
 ```
+
+`closing_reading(ReadingBounds(opening: 2, closing: 5))` takes the
+`ReadingBounds<f64, f64>` candidate and returns `5.0`. Both candidates
+take the opening as an `f64`, so the choice turns on the closing literal
+([GEN-5h][generics]).
 
 `changed_fields` is instantiated for `Money`, whose fields are compared
 in declaration order. Each audit row starts with the names of the
@@ -795,13 +837,41 @@ test a_forward_trade_alone_has_months {
 To reverse a fill, `reverse_fills` passes `neg_` to `transform`. For an
 integer batch number, the `active_batch` node makes `lots` a connection
 of integers. The graph instance can then choose integer negation.
+For a fixed list of fills, each call can give both types explicitly
+([GEN-14][generics]).
+
+The decoder in `read_lots` may return no quantity. Passing `signed_lots`
+works because its integer implementation always returns a quantity, which
+satisfies the promised nullable result ([GEN-6][generics], [FN-17][functions]).
 
 ```hgl
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 operator active_batch<T>(batch: T) -> bool
 impl const fn active_batch<T>(batch: T) -> bool => true
 impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
 
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
+
+const fn positive_fills(fills: i64) -> i64? {
+    let count = transform(fn(n) {
+        if n > 0 { return n }
+        return null
+    }, fills)
+    return count
+}
+
+test only_positive_fills_have_a_count {
+    assert positive_fills(3) == 3
+    assert positive_fills(0) == null
+}
 
 fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
     let lots = if active_batch(batch) { fills }
@@ -809,6 +879,16 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 }
 
 test reverse_active_fills {
+    assert read_lots(signed_lots, 5) == -5
+    # GEN-14. Each pair of type arguments belongs to one fill.
+    let reversed = [
+        transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),
+        transform<i64, i64>(neg_, 7), transform<i64, i64>(neg_, 1),
+        transform<i64, i64>(neg_, 6), transform<i64, i64>(neg_, 4),
+        transform<i64, i64>(neg_, 8), transform<i64, i64>(neg_, 3),
+        transform<i64, i64>(neg_, 9),
+    ]
+    assert reversed == [-5, -2, -7, -1, -6, -4, -8, -3, -9]
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
 ```
@@ -835,6 +915,25 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+The size of a batch need not be written out. A value function of constants
+computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
+([GEN-8][generics]):
+
+```hgl
+/** How many readings a batch holds for so many venues, two from each. */
+const fn readings_for(venues: i64) -> i64 => venues * 2
+
+const VENUES: i64 = 2
+
+/** A batch of one size that repeats a quiet market's reading. */
+const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
+
+test a_batch_size_is_computed_from_the_venues {
+    let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
+    assert mean(quiet) == 2.5
+}
+```
+
 A fill side can expose `is_buy` through a program-defined member
 candidate. Dot syntax and the constant-name call select the same
 candidate ([GEN-19][generics]).
@@ -853,17 +952,54 @@ test reads_a_fill_side_member {
 }
 ```
 
+A count publishes its new value. A set of symbols publishes additions
+and removals. The same field holds either change ([TYPE-16a][types]).
+
+```hgl
+struct Revision<T> { change: delta<T> }
+
+test records_a_count_and_a_change_of_symbols {
+    let count = Revision<i64>(change: 3)
+    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
+    assert count.change == 3
+    assert symbols.change.added == {"VOD.L",}
+    assert symbols.change.removed == {"BP.L",}
+}
+```
+
+### Checking a native signature
+
+This two-file fixture checks a native signature. The declaration in
+[spread.hgl](spread.hgl) requires the bid and ask to have the same type
+([GEN-3][generics]).
+
+```hgl
+export native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U
+```
+
+The [provider part](spread_provider.hgl) names the same two positions
+in reverse order in its equality ([NATIVE-2][natives], [GEN-8][generics]).
+
+```hgl
+native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}
+```
+
+The project check covers both files. Removing the part's `requires`
+gives `native.signature`. The empty braces mark the provider part.
+The fixture supplies no C++ body or call to `spread`.
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:291 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
 passed   executable  examples.generic_stats::mean_of_fixed_size_lists
+passed   executable  examples.generic_stats::totals_of_nonempty_batches
 passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
 passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
 passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
@@ -877,15 +1013,20 @@ passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
+passed   executable  examples.generic_stats::only_positive_fills_have_a_count
 passed   executable  examples.generic_stats::reverse_active_fills
+passed   executable  examples.generic_stats::begins_batches_with_the_first_reading
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
+passed   executable  examples.generic_stats::a_batch_size_is_computed_from_the_venues
+passed   executable  examples.generic_stats::an_audit_row_is_led_by_its_first_name
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
+passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
-executable cases: 24 passed, 0 failed, 0 not run
+executable cases: 30 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
@@ -899,7 +1040,7 @@ uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 1 file in 1 module: no errors
+checked 3 files in 2 modules: no errors
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
@@ -922,6 +1063,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md

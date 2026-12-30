@@ -116,7 +116,7 @@ impl Files {
     }
 
     #[cfg(test)]
-    fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
+    pub(super) fn read(roots: BTreeSet<PathBuf>) -> Result<Self, String> {
         Self::scan(roots, None)
     }
 

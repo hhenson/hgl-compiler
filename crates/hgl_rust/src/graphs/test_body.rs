@@ -21,6 +21,15 @@ use crate::program::place;
 /// (CEVAL-2, CRUN-2). The test host limits which cycles run.
 const LAST_TIME: i64 = 253_402_300_799_999_999;
 
+/// Which time constraints apply to a trace's cells.
+#[derive(Clone, Copy)]
+pub(super) enum TraceUse {
+    /// CEVAL-2: a replay input cannot publish before the start.
+    Replay,
+    /// TST-4, TST-7: an expectation compares keys even before the start.
+    Expected,
+}
+
 impl Writer<'_> {
     /// TST-3: each statement ends the test early on failure.
     pub(crate) fn test(mut self, index: usize, plan: &TestPlan, function: &str) -> Piece {
@@ -150,7 +159,7 @@ impl Writer<'_> {
         } else {
             let expected = match expected {
                 Some((cells, negated, left)) => {
-                    let cells = self.cells(cells, start);
+                    let cells = self.cells(cells, start, TraceUse::Expected);
                     format!(
                         "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
                     )
@@ -236,7 +245,7 @@ impl Writer<'_> {
         }
         let ty = self.scalar(&replayed.ty, replayed.at);
         let cells = match &replayed.trace {
-            Trace::Cells(cells) => self.cells(cells, start),
+            Trace::Cells(cells) => self.cells(cells, start, TraceUse::Replay),
             _ => {
                 self.decline(replayed.at, "a trace that is not written out");
                 String::new()
@@ -247,13 +256,13 @@ impl Writer<'_> {
 
     /// The time and the value of each publication of a trace. A `_` is none, and
     /// the place of a cell is its time (TST-6), unless it has one (TST-7).
-    fn cells(&mut self, cells: &[Cell], start: i64) -> String {
+    fn cells(&mut self, cells: &[Cell], start: i64, usage: TraceUse) -> String {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
             let Some(published) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, place, start) else {
+            let Some(time) = self.cell_time(cell, place, start, usage) else {
                 continue;
             };
             if cell.publication.is_delta() {
@@ -272,12 +281,20 @@ impl Writer<'_> {
     }
 
     /// The time of `cell`, at `place` in its trace, in microseconds from the start.
-    pub(super) fn cell_time(&mut self, cell: &Cell, place: i64, start: i64) -> Option<i64> {
+    pub(super) fn cell_time(
+        &mut self,
+        cell: &Cell,
+        place: i64,
+        start: i64,
+        usage: TraceUse,
+    ) -> Option<i64> {
         let Some(time) = &cell.time else {
             return Some(place);
         };
         let what = match simple::micros(time, start) {
-            Some(micros) if micros < 0 => "a time of a trace before the start",
+            Some(micros) if micros < 0 && matches!(usage, TraceUse::Replay) => {
+                "a time of a trace before the start"
+            }
             Some(micros) if micros <= LAST_TIME - start => return Some(micros),
             Some(_) => "a time of a trace past the year 9999",
             None => "a nonliteral time of a trace",
