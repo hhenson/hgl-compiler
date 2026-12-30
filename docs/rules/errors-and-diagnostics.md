@@ -247,8 +247,8 @@ hgraph: partial
   tick unless restart is disabled. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
   A `ref` argument restarts the part on a new designation that wakes an
-  active reference input. An ordinary argument restarts it on value ticks, and not
-  on a move of the designation that crosses beside it (#2111)
+  active reference input. An ordinary argument restarts it on value ticks, not
+  on a move of the designation beside it (#2111)
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one named by a deferred map callback (SVC-4).
@@ -257,10 +257,9 @@ hgraph: partial
   An inner capture starting in the same cycle also samples inputs from outside
   the part, including in a branch selected during that cycle (ERR-8.6).
   A first attempt samples the same way where its branch is selected while an
-  input holds a value, and inner captures with it (#3962). The same goes for the
-  `.value` of a call that gives such an argument straight back.
-  The capture samples fixture covers direct, graph and
-  nested calls, held and simultaneous publications, and window arrivals.
+  input holds a value, with its inner captures (#3962) and the `.value` of a
+  call that gives such an argument straight back. Tested by the capture
+  samples fixture.
 - The caller supplies its designation as data across both boundaries. The
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
