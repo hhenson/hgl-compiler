@@ -19,6 +19,9 @@
 
 namespace hglrt::detail {
 
+/// Exclude the recorded raise once a capture contains it (ERR-8).
+void contain_evaluation_failure() noexcept;
+
 struct CaptureRun final : hgraph::LifecycleObserver {
     // ERR-17: preserve the first escaping exception across enclosing
     // try hosts, whose error streams cannot carry its exception chain.

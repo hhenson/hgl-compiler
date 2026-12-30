@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use hgl_analyser::ParsedFile;
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_runner::{
@@ -146,7 +146,12 @@ pub fn run_on(
             None => stopped.push(problem.message.clone()),
         }
     }
-    for diagnostic in report.surviving.as_slice() {
+    for diagnostic in report
+        .surviving
+        .as_slice()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+    {
         stopped.push(format!(
             "{} {}/{}",
             place(diagnostic.primary.file, diagnostic.primary.span.start),

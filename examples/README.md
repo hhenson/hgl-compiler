@@ -40,6 +40,9 @@ check that the code shown is the code in its sources
   requirements, a generic struct and node, a `const` generic list size
   with `requires`, and a compile-time rejection.
 
+- [Order side replay](order-side-replay/): replay a buy or sell signal
+  with a contextual enum argument and a module alias.
+
 ## Control flow and state
 
 - [Order lifecycle](order-lifecycle/): an order's status from its events,
@@ -69,6 +72,9 @@ check that the code shown is the code in its sources
   written in C++, with `hgl prepare` and the project's own provider.
 
 ## Dates and calendars
+
+- [Settlement dates](settlement-dates/): trade settlement and bond coupon
+  dates on a market calendar, with business-day tenors and month-end rolling.
 
 ## Applications
 

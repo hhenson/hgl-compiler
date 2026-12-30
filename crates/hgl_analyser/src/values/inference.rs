@@ -13,7 +13,7 @@ use super::unification::{
     tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
-    has_tuple_equation, infer_equations, infer_from_place, revisit_tuple_inputs,
+    has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
     settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
 };
 use crate::body::TokenSite;
@@ -27,7 +27,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::candidates::{is_integer_written, typed_by_place};
+use super::candidates::{is_integer_written, reads_open_value, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
 use super::forms::Taken;
@@ -794,11 +794,26 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-10: expand the packs alone. Substituting the inferred value
+    /// as well would erase the slot whose declared type we need.
+    pub(super) fn inferred_slot_type(
+        &self,
+        at: Location,
+        pattern: &Type,
+        actual: &Type,
+        packs: &PackTypes<'_>,
+    ) -> Option<Type> {
+        if packs.bindings().is_empty() {
+            return self.slot_type(at, pattern, actual);
+        }
+        self.slot_type(at, &packs.project(pattern, &[]).ok()?, actual)
+    }
+
     /// GEN-13: the type a struct declares for the value parameter that
     /// takes, in `actual`, what `pattern` names the parameter at `at` for:
     /// the `list<str>` of `Fixed<list<str>, []>` for the `K` of
     /// `Fixed<T, K>`. `None` where no struct says it.
-    pub(super) fn slot_type(&self, at: Location, pattern: &Type, actual: &Type) -> Option<Type> {
+    fn slot_type(&self, at: Location, pattern: &Type, actual: &Type) -> Option<Type> {
         let part = |pattern: &Type, actual: &Type| self.slot_type(at, pattern, actual);
         match (pattern, actual) {
             (Type::Nullable(pattern), Type::Nullable(actual))
@@ -974,7 +989,9 @@ impl<'a> Typer<'a> {
             let Some((pattern, actual, source)) = source else {
                 continue;
             };
-            let slot = self.slot_type(generic.at, pattern, actual);
+            let packs = tuple_pack_bindings(generics, &mut said, &self.env.signature.generics);
+            let packs = PackTypes::new(generics, &packs);
+            let slot = self.inferred_slot_type(generic.at, pattern, actual, &packs);
             let Some(described) = self.unfit_inferred(&value.value, slot, &expected) else {
                 continue;
             };
@@ -1076,13 +1093,26 @@ impl<'a> Typer<'a> {
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
-                                self.results
-                                    .diagnostics
-                                    .emit(crate::constant::unworked_default(
-                                        &generic.name,
-                                        &constant.text,
-                                        at,
-                                    ));
+                                // EXPR-6: a skipped operand can lack a constant
+                                // value and still have a known type. Report an
+                                // invalid operator before the fallback GEN-8 error.
+                                let before = self.results.diagnostics.len();
+                                self.check_default_operators(
+                                    at,
+                                    declaration,
+                                    generics,
+                                    &[index],
+                                    found,
+                                );
+                                if self.results.diagnostics.len() == before {
+                                    self.results.diagnostics.emit(
+                                        crate::constant::unworked_default(
+                                            &generic.name,
+                                            &constant.text,
+                                            at,
+                                        ),
+                                    );
+                                }
                                 constant.value = ConstantValue::Unknown;
                             }
                             found[index] = Some(Argument::Constant(constant));
@@ -1119,6 +1149,87 @@ impl<'a> Typer<'a> {
         for (index, argument) in provisional {
             found[index].get_or_insert(argument);
         }
+        if self.results.diagnostics.len() == before_reports {
+            self.check_default_operators(at, declaration, generics, defaulted, found);
+        }
+    }
+
+    /// GEN-8: the declaration pass handles defaults independent of
+    /// generics. Check the others once their argument types are known.
+    fn check_default_operators(
+        &mut self,
+        at: Location,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        defaulted: &[usize],
+        found: &[Option<Argument>],
+    ) {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        for &index in defaulted {
+            let generic = &generics[index];
+            let GenericKind::Value(ty) = &generic.kind else {
+                continue;
+            };
+            let Some(default) = generic_default(self.env.program, declaration, generic) else {
+                continue;
+            };
+            let expected = generic_value_place(ty, &own, found);
+            if whole(&expected)
+                && !names_parameter(&expected)
+                && (names_parameter(ty) || reads_open_value(self.env.program, generics, &default))
+                && default.has_value_operator()
+                && crate::laws::predicate(default.body(), default.used).is_none()
+                && let Some(mut report) =
+                    self.omitted_operator_error(&default, ty, &expected, &own, found)
+            {
+                let site = report.primary;
+                report.primary = at;
+                let note = format!("operator in the default of `{}`", generic.name);
+                self.results
+                    .diagnostics
+                    .emit(report.with_related(site, note));
+                break;
+            }
+        }
+    }
+
+    /// GEN-13, EXPR-6: use the written operands, including any skipped
+    /// by evaluation. The folded argument no longer records those reads.
+    fn omitted_operator_error(
+        &self,
+        default: &SourceUse,
+        declared: &Type,
+        expected: &Type,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> Option<hgl_diagnostics::Diagnostic> {
+        if self.checking_defaults.contains(&default.at()) {
+            return None;
+        }
+        let _apart = self.env.program.read_apart();
+        let module = self.env.program.module_of(default.owner)?;
+        let (index, owner) = module
+            .declarations
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.owner == Some(default.owner))?;
+        let structure;
+        let signature = match &module.details[index] {
+            Detail::Callable(signature) => signature,
+            Detail::Struct(read) => {
+                structure = Signature::of_struct(read);
+                &structure
+            }
+            _ => return None,
+        };
+        let map: Vec<_> = own
+            .iter()
+            .zip(found)
+            .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
+            .collect();
+        self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
+            reader.default_operator_error(default, expected, Some((&signature.generics, declared)))
+        })
     }
 
     /// Reports the call at `at`, which leaves the generic value parameter
@@ -1941,7 +2052,7 @@ impl<'a> Typer<'a> {
                 places,
                 &given,
                 &learned.pending,
-                (pack, bound_reported),
+                (pack, bound_reported, takes),
             );
             packs
                 .bound
@@ -2487,14 +2598,15 @@ impl<'a> Typer<'a> {
         places: &Places,
         given: &GivenArguments,
         pending: &HashSet<Location>,
-        (mut pack, bound_reported): (hir::TypePackArgument, bool),
+        (mut pack, bound_reported, takes): (hir::TypePackArgument, bool, Takes),
     ) -> hir::TypePackArgument {
         let generic = &places.generics[pack.parameter];
         // GEN-2b, GEN-10: the width of a tuple that is not whole stands
         // until the instance settles what decides the pack.
         let provisional = pending.contains(&generic.at) && !pack.types.iter().all(whole);
         if !bound_reported && !provisional {
-            self.check_tuple_pack(Location::new(self.env.file, name.span), generic, &pack);
+            let at = Location::new(self.env.file, name.span);
+            self.check_tuple_pack_for(at, generic, &pack, takes);
         }
         if provisional
             || places
@@ -2520,7 +2632,15 @@ impl<'a> Typer<'a> {
                 };
                 // FN-8, GEN-10: the count is held where the call
                 // closes, or at the first argument in excess.
-                let sites: Vec<Location> = entries().map(|entry| entry.value.at()).collect();
+                let sites: Vec<Location> = entries()
+                    .map(|entry| {
+                        // GEN-32: a written named entry is identified by its key.
+                        entry.name.as_ref().map_or_else(
+                            || entry.value.at(),
+                            |name| Location::new(self.env.file, name.span),
+                        )
+                    })
+                    .collect();
                 let length = match forwarded {
                     Some(caller) => {
                         if !given.computed {
@@ -2992,6 +3112,17 @@ impl<'a> Typer<'a> {
         generic: &GenericParameter,
         pack: &hir::TypePackArgument,
     ) -> bool {
+        self.check_tuple_pack_for(at, generic, pack, Takes::Parameters)
+    }
+
+    /// GEN-10: an inferred struct pack uses the generic argument count code.
+    pub(super) fn check_tuple_pack_for(
+        &mut self,
+        at: Location,
+        generic: &GenericParameter,
+        pack: &hir::TypePackArgument,
+        takes: Takes,
+    ) -> bool {
         if tuple_pack_fits(
             pack,
             generic,
@@ -3005,12 +3136,16 @@ impl<'a> Typer<'a> {
         };
         let (lower, upper) =
             tuple_pack_cardinality(pack, &self.env.signature.generics, self.env.program);
+        let code = match takes {
+            Takes::Fields => codes::GENERIC_ARGUMENT_COUNT,
+            Takes::Parameters => codes::PACK_CARDINALITY,
+        };
         if upper == Some(lower) {
-            self.check_pack_count_at(at, &generic.name, (minimum, maximum), lower);
+            self.report_pack_width(code, at, &generic.name, (minimum, maximum), lower);
         } else {
             self.results.diagnostics.emit(error(
                 Category::Type,
-                codes::PACK_CARDINALITY,
+                code,
                 at,
                 format!(
                     "the tuple's forwarded pack does not guarantee the cardinality of `{}`",
@@ -3346,32 +3481,6 @@ fn written_pack(signature: &Signature, first_pack: Option<usize>) -> Option<usiz
                     })
             })
         })
-}
-
-/// A value pack observes its own bounds, those of its type pack, and
-/// the length of any type sequence the call writes (GEN-10, #336).
-pub(super) fn pack_bounds(
-    parameter: &Parameter,
-    generics: &[GenericParameter],
-    written: Option<&hir::TypePackArgument>,
-) -> (u64, Option<u64>) {
-    let (mut minimum, mut maximum) = parameter.pack_bounds;
-    if let Some(index) = type_pack(parameter, generics) {
-        if let GenericKind::Pack {
-            minimum: lower,
-            maximum: upper,
-        } = generics[index].kind
-        {
-            minimum = minimum.max(lower);
-            maximum = maximum.into_iter().chain(upper).min();
-        }
-        if let Some(written) = written.filter(|pack| pack.parameter == index) {
-            let count = written.types.len() as u64;
-            minimum = minimum.max(count);
-            maximum = Some(maximum.map_or(count, |maximum| maximum.min(count)));
-        }
-    }
-    (minimum, maximum)
 }
 
 /// The places a call's arguments are given to, where their types name

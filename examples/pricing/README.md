@@ -313,6 +313,17 @@ latest mark each time it changes ([EXPR-7][expressions]).
 export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
 ```
 
+Where the marks come from two feeds, a display that is switched on starts
+with the marks already held ([CTRL-2][sources]).
+
+```hgl
+/** The latest of two marks fed one by one, while `shown`. */
+export fn shown_mark(shown: bool, previous: f64, latest: f64) -> f64 {
+    let marks: list<f64, 2> = [previous, latest]
+    if shown { latest_mark(marks) }
+}
+```
+
 The feed can update a mark and set the displayed depth in one delta.
 An update at or beyond that depth fails with `value.index_out_of_range`
 ([TYPE-16][types]).
@@ -407,6 +418,7 @@ passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known
 passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
 passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_alone
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
+passed   executable  examples.pricing::marks_fed_one_by_one_are_shown_from_the_one_held
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 passed   executable  examples.pricing::the_displayed_mark_follows_the_selection_and_the_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks

@@ -169,6 +169,11 @@ goes on has `...` after its name. The last line is the summary: files,
 modules, diagnostics, units compiled and up to date, or that the whole
 build was reused, then each phase's time and the whole.
 
+Build, run and test report successful checks' warnings on standard error
+and count them in the progress summary. A reused native build reports
+the saved warnings for its input snapshot. A closed standard-output pipe
+ends output quietly and preserves the command's exit status.
+
 ```text
 hgl: reading: 1 file, 1 module (0.01s)
 hgl: checking (0.40s)
@@ -317,10 +322,9 @@ arguments an entry's call infers, `<i64>` for `echo(value: 3)`, are
 written after the entry's name for the second read, so a replacement
 is read as the argument it replaces was expected: `.sell` is a member
 of the enum the call made `T`, `3` is the `f64` it made it, and
-`"text"` is no `i64`. They are written as a message writes a type,
-which the application's file may have no name for: they are left out
-where the application, with them written and nothing replaced, does not
-read as it did. In either case, where the call with the replacements is
+`"text"` is no `i64`. A named type can use a module alias from the
+application, such as `m::Side`. The arguments are left out where the
+application, with them written and nothing replaced, does not read as it did. In either case, where the call with the replacements is
 of another entry than the application's, or of the same one with other
 generic arguments, the program is rejected.
 

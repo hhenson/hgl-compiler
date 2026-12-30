@@ -1,13 +1,14 @@
 //! The rejection of one reading of a call, for the part checks ([`super`]):
 //! which readings of a site the typer rejected, each by what it gave the
-//! callee (GEN-3, ERR-9, CTRL-12), and the bound a part check follows
-//! declared equalities to (GEN-13d).
+//! callee (GEN-3, ERR-9, CTRL-12), the report of one, and the bound a part
+//! check follows declared equalities to (GEN-13d).
 
-use hgl_diagnostics::{Diagnostics, Location, Severity};
+use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location, Severity};
 
-use super::{Program, Typer, instance_limit, pack_types, unmet_reported};
-use crate::hir;
-use crate::types::{Argument, Type};
+use super::{Program, Typer, instance_limit, mentions, pack_types, unmet_reported};
+use crate::program::DeclarationKind;
+use crate::types::{Argument, Detail, GenericKind, Type};
+use crate::{codes, hir};
 
 impl Typer<'_> {
     /// Records that the call or application of `callee` at `at`, given
@@ -36,6 +37,61 @@ impl Typer<'_> {
         arguments: &[Type],
     ) {
         self.record_rejection(at, callee, (generics, type_packs), Some(arguments.to_vec()));
+    }
+
+    /// GEN-8: a reflected operator call can leave part of its result
+    /// unresolved even after its callback and both packs have settled.
+    pub(super) fn unresolved_reflected_result(
+        &self,
+        at: Location,
+        (module, declaration): (usize, usize),
+        arguments: &[Argument],
+    ) -> Option<Diagnostic> {
+        let unit = &self.env.program.modules[module];
+        let declared = &unit.declarations[declaration];
+        if declared.kind != DeclarationKind::Operator {
+            return None;
+        }
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            return None;
+        };
+        let result = signature.result.as_ref()?;
+        let unresolved: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(arguments)
+            .filter(|(generic, argument)| {
+                matches!(generic.kind, GenericKind::Type)
+                    && matches!(argument, Argument::Type(Type::Unknown))
+                    && mentions(result, &[generic.at])
+            })
+            .map(|(generic, _)| generic.name.as_str())
+            .collect();
+        (!unresolved.is_empty())
+            .then(|| crate::values::reports::unresolved_call(&declared.name, at, unresolved))
+    }
+
+    /// Reports `report`, which rejects the call or application of
+    /// `callee` given `generics` and `type_packs` (GEN-3), and records the
+    /// rejection: the instance walks leave the call out by this decision,
+    /// made with every fact the call gave, its static functions' laws
+    /// among them (GEN-18), and do not judge it again (ERR-9).
+    pub(super) fn reject(
+        &mut self,
+        report: Diagnostic,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) {
+        self.record_rejected(report.primary, callee, generics, type_packs);
+        if matches!(
+            report.code,
+            Code::Catalogued(codes::REQUIRES_UNMET | codes::OPERATOR_NO_CANDIDATE)
+        ) {
+            self.report_branch_admission(report);
+        } else {
+            self.results.diagnostics.emit(report);
+        }
     }
 
     fn record_rejection(

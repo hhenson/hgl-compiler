@@ -171,7 +171,7 @@ n10 Atom integer(\"0\") Integer@83..84/1
 fn an_undecided_run_is_a_static_selection_with_every_recorded_site() {
     // GEN-14: `a<b, c>(d)` reads as a construction and as comparisons.
     // In `g(a<b, c>(d))` both readings parse: the comparisons give `g`
-    // two arguments.
+    // two arguments. The choice stands on that entry alone (#2198).
     let text = "module m\nconst fn f() -> bool => g(a<b, c>(d))\n";
     let (_, built) = built(text);
     let start = text.find("a<").expect("the run") as u32;
@@ -193,30 +193,36 @@ fn an_undecided_run_is_a_static_selection_with_every_recorded_site() {
     };
     assert_eq!(body.origin(select[0].at).span, Span::new(start, start + 10));
     assert_eq!(select[1].test, Match::Static(StaticChoice::Comparison));
-    let [one, two] = [0, 1].map(|index| {
-        let Term::Apply {
-            head: Head::Callable(_),
-            inputs,
-        } = body.term(select[index].body.term)
-        else {
-            panic!("both arms call g")
-        };
-        inputs
-    });
-    assert_eq!(one.len(), 1);
+    let Term::Apply {
+        head: Head::Callable(callee),
+        ..
+    } = body.term(select[0].body.term)
+    else {
+        panic!("the construction is the entry")
+    };
+    assert_eq!(callee.term, guard.term);
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Entries),
+        inputs: two,
+    } = body.term(select[1].body.term)
+    else {
+        panic!("the comparisons are entries of the list")
+    };
     assert_eq!(two.len(), 2);
     let Term::Apply { inputs, .. } = body.term(two[0].value.term) else {
         panic!("comparison")
     };
     assert_eq!(inputs[0].value.term, guard.term);
-    let comma = body.origin(body.origin(select[1].body.at).arguments.unwrap());
+    let [(_, order)] = body.comparisons.as_slice() else {
+        panic!("one choice")
+    };
     assert_eq!(
-        comma
-            .tokens
+        order
+            .separators
             .iter()
             .map(|(_, token)| token.text.as_ref())
             .collect::<Vec<_>>(),
-        ["(", ",", ")"]
+        [","]
     );
 }
 
@@ -890,6 +896,124 @@ fn edges_keep_their_sites_places_and_modes() {
     }
 }
 
+/// Whether the verifier rejects `built` once `change` has changed its first
+/// owner.
+fn rejects(
+    files: &[ParsedFile],
+    built: &super::BodyStore,
+    change: impl FnOnce(&mut OwnerBody),
+) -> bool {
+    let mut store = built.clone();
+    change(Arc::make_mut(&mut store.owners[0]));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| verify(&store, files))).is_err()
+}
+
+/// A site of another file is none of this one, even at the same preorder
+/// position and span.
+#[test]
+fn the_verifier_rejects_a_site_of_another_file() {
+    use super::owner::OwnerId;
+    use super::sites::{Site, SiteIndex};
+
+    let text = "module m\ntest t {\n    fn h() -> i64 => 1\n    assert h() == 1\n}\n";
+    let mut sources = SourceMap::new();
+    let files = vec![
+        parsed(&mut sources, "first.hgl", text),
+        parsed(&mut sources, "second.hgl", text),
+    ];
+    let built = build(&files);
+    assert_eq!(built.owners.len(), 4);
+    assert!(!rejects(&files, &built, |_| {}));
+    assert!(rejects(&files, &built, |body| {
+        let mut entries: Vec<_> = body.sites.entries().collect();
+        let (_, _, site) = entries
+            .iter_mut()
+            .find(|(_, _, site)| site.owner == OwnerId(1))
+            .expect("a site of the helper");
+        *site = Site {
+            owner: OwnerId(3),
+            ..*site
+        };
+        body.sites = SiteIndex::new(files[0].file, entries);
+    }));
+}
+
+/// A written name uses the term made at it, and no other of its owner. A
+/// group shares the term of what it holds.
+#[test]
+fn the_verifier_rejects_a_use_of_another_term() {
+    let text = "module m\nconst fn f(x: i64, y: i64) -> i64 => (x) - y\n";
+    let (files, built) = built(text);
+    let start = text.find("(x) - y").expect("the operands") as u32;
+    assert!(rejects(&files, &built, |body| {
+        let at = |start| {
+            let span = Span::new(start, start + 1);
+            body.origins
+                .iter()
+                .position(|origin| origin.written && origin.span == span)
+                .expect("a written name")
+        };
+        let (x, y) = (at(start + 1), at(start + 6));
+        let (left, right) = (body.uses[x].unwrap(), body.uses[y].unwrap());
+        assert_ne!(left.term, right.term);
+        body.uses[x].as_mut().unwrap().term = right.term;
+        body.uses[y].as_mut().unwrap().term = left.term;
+    }));
+}
+
+/// FN-17: a function type that writes `-> T` has it as its result, and one
+/// that does not has none.
+#[test]
+fn the_verifier_rejects_a_result_in_another_role() {
+    built("module m\nconst fn apply(f: const fn(i64)) -> i64 => 1\n");
+    let (files, built) = built("module m\nconst fn apply(f: const fn() -> ref i64) -> i64 => 1\n");
+    assert!(rejects(&files, &built, |body| {
+        let result = body
+            .terms
+            .iter_mut()
+            .find_map(|term| match term {
+                Term::Apply { inputs, .. } => inputs
+                    .iter_mut()
+                    .find(|input| input.role == Role::Operand(Operand::Result)),
+                _ => None,
+            })
+            .expect("the result edge");
+        result.role = Role::Positional;
+    }));
+}
+
+/// GEN-15: the left operand of a predicate is a value or a type that is
+/// read, and only the right one of `&&` is conditional.
+#[test]
+fn the_verifier_rejects_another_read_mode_of_a_predicate() {
+    let (files, built) =
+        built("module m\nconst fn f<const Flag: bool>() -> i64 requires Flag && => 1\n");
+    for (mode, rejected) in [
+        (ReadMode::Value, false),
+        (ReadMode::Cold, true),
+        (ReadMode::Place, true),
+        (ReadMode::Conditional, true),
+    ] {
+        let found = rejects(&files, &built, |body| {
+            let left = body
+                .terms
+                .iter_mut()
+                .find_map(|term| match term {
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Predicate(_)),
+                        inputs,
+                    } => inputs
+                        .iter_mut()
+                        .find(|input| input.role == Role::Operand(Operand::Left)),
+                    _ => None,
+                })
+                .expect("the left operand");
+            left.mode = mode;
+        });
+        assert_eq!(found, rejected, "{mode:?}");
+    }
+}
+
 /// Two files can hold clones of one syntax tree, whose nodes compare
 /// equal: each file's nodes are checked for themselves.
 #[test]
@@ -1247,11 +1371,30 @@ fn binder_passing_distinguishes_const_as_a_name() {
     );
 }
 
+/// GEN-14: one more independent entry adds the same number of terms
+/// and origins even beside overlapping runs (#2198).
+#[test]
+fn independent_angle_runs_cost_their_sum() {
+    let size = |count: usize, rest: &str| {
+        let runs = "a<b,c>(d),".repeat(count);
+        let text = format!("module m\nconst fn read() -> bool => f([{runs}{rest}])\n");
+        let store = store(&text);
+        let body = &store.owners[0];
+        assert!(body.limited_choices.is_empty(), "{text}");
+        (body.origins.len() - body.primary, body.terms.len())
+    };
+    for rest in ["1", "a<b,c>(d) + a<b,c>(d)"] {
+        let sizes = [10, 11, 200, 201].map(|count| size(count, rest));
+        assert_eq!(sizes[1].0 - sizes[0].0, sizes[3].0 - sizes[2].0, "{rest}");
+        assert_eq!(sizes[1].1 - sizes[0].1, sizes[3].1 - sizes[2].1, "{rest}");
+    }
+}
+
 /// GEN-14: a 24-way overlap must not allocate all 2^24 subtrees.
 /// Count actual retained nodes rather than measuring elapsed time.
 #[test]
 fn angle_expansion_stays_within_the_expression_allowance() {
-    let list = ["a<b,c>(d)"; 24].join(",");
+    let list = ["a<b,c>(d)"; 24].join(" + ");
     for expr in [
         format!("f({list})"),
         format!("[{list}]"),
@@ -1329,7 +1472,7 @@ fn angle_reading_nested_calls_share_the_inner_preorder() {
 #[test]
 fn angle_overlap_charges_visits_to_a_wide_shared_argument() {
     let big = ["1"; 1_000].join(",");
-    let runs = ["a<b,c>(d)"; 20].join(",");
+    let runs = ["a<b,c>(d)"; 20].join(" + ");
     let text = format!("module m\nconst fn read() -> bool => f([{big}],{runs})\n");
     let store = store(&text);
     let body = &store.owners[0];

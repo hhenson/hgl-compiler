@@ -77,13 +77,60 @@ pub(super) fn widens_an_entry(value: &Expr) -> bool {
     }
 }
 
+/// GEN-5h.2: a constructor takes its contextual fields from the candidate.
+/// A field with a fixed type can already contain a widening in the first read.
+pub(super) fn widens_constructor_fields(original: &Expr, fitted: &Expr) -> bool {
+    match (&original.kind, &fitted.kind) {
+        (ExprKind::Tuple(original), ExprKind::Tuple(fitted))
+        | (ExprKind::Sequence(original), ExprKind::Sequence(fitted)) => {
+            return original
+                .iter()
+                .zip(fitted)
+                .any(|(original, fitted)| widens_constructor_fields(original, fitted));
+        }
+        (ExprKind::Pairs(original), ExprKind::Pairs(fitted)) => {
+            return original
+                .iter()
+                .zip(fitted)
+                .any(|((key, value), (new_key, new_value))| {
+                    widens_constructor_fields(key, new_key)
+                        || widens_constructor_fields(value, new_value)
+                });
+        }
+        _ => {}
+    }
+    let (
+        ExprKind::Construct {
+            infer_types: true,
+            arguments: original,
+            ..
+        },
+        ExprKind::Construct {
+            arguments: fitted, ..
+        },
+    ) = (&original.kind, &fitted.kind)
+    else {
+        return false;
+    };
+    original.iter().zip(fitted).any(|(original, fitted)| {
+        original.parameter == fitted.parameter
+            && ((original.value.ty != fitted.value.ty && widens_an_entry(&fitted.value))
+                || widens_constructor_fields(&original.value, &fitted.value))
+    })
+}
+
 /// GEN-5h.4 (R7) in a value written out: keep in `widest` the candidates
 /// that take as an `f64` every integer literal whose place the candidates
 /// differ in. `values` are those that stand at one place, as the entries of
 /// a list share the place of its element, and `types` holds what each
 /// candidate expects there. False where they differ in anything but such
 /// literals, so also where no literal stands at a place they differ in.
-fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<usize>) -> bool {
+fn retain_float_entries(
+    program: &Program,
+    values: Vec<&Expr>,
+    types: &[&Type],
+    widest: &mut Vec<usize>,
+) -> bool {
     if types.iter().all(|ty| *ty == types[0]) {
         return true;
     }
@@ -106,7 +153,12 @@ fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<us
             match &value.kind {
                 // A null takes any `T?`, so it tells nothing of the place.
                 ExprKind::Literal(hir::Value::Null) => {}
-                ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Pairs(_) => {
+                ExprKind::Tuple(_)
+                | ExprKind::Sequence(_)
+                | ExprKind::Pairs(_)
+                | ExprKind::Construct {
+                    infer_types: true, ..
+                } => {
                     aggregates.push(value);
                 }
                 // The `n` of `n + 1` stays the type it has, whichever
@@ -122,6 +174,14 @@ fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<us
     if aggregates.is_empty() {
         return literal;
     }
+    if let ExprKind::Construct {
+        module,
+        declaration,
+        ..
+    } = aggregates[0].kind
+    {
+        return retain_float_fields(program, (module, declaration), &aggregates, types, widest);
+    }
     // A dictionary written out: pairs, or a sequence read as them.
     let keys = parts(types, |ty| match ty {
         Type::Dict { key, .. } => Some(key),
@@ -133,8 +193,8 @@ fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<us
     });
     if let (Some(keys), Some(items)) = (keys, items) {
         let (own_keys, own_items) = aggregates.into_iter().flat_map(dictionary_entries).unzip();
-        return retain_float_entries(own_keys, &keys, widest)
-            && retain_float_entries(own_items, &items, widest);
+        return retain_float_entries(program, own_keys, &keys, widest)
+            && retain_float_entries(program, own_items, &items, widest);
     }
     if let Some(Type::Tuple(places)) = not_null(Some(types[0])) {
         return (0..places.len()).all(|index| {
@@ -148,9 +208,9 @@ fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<us
             });
             // Collecting options stops at the first `None`.
             let entries: Option<Vec<_>> = entries.collect();
-            types
-                .zip(entries)
-                .is_some_and(|(types, entries)| retain_float_entries(entries, &types, widest))
+            types.zip(entries).is_some_and(|(types, entries)| {
+                retain_float_entries(program, entries, &types, widest)
+            })
         });
     }
     let extent = match not_null(Some(types[0])) {
@@ -176,7 +236,46 @@ fn retain_float_entries(values: Vec<&Expr>, types: &[&Type], widest: &mut Vec<us
         .collect();
     elements.zip(entries).is_some_and(|(elements, entries)| {
         let entries = entries.into_iter().flatten().collect();
-        retain_float_entries(entries, &elements, widest)
+        retain_float_entries(program, entries, &elements, widest)
+    })
+}
+
+/// GEN-5h.2: the field's place comes from each candidate's specialization
+/// of the same constructor. An omitted field supplies no literal evidence.
+fn retain_float_fields(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    constructors: &[&Expr],
+    types: &[&Type],
+    widest: &mut Vec<usize>,
+) -> bool {
+    let fields: Option<Vec<_>> = types
+        .iter()
+        .map(|ty| constructor_field_places(program, (module, declaration), ty))
+        .collect();
+    let Some(fields) = fields else { return false };
+    let written: Option<Vec<_>> = constructors
+        .iter()
+        .map(|value| match &value.kind {
+            ExprKind::Construct {
+                module: m,
+                declaration: d,
+                arguments,
+                ..
+            } if (*m, *d) == (module, declaration) => Some(arguments),
+            _ => None,
+        })
+        .collect();
+    let Some(written) = written else { return false };
+    (0..fields[0].len()).all(|slot| {
+        let types: Vec<_> = fields.iter().map(|fields| &fields[slot]).collect();
+        let entries = written
+            .iter()
+            .flat_map(|arguments| arguments.iter())
+            .filter(|argument| argument.parameter == Some(slot))
+            .map(|argument| &argument.value)
+            .collect();
+        retain_float_entries(program, entries, &types, widest)
     })
 }
 
@@ -195,6 +294,21 @@ pub(super) fn has_literals(given: &[Given]) -> bool {
     given
         .iter()
         .any(|argument| argument.by_place || is_integer_literal(&argument.value))
+}
+
+/// GEN-5j: a generic value written in an input type is part of that type.
+pub(super) fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '_ {
+    signature
+        .generics
+        .iter()
+        .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+        .filter(|generic| {
+            !signature
+                .parameters
+                .iter()
+                .any(|parameter| mentions(&parameter.ty, &[generic.at]))
+        })
+        .map(|generic| generic.at)
 }
 
 impl Admissions<'_> {
@@ -297,7 +411,12 @@ impl<'a> Typer<'a> {
                 // GEN-5h.2,4: each entry of a value written out is a place.
                 let types: Option<Vec<&Type>> = types.into_iter().collect();
                 if !types.is_some_and(|types| {
-                    retain_float_entries(vec![&argument.value], &types, &mut widest)
+                    retain_float_entries(
+                        self.env.program,
+                        vec![&argument.value],
+                        &types,
+                        &mut widest,
+                    )
                 }) {
                     return;
                 }
@@ -306,15 +425,21 @@ impl<'a> Typer<'a> {
             }
         }
         // GEN-5e.3: a literal preference cannot reverse opposite
-        // exact matches. Compare just the proposed winner with its peers.
-        if let [only] = widest[..]
-            && selected.iter().all(|other| {
-                self.exact_match(&selected[only], other, given, true) == Specific::Same
+        // exact matches. Keep all widest readings so R8 can choose their phase.
+        if !widest.is_empty()
+            && widest.len() < selected.len()
+            && widest.iter().all(|&index| {
+                selected.iter().all(|other| {
+                    self.exact_match(&selected[index], other, given, true) == Specific::Same
+                })
             })
         {
-            let chosen = selected.swap_remove(only);
-            selected.clear();
-            selected.push(chosen);
+            let mut position = 0;
+            selected.retain(|_| {
+                let keep = widest.binary_search(&position).is_ok();
+                position += 1;
+                keep
+            });
         }
     }
 
@@ -410,13 +535,7 @@ impl<'a> Typer<'a> {
         let Some(condition) = declaration.requirement(program) else {
             return TypeCondition::Holds;
         };
-        let options: Vec<_> = (signature.generics.iter())
-            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-            .filter(|generic| {
-                !(signature.parameters.iter()).any(|p| mentions(&p.ty, &[generic.at]))
-            })
-            .map(|generic| generic.at)
-            .collect();
+        let options: Vec<_> = option_locations(signature).collect();
         let mark = self.mark();
         let told = self.type_condition_part(callee, generics, &condition, &options, laws);
         self.take_back(mark, false);
