@@ -546,7 +546,7 @@ fn transpile_with(
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
-    let equality = hgl_analyser::EqualityLookup::new(program);
+    let equality = emit::equality::Boxes::new(lowered);
     let mut written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {
@@ -573,6 +573,7 @@ fn transpile_with(
         })
         .collect();
     emit::add_window_overloads(&mut written);
+    assemble::check_entry_boxes(program, &mut written, &equality, library, diagnostics);
     let (output, blocking) = assemble::output(
         program,
         &written,

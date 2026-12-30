@@ -973,7 +973,17 @@ pub(super) fn tuple_pack_fits(
     let GenericKind::Pack { minimum, maximum } = generic.kind else {
         return true;
     };
-    let (lower, upper) = tuple_pack_cardinality(pack, enclosing, program);
+    widths_fit(
+        tuple_pack_cardinality(pack, enclosing, program),
+        (minimum, maximum),
+    )
+}
+
+/// GEN-10. Every width of the source pack must fit the receiver.
+pub(super) fn widths_fit(
+    (lower, upper): (u64, Option<u64>),
+    (minimum, maximum): (u64, Option<u64>),
+) -> bool {
     lower >= minimum && maximum.is_none_or(|maximum| upper.is_some_and(|upper| upper <= maximum))
 }
 

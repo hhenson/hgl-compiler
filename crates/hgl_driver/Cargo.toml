@@ -28,6 +28,7 @@ walkdir.workspace = true
 same-file = "1.0.6"
 
 [dev-dependencies]
+hgl_test_paths.workspace = true
 # Compare the lowered program for fresh and shared core.
 hgl_lower.workspace = true
 

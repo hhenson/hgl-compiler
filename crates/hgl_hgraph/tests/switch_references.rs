@@ -2027,10 +2027,7 @@ fn a_branch_takes_an_abstract_struct_beside_a_capture() {
         .split_once("::hglrt::GivenBranches<")
         .expect("branches");
     let (taken, _) = taken.split_once("};").expect("the inputs' end");
-    assert!(
-        taken.contains("{wiring_, shape_hgl, ::hgraph::Port<void>{wiring_, field_"),
-        "{body}"
-    );
+    assert!(taken.contains("{wiring_, shape_hgl, field_"), "{body}");
     assert_eq!(
         body.matches("::hglrt::captured_value(seen_hgl)").count(),
         1,

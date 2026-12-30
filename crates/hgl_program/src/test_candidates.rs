@@ -9,7 +9,7 @@
 use crate::program::{Declaration, Module, OperatorRef, Program, Role};
 
 /// The view a body is read in, where it is not the ordinary one: a
-/// module's testing run, or one application of several.
+/// module's testing run, one application, or the modules alone.
 ///
 /// The ordinary view, written `None`, has the candidates of the modules
 /// and those of the program's first application. A program with one
@@ -27,6 +27,8 @@ pub struct TestCandidateScope {
 /// What a scope's module is read for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum View {
+    /// Only module candidates, for a definition shared by entries (UNIT-14).
+    Shared,
     /// Its tests: the candidates they declare are visible (TST-1).
     Tests,
     /// Its run, for an application (UNIT-14).
@@ -71,6 +73,20 @@ impl TestCandidateScope {
         })
     }
 
+    /// UNIT-14: check shared code without attributing the first
+    /// application's private candidates to all callers. With none, the
+    /// ordinary candidate view already has exactly the module candidates.
+    pub fn shared(program: &Program) -> Option<Self> {
+        let first = first_application(program)?;
+        if !declares_candidates(&program.modules[first]) {
+            return None;
+        }
+        Some(Self {
+            module: first,
+            view: View::Shared,
+        })
+    }
+
     /// The views of the program's applications but the ordinary one.
     pub fn applications(program: &Program) -> impl Iterator<Item = Self> + '_ {
         program
@@ -111,13 +127,14 @@ impl TestCandidateScope {
         }
         !program.modules[module].application
             || match scope {
-                Some(scope) => scope.module == module,
+                Some(scope) => scope.view != View::Shared && scope.module == module,
                 None => first_application(program) == Some(module),
             }
     }
 
-    /// The position of the testing module, or of the application, in
-    /// `Program::modules`.
+    /// The position of the testing module or application in
+    /// `Program::modules`. For a shared view this is the first
+    /// application whose private candidates are being excluded.
     pub fn module(self) -> usize {
         self.module
     }
@@ -134,6 +151,7 @@ impl TestCandidateScope {
 
     fn describe(self, module: impl std::fmt::Display) -> String {
         match self.view {
+            View::Shared => "module candidates".to_string(),
             View::Tests => format!("test candidates[{module}]"),
             View::Application => format!("application candidates[{module}]"),
         }

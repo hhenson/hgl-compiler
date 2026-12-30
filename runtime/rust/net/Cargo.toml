@@ -8,6 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dev-dependencies]
+hgl_test_paths.workspace = true
 hgl_alloc_count = { path = "../alloc_count" }
 # `tests/layers.rs` reads the sources with these.
 proc-macro2.workspace = true

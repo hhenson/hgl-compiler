@@ -54,7 +54,7 @@
 //! Not written yet, and reported: a `return` under a branch selected at runtime in an ordinary collection loop or
 //! a range with unresolved bounds, and a return inside a consumed `if` expression.
 
-use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Expr, ExprKind, Local, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::{Arm, Block, Choice};
@@ -129,6 +129,12 @@ fn erased_port(source: &str) -> String {
     format!("::hgraph::Port<void>{{{WIRING}, {source}}}")
 }
 
+/// SVC-39, ERR-7: the number by which a branch records that it read `field`, the
+/// connection of a capture around it. The locals have the numbers before.
+pub(super) fn field_read(locals: &[Local], (capture, error): (usize, bool)) -> usize {
+    locals.len() + 2 * capture + usize::from(error)
+}
+
 /// What the family keeps while it writes a graph.
 #[derive(Default)]
 pub(super) struct State {
@@ -193,8 +199,8 @@ struct FieldSlot {
     name: String,
     /// What the graph around gives.
     given: String,
-    /// The parameter as `switch_` is given it.
-    erased: String,
+    /// Whether it takes the designation of the connection (FN-16).
+    preserved: bool,
 }
 
 impl Emitter<'_> {
@@ -616,6 +622,32 @@ impl Emitter<'_> {
         }
     }
 
+    /// CTRL-1, SVC-23: evaluate the marker in the ordinary arm itself.
+    /// A captured connection excluded by that choice is no input.
+    pub(super) fn read_capture(&self, local: usize, port: String) -> String {
+        if let Some(context) = &self.temporal
+            && context.traced_inputs.contains(&local)
+        {
+            format!("::hglrt::services::SelectionReads::read({local}, {port})")
+        } else {
+            port
+        }
+    }
+
+    /// CTRL-14: mark a write only after the right side and both routes
+    /// have been evaluated, so they can still read the incoming binding.
+    pub(super) fn replace_capture(&self, local: usize) -> String {
+        if self
+            .temporal
+            .as_ref()
+            .is_some_and(|context| context.traced_inputs.contains(&local))
+        {
+            format!("::hglrt::services::SelectionReads::replace({local}); ")
+        } else {
+            String::new()
+        }
+    }
+
     /// Prints `selection` as hgraph's `switch_` over its key, with a child
     /// graph for each branch, each giving a connection of its result, or
     /// nothing (CTRL-3). The struct that wires it is written into the
@@ -755,6 +787,21 @@ impl Emitter<'_> {
         if given && holds.any() {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
+        // SVC-23, SVC-39: eager branches can settle their ordinary
+        // choices now. Keep the inputs of each deferred branch available
+        // for its callback without forcing the inputs of its siblings.
+        let mut traced = Vec::new();
+        if self.trace_captures {
+            let deferred = |local: &usize| {
+                let mut branches = selection.branches.iter();
+                branches.any(|branch| branch.built.on_activation() && branch.inputs.contains(local))
+            };
+            traced.extend(inputs.iter().copied().filter(|local| !deferred(local)));
+            // ERR-7: so are the connections that the branches take of a capture.
+            let read = fields.iter().filter(|field| !deferred(&field.key.0));
+            traced.extend(read.map(|field| field_read(locals, field.key)));
+        }
+        self.piece.services |= !traced.is_empty();
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -826,6 +873,7 @@ impl Emitter<'_> {
                 demand,
                 inputs,
                 &fields,
+                if deferred { &[] } else { &traced },
             )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
@@ -949,24 +997,71 @@ impl Emitter<'_> {
             .branches
             .iter()
             .any(|branch| branch.body.holds_sink);
-        let slots = || fields.iter().flat_map(|field| &field.slots);
-        if given {
-            let mut taken = vec![WIRING.to_string()];
-            for (&local, (port, schema)) in inputs.iter().zip(&ports) {
-                let preserved = switch_refs.preserved.contains(&local)
-                    && !switch_refs.projected.contains(&local);
-                taken.push(if preserved {
+        // CTRL-7: branches need the original input shapes during composition.
+        // SVC-23, SVC-39: filter the sources only after every eager branch
+        // (including the fallback) has recorded its reads.
+        let inherited = self.temporal.as_ref()?.traced_inputs.clone();
+        let mut erased = Vec::new();
+        let mut taken = vec![WIRING.to_string()];
+        let mut filter = String::new();
+        let routes = inputs.iter().zip(&ports).map(|(&local, (port, schema))| {
+            let preserve =
+                switch_refs.preserved.contains(&local) && !switch_refs.projected.contains(&local);
+            (local, port, schema, preserve)
+        });
+        let dual = dual_ports
+            .iter()
+            .map(|(local, port, schema)| (*local, port, schema, true));
+        // ERR-7: the connections of captures follow every other input.
+        let slots = fields.iter().flat_map(|field| {
+            let read = field_read(locals, field.key);
+            let slots = field.slots.iter();
+            slots.map(move |slot| (read, &slot.name, &field.schema, slot.preserved))
+        });
+        let taken_ports = routes.chain(dual).chain(slots);
+        for (index, (local, port, schema, preserve)) in taken_ports.enumerate() {
+            if given {
+                taken.push(if preserve {
                     self.reference_port(schema, port)
                 } else {
                     port.clone()
                 });
+            } else {
+                let source = if preserve {
+                    self.preserved_port(schema, port)
+                } else {
+                    format!("{port}.erased()")
+                };
+                erased.push(source);
             }
-            for (_, ref_port, schema) in &dual_ports {
-                taken.push(self.reference_port(schema, ref_port));
+            if traced.contains(&local) {
+                let outer = if inherited.contains(&local) {
+                    ", true"
+                } else {
+                    ""
+                };
+                let silent = format!("::{}::never<{schema}>({WIRING})", runtime::NAMESPACE);
+                let silent = if preserve {
+                    self.preserved_port(schema, &silent)
+                } else {
+                    format!("{silent}.erased()")
+                };
+                let replace = if given {
+                    format!("branches_.replace_source({index}, {silent})")
+                } else {
+                    format!("shaped_.sources[{index}] = {silent}")
+                };
+                filter.push_str(&format!(
+                    "{deeper}if (!reads_.input({local}{outer})) {replace};\n"
+                ));
             }
-            // ERR-7: what a capture gives has no plain abstract struct in it.
-            let field = |slot: &FieldSlot| erased_port(&slot.erased);
-            taken.extend(slots().map(field));
+        }
+        if !traced.is_empty() {
+            wiring.push_str(&format!(
+                "{deeper}::hglrt::services::SelectionReads reads_;\n"
+            ));
+        }
+        if given {
             wiring.push_str(&format!(
                 "{deeper}::{}::GivenBranches<{}{}> branches_{{{}}};\n",
                 runtime::NAMESPACE,
@@ -978,6 +1073,7 @@ impl Emitter<'_> {
             for graph in compiled.iter().chain(&fallback) {
                 wiring.push_str(&format!("{deeper}{graph};\n"));
             }
+            wiring.push_str(&filter);
             let select = match selection.form {
                 Form::If => "if_",
                 Form::Switch => "switch_",
@@ -986,23 +1082,7 @@ impl Emitter<'_> {
                 "{deeper}return branches_.{select}(key_, {holds_sink});\n"
             ));
         } else {
-            let mut erased: Vec<String> = inputs
-                .iter()
-                .zip(&ports)
-                .map(|(local, (port, schema))| {
-                    if switch_refs.preserved.contains(local)
-                        && !switch_refs.projected.contains(local)
-                    {
-                        self.preserved_port(schema, port)
-                    } else {
-                        format!("{port}.erased()")
-                    }
-                })
-                .collect();
-            for (_, ref_port, schema) in &dual_ports {
-                erased.push(self.preserved_port(schema, ref_port));
-            }
-            erased.extend(slots().map(|slot| slot.erased.clone()));
+            let qualifier = if traced.is_empty() { "const " } else { "" };
             wiring.push_str(&format!(
                 "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
                 erased.len(),
@@ -1010,13 +1090,20 @@ impl Emitter<'_> {
             ));
             // One input list for a selection with a result and for one without.
             wiring.push_str(&format!(
-                "{deeper}const auto shaped_ = ::{}::branch_inputs(inputs_);\n\
+                "{deeper}{qualifier}auto shaped_ = ::{}::branch_inputs(inputs_);\n\
                  {deeper}::std::vector<::hgraph::SwitchBranchGraph> branches_;\n",
                 runtime::NAMESPACE
             ));
             for graph in &compiled {
                 wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
             }
+            if !traced.is_empty()
+                && let Some(graph) = &mut fallback
+            {
+                wiring.push_str(&format!("{deeper}auto fallback_ = {graph};\n"));
+                *graph = "::std::move(fallback_)".to_string();
+            }
+            wiring.push_str(&filter);
             let key = match selection.form {
                 Form::If => "key_.erased()",
                 Form::Switch => "key_",
@@ -1097,17 +1184,18 @@ impl Emitter<'_> {
         };
         let mut given = vec![WIRING.to_string(), key_arg];
         for (local, (port, _)) in inputs.iter().zip(&ports) {
-            if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
-                given.push(
-                    scope
-                        .ref_ports
-                        .get(local)
-                        .cloned()
-                        .unwrap_or_else(|| port.clone()),
-                );
+            let preserve = switch_refs.preserved.contains(local);
+            let route = if preserve && !switch_refs.projected.contains(local) {
+                scope.ref_ports.get(local).unwrap_or(port)
             } else {
-                given.push(port.clone());
-            }
+                port
+            };
+            // Nested eager selections report only the inputs they take.
+            given.push(if traced.contains(local) {
+                route.clone()
+            } else {
+                self.read_capture(*local, route.clone())
+            });
         }
         for (local, _, _) in &dual_ports {
             given.push(
@@ -1118,7 +1206,16 @@ impl Emitter<'_> {
                     .unwrap_or_else(|| scope.local(*local)),
             );
         }
-        given.extend(slots().map(|slot| slot.given.clone()));
+        for field in &fields {
+            let read = field_read(locals, field.key);
+            given.extend(field.slots.iter().map(|slot| {
+                if traced.contains(&read) {
+                    slot.given.clone()
+                } else {
+                    self.read_capture(read, slot.given.clone())
+                }
+            }));
+        }
         for &local in configured {
             let read = Expr {
                 kind: ExprKind::Local(local),
@@ -1155,8 +1252,11 @@ impl Emitter<'_> {
             [Output::Returned(_)] => format!("return {}", self.branch_result(call)),
             [Output::Var(var)] => {
                 let name = scope.local(*var);
+                let replace = self.replace_capture(*var);
                 if let Some(ref_var) = scope.ref_ports.get(var) {
-                    format!("[&] {{ {name} = {call}; {ref_var} = {name}; }}()")
+                    format!("[&] {{ {name} = {call}; {ref_var} = {name}; {replace}}}()")
+                } else if !replace.is_empty() {
+                    format!("[&] {{ {name} = {call}; {replace}}}()")
                 } else {
                     format!("{name} = {call}")
                 }
@@ -1175,6 +1275,7 @@ impl Emitter<'_> {
                             if let Some(ref_var) = scope.ref_ports.get(var) {
                                 bindings.push_str(&format!("{ref_var} = {name}; "));
                             }
+                            bindings.push_str(&self.replace_capture(*var));
                         }
                         Output::Value { .. } => value = format!("return {field}; "),
                         Output::Returned(_) => {
@@ -1220,14 +1321,14 @@ impl Emitter<'_> {
         let mut slots = Vec::new();
         if !preserved || routes.projected.contains(&field.capture) {
             slots.push(FieldSlot {
-                erased: format!("{name}.erased()"),
+                preserved: false,
                 name,
                 given: outer.value,
             });
             if preserved {
                 let reference = names::temporary("ref_field", self.temporary());
                 slots.push(FieldSlot {
-                    erased: self.preserved_port(&schema, &reference),
+                    preserved: true,
                     name: reference.clone(),
                     given: designation,
                 });
@@ -1235,7 +1336,7 @@ impl Emitter<'_> {
             }
         } else {
             slots.push(FieldSlot {
-                erased: self.preserved_port(&schema, &name),
+                preserved: true,
                 name,
                 given: designation,
             });
@@ -1273,6 +1374,7 @@ impl Emitter<'_> {
         demand: &RouteDemands,
         inputs: &[usize],
         fields: &[BranchField],
+        traced: &[usize],
     ) -> Option<(String, bool)> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1347,6 +1449,7 @@ impl Emitter<'_> {
         }
         context.owns_result = branch.built.on_activation();
         context.selection_branch = true;
+        context.traced_inputs = traced.to_vec();
         let mut branch_scope = Scope::child(self.program, scope);
         for (&local, ref_port) in branch_ref_ports {
             branch_scope.ref_ports.insert(local, ref_port.clone());
@@ -1386,6 +1489,11 @@ impl Emitter<'_> {
                     branch_scope.ref_ports.insert(local, ref_alias);
                 }
             }
+        }
+        if !traced.is_empty() {
+            text.push_str(&format!(
+                "{indent}::hglrt::services::SelectionReads::incoming();\n"
+            ));
         }
         self.in_context(&mut context, |emitter| {
             // CTRL-4, CTRL-14: use the same demand as the captures, including

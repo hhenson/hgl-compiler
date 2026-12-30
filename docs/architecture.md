@@ -52,6 +52,7 @@ Rules for every stage:
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-6 to LIB-10, LIB-12, FND-12). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
+| `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo | implemented |
 | `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |

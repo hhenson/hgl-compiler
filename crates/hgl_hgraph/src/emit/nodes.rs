@@ -145,6 +145,9 @@ pub(super) struct Context {
     /// True in a branch of a `switch_`, whose result hgraph checks against
     /// the switch's output schema at the branch's own terminal.
     pub(super) selection_branch: bool,
+    /// SVC-23: shared boundary inputs whose actual use is recorded as
+    /// this branch composes its ordinary choices.
+    pub(super) traced_inputs: Vec<usize>,
     /// True in a graph's `*_refs_` form that returns its result's value and
     /// designation as a pair (FN-16).
     pub(super) routes_return: bool,
@@ -184,6 +187,7 @@ impl Context {
             owns_result: false,
             forwards_result: false,
             selection_branch: false,
+            traced_inputs: Vec::new(),
             routes_return: false,
             observed: Vec::new(),
             bound_roots: Vec::new(),
@@ -1084,14 +1088,19 @@ impl Emitter<'_> {
         ));
         // TIME-3, END-7: a struct, tuple or fixed list can stay valid on
         // one part while another changes binding or size without ticking.
+        // A growing list can also stay valid through a resize inside a row.
         // Such an input needs a wake test even where it needs no loss record.
         // A node following a designation asked in `designation_prologue`.
         let needs_wake = runs_unasked
             && !designated.holds()
             && (!context.loses.is_empty()
-                || waking
-                    .iter()
-                    .any(|&local| read_whole_all_valid(program, &physical.parameters[local].ty)));
+                || waking.iter().any(|&local| {
+                    let ty = &physical.parameters[local].ty;
+                    read_whole_all_valid(program, ty)
+                        || matches!(ty, Type::List { element, .. }
+                            if matches!(element.as_ref(), Type::List { .. })
+                                || read_whole_all_valid(program, element))
+                }));
         if !watched.is_empty() || needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
@@ -1964,6 +1973,19 @@ impl Emitter<'_> {
                 .temporal
                 .as_ref()
                 .is_some_and(|context| context.marks_invalidation)
+    }
+
+    /// TIME-7: only the runtime knows whether the child has a delta to admit.
+    pub(super) fn pass_on(&self, view: &str, at: &str) -> String {
+        let mark = if self.marks_invalidation() {
+            format!(", &{INVALIDATED}")
+        } else {
+            String::new()
+        };
+        format!(
+            "::{}::pass_on({OUT}, {view}, {at}{mark});",
+            runtime::NAMESPACE
+        )
     }
 
     /// `value`, about to be published to `view`, `out` or a part of it: where

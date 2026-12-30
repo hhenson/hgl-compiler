@@ -25,6 +25,8 @@ pub(super) enum Place {
 /// What a call asks of a candidate's result (GEN-5: "the requested
 /// output before inputs").
 pub(super) struct Wanted<'w> {
+    /// GEN-32, FN-19. The caller's whole named pack, before expansion.
+    pub(super) named_spread: Option<hgl_diagnostics::Location>,
     /// The type the call's place expects, or the one the call's generic
     /// arguments make of the operator's result.
     pub(super) place: Option<&'w Type>,
@@ -301,7 +303,7 @@ impl Selecting {
 /// The names available before selection, across the operator and its candidates.
 pub(super) struct OperatorOptions<'a> {
     /// Generic value parameters used as candidate selectors (GEN-6).
-    selecting: HashSet<&'a str>,
+    pub(super) selecting: HashSet<&'a str>,
     /// Parameters that only the braces can supply (FN-18).
     pub(super) configuration: HashSet<&'a str>,
     /// Ordinary candidate-only options (GEN-6).

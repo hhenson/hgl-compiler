@@ -2,7 +2,7 @@
 //! and the cases it does not pass yet. Another target is another arm of each
 //! function here.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::ValueEnum;
 
@@ -40,7 +40,7 @@ impl CoreTarget {
             Self::Hgraph => "../hgl_hgraph/ci/unsupported_cases.toml",
             Self::HglRust => "../../runtime/rust/ci/unsupported_cases.toml",
         };
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(list)
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join(list)
     }
 }
 
