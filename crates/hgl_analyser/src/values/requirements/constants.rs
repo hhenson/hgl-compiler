@@ -12,6 +12,7 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
             values.iter().all(resolved_default_constant)
         }
         ConstantValue::Parameter { .. }
+        | ConstantValue::PackKeyMembership { .. }
         | ConstantValue::Named { .. }
         | ConstantValue::Octets { .. }
         | ConstantValue::Constructed { .. }

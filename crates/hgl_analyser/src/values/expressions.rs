@@ -41,6 +41,7 @@ use super::fit::{
 };
 use super::held::{
     connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
+    trace_result,
 };
 use super::operands::{Read, branch_needs_context, contextual_leaf, takes_its_type, written_null};
 use super::references::RefRead;
@@ -596,7 +597,7 @@ impl<'a> Typer<'a> {
         // TST-3: a collection cannot store a trace, even in an `any` entry.
         let mut escaped = false;
         let mut check_entry = |entry: &Expr| {
-            if matches!(entry.ty, Type::Trace { .. }) {
+            if trace_result(entry) {
                 self.trace_storage(entry.at);
                 escaped = true;
             }
@@ -1854,7 +1855,7 @@ impl<'a> Typer<'a> {
         place: &str,
         fit: ExpressionFit,
     ) -> Expr {
-        if matches!(value.ty, Type::Trace { .. }) {
+        if trace_result(&value) {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
@@ -2264,17 +2265,13 @@ impl<'a> Typer<'a> {
             self.signal_entries(&elements, "an entry of a list", "EXPR-9");
             return (ExprKind::Sequence(elements), unjudged);
         }
-        if read
-            .iter()
-            .flatten()
-            .any(|entry| matches!(entry.ty, Type::Trace { .. }))
-        {
+        if read.iter().flatten().any(trace_result) {
             let elements = items
                 .iter()
                 .enumerate()
                 .map(|(position, item)| match read[position].take() {
                     Some(entry) if !ordered => entry,
-                    _ => self.read_entry(item, Some(&Type::Unknown)),
+                    _ => self.read_entry(item, of_entry.or(Some(&Type::Unknown))),
                 })
                 .collect();
             return (ExprKind::Sequence(elements), Type::Unknown);

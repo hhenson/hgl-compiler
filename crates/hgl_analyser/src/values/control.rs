@@ -1080,7 +1080,8 @@ impl<'a> Typer<'a> {
         if let Some(statement) = self.range_loop(node, &domain, &sequence, &names) {
             return statement;
         }
-        let (names, outer, _, generic_fields) = self.bind_iteration(&domain, &sequence, &names);
+        let (names, outer, _, generic_fields) =
+            self.bind_iteration(&domain, &sequence, &names, !self.modes.graph());
         let body = self.with_iteration_admission(generic_fields, |typer| {
             typer.loop_body(node.iteration_body().as_ref())
         });
@@ -1113,11 +1114,15 @@ impl<'a> Typer<'a> {
         domain: &SourceUse,
         sequence: &Expr,
         names: &[TokenSite],
+        supports_fields: bool,
     ) -> (Vec<LocalId>, LoopMark, ValueCategory, bool) {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let generic_fields = matches!(names.len(), 1 | 2)
+        // CTRL-15: defer only where the instance expands field passes.
+        // Graph statements still lack that expansion (#373).
+        let generic_fields = supports_fields
+            && matches!(names.len(), 1 | 2)
             && matches!(
                 sequence.ty,
                 Type::Parameter { .. } | Type::PackMember { .. }
@@ -1793,7 +1798,9 @@ impl<'a> Typer<'a> {
                 ));
                 None
             });
-        if element.is_none() && expected.is_none() {
+        // EXPR-9: as for [], an any context supplies no element type.
+        if element.is_none() && not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any))
+        {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::SEQUENCE_CONTEXT,
@@ -1858,7 +1865,7 @@ impl<'a> Typer<'a> {
             return self.range_list(node, (&entry, name), values, expected, fit);
         }
         let (bindings, outer, over, generic_fields) =
-            self.bind_iteration(&sequence_node, &sequence, &names);
+            self.bind_iteration(&sequence_node, &sequence, &names, true);
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
@@ -1924,6 +1931,13 @@ impl<'a> Typer<'a> {
                 })
             };
         }
+        // EXPR-17, GEN-7 I6: a connected field list is fixed even
+        // before the instance supplies the layout and hence its count.
+        let size = if generic_fields && category == Some(ValueCategory::Connection) {
+            Some(super::inference::unsaid())
+        } else {
+            size
+        };
         let ty = if pending
             || self.modes.graph() && !sequence_reported && size.is_none() && open(&sequence.ty)
         {

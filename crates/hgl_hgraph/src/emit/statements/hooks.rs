@@ -4,9 +4,7 @@
 
 use super::{Alternatives, Emitter, INDENT, Scope};
 use crate::emit::given::local_leaf;
-use crate::emit::nodes::OUT;
 use crate::emit::{losses, nullables, windows};
-use crate::runtime;
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
 
 impl Emitter<'_> {
@@ -85,10 +83,7 @@ impl Emitter<'_> {
                 }
                 if let Some(view) = self.passed_on(scope, value) {
                     let at = self.source_location(statement.at);
-                    text.push_str(&format!(
-                        "{indent}::{}::pass_on({OUT}, {view}, {at});\n",
-                        runtime::NAMESPACE
-                    ));
+                    text.push_str(&format!("{indent}{}\n", self.pass_on(&view, &at)));
                     return true;
                 }
                 let written = self.code_value(scope, value);

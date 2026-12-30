@@ -92,7 +92,9 @@ pub(crate) mod calls;
 // A call by what its callee names, and the choice between a pair (FN-4).
 mod call_reads;
 mod candidate_contracts;
-pub(crate) use candidate_contracts::check_candidate_contracts;
+#[cfg(test)]
+pub(crate) use candidate_contracts::take_core_searches;
+pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts};
 // The candidate of an operator a call selects (GEN-5).
 mod binds;
 mod candidates;
@@ -240,7 +242,7 @@ pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
 pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
-pub(crate) use operator_defaults::OperatorDefaultReads;
+pub(crate) use operator_defaults::{OperatorDefaultReads, omitted_fields};
 pub use part_equalities::PartEqualities;
 pub use services::InterfaceReads;
 pub(crate) use tables::BranchTables;

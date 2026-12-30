@@ -14,7 +14,7 @@ use super::unification::{
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
-    settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
+    settle_tuple_inputs, tuple_pack_bindings,
 };
 use crate::body::TokenSite;
 use crate::body::terms::Aggregate;
@@ -2654,10 +2654,7 @@ impl<'a> Typer<'a> {
         }
         // A pack that holds the caller's holds as many as that one
         // may (GEN-29a, GEN-32); another, as many as it captured.
-        let forwarded = pack
-            .forwarded_from
-            .is_some()
-            .then(|| tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program));
+        let forwarded = pack.forwarded_from.map(|_| self.call_pack_widths(&pack));
         let callback_names = names_pack(places.patterns.iter().copied(), generic.at).is_some();
         for (slot, input) in places.slots.iter().enumerate() {
             if input.type_pack == Some(pack.parameter) {
@@ -2680,7 +2677,10 @@ impl<'a> Typer<'a> {
                     .collect();
                 let length = match forwarded {
                     Some(caller) => {
-                        if !given.computed {
+                        let spread = input.pack == Some(Pack::Named)
+                            && self.env.inputs.pack_inputs.is_none()
+                            && list.spreads().next().is_some();
+                        if !given.computed && !spread {
                             self.check_written_out_count(list, &generic.name, caller, &sites);
                         }
                         caller.1.filter(|most| *most == caller.0)
@@ -2718,13 +2718,8 @@ impl<'a> Typer<'a> {
                     && !callback_names
                     && (given.computed || self.env.inputs.pack_inputs.is_none())
                 {
-                    pack.keys_forwarded |= self.forwards_named_spread(
-                        list,
-                        places.slots,
-                        &given.assigned,
-                        slot,
-                        &pack,
-                    );
+                    pack.keys_forwarded |=
+                        self.forwards_named_spread(list, places, &given.assigned, slot, &pack);
                 }
             }
         }
@@ -3141,6 +3136,24 @@ impl<'a> Typer<'a> {
         rejected
     }
 
+    /// GEN-17c, GEN-32. A tuple holding the caller's whole named pack
+    /// has the same width as the spread, including its required keys.
+    pub(super) fn call_pack_widths(&self, pack: &hir::TypePackArgument) -> (u64, Option<u64>) {
+        let signature = self.env.signature;
+        if let [Type::Parameter { at, .. }] = pack.types.as_slice()
+            && pack.forwarded_from == Some(*at)
+            && signature.parameters.iter().any(|input| {
+                input.pack == Some(Pack::Named)
+                    && input
+                        .type_pack(&signature.generics)
+                        .is_some_and(|index| signature.generics[index].at == *at)
+            })
+        {
+            return self.stated_widths(*at);
+        }
+        tuple_pack_cardinality(pack, &signature.generics, self.env.program)
+    }
+
     /// GEN-10: every length the enclosing tuple admits must fit the
     /// callee's pack, rather than counting one symbolic marker as one type.
     pub(super) fn check_tuple_pack(
@@ -3160,19 +3173,13 @@ impl<'a> Typer<'a> {
         pack: &hir::TypePackArgument,
         takes: Takes,
     ) -> bool {
-        if tuple_pack_fits(
-            pack,
-            generic,
-            &self.env.signature.generics,
-            self.env.program,
-        ) {
-            return true;
-        }
         let GenericKind::Pack { minimum, maximum } = generic.kind else {
             return true;
         };
-        let (lower, upper) =
-            tuple_pack_cardinality(pack, &self.env.signature.generics, self.env.program);
+        let (lower, upper) = self.call_pack_widths(pack);
+        if super::unification::widths_fit((lower, upper), (minimum, maximum)) {
+            return true;
+        }
         let code = match takes {
             Takes::Fields => codes::GENERIC_ARGUMENT_COUNT,
             Takes::Parameters => codes::PACK_CARDINALITY,
@@ -4366,6 +4373,82 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
         }
         (_, _, actual) => actual,
     }
+}
+
+/// GEN-2: a missing size needs a constant placeholder. Substituting a
+/// type for it would leave the callee's value parameter in the result.
+pub(super) fn unknown_argument(kind: &GenericKind) -> &'static Argument {
+    // The map borrows these placeholders just as it borrows supplied arguments.
+    static VALUE: std::sync::LazyLock<Argument> =
+        std::sync::LazyLock::new(|| Argument::Constant(unsaid()));
+    static TYPE: Argument = Argument::Type(Type::Unknown);
+    match kind {
+        GenericKind::Value(_) => &VALUE,
+        _ => &TYPE,
+    }
+}
+
+/// GEN-2: substitute supplied arguments and leave a hole of the right
+/// kind for each parameter that inference has yet to settle.
+pub(super) fn partial_bindings<'a>(
+    generics: &[GenericParameter],
+    found: &'a [Option<Argument>],
+) -> Vec<(Location, &'a Argument)> {
+    generics
+        .iter()
+        .zip(found)
+        .map(|(generic, value)| {
+            (
+                generic.at,
+                value
+                    .as_ref()
+                    .unwrap_or_else(|| unknown_argument(&generic.kind)),
+            )
+        })
+        .collect()
+}
+
+/// GEN-2, TYPE-10: in list<T, N>, supplying T alone must erase N.
+#[test]
+fn partial_bindings_replace_an_open_count_with_an_unknown_constant() {
+    use hgl_source::{SourceMap, Span};
+    let file = SourceMap::new().add("m.hgl", "T N").unwrap();
+    let parameter = |name: &str, start, kind| GenericParameter {
+        name: name.into(),
+        at: Location::new(file, Span::new(start, start + 1)),
+        kind,
+        inferred_list_size: false,
+        stated_types: None,
+        result_only: false,
+        keyed_by_name: false,
+    };
+    let item = parameter("T", 0, GenericKind::Type);
+    let count = parameter("N", 2, GenericKind::Value(Type::Scalar(Scalar::I64)));
+    let list = Type::List {
+        element: Box::new(Type::Parameter {
+            name: item.name.clone(),
+            at: item.at,
+        }),
+        size: Some(Constant {
+            text: count.name.clone(),
+            value: ConstantValue::Parameter {
+                name: count.name.clone(),
+                at: count.at,
+            },
+        }),
+    };
+    let found = [Some(Argument::Type(Type::Scalar(Scalar::F64))), None];
+    let map = partial_bindings(&[item, count], &found);
+    let Type::List {
+        element,
+        size: Some(size),
+    } = substitute_within(&list, &map)
+    else {
+        panic!("the sized list shape must survive substitution");
+    };
+    assert_eq!(*element, Type::Scalar(Scalar::F64));
+    // Unknown constants have no equality proof, even against themselves.
+    assert!(super::unification::is_unsaid(&size), "{size:?}");
 }
 
 /// The constant that stands for a generic value nothing has said

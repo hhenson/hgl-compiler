@@ -964,6 +964,33 @@ using EmptyRow = hgraph::TSL<hgraph::TS<i64>, 0>;
 using EmptyRows = hgraph::TSL<EmptyRow>;
 using EmptyRowsDelta = hglrt::endpoint_read<EmptyRows>::delta_type;
 
+/// Drop the only position and restore its empty value in one evaluation.
+/// The final size alone cannot tell the reader that the list ticked (TIME-7).
+template <class S>
+struct RestoreOnlyRow {
+    static constexpr auto name = "test::restore_only_row";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<S> out) {
+        using RowsValue = hglrt::schema_value_t<S>;
+        if (step.value() == 1) {
+            hglrt::publish(out, RowsValue{});
+        }
+        hglrt::publish(out, RowsValue(1));
+    }
+};
+
+using EmptyTuples = hgraph::TSL<hgraph::UnNamedTSB<>>;
+
+TEST_CASE_TEMPLATE("restoring the only empty row ticks the list alone (TIME-7, END-5)", S,
+                   EmptyRows, GrowingRows, EmptyTuples, Groups, Books) {
+    const auto& changes = changes_of<S, RestoreOnlyRow<S>>(Dense<i64>{0, 1});
+    REQUIRE(changes.size() == 2);
+    CHECK(changes.front().updated.contains(0));
+    CHECK(changes.back().updated.empty());
+    CHECK(changes.back().removed.empty());
+    CHECK_FALSE(changes.back().size_modified.has_value());
+}
+
 std::vector<std::pair<datetime, EmptyRowsDelta>> empty_rows_deltas;
 std::vector<std::pair<datetime, bool>> empty_row0_direct;
 std::vector<std::pair<datetime, bool>> empty_row0_saved;

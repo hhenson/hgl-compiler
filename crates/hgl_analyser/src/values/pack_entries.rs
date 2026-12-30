@@ -4,7 +4,6 @@
 
 use super::Typer;
 use super::constants::bound_constant_type;
-use super::fit::not_null;
 use super::read_state::BoundPack;
 use crate::body::{
     Term,
@@ -79,8 +78,6 @@ pub(super) struct ForwardedArgument {
     pub(super) source: SourceUse,
     /// The typed read of the entry in the enclosing instance.
     pub(super) value: Expr,
-    /// Whether the computed entry was a constant integer zero in its pass.
-    pub(super) constant_zero: bool,
 }
 
 impl<'a> Typer<'a> {
@@ -452,11 +449,10 @@ impl<'a> Typer<'a> {
             };
             if let Some(BoundPack::Entries(entries)) = self.flow.bound_packs().get(&local) {
                 let at = source.at();
-                forwarded.extend(entries.iter().map(|(key, entry)| ForwardedArgument {
+                forwarded.extend(entries.iter().map(|(key, entry, _)| ForwardedArgument {
                     key: key.clone(),
                     input: None,
                     source: source.clone(),
-                    constant_zero: false,
                     value: Expr {
                         kind: ExprKind::Local(*entry),
                         ty: self.flow.locals()[*entry].ty.clone(),
@@ -498,7 +494,6 @@ impl<'a> Typer<'a> {
                     key,
                     input: carried,
                     source: source.clone(),
-                    constant_zero: false,
                     value,
                 });
             }
@@ -536,19 +531,11 @@ impl<'a> Typer<'a> {
                     );
                     self.report_pack_branch(&source);
                     let value = self.read_source(&source, None);
-                    // ERR-12: a present nullable integer can supply the step.
-                    let integer = Type::Scalar(Scalar::I64);
-                    let constant_zero = not_null(Some(&value.ty)) == Some(&integer)
-                        && matches!(
-                            self.pack_pass_constant(&source, &value.ty, None),
-                            Ok(ConstantValue::Int(0))
-                        );
                     forwarded.push(ForwardedArgument {
                         key,
                         input: None,
                         source,
                         value,
-                        constant_zero,
                     });
                     self.flow.leave_pack_pass(outer);
                     // TYPE-18: the next entry may give the same query a different type.
