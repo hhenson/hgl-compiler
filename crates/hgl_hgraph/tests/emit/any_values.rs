@@ -670,8 +670,11 @@ impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
 abstract struct Shape {}
 struct Plain: Shape { n: i64 }
 struct Envelope<T>: Shape { item: T? }
-struct Holder<T> { value: Shape = Envelope<T>() }
-const fn choose<T>(value: Shape = Envelope<T>()) -> Shape => value
+struct Holder<T> {
+    sample: T
+    value: Shape = Envelope<T>()
+}
+const fn choose<T>(sample: T, value: Shape = Envelope<T>()) -> Shape => value
 const fn wrap(x: Shape) -> any => x
 const fn accepted(x: Shape) -> bool {
     let a = wrap(x)
@@ -681,17 +684,17 @@ const fn guarded<T>(x: T) -> bool
     expect accepted(Envelope<T>(item: x)) raises "numeric.out_of_range"
 => true
 test parameter_default {
-    assert accepted(choose<Grade>())
+    assert accepted(choose<Grade>(Grade(rank: 1)))
 }
 test field_default {
-    assert accepted(Holder<Grade>().value)
+    assert accepted(Holder<Grade>(sample: Grade(rank: 1)).value)
 }
 test guard {
     assert guarded(Grade(rank: 1))
 }
 test supplied {
-    assert accepted(choose<Grade>(Plain(n: 1)))
-    assert accepted(Holder<Grade>(value: Plain(n: 2)).value)
+    assert accepted(choose<Grade>(Grade(rank: 1), Plain(n: 1)))
+    assert accepted(Holder<Grade>(sample: Grade(rank: 1), value: Plain(n: 2)).value)
     assert guarded(3)
 }
 "#,
