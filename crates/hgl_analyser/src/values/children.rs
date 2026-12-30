@@ -1347,6 +1347,7 @@ impl<'a> Typer<'a> {
                     | ConstantValue::Parameter { .. }
                     | ConstantValue::Unary(..)
                     | ConstantValue::Binary(..)
+                    | ConstantValue::Choice(..)
                     | ConstantValue::Field(..)
                     | ConstantValue::Entry(..) => Step::Awaited,
                     value => self.step_named(ty, value)?,
@@ -2612,7 +2613,8 @@ impl<'a> Typer<'a> {
                         | ConstantValue::Field(..)
                         | ConstantValue::Entry(..)
                         | ConstantValue::Unary(..)
-                        | ConstantValue::Binary(..),
+                        | ConstantValue::Binary(..)
+                        | ConstantValue::Choice(..),
                     )
                     | Err(_) => deferred(),
                     Ok(_) => Vec::new(),

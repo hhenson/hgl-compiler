@@ -564,6 +564,19 @@ test audits_only_the_chosen_amount_field {
     assert !amount_field_changed<"currency">(before, after)
 }
 
+/** How many readings a batch holds for so many venues, two from each. */
+const fn readings_for(venues: i64) -> i64 => venues * 2
+
+const VENUES: i64 = 2
+
+/** A batch of one size that repeats a quiet market's reading. */
+const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
+
+test a_batch_size_is_computed_from_the_venues {
+    let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
+    assert mean(quiet) == 2.5
+}
+
 /** The leading label of an audit row: the name of its first value. */
 export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
     requires any key in arg_keys(Ts) { label == key } => label

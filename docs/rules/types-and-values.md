@@ -241,7 +241,10 @@ analyser: partial
   default or generic argument that reads it (UNIT-13, UNIT-8, GEN-8).
   Constant arithmetic and ordering cannot use a box's numeric payload.
   Constant equality distinguishes absence from a boxed typed null and
-  compares contained types, as do duplicate key checks (EXPR-9).
+  compares contained types, as do duplicate key checks (EXPR-9). A box that
+  a value function computes keeps its contained type through parameters,
+  `let`s and results. A choice of boxes with different contained types that
+  waits for an instance has no known comparison (GEN-8).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting

@@ -1674,6 +1674,7 @@ fn named_key(value: &ConstantValue) -> bool {
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             named_key(left) || named_key(right)
         }
+        ConstantValue::Choice(parts) => parts.iter().any(named_key),
         _ => false,
     }
 }

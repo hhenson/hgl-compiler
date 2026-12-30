@@ -130,6 +130,23 @@ impl Program {
             .unwrap_or_default()
     }
 
+    /// Whether `declaration` leaves its instances a use that its admission
+    /// deferred, or a part of an `expect` line that only an instance
+    /// settles (FN-20): each instance is then read, and says what it finds.
+    pub(crate) fn leaves_uses(&self, (module, declaration): (usize, usize)) -> bool {
+        let unit = &self.modules[module];
+        let owner = unit.declarations[declaration].typing_owner();
+        !self.deferred_in(owner).is_empty()
+            || unit
+                .expectations
+                .get(declaration)
+                .is_some_and(|lines| !lines.lines.is_empty())
+                && self
+                    .obligations((module, declaration))
+                    .iter()
+                    .any(|obligation| obligation.need == Need::Lines)
+    }
+
     /// [`Program::obligations`], read from the typed declaration.
     pub(crate) fn read_obligations(
         &self,
@@ -216,6 +233,44 @@ impl Program {
             Entry::ValueCheck,
             Need::Generics,
         );
+        if generic {
+            let left = line_entries(self, key);
+            found.extend(left.into_iter().map(|entry| Obligation {
+                origin: (owner, None),
+                entry,
+                at,
+                need: Need::Lines,
+            }));
+        }
         found
     }
+}
+
+/// What the `expect` lines of a generic `declaration` leave to its
+/// instances beside the calls each selects (FN-20): I5, an index a
+/// generic argument decides (GEN-21); and I8, a check that reads a
+/// constant one gives, a `switch` label (CTRL-6) or a pattern (FMT-3),
+/// or whether the declaration's failure is an `error`. A pack's entries
+/// are read by the forwarding walk (FN-19).
+fn line_entries(program: &Program, (module, declaration): (usize, usize)) -> Vec<Entry> {
+    let key = (module, declaration);
+    let Some(lines) = program.modules[module]
+        .expectations
+        .get(declaration)
+        .filter(|lines| !lines.lines.is_empty())
+    else {
+        return Vec::new();
+    };
+    let lines = lines.as_body();
+    let mut found = Vec::new();
+    if crate::values::has_dependent_index(program, key, &lines) {
+        found.push(Entry::ConstantIndex);
+    }
+    if crate::values::has_generic_value_label(&lines)
+        || crate::formatting::has_dependent_lines(program, key, &lines)
+        || crate::values::has_dependent_failure(program, key)
+    {
+        found.push(Entry::ValueCheck);
+    }
+    found
 }

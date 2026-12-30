@@ -634,13 +634,6 @@ impl<'a> Typer<'a> {
             pack: None,
             value,
         };
-        // GEN-7l: a retained input will bypass argument() below.
-        if let Some(value) = &value
-            && !unfitted
-            && forwarded.is_none()
-        {
-            self.check_constant_input(node, value, slot, takes);
-        }
         match value {
             Some(value) if forwarded.is_some() => {
                 given(self.fit_argument(value, slot, traced, takes))

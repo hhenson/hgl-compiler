@@ -65,8 +65,8 @@ pub(crate) use control::{
 };
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
-    MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
-    warn_unmatched,
+    MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
+    instance_name, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
@@ -74,6 +74,7 @@ mod anonymous;
 pub(crate) use anonymous::remap_locals;
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
+pub(crate) use application_views::declared_in_view;
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -186,6 +187,7 @@ pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
 use written::Written;
 mod modes;
+pub(crate) use expectations::has_dependent_failure;
 #[cfg(test)]
 pub(crate) use members::INDEX_VISITS;
 pub(crate) use members::has_dependent_index;
@@ -1435,12 +1437,15 @@ fn read_instance_body<'e>(
     })
 }
 
-/// Read the body as declared, leaving provisional call results unknown.
-/// Any calls still concrete in this reading have independent input types.
-fn independent_source_body(
+/// Read `part` of a declaration, its body or its `expect` lines as one body
+/// (FN-20), as declared, leaving the results of the calls at `unsettled`
+/// unknown. Any calls still concrete in this reading have independent input
+/// types. What it reports, the ordinary reading has told.
+fn independent_source(
     program: &Program,
     module: &Module,
     position: usize,
+    part: crate::body::Slot,
     unsettled: &HashSet<crate::body::Site>,
 ) -> Option<hir::Body> {
     let Detail::Callable(signature) = &module.details[position] else {
@@ -1467,7 +1472,12 @@ fn independent_source_body(
             found,
         )
     };
-    Typer::read(env, found.selecting, &mut diagnostics).body_at_phase(module.phases[position])
+    let phase = module.phases[position];
+    if part == crate::body::Slot::Body {
+        return Typer::read(env, found.selecting, &mut diagnostics).body_at_phase(phase);
+    }
+    let lines = Typer::from_env(env, found.selecting, &mut diagnostics).expectations(phase);
+    Some(lines.as_body())
 }
 
 /// FMT-3 and UNIT-13: retry only native module-constant patterns left
