@@ -1,0 +1,184 @@
+//! Statements of value functions, including concrete instances.
+
+use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
+use hgl_analyser::LocalKind;
+use hgl_analyser::hir::{ExprKind, LocalId, Stmt};
+use hgl_diagnostics::Location;
+
+/// What follows a call in statement position.
+#[derive(Debug, Clone, Copy)]
+pub enum Effect {
+    /// No result.
+    Void,
+    /// Discard the result.
+    Drop,
+    /// EXPR-18. Store the result in the first operand.
+    Store(LocalId),
+}
+
+/// TYPE-1. A compound call that can append in place.
+#[derive(Debug, Clone, Copy)]
+pub enum Append {
+    /// Independent pieces of text.
+    Text,
+    /// Bytes, with the site of a nullable receiver check if needed.
+    Bytes(Option<Location>),
+}
+
+/// What a loop evaluates before its first pass (CTRL-17).
+#[derive(Debug, Clone)]
+pub enum Over {
+    /// EXPR-16. Bounds in evaluation order.
+    Range {
+        /// Inclusive start.
+        from: Box<Value>,
+        /// Exclusive limit.
+        to: Box<Value>,
+    },
+    /// A list, set or dictionary.
+    Values {
+        /// The collection.
+        value: Box<Value>,
+        /// A temporary needs its own lifetime even without a snapshot.
+        temporary: bool,
+    },
+}
+
+/// CTRL-6. What follows the last unsuccessful comparison.
+#[derive(Debug, Clone)]
+pub enum Otherwise {
+    /// The written default.
+    Default(Block),
+    /// No other value is possible.
+    Covered,
+    /// Fail at the switch.
+    Unmatched,
+}
+
+impl Lower<'_> {
+    pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
+        let values = self.values();
+        Some(match statement {
+            Stmt::Declare { local, value } if self.body.locals[*local].kind == LocalKind::Var => {
+                K::Var {
+                    local: *local,
+                    value: value.as_ref().map(|v| values.value(v)),
+                }
+            }
+            Stmt::Assign {
+                local,
+                operator: None,
+                value,
+                ..
+            } => K::Set {
+                local: *local,
+                value: values.value(value),
+            },
+            Stmt::Assign { local, value, .. } => {
+                if let Some(parts) = self.optimisations?.text_append(self.program, statement) {
+                    K::Append {
+                        local: *local,
+                        kind: Append::Text,
+                        parts: parts.into_iter().map(|part| values.value(part)).collect(),
+                    }
+                } else if let Some(bytes) = crate::optimise::bytes_append(self.program, statement) {
+                    K::Append {
+                        local: *local,
+                        kind: Append::Bytes(bytes.nullable),
+                        parts: vec![values.value(bytes.more)],
+                    }
+                } else {
+                    // EXPR-18. Only this call's first operand is read last.
+                    let pending = &values.calls.pending.updating;
+                    let previous = pending.replace(true);
+                    let value = values.value(value);
+                    pending.set(previous);
+                    K::Do {
+                        value,
+                        effect: Effect::Store(*local),
+                    }
+                }
+            }
+            Stmt::While {
+                condition: Some(cond),
+                body,
+                ..
+            } => K::While {
+                cond: values.value(cond),
+                returning: crate::graphs::returning(Some(cond)),
+                body: self.block(body),
+            },
+            Stmt::For {
+                names,
+                sequence,
+                body,
+                ..
+            } => {
+                let (over, bind) = match &sequence.kind {
+                    ExprKind::Range { lower, upper } => (
+                        Over::Range {
+                            from: Box::new(values.value(lower)),
+                            to: Box::new(values.value(upper)),
+                        },
+                        Bind::Own,
+                    ),
+                    _ => (
+                        Over::Values {
+                            value: Box::new(values.value(sequence)),
+                            temporary: !self.refers(sequence),
+                        },
+                        if names.iter().any(|&id| self.copies.copied(id)) {
+                            Bind::Copy
+                        } else {
+                            Bind::Refer
+                        },
+                    ),
+                };
+                K::For {
+                    binds: names.iter().map(|&id| (id, bind)).collect(),
+                    over,
+                    body: self.block(body),
+                }
+            }
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                ..
+            } => {
+                // UNIT-12. A nested case can bind in the outer switch's scope.
+                let mut shared = hoisted.to_vec();
+                let mut reserve = Block::default();
+                for local in crate::choice::outliving(statement, &self.body.statements, hoisted) {
+                    shared.push(local);
+                    reserve.statements.push(Statement {
+                        at: self.body.locals[local].at,
+                        kind: K::Var { local, value: None },
+                    });
+                }
+                let arm = |body: &[Stmt]| self.actions(body, &shared);
+                K::Switch {
+                    reserve,
+                    on: values.value(selector),
+                    cases: cases
+                        .iter()
+                        .map(|case| (values.value(&case.label), arm(&case.body)))
+                        .collect(),
+                    otherwise: match default {
+                        Some(body) => Otherwise::Default(arm(body)),
+                        None if crate::graphs::switch_cases_cover(
+                            self.program,
+                            &selector.ty,
+                            cases,
+                        ) =>
+                        {
+                            Otherwise::Covered
+                        }
+                        None => Otherwise::Unmatched,
+                    },
+                }
+            }
+            _ => return None,
+        })
+    }
+}

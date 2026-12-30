@@ -32,7 +32,7 @@ use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
-use super::inference::{defaulted_argument, generic_value_place, mentions, unsaid};
+use super::inference::{Misfit, defaulted_argument, generic_value_place, mentions, unsaid};
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
@@ -824,7 +824,9 @@ impl<'r> Requested<'r> {
                     return Ok(None);
                 };
                 let resolved = generic_value_place(declared, &own, asked);
-                if let Some(Err(described)) = typer.unfit_default(&default, &resolved, declared) {
+                if let Some(Err(Misfit::Type(described))) =
+                    typer.unfit_default(&default, &resolved, declared)
+                {
                     let unfit = Unfit::Mismatch {
                         generic: index,
                         described,
@@ -833,7 +835,8 @@ impl<'r> Requested<'r> {
                     return Err(Box::new(unfit.diagnostic(public, at)));
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
-                let Some(why) = read.fault(&own, asked) else {
+                let known = (typer.env.program, &typer.constants);
+                let Some(why) = read.fault(&own, asked, known) else {
                     return Ok(defaulted_argument(
                         typer.env.program,
                         read.constant,
@@ -936,7 +939,8 @@ impl<'r> Requested<'r> {
                 }
                 let default = generic_default(typer.env.program, operator, generic)?;
                 let read = typer.read_default(&default, declared, (&theirs, all));
-                if read.fails(&theirs, all) {
+                let known = (typer.env.program, &typer.constants);
+                if read.fails(&theirs, all, known) {
                     // Preserve the failure for judged_defaults (GEN-2d.7).
                     return Some(Argument::Constant(unsaid()));
                 }
@@ -1457,19 +1461,21 @@ fn fill_defaults(
         let asked = || request.public_arguments(typer, implementation, found);
         // LEX-12: one that gives no constant is of no type to judge.
         if let Some(read) = typer.candidate_default_constant(implementation, generic, found, &asked)
-            && read.fault(&own, found) == Some(NoDefault::LeftOut)
+            && read.fault(&own, found, (typer.env.program, &typer.constants))
+                == Some(NoDefault::LeftOut)
         {
             return Some((read.constant, true));
         }
         let expected = generic_value_place(declared, &own, found);
         if !matches!(
             typer.unfit_default(&default, &expected, declared),
-            Some(Ok(_))
+            Some(Ok(_) | Err(Misfit::Repeats(_)))
         ) {
             return None;
         }
         let read = typer.candidate_default_constant(implementation, generic, found, &asked)?;
-        let fails = read.fails(&own, found);
+        let known = (typer.env.program, &typer.constants);
+        let fails = read.fails(&own, found, known);
         Some((read.constant, fails))
     };
     typer.settle_candidate_omitted(

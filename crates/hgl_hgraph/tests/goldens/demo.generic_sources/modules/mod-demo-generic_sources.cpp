@@ -68,7 +68,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl value_) { ::hglrt::window_push(out_, value_); });
+            [&out_](::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -167,7 +167,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::std::optional<::hgraph::Int> value_) { ::hglrt::publish_nullable(out_, value_); });
+            [&out_](::std::optional<::hgraph::Int> value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -239,7 +239,7 @@ void generic_sources_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {

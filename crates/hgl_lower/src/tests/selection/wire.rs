@@ -1177,3 +1177,94 @@ fn fixed_end(round: Round, square: Square) -> Shape {
         );
     }
 }
+
+/// EXPR-6, ERR-12: the guard owns the read even inside an argument,
+/// a projection, a conditional arm or the statements of a block.
+#[test]
+fn nested_payload_reads_select_a_child_graph() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+const fn positive(p: tuple<i64, i64>) -> bool => p[0] > 0
+fn field(q: Quote?) -> bool => q != null && q.bid > 3
+fn block_base(q: Quote?) -> bool => q != null && ({ q }).bid > 3
+fn chosen_base(c: bool, q: Quote?, r: Quote?) -> bool =>
+    q != null && (if c { r } else { q }).bid > 3
+fn negated(q: Quote?) -> bool => !(q == null) && q.bid > 3
+fn reversed(q: Quote?) -> bool => !(q != null) || q.bid > 3
+fn pair(x: i64?) -> bool => x != null && positive((x, 1))
+fn arm(c: bool, x: i64?) -> bool => x == null || (if c { x > 3 } else { false })
+fn inside(x: i64?) -> bool => x != null && ({
+    let greater = x > 3
+    greater
+})
+"#,
+    )]);
+    for name in [
+        "field",
+        "pair",
+        "arm",
+        "inside",
+        "block_base",
+        "chosen_base",
+        "negated",
+        "reversed",
+    ] {
+        let at = At::new(&program, name, 0);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
+            "{name}"
+        );
+    }
+}
+
+/// EXPR-6, CTRL-14: a selected operand cannot own an assignment.
+#[test]
+fn a_guarded_operand_that_rebinds_is_refused() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn change(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && ({
+        y = x + 1
+        y > 3
+    })
+}
+"#,
+    )]);
+    let at = At::new(&program, "change", 1);
+    let error = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap_err();
+    assert_eq!(error.reason, &crate::reasons::GUARDED_ASSIGNMENT);
+}
+
+/// ERR-12, EXPR-6: even without an intervening assignment, testing a
+/// var supplies no proof. The lifted operator keeps the contextual read.
+#[test]
+fn a_var_is_not_a_presence_guard() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn above(a: i64?) -> bool {
+    var x: i64? = a
+    return x != null && x > 3
+}
+"#,
+    )]);
+    let at = At::new(&program, "above", 1);
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+    assert!(
+        !run.steps
+            .iter()
+            .any(|step| matches!(step, Step::Selection(_)))
+    );
+    assert!(matches!(
+        run.steps.last(),
+        Some(Step::Wire(Wire {
+            what: Wired::Lifted { .. },
+            ..
+        }))
+    ));
+}

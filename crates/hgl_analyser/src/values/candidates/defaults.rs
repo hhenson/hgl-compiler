@@ -4,7 +4,7 @@
 use super::*;
 use crate::body::Term;
 use crate::body::terms::{Head, Operand, Predicate, Primitive, TermId};
-use crate::constant::{ConstantSubstitution, NoDefault};
+use crate::constant::{ConstantSubstitution, Constants, NoDefault, Repeated};
 use crate::substitution::Specialization;
 use crate::values::inference::generic_value_place;
 use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
@@ -200,9 +200,9 @@ pub(in crate::values) enum Read {
 pub(in crate::values) struct ReadDefault {
     /// The value it comes to, of the parameters it names.
     pub(in crate::values) constant: Constant,
-    /// Whether it fails whatever those are, read in the type the call
+    /// Why it has no value whatever those are, read in the type the call
     /// resolves: `9223372036854775807 + 1` is an `f64`, and no `i64`.
-    fails: bool,
+    failure: Option<NoDefault>,
     /// Whether it comes to no value where it is read (LEX-12), and that is
     /// because it reads a zoned datetime with no offset.
     left_out: bool,
@@ -453,6 +453,9 @@ impl Typer<'_> {
                     .default_expression_fits(trial, written, &default, resolved, true))
                 .then_some(false),
                 Ok(_) => None,
+                // EXPR-9: it is of the type, and repeats a member or a key
+                // in it. `judged_defaults` reports that at the call (GEN-2d).
+                Err(Fault::Duplicate { .. }) if names_parameter(declared) => None,
                 // LEX-12, GEN-2d.7: one that reads a zoned datetime with no
                 // offset has the call rejected for it where its value is
                 // required, whatever a `requires` reads.
@@ -728,25 +731,28 @@ impl Typer<'_> {
         } else {
             whole(&place).then_some(&place)
         };
-        // One that is not of that type is reported as such, not here.
         let mut unvalued = false;
         let mut read = |expected: Option<&Type>| {
-            let read = match self.typed_value(default.view(), expected) {
-                Ok(read) => read,
-                Err(fault) => {
-                    unvalued = fault == Fault::NotConstant;
-                    return None;
-                }
-            };
+            let read = (self.typed_value(default.view(), expected))
+                .inspect_err(|fault| unvalued = *fault == Fault::NotConstant)?;
             // Where the type is the declaration's, it is reported there.
             let fails = dependent && expected.is_some() && read.evaluation_failed();
-            let value = crate::constant::fit(read, expected, program).ok()?;
+            let value = crate::constant::fit(read, expected, program)?;
             unvalued = !crate::constant::worked_out(&value);
-            Some((value, fails))
+            Ok((value, fails.then_some(NoDefault::Fails)))
         };
-        let (mut value, fails) = read(expected)
-            .or_else(|| read(None).filter(|_| dependent))
-            .unwrap_or((ConstantValue::Unknown, false));
+        let (mut value, failure) = read(expected).unwrap_or_else(|fault: Fault| {
+            let nothing = (ConstantValue::Unknown, None);
+            if !dependent {
+                return nothing;
+            }
+            // EXPR-9: two that are one in the type the call gives.
+            if let Some(repeated) = Repeated::of(&fault) {
+                return (ConstantValue::Unknown, Some(NoDefault::Repeats(repeated)));
+            }
+            // One that is not of that type is reported as such, not here.
+            read(None).unwrap_or(nothing)
+        });
         let by_call = dependent || default.generic_reads(program).next().is_some();
         let left_out = unvalued && self.reads_left_out(default, &value, given);
         // LEX-12, ERR-9: one that no call decides is reported where it is
@@ -760,7 +766,7 @@ impl Typer<'_> {
                 text: constant_text(default),
                 value,
             },
-            fails,
+            failure,
             left_out: left_out && by_call,
             declared,
         }
@@ -865,7 +871,9 @@ impl Typer<'_> {
                 _ => None,
             }
         };
-        read.fails |= crate::constant::fails_when_given(&read.constant.value, &given);
+        let known = (self.env.program, &self.constants);
+        read.failure = (read.failure)
+            .or_else(|| crate::constant::default_failure(&read.constant.value, &given, known));
         read.constant.value = read.constant.value.substituted(&given);
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
@@ -931,7 +939,7 @@ impl Typer<'_> {
                      read: ReadDefault,
                      default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            let fault = read.fault(&own, found);
+            let fault = read.fault(&own, found, (program, &self.constants));
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
@@ -1419,8 +1427,13 @@ impl JudgedDefault {
 impl ReadDefault {
     /// GEN-2d, item 7: whether it gives no compile-time constant to a call
     /// that has `found` for the parameters at `own` it may name.
-    pub(in crate::values) fn fails(&self, own: &[Location], found: &[Option<Argument>]) -> bool {
-        self.fault(own, found).is_some()
+    pub(in crate::values) fn fails(
+        &self,
+        own: &[Location],
+        found: &[Option<Argument>],
+        known: (&Program, &Constants),
+    ) -> bool {
+        self.fault(own, found, known).is_some()
     }
 
     /// Why [`ReadDefault::fails`], where it does.
@@ -1428,24 +1441,26 @@ impl ReadDefault {
         &self,
         own: &[Location],
         found: &[Option<Argument>],
+        known: (&Program, &Constants),
     ) -> Option<NoDefault> {
-        if self.fails {
-            return Some(NoDefault::Fails);
-        }
-        self.fault_of_constant(own, found)
+        self.failure
+            .or_else(|| self.fault_of_constant(own, found, known))
     }
 
     /// [`ReadDefault::fault`] of the constant alone, short of a failure that
-    /// only the type the call resolves makes.
+    /// only the type the call resolves makes. An entry that repeats another
+    /// in that type is one of the constant's.
     pub(in crate::values) fn fault_of_constant(
         &self,
         own: &[Location],
         found: &[Option<Argument>],
+        known: (&Program, &Constants),
     ) -> Option<NoDefault> {
-        if default_fails(&self.constant, own, found) {
-            return Some(NoDefault::Fails);
-        }
-        self.left_out.then_some(NoDefault::LeftOut)
+        let given = crate::constant::given_to(own, found);
+        self.failure
+            .filter(|why| matches!(why, NoDefault::Repeats(_)))
+            .or_else(|| crate::constant::default_failure(&self.constant.value, &given, known))
+            .or_else(|| self.left_out.then_some(NoDefault::LeftOut))
     }
 
     /// GEN-2d, item 8: whether it is no compile-time constant whatever a

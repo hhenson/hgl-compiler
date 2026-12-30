@@ -18,6 +18,8 @@
 //! | `ok(quote)` of a connection (ERR-15) | a read node, whose input is `InputValidity::Unchecked`: it publishes the value `::hglrt::whole_if_held(input_)` gives as a success, and where that gives none clears its output and fails nothing |
 //! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
+//! | A call that may return a designation: a `ref` result, or a graph that gives on one, an argument, a part of one or a selection (ERR-7, FN-16) | the graph of the call gives it apart, `::hglrt::designating<S>(wiring_, value)`, and a `REF` input given `seen.value` takes it (`::hglrt::designated`) |
+//! | A call whose only designations are those of its arguments, `capture(same, price)` (ERR-8, FN-16) | `passes_designation` in its graph says which: the runtime keeps the designation apart only where one of them is given a reference, so `.value` of an ordinary argument is the boundary's own output |
 //! | A temporal value of `error`, of `result<T, error>` | `TS<::hglrt::error>`, which includes private source locations; `TS<::hglrt::result<T>>`, a `std::expected` registered with hgraph as an atomic (`<hglrt/capture.h>`) |
 //! | A cell of a trace of either (TST-5) | the value, `::hglrt::result<::hgraph::Int>{...}`, compared by its own equality, which excludes an error's provenance |
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
@@ -605,6 +607,8 @@ impl Emitter<'_> {
         let mut references = Vec::new();
         let mut designations = Vec::new();
         let mut value_watches = Vec::new();
+        let mut unwatched = Vec::new();
+        let mut passed = Vec::new();
         // UNIT-12: an anonymous function may capture two configurations of
         // one name (FN-14, #3053), each a scalar of the child under its own.
         let labels =
@@ -663,13 +667,25 @@ impl Emitter<'_> {
                 )?;
                 (port.argument, port.written, port.designation)
             };
-            let snapshot = sequenced && !printer.holds(&input.from);
+            // EXPR-2: an argument asked about its route is evaluated once.
+            let asked =
+                routes.chosen.contains(&index) && !matches!(input.from, Ok(Operand::Local { .. }));
+            let snapshot = (sequenced || asked) && !printer.holds(&input.from);
             let argument = if snapshot {
                 Printer::hold(self, scope, "argument", "auto", argument)
             } else {
                 argument
             };
+            // Where the child has the designation of the input: its own port, or
+            // the one apart, after every input.
+            let mut place = index;
             if let Some((parameter, reference)) = designation {
+                place = capture.inputs.len() + designations.len();
+                // ERR-8.3: an ordinary argument restarts the part on its value's
+                // ticks. The designation beside it is only the child's transport.
+                if input.restart_on_value {
+                    unwatched.push(format!("index == {place}"));
+                }
                 // EXPR-2: a designation with no port of its own is the
                 // argument as it was evaluated.
                 let reference = match reference {
@@ -679,6 +695,25 @@ impl Emitter<'_> {
                 };
                 designations.push((parameter, reference));
             }
+            if routes.passed.contains(&index) {
+                passed.push(format!("index == {place}"));
+            }
+            let written = if routes.chosen.contains(&index) {
+                // CTRL-13, FN-16: whether the argument has ticks of its own is
+                // known where it is wired.
+                let own = names::temporary("own", self.temporary());
+                let label = names::string(&format!("own_{index}_"));
+                let library = runtime::NAMESPACE;
+                designations.push((
+                    format!("[[maybe_unused]] ::hgraph::Scalar<{label}, bool> {own}"),
+                    format!("::{library}::has_own_ticks({argument})"),
+                ));
+                format!(
+                    "::{library}::captured_argument({WIRING}, {name}, {written}, {own}.value())"
+                )
+            } else {
+                written
+            };
             outer.push(argument);
             given.push((index, written));
         }
@@ -687,15 +722,33 @@ impl Emitter<'_> {
             parameters.push(parameter);
             outer.push(argument);
         }
-        let result = if let [Output::Returned(ty)] = capture.child.gives.as_slice() {
-            let schema = self.temporal_schema(ty, capture.at)?;
-            format!("::hgraph::Port<{schema}>")
+        let returned = match capture.child.gives.as_slice() {
+            [Output::Returned(ty)] => Some((ty, self.temporal_schema(ty, capture.at)?)),
+            _ => None,
+        };
+        let result = match &returned {
+            Some((_, schema)) => format!("::hgraph::Port<{schema}>"),
+            None => "void".to_string(),
+        };
+        // ERR-7, FN-16: a call that may return a designation gives it to the
+        // boundary beside its value.
+        let demand = if routes.returned {
+            Demand::Projected
         } else {
-            "void".to_string()
+            Demand::Ordinary
         };
         let (before, inner) =
-            Printer::callback(self, scope, (producers, call), &given, &references);
-        let statement = if call.gives.is_some() {
+            Printer::callback_for(self, scope, (producers, call), &given, &references, demand);
+        let inner = match (&returned, inner.reference) {
+            (Some((_, schema)), reference) if routes.returned => {
+                let ports = [Some(WIRING.to_string()), Some(inner.value), reference];
+                let ports: Vec<_> = ports.into_iter().flatten().collect();
+                let library = runtime::NAMESPACE;
+                format!("::{library}::designating<{schema}>({})", ports.join(", "))
+            }
+            _ => inner.value,
+        };
+        let statement = if returned.is_some() {
             format!("return {inner};")
         } else {
             format!("{inner};")
@@ -703,20 +756,32 @@ impl Emitter<'_> {
         let name = names::temporary("captured", self.temporary());
         let graph = &program.modules[self.module].path;
         let line = self.line_of(at);
-        let watches = if value_watches.is_empty() {
-            String::new()
-        } else {
+        let told = |name: &str, indices: &[String]| {
+            if indices.is_empty() {
+                return String::new();
+            }
             format!(
-                "{INDENT}static constexpr bool capture_watches_value(std::size_t index) {{ return {}; }}\n",
-                value_watches.join(" || ")
+                "{INDENT}static constexpr bool {name}(std::size_t index) {{ return {}; }}\n",
+                indices.join(" || ")
             )
+        };
+        let watches = [
+            told("capture_watches_value", &value_watches),
+            told("capture_ignores", &unwatched),
+            told("passes_designation", &passed),
+        ]
+        .concat();
+        let designates = if routes.returned {
+            format!("{INDENT}static constexpr bool returns_designation = true;\n")
+        } else {
+            String::new()
         };
         let text = format!(
             "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph hgraph's\n\
              // `try_except_` evaluates as its child.\n\
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
-             {watches}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
+             {watches}{designates}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:capture({callee_name})")),
             parameters.join(", ")
         );
@@ -777,11 +842,16 @@ impl Emitter<'_> {
             }
             let reference = names::temporary("ref", self.temporary());
             parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
-            references.push((index, format!("{reference}.as<{schema}>()")));
+            let written = if routes.chosen.contains(&index) {
+                reference.clone()
+            } else {
+                references.push((index, format!("{reference}.as<{schema}>()")));
+                name.to_string()
+            };
             let parameter = format!("[[maybe_unused]] ::hgraph::Port<{refs}> {reference}");
             return Some(CapturePort {
                 argument: ports.value,
-                written: name.to_string(),
+                written,
                 designation: Some((parameter, ports.reference)),
             });
         }
@@ -842,26 +912,6 @@ pub(super) struct Lifting;
 impl Family for Lifting {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         atomic(emitter, ty).map(|written| format!("::hgraph::TS<{written}>"))
-    }
-
-    // TIME-1: the read is checked when it runs, and fails with
-    // `value.unset_read` where it is not admitted.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        atomic(emitter, ty)?;
-        Some(format!("::{}::checked_value({view})", runtime::NAMESPACE))
-    }
-
-    // ERR-2: "Temporal outcomes publish atomically, including repeats":
-    // the whole value, whose delta is itself.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        atomic(emitter, ty)?;
-        Some(format!("{view}.set({value});"))
     }
 
     // END-3: an atomic's delta is the value published, as a scalar's is.

@@ -150,7 +150,7 @@ fn a_lifted_calls_omitted_defaults_are_configuration() {
         "{twice}"
     );
     assert!(
-        twice.contains("::hgl::m_hgl::m_::summed_hgl(::hglrt::checked_value(a_hgl), b_hgl.value(), c_hgl.value(), ::std::nullopt, e_hgl.value())"),
+        twice.contains("::hgl::m_hgl::m_::summed_hgl(::hglrt::checked_whole(a_hgl), b_hgl.value(), c_hgl.value(), ::std::nullopt, e_hgl.value())"),
         "{twice}"
     );
     // Each default may fail: each is held, `b` before `c`, after the
@@ -257,15 +257,15 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
         "{unit}"
     );
     assert!(
-        unit.contains("::hgl::m_hgl::m_::pick_hgl(::hglrt::checked_value(x_hgl), y_hgl.value())"),
+        unit.contains("::hgl::m_hgl::m_::pick_hgl(::hglrt::checked_whole(x_hgl), y_hgl.value())"),
         "{unit}"
     );
     assert!(
-        unit.contains("::hgl::m_hgl::m_::chosen_hgl(::hglrt::checked_value(x_hgl), y_hgl.value())"),
+        unit.contains("::hgl::m_hgl::m_::chosen_hgl(::hglrt::checked_whole(x_hgl), y_hgl.value())"),
         "{unit}"
     );
     assert!(
-        unit.contains("::hgl::m_hgl::m_::blocky_hgl(::hglrt::checked_value(a_hgl), b_hgl.value())"),
+        unit.contains("::hgl::m_hgl::m_::blocky_hgl(::hglrt::checked_whole(a_hgl), b_hgl.value())"),
         "{unit}"
     );
     // The default is evaluated where the graph is built: a result read as
