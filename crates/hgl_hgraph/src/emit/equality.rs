@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::PartEqualities;
-use hgl_analyser::hir::{Answer, Callee, ExprKind};
+use hgl_analyser::hir::{Answer, Callee, Expr, ExprKind};
 use hgl_analyser::{
     DeclarationKind, Detail, NamedKind, PartEquality, Program, Role, TestCandidateScope, Type,
 };
@@ -139,6 +139,25 @@ impl Emitter<'_> {
         }
         self.piece.boxes.push((at, ty.clone()));
         true
+    }
+
+    /// GEN-8, TYPE-8: true where the analyser made this comparison of two
+    /// boxes from a compile-time argument. Both operands then stand at the
+    /// argument's one place, which two written operands never do. It carries
+    /// no candidate view, as every caller of the instance shares it.
+    pub(super) fn compares_argument_boxes(left: &Expr, right: &Expr) -> bool {
+        let boxed = |ty: &Type| {
+            *ty == Type::Scalar(hgl_analyser::Scalar::Any) || hgl_lower::types::is_nullable_any(ty)
+        };
+        left.at == right.at && boxed(&left.ty) && boxed(&right.ty)
+    }
+
+    /// OPS-2, TST-1, UNIT-14: whether such a comparison may be the box's own
+    /// `==`: no candidate in view is declared for `any?` or `any`. Each entry
+    /// that reaches it asks again in its own view, as it does for a box.
+    pub(super) fn check_argument_boxes(&mut self, at: Location) -> bool {
+        let any = Type::Scalar(hgl_analyser::Scalar::Any);
+        self.check_boxed_equality(&Type::Nullable(Box::new(any)), at)
     }
 }
 
@@ -250,6 +269,11 @@ impl<'a> Boxes<'a> {
                 continue;
             }
             if self.lookup.needs_equality_check(&part, view.scope) {
+                // An `any?` is never boxed whole: it is compared
+                // (`check_argument_boxes`).
+                if hgl_lower::types::is_nullable_any(ty) {
+                    return Some(reasons::with(&reasons::COMPARED_BOXES, &[&part]).to_string());
+                }
                 return Some(reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]).to_string());
             }
             let children = if let Type::Named {
@@ -483,15 +507,6 @@ impl Emitter<'_> {
         payload: &Type,
         (scope, at): (Option<TestCandidateScope>, Location),
     ) -> Written {
-        // TYPE-8, GEN-8: a comparison that a compile-time argument makes of
-        // two boxes has no selection recorded. Where core's `==` is the one
-        // selected for `any`, it is the box's own, which C++'s is.
-        if *payload == Type::Scalar(hgl_analyser::Scalar::Any)
-            && self.program.equality(payload, scope).is_none()
-            && !self.equality.lookup.needs_equality_check(payload, scope)
-        {
-            return Written::Same;
-        }
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
         let compared = Type::Nullable(Box::new(payload.clone()));
         let mut comparison = Comparison::new(scope, at);
