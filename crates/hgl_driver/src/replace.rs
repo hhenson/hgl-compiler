@@ -658,15 +658,26 @@ mod tests {
         "export fn applied(g: const fn(i64) -> i64, const n: i64) -> i64 {\n",
         "    yield 1s: g(n)\n",
         "}\n",
+        "export enum Side { buy, sell }\n",
+        "export fn tagged<T, const TAG: Side = Side.buy>(const value: T) -> T {\n",
+        "    yield 1s: value\n",
+        "}\n",
+        "export fn listed<T, const TAGS: list<Side> = [Side.buy]>(const value: T) -> T {\n",
+        "    yield 1s: value\n",
+        "}\n",
+        "export fn kinded<T, const KIND: Type = type(Side.buy)>(const value: T) -> T {\n",
+        "    yield 1s: value\n",
+        "}\n",
     );
 
     /// The statements of an application that ends with the lines
     /// `statements`, once `arguments` and `config` are replaced in them:
-    /// each line after its `use` and its constant, joined by ` / `. Or
+    /// each line after its `use`s and its constant, joined by ` / `. Or
     /// the message that says why they are not.
     fn rewritten(statements: &str, arguments: &[&str], config: &[&str]) -> Result<String, String> {
         let application = format!(
-            "application demo.app\nuse demo.ticks::{{counted, once, echo, square, applied}}\n\
+            "application demo.app\nuse demo.ticks::{{counted, once, echo, square, applied, \
+             tagged, listed, kinded}}\nuse demo.ticks as market\n\
              const opening: datetime = @2026-01-05T09:30:00Z\n{statements}\n"
         );
         let mut sources = SourceMap::new();
@@ -710,7 +721,7 @@ mod tests {
             inferred_generics(&files, &program, "demo.app").as_ref(),
             Limits::DEFAULT,
         )
-        .map(|(_, text, _)| text.lines().skip(3).collect::<Vec<_>>().join(" / "))
+        .map(|(_, text, _)| text.lines().skip(4).collect::<Vec<_>>().join(" / "))
     }
 
     /// RUN-2: "replace an argument of its entry": the value the
@@ -862,6 +873,32 @@ mod tests {
             rewritten("eval echo<i64>(value: 3)", &["value=4"], &[]).unwrap(),
             "eval echo<i64>(value: (4))"
         );
+    }
+
+    /// UNIT-2, TYPE-7, TYPE-18: a value argument is written as source of the
+    /// application's file: an enum's member through the module's alias, alone
+    /// and in a list, and a type as an expression of `Type`.
+    #[test]
+    fn inferred_value_arguments_are_source() {
+        for (entry, generics) in [
+            ("tagged", "market::Side, market::Side.buy"),
+            ("listed", "market::Side, [market::Side.buy]"),
+            (
+                "kinded",
+                "market::Side, type({ var type_argument: market::Side / type_argument })",
+            ),
+        ] {
+            let written = rewritten(
+                &format!("eval {entry}(market::Side.buy)"),
+                &["value=.sell"],
+                &[],
+            )
+            .unwrap();
+            assert_eq!(written, format!("eval {entry}<{generics}>((.sell))"));
+            // The analyser accepts it, and it infers nothing more.
+            let again = rewritten(&written.replace(" / ", "\n"), &[], &[]).unwrap();
+            assert_eq!(again, written);
+        }
     }
 
     /// A replacement names a parameter of the entry or a field of the

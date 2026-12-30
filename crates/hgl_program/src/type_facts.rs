@@ -14,7 +14,7 @@ use hgl_diagnostics::Location;
 
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type,
+    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -920,23 +920,37 @@ pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 // FMT-5: display names are not identity keys. In particular an enum
 // member has its declared type's name, just as a named type does; the
 // module identity remains in ConstantValue::key for equality.
-fn value_spelling(value: &ConstantValue) -> Option<String> {
+//
+// With `alias` the text is source for a file with those module aliases
+// (UNIT-2): an enum's name is qualified as a named type's is, and a type is
+// written as an expression of `Type`.
+fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<String> {
+    let one = |value: &'a ConstantValue| value_spelling(value, alias);
     Some(match value {
-        ConstantValue::Boxed(_, value, _) => value_spelling(value)?,
+        ConstantValue::Boxed(_, value, _) => one(value)?,
+        // TYPE-18: `type(e)` takes an expression and evaluates nothing of it.
+        // An unassigned local is one of any type. LEX-5: the line break ends
+        // its declaration.
+        ConstantValue::Type(ty) if alias.is_some() => format!(
+            "type({{ var type_argument: {}\ntype_argument }})",
+            ty.with_aliases(alias)
+        ),
         ConstantValue::Type(ty) => ty.canonical_spelling(),
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
         ConstantValue::Member(member) => match &member.of {
-            Some(EnumOf { written, .. }) => format!(
-                "{}.{}",
-                written.rsplit("::").next().unwrap_or(written),
-                member.name
-            ),
+            Some(EnumOf { written, declared }) => {
+                let name = written.rsplit("::").next().unwrap_or(written);
+                match alias.and_then(|alias| alias(declared.0, name)) {
+                    Some(prefix) => format!("{prefix}::{name}.{}", member.name),
+                    None => format!("{name}.{}", member.name),
+                }
+            }
             None => format!(".{}", member.name),
         },
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             let text = values
                 .iter()
-                .map(value_spelling)
+                .map(one)
                 .collect::<Option<Vec<_>>>()?
                 .join(", ");
             if matches!(value, ConstantValue::List(_)) {
@@ -946,14 +960,13 @@ fn value_spelling(value: &ConstantValue) -> Option<String> {
             }
         }
         ConstantValue::Set(values, _) => {
-            let members = values.iter().map(value_spelling);
+            let members = values.iter().map(one);
             // `{,}` is the empty set, and `{1,}` a set of one (EXPR-9).
             let text = members.collect::<Option<Vec<_>>>()?.join(", ");
             format!("{{{text}{}}}", if values.len() < 2 { "," } else { "" })
         }
         ConstantValue::Dict(_, _) => {
-            let entry =
-                |(key, of)| Some(format!("{}: {}", value_spelling(key)?, value_spelling(of)?));
+            let entry = |(key, of)| Some(format!("{}: {}", one(key)?, one(of)?));
             match value.entries().map(entry).collect::<Option<Vec<_>>>()? {
                 entries if entries.is_empty() => "{:}".to_string(),
                 entries => format!("{{{}}}", entries.join(", ")),
@@ -968,7 +981,7 @@ impl ConstantValue {
     /// `duration` in its largest units, a `str` as a literal. `None` for
     /// one not valued, as [`ConstantValue::key`].
     pub fn canonical_spelling(&self) -> Option<String> {
-        value_spelling(self)
+        value_spelling(self, None)
     }
 }
 
@@ -1008,7 +1021,13 @@ fn duration_spelling(microseconds: i64) -> String {
 /// path, so a diagnostic writes the same constant text a `Type`'s
 /// conversion does.
 pub(crate) fn constant_spelling(constant: &Constant) -> String {
-    value_spelling(&constant.value).unwrap_or_else(|| constant.text.clone())
+    constant_spelling_with(constant, None)
+}
+
+/// [`constant_spelling`], as source for a file with the module aliases
+/// `alias` where it is given (UNIT-2).
+pub(crate) fn constant_spelling_with<'a>(constant: &'a Constant, alias: TypeAlias<'a>) -> String {
+    value_spelling(&constant.value, alias).unwrap_or_else(|| constant.text.clone())
 }
 
 impl Type {

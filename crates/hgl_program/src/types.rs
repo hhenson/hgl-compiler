@@ -1266,10 +1266,10 @@ impl Argument {
     ) -> fmt::Result {
         match self {
             Argument::Type(argument) => argument.fmt_with_aliases(f, alias),
-            Argument::Constant(Constant {
-                value: ConstantValue::Type(ty),
-                ..
-            }) if alias.is_some() => ty.fmt_with_aliases(f, alias),
+            // With `alias` this is source for a file with those module
+            // aliases (UNIT-2): an enum is qualified by them, and a `Type`
+            // value is a `type(...)` expression. Without it, this is the
+            // display text.
             // TYPE-18, FMT-5: a constant argument of a type is written
             // by its canonical value, the spelling a Type's conversion
             // gives (`Type::canonical_spelling`), not by the expression
@@ -1277,7 +1277,7 @@ impl Argument {
             // `W<5m>`. The source text remains the fallback
             // where no value is known (UNIT-13).
             Argument::Constant(argument) => {
-                f.write_str(&crate::type_facts::constant_spelling(argument))
+                f.write_str(&crate::type_facts::constant_spelling_with(argument, alias))
             }
             Argument::NoResult => write!(f, "none"),
         }
@@ -1285,7 +1285,7 @@ impl Argument {
 }
 
 // The absence of a source scope selects the ordinary diagnostic spelling.
-type TypeAlias<'a> = Option<&'a dyn Fn(usize, &str) -> Option<&'a str>>;
+pub(crate) type TypeAlias<'a> = Option<&'a dyn Fn(usize, &str) -> Option<&'a str>>;
 
 /// A type as HGL writes it: `list<Quote, 3>`. A named type is written by
 /// its declared name alone, whatever alias the source used.
@@ -1457,7 +1457,7 @@ impl Type {
             Type::Unknown => f.write_str("_"),
         }
     }
-    fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
+    pub(crate) fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
         fmt::from_fn(move |f| self.fmt_with_aliases(f, alias))
     }
 }
