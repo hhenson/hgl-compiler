@@ -43,8 +43,8 @@ use crate::body::{BodyStore, OwnerId, TermKey};
 use crate::formatting;
 use crate::hir::{self, Argument, Body, Callee, Expr, ExprKind};
 use crate::program::{
-    Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, PatternKey, PendingPattern,
-    Phase, Program, ReportedPart, Role,
+    Declaration, DeclarationKind, DirectAnonymous, Module, PatternKey, PendingPattern, Phase,
+    Program, ReportedPart, Role,
 };
 pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;

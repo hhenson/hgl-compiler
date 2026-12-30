@@ -13,7 +13,6 @@ use super::read_state::{self, Expected};
 use super::readings::plain;
 use crate::RESULT_FORMS;
 use crate::hir;
-use crate::instance::InstanceReads;
 use crate::program::OperatorRef;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
