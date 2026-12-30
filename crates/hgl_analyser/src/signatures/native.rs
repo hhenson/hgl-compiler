@@ -453,8 +453,8 @@ fn same_constraints(
         .into_iter()
         .filter_map(|relation| constraint(program, part, relation, &constants))
         .collect();
-    normalize_members(&mut left, public.1);
-    normalize_members(&mut right, part.1);
+    normalize_types(&mut left, public.1);
+    normalize_types(&mut right, part.1);
     let renamed = generic_renaming(public.1, part.1);
     let map: Vec<_> = renamed
         .iter()
@@ -465,29 +465,54 @@ fn same_constraints(
     })
 }
 
-/// NATIVE-2, GEN-3: an equality fixes a type before a membership set
-/// loses duplicates. Keep the equality itself as a binding constraint.
-fn normalize_members(constraints: &mut [Constraint], signature: &Signature) {
-    let bindings: Vec<_> = constraints
-        .iter()
-        .filter_map(|atom| {
-            let Constraint::Types(slot, types, Predicate::Equal) = atom else {
-                return None;
+/// NATIVE-2, GEN-3: a successful equality or singleton membership
+/// fixes a type for the other tests. Keep each predicate intact as only
+/// equality offers a binding. Each further pass settles at least one slot.
+fn normalize_types(constraints: &mut [Constraint], signature: &Signature) {
+    let mut fixed: Vec<Option<Argument>> = vec![None; signature.generics.len()];
+    loop {
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(&fixed)
+            .filter_map(|(parameter, argument)| Some((parameter.at, argument.as_ref()?)))
+            .collect();
+        for atom in constraints.iter_mut() {
+            let Constraint::Types(_, members, _) = atom else {
+                continue;
             };
-            let [ty] = types.as_slice() else { return None };
-            ty.identity()?;
-            Some((signature.generics[*slot].at, Argument::Type(ty.clone())))
-        })
-        .collect();
-    let map: Vec<_> = bindings.iter().map(|(at, arg)| (*at, arg)).collect();
-    for atom in constraints {
-        if let Constraint::Types(_, members, Predicate::Membership) = atom {
             for member in members {
                 let resolved = substitute_within(member, &map);
                 if let Some(ty) = crate::substitution::without_strip_null(resolved, true) {
                     *member = ty;
                 }
             }
+        }
+        let mut changed = false;
+        for atom in constraints.iter() {
+            match atom {
+                Constraint::Types(slot, types, Predicate::Equal | Predicate::Membership)
+                    if fixed[*slot].is_none()
+                        && let Some(ty) = types.first()
+                        && ty.identity().is_some()
+                        && types.iter().all(|other| same_type(ty, other) == Some(true)) =>
+                {
+                    fixed[*slot] = Some(Argument::Type(ty.clone()));
+                    changed = true;
+                }
+                Constraint::Pair(a, b, true) => {
+                    for (to, from) in [(*a, *b), (*b, *a)] {
+                        if fixed[to].is_none() && fixed[from].is_some() {
+                            fixed[to] = fixed[from].clone();
+                            changed = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            break;
         }
     }
 }

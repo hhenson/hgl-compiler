@@ -1007,7 +1007,9 @@ impl<'a> Scan<'a> {
                 if let Some(Given::Constant(value)) = bindings.get(*parameter)
                     && let ExprKind::StaticCallable(target) = &value.kind
                 {
-                    self.call(value, target, &[], &[]);
+                    // FN-17, UNIT-8: only omitted arguments use defaults.
+                    // Forwarded callbacks still refer to the caller's slots.
+                    self.call(value, target, arguments, bindings);
                 }
             } else {
                 self.unknown();

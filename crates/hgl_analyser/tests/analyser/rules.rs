@@ -2207,3 +2207,51 @@ fn native_normalized_members() {
         }
     }
 }
+
+/// NATIVE-2, GEN-3: normalized types also occur in comparisons and
+/// singleton membership restrictions. A genuinely different test still fails.
+#[test]
+fn normalized_type_tests() {
+    for (bound, member) in [
+        ("i64?", "strip_null(U)"),
+        ("i64", "atomic<U>"),
+        ("i64", "delta<U>"),
+    ] {
+        let renamed = member.replace('U', "B");
+        let closed = member.replace('U', bound);
+        let checked = check(&[
+            (
+                "interface.hgl",
+                &format!(
+                    "module m
+native const fn eq<T,U>(a: T, b: U) -> i64 requires U == {bound} && T == {member}
+native const fn ne<T,U>(a: T, b: U) -> i64 requires U == {bound} && T != {member}
+native const fn one<T,U>(a: T, b: U) -> i64 requires U in {{{bound}}} && T in {{{member}, i64}}
+native const fn direct<T>(a: T) -> i64 requires T == {closed}
+native const fn wrong<T,U>(a: T, b: U) -> i64 requires U == {bound} && T != {member}
+native const fn chain<T,U,V>(a: T, b: U, c: V) -> i64 requires T == {member} && V == U && V == {bound}
+"
+                ),
+            ),
+            (
+                "provider.hgl",
+                &format!(
+                    "module m part provider
+native const fn eq<A,B>(a: A, b: B) -> i64 requires A == i64 && B == {bound} {{}}
+native const fn ne<A,B>(a: A, b: B) -> i64 requires B == {bound} && A != i64 {{}}
+native const fn one<A,B>(a: A, b: B) -> i64 requires B in {{{bound}}} && A in {{{renamed}}} {{}}
+native const fn direct<A>(a: A) -> i64 requires A == i64 {{}}
+native const fn wrong<A,B>(a: A, b: B) -> i64 requires B == {bound} && A != str {{}}
+native const fn chain<A,B,C>(a: A, b: B, c: C) -> i64 requires C == {bound} && B == C && A == i64 {{}}
+"
+                ),
+            ),
+        ]);
+        assert_eq!(
+            checked.summary(),
+            ["provider.hgl:6:17 name/native.signature NATIVE-2"],
+            "{}",
+            checked.report
+        );
+    }
+}

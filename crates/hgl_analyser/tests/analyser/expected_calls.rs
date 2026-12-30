@@ -866,3 +866,78 @@ const fn use_all(cb: const fn(i64) -> bool) -> i64 =>
         ]
     );
 }
+
+/// FN-20, TYPE-8, TYPE-14 distinguish absent boxes and generic payloads.
+#[test]
+fn boxed_optional_and_generic_values() {
+    let source = r#"const OPT: i64? = null
+const fn absent(a: any?) -> i64
+    expect a == null raises "order.lot"
+=> 1
+const fn present(a: any?) -> i64
+    expect a != null raises "order.price"
+=> 1
+const fn same_as<const N: any>(a: any) -> i64
+    expect a == N raises "order.lot"
+=> 1
+const fn both<const M: any, const N: any>() -> i64
+    expect M == N raises "order.price"
+=> 1
+const fn optional() -> i64 => absent(OPT) + present(OPT)
+const fn one() -> i64 => same_as<1>(1) + same_as<1>(1.0)
+const fn two() -> i64 => both<1, 1.0>() + both<1, 1>()
+const SOME: i64? = 1
+const fn payload(a: any?, b: any?) -> i64
+    expect a == b raises "order.lot"
+=> 1
+const fn values() -> i64 => payload(SOME, 1) + payload(SOME, 1.0)
+"#;
+    assert_eq!(
+        found(source),
+        [
+            "14 constraint/order.price present(OPT)",
+            "15 constraint/order.lot same_as<1>(1.0)",
+            "16 constraint/order.price both<1, 1.0>()",
+            "21 constraint/order.lot payload(SOME, 1.0)",
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7: a callback's captures and supplied arguments determine
+/// whether its condition has a compile-time value.
+#[test]
+fn callback_arguments_and_defaults() {
+    let source = r#"const fn via_callback(by: const fn(i64) -> bool, lot: i64) -> i64
+    expect by(1) raises "order.lot"
+    expect lot > 0 raises "order.price"
+=> lot
+const fn lambdas(n: i64, cb: const fn(i64) -> bool) -> i64 =>
+    via_callback(fn(x: i64) -> bool => n > 0, 0) +
+    via_callback(fn(x: i64) -> bool => cb(x), 0) +
+    via_callback(fn(x: i64) -> bool => allowed(x), 0)
+native const fn native_val() -> i64
+const fn check(x: i64, y: i64 = native_val()) -> bool => false
+const fn supplied(by: const fn(i64, i64) -> bool) -> i64
+    expect by(1, 2) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn apply(f: const fn(i64) -> bool) -> bool => f(1)
+const fn higher(by: const fn(i64) -> bool) -> i64
+    expect by(1) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn test_calls() -> i64 => supplied(check) + higher(fn(x: i64) -> bool => apply(allowed))
+const fn closed() -> i64 => higher(fn(x: i64) -> bool => x < 0)
+"#;
+    assert_eq!(
+        found(source),
+        [
+            "6 constraint/order.price via_callback(fn(x: i64) -> bool => n > 0, 0)",
+            "7 constraint/order.price via_callback(fn(x: i64) -> bool => cb(x), 0)",
+            "8 constraint/order.price via_callback(fn(x: i64) -> bool => allowed(x), 0)",
+            "20 constraint/order.lot supplied(check)",
+            "20 constraint/order.price higher(fn(x: i64) -> bool => apply(allowed))",
+            "21 constraint/order.lot higher(fn(x: i64) -> bool => x < 0)",
+        ]
+    );
+}

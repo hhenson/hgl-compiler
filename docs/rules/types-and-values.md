@@ -236,7 +236,7 @@ hgraph: done
 
 analyser: partial
 
-- Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats (FN-20, NATIVE-2, #4477).
+- Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
 - A box widens no further to a concrete value (EXPR-5). A place expecting
   `any` reads `any?` with `NullRead`, including the result of an `if` with
   no `else` (CTRL-10, ERR-12). A different nullable such as `i64?` widens
