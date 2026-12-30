@@ -280,22 +280,25 @@ void detail::remember_vacant(const hgraph::TSOutputView& part) {
     }
 }
 
+void detail::remember_first_value(const hgraph::TSOutputView& target) {
+    const auto* schema = target.schema();
+    if (schema->is_unbounded_tsl()) {
+        remember_list_value(target);
+    } else if (schema->kind != hgraph::TSTypeKind::TSB && schema->kind != hgraph::TSTypeKind::TSL &&
+               !target.valid()) {
+        remember_vacant(target);
+    }
+}
+
 void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
                                    Copied copied) {
     const auto written = [copied](const hgraph::TSInputView& part) {
         return part.valid() && (copied == Copied::All || part.modified());
     };
-    const auto kind = source.schema()->kind;
-    // The parts of a struct, a tuple or a list answer for it (`held_before`).
-    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL && !target.valid()) {
-        remember_vacant(target);
-    }
-    switch (kind) {
+    remember_first_value(target);
+    switch (source.schema()->kind) {
     case hgraph::TSTypeKind::TSB:
     case hgraph::TSTypeKind::TSL: {
-        if (target.schema()->is_unbounded_tsl()) {
-            remember_list_value(target);
-        }
         // A position the target has not yet is new to its readers too.
         const auto count =
             std::min(source.data_view().indexed_child_count(), target.data_view().indexed_child_count());

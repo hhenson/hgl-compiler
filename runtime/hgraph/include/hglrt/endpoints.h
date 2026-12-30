@@ -754,6 +754,12 @@ struct ListBefore {
 /// reader that moves asks it once the part is written (END-3, CTRL-13.2).
 void remember_vacant(const hgraph::TSOutputView& part);
 
+/// Keeps, for the cycle, what a reader that moves asks of `target`, an output that
+/// the library is about to write by its schema: that a part with none of its own had
+/// no value, or whether a growing list had one. The parts of a struct, a tuple or a
+/// fixed list answer for it (CTRL-13.2, CTRL-13.6). Called before the first write.
+void remember_first_value(const hgraph::TSOutputView& target);
+
 /// Which parts of its source a copy writes.
 enum class Copied { Changed, All };
 

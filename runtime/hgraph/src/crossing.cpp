@@ -377,10 +377,7 @@ std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::
 
 void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
     const auto now = far.evaluation_time();
-    // The parts of an indexed one answer for it (CTRL-13.2).
-    if (crossing.kind != Kind::indexed && !far.valid()) {
-        hglrt::detail::remember_vacant(far);
-    }
+    hglrt::detail::remember_first_value(far);
     switch (crossing.kind) {
     case Kind::withdrawn: withdraw(far, crossing); return;
     case Kind::sample:

@@ -448,11 +448,11 @@ hgraph: partial
 - A reader that moves (an `if`, a `ref` result, a key or an index) names in `removed` each field, tuple position
   or list position that it held before the cycle and that has no value after it, a field that is a collection
   included, and none that it never held, whatever either source does in that cycle, a first value that the
-  source left gets in it included (`remember_vacant`, `writing_position`). A growing list gives its
+  source left gets in it included (`remember_first_value`, `writing_position`). A growing list gives its
   size where it differs from the size held (`before_cycle` and `list_before` in `timing.cpp`; #3021, #4161;
   CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
   specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
-  `list_replay_tests.cpp`.
+  `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
 - Left: a sample of the growing list that the reader has already gives its size though it did not change, and
   omits a removal of that cycle (CTRL-13.2, CTRL-13.4). A field with an output of its own that first publishes
   in the cycle in which the reader leaves it counts as held (CTRL-13.6).
