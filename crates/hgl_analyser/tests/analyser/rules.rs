@@ -1486,6 +1486,80 @@ fn native_parts_match_compound_constraints() {
     );
 }
 
+/// NATIVE-2, GEN-3c, UNIT-13: an unresolved quantifier cannot hide a
+/// different equality. Closed relations and numeric operands use the
+/// requirement's equality semantics.
+#[test]
+fn native_parts_compare_constant_relations_and_quantifiers() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn always() -> i64 requires 1 + 2 == 3\n",
+                "native const fn never() -> i64 requires 1 + 2 == 4\n",
+                "native const fn rounded<const N: f64>() -> i64 ",
+                "requires N == 9007199254740992 + 1 - 9007199254740992\n",
+                "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == str } && T == i64\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn always() -> i64 {}\n",
+                "native const fn never() -> i64 requires 2 == 2 {}\n",
+                "native const fn rounded<const N: f64>() -> i64 requires N == 0.0 {}\n",
+                "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == str } && T == str {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, UNIT-10: equal header text does not establish candidate
+/// identity when a deferred constraint refers to different declarations.
+#[test]
+fn native_candidate_completion_respects_imports_in_deferred_constraints() {
+    let checked = check(&[
+        ("first.hgl", "module first\nexport struct Item { value: i64 }\n"),
+        ("second.hgl", "module second\nexport struct Item { value: i64 }\n"),
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "use first as dep\n",
+                "operator pick<...Ts>(items: ...Ts) -> i64\n",
+                "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == dep::Item }\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "use second as dep\n",
+                "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == dep::Item } {}\n",
+                "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == dep::Item } {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(checked.summary(), [] as [&str; 0], "{}", checked.report);
+}
+
 /// NATIVE-2 compares known callback types. A symbolic size belongs to
 /// the signature that declares it and leaves that comparison deferred.
 #[test]

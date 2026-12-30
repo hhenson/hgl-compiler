@@ -24,7 +24,7 @@ analyser: partial
 - Plain conjuncts compare independently of order or grouping. Equality and inequality between generic parameters match in either operand order. A finite type membership compares the admitted types without regard to order (GEN-3, GEN-8). Omitting a restriction on either side or changing it reports `native.signature` where no other declaration matches.
 - Equality can bind an unresolved type, so `T == i64` and `T in {i64}` are distinct (GEN-3c). Self-equality adds no restriction for types or values of `i64`, `bool`, `str` and `duration`. For `const N: f64`, `N == N` excludes NaN (GEN-3c.4, UNIT-13). Other value domains await comparison.
 - Repeated candidate signatures with known equivalent constraints report `name.duplicate`. Once a body is confirmed to complete a unique candidate, a second body completing it in the same part reports the same code. Distinct parts may implement the same candidate.
-- Constant operands compare using their evaluated values. Dependent type operands compare by generic position where type identity is known. A repeated deferred condition can match by its written form and resolved references.
+- Closed equalities use the requirement’s constant comparison. Constant operands are evaluated before comparing their values. Dependent type operands compare by generic position where type identity is known. A repeated deferred condition can match by its written form and resolved references.
 - Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs. Provider selection remains open (NATIVE-4).
 
 ## NATIVE-3

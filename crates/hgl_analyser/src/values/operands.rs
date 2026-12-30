@@ -132,16 +132,18 @@ pub(crate) fn native_relation(
     use crate::body::terms::Predicate;
     use crate::signatures::Relation;
 
-    let mut pending: Vec<_> = declaration.written_condition(program).into_iter().collect();
+    let Some(condition) = declaration.written_condition(program) else {
+        return Vec::new();
+    };
     let mut clauses = Vec::new();
-    while let Some(condition) = pending.pop() {
-        let condition = condition.ungrouped();
-        let clause = match (condition.predicate(), condition.predicate_pair()) {
-            (Some(Predicate::And), Some((left, right))) => {
-                pending.push(right);
-                pending.push(left);
-                continue;
-            }
+    super::requirements::conjoined_terms(
+        &condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut clauses,
+    );
+    clauses
+        .into_iter()
+        .map(|condition| match (condition.predicate(), condition.predicate_pair()) {
             (Some(Predicate::Membership), Some((left, right))) => {
                 let right = right.ungrouped();
                 if right.constraint_set() {
@@ -151,7 +153,7 @@ pub(crate) fn native_relation(
                         right.parts().map(|part| part.ungrouped().used).collect(),
                     )
                 } else {
-                    Relation::Other(condition.used)
+                    Relation::Other(condition.used, condition.predicate())
                 }
             }
             (Some(op @ (Predicate::Equal | Predicate::NotEqual)), Some((left, right))) => {
@@ -162,11 +164,9 @@ pub(crate) fn native_relation(
                     condition.used,
                 )
             }
-            _ => Relation::Other(condition.used),
-        };
-        clauses.push(clause);
-    }
-    clauses
+            _ => Relation::Other(condition.used, condition.predicate()),
+        })
+        .collect()
 }
 
 /// The parts of a retained operand, as of a borrowed one.

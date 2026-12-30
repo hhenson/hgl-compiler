@@ -863,18 +863,19 @@ test reads_a_fill_side_member {
 ### Checking a native signature
 
 This two-file fixture checks a native signature. The declaration in
-[spread.hgl](spread.hgl) requires the bid and ask to have the same type
-([GEN-3][generics]).
+[spread.hgl](spread.hgl) requires the bid, ask, and last price to have the same type
+([GEN-3][generics], [GEN-3c][generics]).
 
 ```hgl
-export native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U
+export native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
 ```
 
-The [provider part](spread_provider.hgl) names the same two positions
-in reverse order in its equality ([NATIVE-2][natives], [GEN-8][generics]).
+The [provider part](spread_provider.hgl) renames the generic parameters and
+reverses both the conjunct order and the operands of each equality
+([NATIVE-2][natives], [GEN-8][generics]).
 
 ```hgl
-native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}
+native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64 requires C == B && B == A {}
 ```
 
 The project check covers both files. Removing the part's `requires`

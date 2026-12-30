@@ -363,7 +363,7 @@ pub(super) fn callee(body: &OwnerBody, used: Use) -> Option<(Use, Use)> {
 /// included, in written order. The node's descendants are the written
 /// origins after its own in the owner's preorder, up to the first one
 /// outside its span.
-pub(crate) fn subtree_tokens(body: &OwnerBody, used: Use) -> Vec<&TokenSite> {
+pub fn subtree_tokens(body: &OwnerBody, used: Use) -> Vec<&TokenSite> {
     let at = own(body, used).at;
     let span = body.origin(at).span;
     let mut tokens: Vec<&TokenSite> = Vec::new();

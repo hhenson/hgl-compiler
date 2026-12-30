@@ -8,6 +8,7 @@ use crate::body::{BodyStore, Slot, Term, Use, walk};
 use crate::constant::{self, ConstantSubstitution, Constants, Scope};
 use crate::declare::NativeCompletions;
 use crate::declared::{same_type, substitute_within};
+use crate::hir::BinaryOperator;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Signature, Type,
@@ -18,7 +19,7 @@ use crate::{codes, error};
 /// pass compares their bindings without depending on value typing.
 pub(crate) enum Relation {
     /// A conjunct to compare by its written form or constant value.
-    Other(Use),
+    Other(Use, Option<Predicate>),
     /// The operands and whole expression of an equality or inequality.
     Comparison(Predicate, Use, Use, Use),
     /// The subject and the explicitly listed members of a set.
@@ -108,11 +109,9 @@ pub(super) fn check(
                 }
                 compatible += 1;
                 if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_))
-                    && ((difference(contract, written, true).is_none()
-                        && constraints == Some(true))
-                        || (constraints == Some(true)
-                            && repeats_signature(store, public, part, true))
-                        || repeats_signature(store, public, part, false))
+                    && constraints == Some(true)
+                    && (difference(contract, written, true).is_none()
+                        || repeats_signature(store, public, part))
                 {
                     confirmed = Some(index);
                 }
@@ -149,12 +148,7 @@ pub(super) fn check(
 /// NATIVE-2: exact written signatures establish identity even when the
 /// typed comparison defers symbolic parts. Defaults are outside the
 /// comparison (#517), as they are for typed signatures.
-fn repeats_signature(
-    store: &BodyStore,
-    public: &Declaration,
-    part: &Declaration,
-    omit_requires: bool,
-) -> bool {
+fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration) -> bool {
     let header = |declaration: &Declaration| {
         let body = store.owner(declaration.owner?);
         let start = declaration.at.span.start;
@@ -163,12 +157,9 @@ fn repeats_signature(
             .map_or(declaration.span().end, |contract| {
                 body.origin(contract.at).span.start
             });
-        let requires = if omit_requires {
-            body.root(Slot::Requires)
-                .map(|used| body.origin(used.at).span.start)
-        } else {
-            None
-        };
+        let requires = body
+            .root(Slot::Requires)
+            .map(|used| body.origin(used.at).span.start);
         let fields = &body.declaration;
         let defaults: Vec<_> = fields
             .generics
@@ -467,8 +458,14 @@ fn same_constraints(
         .iter()
         .map(|(at, argument)| (*at, argument))
         .collect();
+    same_set(&left, &right, |public, part| public.compare(part, &map))
+}
+
+/// Order and repeated members do not change a GEN-3 set. A missing
+/// counterpart disproves equality, even if another member is unresolved.
+fn same_set<T>(left: &[T], right: &[T], compare: impl Fn(&T, &T) -> Option<bool>) -> Option<bool> {
     let mut unknown = false;
-    for (source, target, reversed) in [(&left, &right, false), (&right, &left, true)] {
+    for (source, target, reversed) in [(left, right, false), (right, left, true)] {
         for atom in source {
             let mut possible = false;
             let found = target.iter().any(|other| {
@@ -477,7 +474,7 @@ fn same_constraints(
                 } else {
                     (atom, other)
                 };
-                match public.compare(part, &map) {
+                match compare(public, part) {
                     Some(true) => true,
                     None => {
                         possible = true;
@@ -501,7 +498,14 @@ enum Constraint<'a> {
     Pair(usize, usize, bool),
     Types(usize, Vec<&'a Type>, Predicate),
     Value(usize, ConstantValue, Predicate),
-    Written(Vec<ConstraintToken>),
+    Written(Shape, Vec<ConstraintToken>),
+}
+
+/// The relation and its directly named generic slots, when available.
+#[derive(PartialEq, Eq)]
+enum Shape {
+    Subject(Option<usize>, Predicate),
+    Other(Option<Predicate>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -536,7 +540,10 @@ impl Constraint<'_> {
                     if value.same(&other) == Some(true) {
                         Some(true)
                     } else {
-                        value.equals(&other)
+                        match constant::combined(BinaryOperator::Equal, value, &other) {
+                            ConstantValue::Bool(same) => Some(same),
+                            _ => None,
+                        }
                     }
                 } else {
                     (value.same(&other) == Some(true)).then_some(true)
@@ -548,30 +555,23 @@ impl Constraint<'_> {
                 }
                 let right: Vec<_> = other.iter().map(|ty| substitute_within(ty, map)).collect();
                 let right: Vec<_> = right.iter().collect();
-                let mut unknown = false;
-                // GEN-3: order and repeated members do not change the set.
-                for (source, target) in [(types, &right), (&right, types)] {
-                    for ty in source {
-                        let mut possible = false;
-                        let found = target.iter().any(|other| match same_type(ty, other) {
-                            Some(true) => true,
-                            None => {
-                                possible = true;
-                                false
-                            }
-                            Some(false) => false,
-                        });
-                        if !found && !possible {
-                            return Some(false);
-                        }
-                        unknown |= !found;
-                    }
-                }
-                (!unknown).then_some(true)
+                same_set(types, &right, |left, right| same_type(left, right))
             }
-            (Written(left), Written(right)) if !left.is_empty() && left == right => Some(true),
-            (Written(_), _) | (_, Written(_)) => None,
+            (Written(a, left), Written(b, right)) if a == b && left == right => {
+                (!left.is_empty()).then_some(true)
+            }
+            (Written(shape, _), atom) | (atom, Written(shape, _)) if atom.has_shape(shape) => None,
             _ => Some(false),
+        }
+    }
+
+    fn has_shape(&self, shape: &Shape) -> bool {
+        match self {
+            Self::Types(slot, _, op) | Self::Value(slot, _, op) => {
+                *shape == Shape::Subject(Some(*slot), *op)
+            }
+            Self::Written(other, _) => shape == other,
+            Self::False | Self::Pair(..) => false,
         }
     }
 }
@@ -621,7 +621,7 @@ fn constraint<'a>(
         type_packs: &[],
         constants,
     };
-    let used = match relation {
+    let (used, shape) = match relation {
         Relation::Membership(used, subject, members) => {
             let known = slot(subject).and_then(|position| {
                 let types = members.into_iter().map(ty).collect::<Option<Vec<_>>>()?;
@@ -634,12 +634,13 @@ fn constraint<'a>(
             if known.is_some() {
                 return known;
             }
-            used
+            (used, Shape::Subject(slot(subject), Predicate::Membership))
         }
-        Relation::Other(used) => used,
+        Relation::Other(used, predicate) => (used, Shape::Other(predicate)),
         Relation::Comparison(predicate, left, right, used) => {
             let equal = predicate == Predicate::Equal;
-            match (slot(left), slot(right)) {
+            let slots = (slot(left), slot(right));
+            match slots {
                 (Some(a), Some(b)) => {
                     if equal
                         && a == b
@@ -656,10 +657,12 @@ fn constraint<'a>(
                     return Some(Constraint::Pair(a.min(b), a.max(b), equal));
                 }
                 (Some(a), None) | (None, Some(a)) => {
-                    let operand = if slot(left).is_some() { right } else { left };
+                    let operand = if slots.0.is_some() { right } else { left };
                     let atom = match &signature.generics[a].kind {
-                        GenericKind::Value(expected) => {
-                            constant::read((owner, operand), Some(expected), &scope)
+                        // GEN-3 and UNIT-13: compare the expression's
+                        // value without changing the arithmetic it uses.
+                        GenericKind::Value(_) => {
+                            constant::read((owner, operand), None, &scope)
                                 .ok()
                                 .filter(|value| value.same(value) == Some(true))
                                 .map(|value| Constraint::Value(a, value, predicate))
@@ -670,9 +673,13 @@ fn constraint<'a>(
                         return atom;
                     }
                 }
-                (None, None) => {}
+                (None, None) => {
+                    if let Some(same) = constant::equal((owner, left), (owner, right), &scope) {
+                        return (same != equal).then_some(Constraint::False);
+                    }
+                }
             }
-            used
+            (used, Shape::Subject(slots.0.or(slots.1), predicate))
         }
     };
     // Fold only closed conditions. A symbolic equality can bind, and
@@ -687,7 +694,6 @@ fn constraint<'a>(
         _ => {}
     }
 
-    let span = body.origin(used.at).span;
     let mut references: std::collections::HashMap<_, _> = walk::references(body, used)
         .filter_map(|used| {
             let token = walk::name(body, used)?;
@@ -705,14 +711,7 @@ fn constraint<'a>(
             Some((token.span.start, binding))
         })
         .collect();
-    let mut tokens: Vec<_> = body.origins[..body.primary]
-        .iter()
-        .flat_map(|origin| &origin.tokens)
-        .map(|(_, token)| token)
-        .filter(|token| token.span.start >= span.start && token.span.end <= span.end)
-        .collect();
-    tokens.sort_by_key(|token| token.span.start);
-    let written = tokens
+    let written = walk::subtree_tokens(body, used)
         .into_iter()
         .map(|token| {
             references
@@ -720,7 +719,7 @@ fn constraint<'a>(
                 .unwrap_or_else(|| ConstraintToken::Text(token.text.to_string()))
         })
         .collect();
-    Some(Constraint::Written(written))
+    Some(Constraint::Written(shape, written))
 }
 
 /// Unknown types and unresolved reflected packs cannot prove a mismatch.
