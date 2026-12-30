@@ -2567,11 +2567,11 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
         (widening, converting, requirement_probe): (bool, bool, bool),
-    ) -> bool {
+    ) -> Result<bool, crate::type_values::TypeStorageLimit> {
         if core_dictionary_fallback(self.env.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
         {
-            return false;
+            return Ok(false);
         }
         let result_fits =
             self.candidate_result_admits(wanted, signature.result.as_ref(), requirement_probe);
@@ -2582,22 +2582,9 @@ impl<'a> Typer<'a> {
             (None, _) => true,
         };
         if !result_fits || !among {
-            return false;
+            return Ok(false);
         }
         let value_candidate = candidate.kind.role() == Some(Role::Value);
-        if requirement_probe
-            && value_candidate
-            && super::held::candidate_holds_connection(
-                self.env.program,
-                signature,
-                bound.iter().filter_map(|&place| match place {
-                    Place::Pack(..) => parameter_type(signature, type_packs, place),
-                    _ => None,
-                }),
-            )
-        {
-            return false;
-        }
         // Match each supplied argument, including every entry a pack captures.
         for (given, &place) in given.iter().zip(bound) {
             if place == Place::OperatorGeneric {
@@ -2608,7 +2595,7 @@ impl<'a> Typer<'a> {
                 .as_ref()
                 .or_else(|| argument_place_type(signature, type_packs, place));
             let Some(ty) = ty else {
-                return false;
+                return Ok(false);
             };
             if !self.candidate_argument_admits(
                 given,
@@ -2620,10 +2607,10 @@ impl<'a> Typer<'a> {
                     .parameter()
                     .is_some_and(|index| signature.parameters[index].constant),
             ) {
-                return false;
+                return Ok(false);
             }
         }
-        signature
+        let packs_fit = signature
             .parameters
             .iter()
             .enumerate()
@@ -2641,8 +2628,9 @@ impl<'a> Typer<'a> {
                     .filter(|place| place.parameter() == Some(index))
                     .count() as u64;
                 super::unification::widths_fit((count, Some(count)), bounds)
-            })
-            && self.fixed_candidate_inputs_supplied(
+            });
+        if !packs_fit
+            || !self.fixed_candidate_inputs_supplied(
                 (signature, written),
                 (operator, public),
                 (given, bound, Some(wanted)),
@@ -2651,6 +2639,24 @@ impl<'a> Typer<'a> {
                     .as_ref()
                     .and_then(|callback| callback.reflected),
             )
+        {
+            return Ok(false);
+        }
+        // Only an otherwise fitting candidate can be unjudged by this walk.
+        if requirement_probe
+            && value_candidate
+            && super::held::candidate_holds_connection(
+                self.env.program,
+                signature,
+                bound.iter().filter_map(|&place| match place {
+                    Place::Pack(..) => parameter_type(signature, type_packs, place),
+                    _ => None,
+                }),
+            )?
+        {
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// True when the candidate `signature`, of an operator whose public
@@ -2672,14 +2678,16 @@ impl<'a> Typer<'a> {
         let signature = taken.signature.as_ref();
         let generics = taken.generics.as_slice();
         let type_packs = taken.type_packs.as_slice();
-        if !self.fits_call(
+        match self.fits_call(
             (module, candidate, written, signature),
             (operator, public),
             type_packs,
             (given, bound, wanted),
             (widening, converting, requirement_probe),
         ) {
-            return Admits::Misfit;
+            Ok(true) => {}
+            Ok(false) => return Admits::Misfit,
+            Err(_) => return Admits::storage_limited((module, declaration), candidate.at),
         }
         let operator =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
@@ -4051,6 +4059,18 @@ enum Admits {
     /// whose value at the call is no constant this pass reads. Where the
     /// call leaves nothing open, what this compiler cannot judge (GEN-3).
     Unknown(Option<Unjudged>),
+}
+
+impl Admits {
+    /// GEN-13: a candidate that otherwise fits remains unjudged when a
+    /// field walk exhausts its budget.
+    fn storage_limited(candidate: (usize, usize), at: Location) -> Self {
+        Self::Unknown(Some(Unjudged {
+            candidate,
+            unvalued: None,
+            member_report: Some(std::rc::Rc::new(crate::key_types::storage_limit(at))),
+        }))
+    }
 }
 
 /// IDX-4 (hgl_core) requires a supplied fallback with the dictionary's
