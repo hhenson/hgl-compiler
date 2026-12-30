@@ -766,6 +766,31 @@ const fn rejected(n: i64) -> tuple<f64, bool> => take_value<tuple<f64, bool>>((k
     assert_eq!(finding.primary, "n", "{}", checked.report);
 }
 
+/// ERR-9, GEN-8: recovery preserves each contextual payload error once.
+#[test]
+fn written_result_tags_report_each_inner_call_error_once() {
+    let checked = module(
+        "operator take_value<T>(x: T) -> T
+impl const fn take_value<T>(x: T) -> T => x
+const fn keep_input<T>(x: T) -> T => x
+const fn success(n: i64) -> result<f64, str> =>
+    take_value<result<f64, str>>(ok(keep_input(n)))
+const fn failure(m: i64) -> result<bool, f64> =>
+    take_value<result<bool, f64>>(err(keep_input(m)))",
+    );
+    let diagnostics: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [("n", "type/type.mismatch"), ("m", "type/type.mismatch")],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2b, TYPE-10: a list count fixed by a written operator input
 /// pattern is checked as part of fitting that input.
 #[test]

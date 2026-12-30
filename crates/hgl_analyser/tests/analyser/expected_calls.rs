@@ -891,6 +891,8 @@ const fn payload(a: any?, b: any?) -> i64
     expect a == b raises "order.lot"
 => 1
 const fn values() -> i64 => payload(SOME, 1) + payload(SOME, 1.0)
+const TEXT: str? = null
+const fn nullable() -> i64 => both<OPT, OPT>() + both<OPT, TEXT>() + both<SOME, 1>()
 "#;
     assert_eq!(
         found(source),
@@ -899,6 +901,8 @@ const fn values() -> i64 => payload(SOME, 1) + payload(SOME, 1.0)
             "15 constraint/order.lot same_as<1>(1.0)",
             "16 constraint/order.price both<1, 1.0>()",
             "21 constraint/order.lot payload(SOME, 1.0)",
+            "23 constraint/order.price both<OPT, TEXT>()",
+            "23 constraint/order.price both<SOME, 1>()",
         ]
     );
 }

@@ -236,7 +236,7 @@ hgraph: done
 
 analyser: partial
 
-- Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
+- Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. A required generic `any` retains a nullable payload’s type even when it holds null. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
 - A box widens no further to a concrete value (EXPR-5). A place expecting
   `any` reads `any?` with `NullRead`, including the result of an `if` with
   no `else` (CTRL-10, ERR-12). A different nullable such as `i64?` widens
@@ -251,6 +251,21 @@ analyser: partial
   a value function computes keeps its contained type through parameters,
   `let`s and results. A choice of boxes with different contained types that
   waits for an instance has no known comparison (GEN-8).
+  An arm that always fails contributes no contained type. Only an instance
+  that selects it reports the failure (CTRL-10, GEN-7l, ERR-9).
+  List and tuple entries retain their boxes across projection. Dictionary
+  lookups keep the fitted key, including its boxed type (EXPR-7).
+  Generic constant arguments include the contained type in instance
+  identity and reconstruct that type when read (GEN-5k, GEN-8).
+  Lifting a present box to `any?` and reading it back preserves its
+  instance identity, including when the box holds a nullable value.
+  A call's field or entry keeps its declared nullability and box type
+  through list and tuple conversions. Only a lift from a nullable source can yield
+  an absent box (TYPE-14).
+  Deferred comparisons keep each operand's required or optional read,
+  including a call's fields and entries. Forwarding an absent optional
+  box through a required parameter still raises `value.null` when read,
+  even after forwarding to another optional parameter (ERR-12).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting
@@ -676,7 +691,7 @@ hgraph: partial
 - Generic value arguments written as payload literals, null, or named payload
   constants have the concrete nullable representation inside the instance (GEN-8).
 - A live map child can widen an input or a local node field from `T` to
-  `T?` on entry. Its output has the declared nullable schema (FN-9, MAP-10).
+  `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against

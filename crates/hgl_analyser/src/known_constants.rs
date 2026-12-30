@@ -786,8 +786,16 @@ impl<'a> Reader<'a> {
                 }
             }
             ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
-            // TYPE-8: a boxed nullable has no numeric conversion.
-            ExprKind::Widen(_) if expression.ty == Type::Scalar(Scalar::Any) => return Err(Unread),
+            // TYPE-8, GEN-8: an instance boxes its typed payload explicitly.
+            // Keep the box around even a null payload for FN-20 comparisons.
+            ExprKind::Widen(inner) if expression.ty == Type::Scalar(Scalar::Any) => {
+                if self.frame.is_none() {
+                    return Err(Unread);
+                }
+                let mut payload = self.read(inner, next, generics)?;
+                payload.ty = inner.ty.clone();
+                ExprKind::Widen(Box::new(payload))
+            }
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
                 _ => return Err(Unread),
@@ -1265,6 +1273,9 @@ impl<'a> Reader<'a> {
     /// TYPE-8, GEN-8: a generic value can retain the slot type `any`
     /// after its literal is known. The literal then identifies the payload.
     fn box_type(&self, operand: &Expr, read: &Expr) -> Result<Option<Type>, ConstInputFault> {
+        if let ExprKind::Widen(payload) = &read.kind {
+            return Ok(Some(payload.ty.clone()));
+        }
         let optional = matches!(operand.ty, Type::Nullable(_));
         if optional && matches!(read.kind, ExprKind::Literal(Value::Null)) {
             return Ok(None);
@@ -1311,9 +1322,7 @@ impl<'a> Reader<'a> {
             // A required box preserves a nullable payload's type.
             let a = self.read(left, depth, generics)?;
             let b = self.read(right, depth, generics)?;
-            let boxed = [left, right].iter().any(|operand| {
-                crate::constant::non_null(&operand.ty) == &Type::Scalar(Scalar::Any)
-            });
+            let boxed = left.ty.is_any_box() || right.ty.is_any_box();
             let equal = if boxed && self.box_type(left, &a)? != self.box_type(right, &b)? {
                 ConstantValue::Bool(false)
             } else {
@@ -1803,6 +1812,11 @@ pub(crate) fn null_value(ty: Type, at: Location) -> Expr {
 /// (TYPE-7), `null` with `null` alone (TYPE-14), and scalars by core's rule.
 /// `None` where this reader does not say.
 fn equal_values(left: &Expr, right: &Expr) -> Option<ConstantValue> {
+    // TYPE-8: the caller has already compared the contained types.
+    let [left, right] = [left, right].map(|read| match &read.kind {
+        ExprKind::Widen(payload) => payload.as_ref(),
+        _ => read,
+    });
     let null = |value: &Expr| matches!(value.kind, ExprKind::Literal(Value::Null));
     let equal = match (&left.kind, &right.kind) {
         _ if null(left) || null(right) => null(left) && null(right),

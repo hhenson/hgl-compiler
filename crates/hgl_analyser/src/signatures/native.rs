@@ -5,7 +5,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::Predicate;
 use crate::body::{BodyStore, OwnerId, Slot, Term, Use, walk};
-use crate::constant::{self, ConstantSubstitution, Constants, Scope, Typed};
+use crate::constant::{self, ConstantSubstitution, Constants, Scope};
 use crate::declare::NativeCompletions;
 use crate::declared::{same_type, substitute_within};
 use crate::hir::BinaryOperator;
@@ -573,9 +573,35 @@ enum Constraint {
 }
 
 struct ValueConstraint {
-    box_type: Option<Type>,
-    tested: Typed,
+    // None means no value of the subject type can equal this operand.
+    tested: Option<ConstantValue>,
     offered: Offer,
+}
+
+impl ValueConstraint {
+    fn same_test(
+        &self,
+        other: &Self,
+        rename: impl Fn(Location) -> Option<ConstantValue>,
+    ) -> Option<bool> {
+        let (value, other) = match (&self.tested, &other.tested) {
+            (None, None) => return Some(true),
+            (Some(value), None) | (None, Some(value)) => {
+                value.key()?;
+                return value.equals(value).map(|equal| !equal);
+            }
+            (Some(value), Some(other)) => (value, other.substituted(&rename)),
+        };
+        if value.same(&other) == Some(true) {
+            return Some(true);
+        }
+        value.key()?;
+        other.key()?;
+        match constant::combined(BinaryOperator::Equal, value, &other) {
+            ConstantValue::Bool(same) => Some(same),
+            _ => None,
+        }
+    }
 }
 
 enum Offer {
@@ -619,17 +645,6 @@ impl Constraint {
                             _ => None,
                         })
                 };
-                // TYPE-8 compares symbolic boxes by binding identity.
-                // GEN-8 identifies those bindings by generic position.
-                let mut tested = other.tested.clone();
-                tested.value = tested.value.substituted(&rename);
-                let agree = match &value.box_type {
-                    Some(place) => constant::contents_agree_at(&value.tested, &tested, place),
-                    None => constant::box_contents_agree(&value.tested, &tested),
-                };
-                if !agree? {
-                    return Some(false);
-                }
                 // GEN-3c: two tests can admit the same explicit values
                 // yet offer different bindings, such as opposite zeros.
                 let offers_match = match (&value.offered, &other.offered) {
@@ -643,20 +658,8 @@ impl Constraint {
                 if offers_match == Some(false) {
                     return Some(false);
                 }
-                let value = &value.tested.value;
-                let other = tested.value;
-                let test_matches = if value.key().is_some() && other.key().is_some() {
-                    if value.same(&other) == Some(true) {
-                        Some(true)
-                    } else {
-                        match constant::combined(BinaryOperator::Equal, value, &other) {
-                            ConstantValue::Bool(same) => Some(same),
-                            _ => None,
-                        }
-                    }
-                } else {
-                    (value.same(&other) == Some(true)).then_some(true)
-                };
+                // GEN-8 identifies symbolic bindings by generic position.
+                let test_matches = value.same_test(other, rename);
                 match (test_matches, offers_match) {
                     (Some(false), _) => Some(false),
                     (Some(true), Some(true)) => Some(true),
@@ -844,8 +847,8 @@ fn value_constraint(
 ) -> Option<ValueConstraint> {
     let owner = declaration.owner?;
     let operand = (owner, operand);
-    let tested = constant::typed(operand, None, scope).ok()?;
-    tested.value.same(&tested.value).filter(|same| *same)?;
+    let read = constant::typed(operand, None, scope).ok()?;
+    read.value.same(&read.value).filter(|same| *same)?;
     let eligible = equal
         && constant::value_offer_eligible(scope.program, declaration.kind, operand, false, |at| {
             signature.generics.iter().any(|generic| generic.at == at)
@@ -854,7 +857,7 @@ fn value_constraint(
         match constant::read(operand, Some(expected), scope) {
             Ok(value) if value.same(&value) == Some(true) => Offer::Value(value),
             Err(constant::Fault::Mismatch(_))
-                if tested.value.key().is_some() && expected.identity().is_some() =>
+                if read.value.key().is_some() && expected.identity().is_some() =>
             {
                 Offer::Unavailable
             }
@@ -863,14 +866,57 @@ fn value_constraint(
     } else {
         Offer::Unavailable
     };
-    // TYPE-8: even unboxed operands are tested against a boxed subject.
-    let box_type =
-        (constant::non_null(expected) == &Type::Scalar(Scalar::Any)).then(|| expected.clone());
-    Some(ValueConstraint {
-        box_type,
-        tested,
-        offered,
-    })
+    // With an optional box the subject lifts its nullable payload. A
+    // required box instead holds the subject's whole declared type.
+    let optional_box = matches!(read.ty(), Some(ty @ Type::Nullable(_)) if ty.is_any_box());
+    let tested = subject_value(expected, read.tested_against(expected)?, optional_box);
+    Some(ValueConstraint { tested, offered })
+}
+
+/// TYPE-8, NUM-2, NUM-5: find the concrete subject value that can equal
+/// this operand. Leave symbolic operands for comparison after renaming.
+fn subject_value(
+    expected: &Type,
+    operand: ConstantValue,
+    optional_box: bool,
+) -> Option<ConstantValue> {
+    use ConstantValue as V;
+    // UNIT-13: even a box or aggregate containing NaN has a constant
+    // identity, but no subject can equal it under language equality.
+    if operand.equals(&operand) == Some(false) && operand.key().is_some() {
+        return None;
+    }
+    if expected.is_any_box() || expected.identity().is_none() {
+        return Some(operand);
+    }
+    let subject = constant::non_null(expected);
+    let value = match operand {
+        V::Boxed(tag, value, false) if value.key().is_some() => {
+            let boxed = if optional_box { subject } else { expected };
+            match tag.identity() {
+                Some(identity) => (Some(identity) == boxed.identity()).then_some(*value)?,
+                None => return Some(V::Boxed(tag, value, false)),
+            }
+        }
+        V::Null if !matches!(expected, Type::Nullable(_)) => return None,
+        value => value,
+    };
+    let Type::Scalar(subject @ (Scalar::I64 | Scalar::F64)) = subject else {
+        return Some(value);
+    };
+    // A cast only proposes a candidate. Exact equality rejects rounding
+    // and saturation at the i64 bounds.
+    #[allow(clippy::cast_possible_truncation)]
+    let candidate = match (subject, &value) {
+        (Scalar::I64, V::Float(real)) => V::Int(*real as i64),
+        (Scalar::F64, V::Int(whole)) => V::Float(*whole as f64),
+        _ => return Some(value),
+    };
+    matches!(
+        constant::combined(BinaryOperator::Equal, &candidate, &value),
+        V::Bool(true)
+    )
+    .then_some(candidate)
 }
 
 /// UNIT-10: preserve lexical bindings when comparing deferred constraints.
