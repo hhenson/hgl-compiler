@@ -83,6 +83,7 @@ lowering: done
 analyser: partial
 
 - Check fixed configuration options and supply the implicit `path` on calls and function references. For a generic callback, check each option against its type after substitution. Declaring `path` rejects.
+- GEN-7 checks a configured callback again when an instance selects an implementation. A connection used as a mesh option gives `connection.as_constant` (#4264).
 - A configured mesh passed through a function parameter supplies its written option values as hidden arguments in source order (FN-17, FN-18, #4205). The specialization key records the ordered option names, and the lowered ask takes defaults for omitted options.
 
 lowering: partial

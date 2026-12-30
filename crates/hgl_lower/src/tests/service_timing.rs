@@ -453,21 +453,26 @@ impl fn send(what: atomic<Note>) -> i64 {
     BODY
 }
 ";
-    let candidate = |body: &str| template.replace("BODY", body);
-    let helpers = candidate("return ask(1).request + send(not_null(what.inner))");
+    // GEN-39g.1, 7: keep the part concrete before passing it to the dispatch.
+    let candidate = |body: &str| {
+        let body = format!("let inner: atomic<Note> = not_null(what.inner)\n    {body}");
+        template.replace("BODY", &body)
+    };
+    let helpers = candidate("return ask(1).request + send(inner)");
     let client = "    return send(note(echo_sent()))";
     check_client(client, &helpers, true);
     check_client("    return send(note(y)) + echo_sent()", &helpers, false);
 
     // GEN-39e.5: without the inner call the selector gates no send.
-    check_client(client, &candidate("return ask(1).request"), false);
+    let plain = template.replace("BODY", "return ask(1).request");
+    check_client(client, &plain, false);
 
     // GEN-39g.4: the inner result is gated too. Discarding that result
     // leaves the concrete call entering the round plain (GEN-39e.5).
-    let result = candidate("return send(not_null(what.inner))");
+    let result = candidate("return send(inner)");
     let client = "    return ask(send(note(echo_sent()))).request";
     check_client(client, &result, true);
-    let ignored = candidate("send(not_null(what.inner))\n    return 1");
+    let ignored = candidate("send(inner)\n    return 1");
     check_client(client, &ignored, false);
 }
 
@@ -482,8 +487,10 @@ struct Note : Instrument { inner: atomic<Note?> = null }
 fn note(n: i64) -> atomic<Note> { when valid(n) { return Note(id: n) } }
 dispatch send(what: atomic<Instrument>, n: i64) -> i64
 fn runs(step: fn(i64) -> i64, n: i64) -> i64 => step(n)
-impl fn send(what: atomic<Note>, n: i64) -> i64 =>
-    ask(n).request + runs(fn(i: i64) => send(not_null(what.inner), i), 1)
+impl fn send(what: atomic<Note>, n: i64) -> i64 {
+    let inner: atomic<Note> = not_null(what.inner)
+    return ask(n).request + runs(fn(i: i64) => send(inner, i), 1)
+}
 ";
     let client = "    return send(note(y), echo_sent())";
     check_client(client, helpers, true);

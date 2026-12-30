@@ -1084,7 +1084,11 @@ adaptor quotes"#,
         )
         .replace(
             "=> base(what.id)",
-            "{\n    base(what.id)\n    return ask_price(not_null(what.inner))\n}",
+            "{
+    base(what.id)
+    let inner: atomic<Share> = not_null(what.inner)
+    return ask_price(inner)
+}",
         );
     for separate in [text, &dispatched, &recursive] {
         lowered(separate, |lowered| {

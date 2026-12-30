@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 124 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899)
+# eval-run: compiler, 127 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -442,7 +442,39 @@ test switch_departed { assert eval watch_switch([2,0], [false, true, false], [_,
 test switch_updated_while_leaving { assert eval watch_switch([2,0], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, -1, -1, -1] }
 fn stay_switch(rate_now: i64, other: bool, a: i64, b: i64) -> i64 => pay_key(rate_now, choose_2(other, a, b))
 test switch_updated_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, 7, 8], [_, _, _, 9]) == [-2, 6, -2, 6] }
-test switch_gained_while_leaving_unbroken { assert eval stay_switch([6], [false, _, true], [_, _, 8], [_, _, _, 9]) == [-2, _, _, 6] }
+# TIME-3, TIME-10, ERR-8: an independent captured failure comes between
+# the reader's first evaluation and the switch. The reporter emits -1
+# in the failure cycle only for a division by zero with no total tick.
+fn stay_switch_with_failure(rate_now: i64, other: bool, a: i64, b: i64, lots: i64) -> i64 {
+    let unrelated = capture(rate, lots)
+    return report(stay_switch(rate_now, other, a, b), unrelated.error)
+}
+test switch_gained_while_leaving_unbroken {
+    assert eval stay_switch_with_failure([6], [false, _, true], [_, _, 8], [_, _, _, 9], [_, 0]) == [-2, -1, _, 6]
+}
+test switch_updated_after_unrelated_failure {
+    assert eval stay_switch_with_failure([6], [false, _, true], [7, _, 8], [_, _, _, 9], [_, 0]) == [6, -1, -2, 6]
+}
+fn stay_entry_with_failure(rate_now: i64, book: dict<i64, i64>, key: i64, lots: i64) -> i64 {
+    let unrelated = capture(rate, lots)
+    return report(pay_key(rate_now, book[key]), unrelated.error)
+}
+test switch_from_empty_after_unrelated_failure {
+    assert eval stay_entry_with_failure(
+        [6],
+        [{9: 9}, _, _, delta<dict<i64, i64>>(updated: {1: 9})],
+        [2, _, 1],
+        [_, 0],
+    ) == [-2, -1, _, 6]
+}
+test switch_to_empty_after_unrelated_failure {
+    assert eval stay_entry_with_failure(
+        [6],
+        [{9: 9}, _, delta<dict<i64, i64>>(updated: {0: 8}), delta<dict<i64, i64>>(updated: {1: 9})],
+        [0, _, 2, 1],
+        [_, 0],
+    ) == [-2, -1, _, 6]
+}
 
 # CTRL-2: what a producer loses in the cycle a branch starts in, the branch
 # never had. Its reader has what comes later, and loses that.

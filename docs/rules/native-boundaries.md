@@ -88,6 +88,10 @@ lowering: done
 hgraph: partial
 
 - A native type of a module is its provider's own C++ type, whose author defines its equality, hash, text and properties. It is a payload and a key where an enum is one.
+- If a hand-written reflected C++ type belongs to a recursive cycle and you
+  box it into `any`, use a defaulted `operator==` or one whose `noexcept`
+  does not depend on another type in the cycle. Otherwise the C++ compiler
+  can reject the boxing expression (TYPE-6, TYPE-8, #2349).
 - A struct holds one, or its nullable, wherever it holds a `str` (TYPE-9). A set or a dictionary field of such a struct has it as no key yet.
 - Left: one that crosses a native adaptor's channel.
 
@@ -118,6 +122,8 @@ hgraph: partial
 - Removing a required provider source or header invalidates a reusable build and reports
   the missing file. Edits to handwritten includes also invalidate reuse. A planned
   output that would overwrite a scanned provider input stops generation.
+  If a build without PCH finds the Core wrapper absent, an older stamp
+  cannot claim a handwritten header later reached through a provider link.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
 - A generic leaf registered by a header contributes the providers of its
