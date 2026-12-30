@@ -2961,7 +2961,11 @@ pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<
                 if right == Some(!both) {
                     return right;
                 }
-                Some(if both { left? && right? } else { left? || right? })
+                Some(if both {
+                    left? && right?
+                } else {
+                    left? || right?
+                })
             }
             Predicate::Equal | Predicate::NotEqual => {
                 let left = child(Operand::Left)?;
