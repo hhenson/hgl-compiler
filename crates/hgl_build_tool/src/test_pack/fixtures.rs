@@ -297,6 +297,10 @@ fn run_diff(tree: &Path, diff: &[u8], errors: &mut impl Write) -> Result<u8> {
 }
 
 #[cfg(test)]
+#[path = "../../../hgl_driver/tests/support/executable.rs"]
+mod executable;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -311,7 +315,8 @@ mod tests {
             std::os::unix::fs::symlink(Path::new(&tree).join("target/debug/hgl"), cli)?;
             return Ok(pack);
         }
-        fs::write(
+        // A concurrent fork must never inherit a writable descriptor to hgl.
+        executable::publish_executable(
             &cli,
             r#"#!/bin/sh
 test "$1" = check || exit 2
@@ -327,9 +332,9 @@ case "$2" in
     exit 1 ;;
 
 esac
-"#,
-        )?;
-        fs::set_permissions(cli, fs::Permissions::from_mode(0o755))?;
+"#.as_bytes(),
+            fs::Permissions::from_mode(0o755),
+        );
         Ok(pack)
     }
 
