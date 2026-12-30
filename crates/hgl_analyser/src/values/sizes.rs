@@ -1036,16 +1036,18 @@ fn fault_in(
                     maximum, minimum, ..
                 } = &holder
                 {
-                    for (size, named) in [(Some(maximum), named.0), (minimum.as_ref(), named.1)] {
-                        if let Some(size) = size.filter(|size| {
-                            named && crate::constant::fails_when_given(&size.value, &|_| None)
-                        }) {
-                            let problem = failure("a window's size", size);
-                            return Some(fault(
-                                holder,
-                                (codes::CONSTANT_FAILURE, "TYPE-11", problem),
-                            ));
-                        }
+                    let evaluation_failure =
+                        [(Some(maximum), named.0), (minimum.as_ref(), named.1)]
+                            .into_iter()
+                            .find_map(|(size, named)| {
+                                size.filter(|size| {
+                                    named
+                                        && crate::constant::fails_when_given(&size.value, &|_| None)
+                                })
+                            })
+                            .map(|size| failure("a window's size", size));
+                    if let Some(problem) = evaluation_failure {
+                        return Some(fault(holder, (codes::CONSTANT_FAILURE, "TYPE-11", problem)));
                     }
                     if let Some(problem) = window_problem((maximum, minimum.as_ref()), named) {
                         return Some(fault(holder, problem));
