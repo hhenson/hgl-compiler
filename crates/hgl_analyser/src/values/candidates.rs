@@ -3097,8 +3097,6 @@ impl<'a> Typer<'a> {
                 defaulted.push(index);
             }
         }
-        let unknown_type = Argument::Type(Type::Unknown);
-        let unknown_value = Argument::Constant(super::inference::unsaid());
         let mut checking = given.to_vec();
         // A reflected callback can establish the result type that other
         // callback templates need, regardless of their written order.
@@ -3113,18 +3111,7 @@ impl<'a> Typer<'a> {
         other.sort_by_key(|(_, (_, slot))| slot.parameter());
         for (position, (given, slot)) in dependent.chain(other) {
             let parameter = signature.parameters.get(slot.parameter()?)?;
-            let map: Vec<_> = generics
-                .iter()
-                .zip(&found)
-                .map(|(generic, value)| {
-                    let unknown = if matches!(generic.kind, GenericKind::Value(_)) {
-                        &unknown_value
-                    } else {
-                        &unknown_type
-                    };
-                    (generic.at, value.as_ref().unwrap_or(unknown))
-                })
-                .collect();
+            let map = super::inference::partial_bindings(generics, &found);
             let Type::Function(mut template) = substitute_within(&parameter.ty, &map) else {
                 return None;
             };

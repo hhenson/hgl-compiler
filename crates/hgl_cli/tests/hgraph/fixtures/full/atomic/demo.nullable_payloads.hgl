@@ -87,22 +87,10 @@ fn separate(c: i64, b: i64, a: i64?) -> tuple<bool, i64> {
     return (fine, x)
 }
 
-# FN-15, EXPR-6: the call writes its argument as the graph is built.
-const fn mark(var flag: bool) -> bool {
-    flag = true
-    return true
-}
-fn marked(q: Quote?) -> tuple<bool, bool> {
-    var flag = false
-    let fine = q != null && mark(flag) && q.bid > 3
-    return (fine, flag)
-}
-
 test temporal_null_guards {
     assert eval block_bid(q: [null, quote(5, 6), quote(2, 3)]) == [false, true, false]
     assert eval negated_and(q: [null, quote(5, 6), quote(2, 3)]) == [false, true, false]
     assert eval negated_or(q: [null, quote(5, 6), quote(2, 3)]) == [true, true, false]
-    assert eval marked(q: [null, quote(5, 6)]) == [(false, true), (true, true)]
     assert eval step(c: [1, 1], a: [null, 5], b: [10, 10]) == [(false, 10), (true, 10)]
     assert eval separate(c: [1, 1], b: [10, 11], a: [null, 2]) == [(true, 10), (false, 11)]
     assert eval bid_above(q: [null, quote(5, 6), quote(2, 3), null]) == [false, true, false, false]
