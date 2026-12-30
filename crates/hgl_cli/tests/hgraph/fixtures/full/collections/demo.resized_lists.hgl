@@ -345,7 +345,7 @@ fn restore_empty(step: i64) -> list<Empty> {
         out = [Empty()]
     }
 }
-fn empty_changed(xs: list<Empty>) -> bool { when { return modified(xs[0]) } }
+fn empty_changed(xs: list<Empty>) -> bool { when modified(xs) { return modified(xs[0]) } }
 fn restored_empty_changed(step: i64) -> bool => empty_changed(restore_empty(step))
 test restored_fieldless_struct { assert eval restored_empty_changed([0, 1]) == [true, false] }
 
