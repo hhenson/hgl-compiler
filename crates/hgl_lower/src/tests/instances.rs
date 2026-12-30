@@ -52,6 +52,7 @@ const fn mixed(xs: list<i64>, saved: list<i64>) -> list<i64> {
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
     let limits = CallableLimits {
         size: 128,
+        total: usize::MAX,
         depth: 16,
         growth: 16,
     };
