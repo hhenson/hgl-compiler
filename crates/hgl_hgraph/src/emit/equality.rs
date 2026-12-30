@@ -97,74 +97,163 @@ impl Emitter<'_> {
         if *ty == Type::Scalar(hgl_analyser::Scalar::Any) {
             return true;
         }
-        let mut walk = PartWalk::new(ty);
-        while let Some(part) = walk.waiting.pop() {
-            if self
-                .equality
-                .needs_equality_check(&part, self.candidate_scope)
-            {
-                self.refuse(at, reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]));
-                return false;
+        let view = View {
+            scope: self.candidate_scope,
+            module: self.module,
+            test: self.test,
+        };
+        if let Some(part) = self.equality.unsupported_part(ty, view) {
+            self.refuse(at, reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]));
+            return false;
+        }
+        self.piece.boxes.push((at, ty.clone()));
+        true
+    }
+}
+
+type Owner = (usize, usize);
+
+/// TST-1, UNIT-14: candidates are shared by a module's tests, but a
+/// named test's private structs belong to that test alone.
+#[derive(Clone, Copy)]
+pub(crate) struct View {
+    /// Candidate selection for this entry.
+    pub(crate) scope: Option<TestCandidateScope>,
+    /// Module whose private types are visible.
+    pub(crate) module: usize,
+    /// Lexical test, absent for production.
+    pub(crate) test: Option<usize>,
+}
+
+/// TYPE-8: shared selection and layout information for all boxing sites.
+pub(crate) struct Boxes<'a> {
+    program: &'a Program,
+    instances: &'a hgl_lower::instances::Instances,
+    lookup: hgl_analyser::EqualityLookup<'a>,
+    /// TYPE-3: declarations with descendants.
+    pub(super) parents: std::collections::HashSet<Owner>,
+    applications: std::cell::OnceCell<Vec<Type>>,
+}
+
+impl<'a> Boxes<'a> {
+    /// Build the layout index once, before emitting individual modules.
+    pub(crate) fn new(lowered: &'a hgl_lower::Lowered<'_>) -> Self {
+        let program = lowered.program;
+        Self {
+            program,
+            instances: &lowered.instances,
+            lookup: hgl_analyser::EqualityLookup::new(program),
+            parents: super::composites::abstract_structs(program),
+            applications: Default::default(),
+        }
+    }
+
+    /// TST-1, UNIT-14: replay the conversion in the calling entry's
+    /// view. A test can introduce leaves even without a new candidate.
+    pub(crate) fn refusal(
+        &self,
+        piece: &super::Piece,
+        view: View,
+    ) -> Option<hgl_diagnostics::Diagnostic> {
+        piece.boxes.iter().find_map(|(at, ty)| {
+            let part = self.unsupported_part(ty, view)?;
+            Some(super::unsupported(
+                *at,
+                reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]),
+            ))
+        })
+    }
+
+    fn unsupported_part(&self, ty: &Type, view: View) -> Option<Type> {
+        let mut waiting = vec![(ty.clone(), Vec::new())];
+        let mut seen = Vec::new();
+        while let Some((part, mut ancestors)) = waiting.pop() {
+            if seen.contains(&part) {
+                continue;
             }
-            if let Type::Named {
+            if self.lookup.needs_equality_check(&part, view.scope) {
+                return Some(part);
+            }
+            let mut complete = true;
+            let children = if let Type::Named {
                 module,
                 declaration,
                 ..
             } = &part
-                && self.abstract_structs.contains(&(*module, *declaration))
+                && self.parents.contains(&(*module, *declaration))
             {
-                self.boxed_leaves(&part, (*module, *declaration), &mut walk);
-            } else {
-                for child in boxed_parts(self.program, &part) {
-                    walk.visit(child);
+                let owner = (*module, *declaration);
+                let applied = self.applications.get_or_init(|| self.struct_applications());
+                // TYPE-6: bound growing applications on this path only.
+                // A sibling may independently need the same declaration.
+                if !applied.contains(&part) {
+                    complete = !ancestors.contains(&owner);
+                    if complete {
+                        ancestors.push(owner);
+                    }
                 }
+                self.leaves(&part, view, applied, complete)
+            } else {
+                boxed_parts(self.program, &part)
+            };
+            // A branch cut short by recursion may be reached independently.
+            if complete {
+                seen.push(part);
             }
+            waiting.extend(children.into_iter().map(|child| (child, ancestors.clone())));
         }
-        self.piece.boxes.push((at, walk.visited));
-        true
+        None
     }
 
-    /// TYPE-3, TYPE-6: an abstract value compares as its concrete leaf.
-    /// Infer through all ancestors, as for registration. A leaf can also
-    /// have parameters absent from the parent, fixed only at its use.
-    fn boxed_leaves(&self, parent: &Type, owner: (usize, usize), walk: &mut PartWalk) {
+    fn visible_leaf(&self, (module, declaration): Owner, view: View) -> bool {
+        if self.parents.contains(&(module, declaration)) {
+            return false;
+        }
+        let declared = &self.program.modules[module].declarations[declaration];
+        if declared.test_only {
+            return view.module == module
+                && view.test.is_some()
+                && (declared.test_owner.is_none() || declared.test_owner == view.test);
+        }
+        !self.program.modules[module].application || view.module == module
+    }
+
+    /// TYPE-3: infer through every ancestor. Also include applications
+    /// whose parameters are fixed only at use, absent from the parent.
+    fn leaves(&self, parent: &Type, view: View, applied: &[Type], infer: bool) -> Vec<Type> {
         let program = self.program;
-        let applied = self
-            .boxed_applications
-            .get_or_init(|| self.struct_applications());
+        let mut leaves = Vec::new();
         for leaf in applied {
             if let Type::Named {
                 module,
                 declaration,
                 ..
             } = leaf
-                && !self.abstract_structs.contains(&(*module, *declaration))
+                && self.visible_leaf((*module, *declaration), view)
                 && hgl_lower::types::inherits(program, leaf, parent)
             {
-                walk.visit(leaf.clone());
+                leaves.push(leaf.clone());
             }
         }
-        // TYPE-6: a recursive leaf can give its parent ever larger
-        // arguments. Only infer new leaves for applications the program
-        // actually uses, or the first visit to this parent declaration.
-        if !applied.contains(parent) && !walk.parents.insert(owner) {
-            return;
+        if !infer {
+            return leaves;
         }
         for (module, unit) in program.modules.iter().enumerate() {
             for (declaration, detail) in unit.details.iter().enumerate() {
                 let owner = (module, declaration);
-                if !matches!(detail, Detail::Struct(_)) || self.abstract_structs.contains(&owner) {
+                if !matches!(detail, Detail::Struct(_)) || !self.visible_leaf(owner, view) {
                     continue;
                 }
                 for pattern in hgl_lower::types::ancestors(program, owner) {
                     if let Some(leaf) =
                         hgl_analyser::infer_struct_from_parent(program, owner, &pattern, parent)
                     {
-                        walk.visit(leaf);
+                        leaves.push(leaf);
                     }
                 }
             }
         }
+        leaves
     }
 
     /// GEN-2, TYPE-3: a constructor may infer its arguments, or acquire
@@ -213,7 +302,9 @@ impl Emitter<'_> {
         }
         applications.into_values().collect()
     }
+}
 
+impl Emitter<'_> {
     /// Core's structural `==` of two values of `ty`, where a part of
     /// `ty` at some depth has an equality the program declares
     /// (module docs), as a lambda of the two; `scope` is the test
@@ -523,24 +614,6 @@ impl Emitter<'_> {
     }
 }
 
-/// TST-1, TYPE-8: a shared helper was written in its own candidate
-/// view. Check the same payloads in the view of a test that calls it.
-pub(crate) fn test_refusal(
-    piece: &super::Piece,
-    equality: &hgl_analyser::EqualityLookup<'_>,
-    scope: TestCandidateScope,
-) -> Option<hgl_diagnostics::Diagnostic> {
-    piece.boxes.iter().find_map(|(at, parts)| {
-        let part = parts
-            .iter()
-            .find(|part| equality.needs_equality_check(part, Some(scope)))?;
-        Some(super::unsupported(
-            *at,
-            reasons::with(&reasons::BOXED_EQUALITY, &[&parts[0], part]),
-        ))
-    })
-}
-
 /// The parts reached by C++ equality inside an erased box (TYPE-8).
 fn boxed_parts(program: &Program, ty: &Type) -> Vec<Type> {
     match ty {
@@ -559,8 +632,6 @@ fn boxed_parts(program: &Program, ty: &Type) -> Vec<Type> {
 struct PartWalk {
     /// Types already scheduled, including those already expanded.
     visited: Vec<Type>,
-    /// Parent declarations expanded beyond the known generic applications.
-    parents: std::collections::BTreeSet<(usize, usize)>,
     /// Types whose outgoing edges are still to be read.
     waiting: Vec<Type>,
 }
@@ -569,7 +640,6 @@ impl PartWalk {
     fn new(root: &Type) -> Self {
         Self {
             visited: vec![root.clone()],
-            parents: Default::default(),
             waiting: vec![root.clone()],
         }
     }

@@ -79,6 +79,9 @@ function compares two values of any struct field by field.
   trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- `audit_label`, which labels an audit row with the name of its first value,
+  bound by an `any` over the keys of a named pack ([GEN-10b][generics],
+  [GEN-17a][generics]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -304,9 +307,30 @@ const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bo
 }
 ```
 
-The same constant-name read can select an endpoint in a temporal hook.
-`observed_minor` fits the name to `"minor"` on `Money`. The hook publishes
-that amount once the selected field is valid ([GEN-19][generics]).
+`audit_label` gives a row its leading label: the name of the first value
+it is called with. An `any` over the keys of a named pack binds `label` to
+the first key that meets the equality, and a key of a named pack is a `str`
+([GEN-10b][generics], [GEN-17a][generics]). The same `any` over a positional
+pack binds an `i64`, the position:
+
+```hgl
+/** The leading label of an audit row: the name of its first value. */
+export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
+    requires any key in arg_keys(Ts) { label == key } => label
+
+/** The position of the first value given without a name. */
+const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
+    requires any key in arg_keys(Ts) { position == key } => position
+
+test an_audit_row_is_led_by_its_first_name {
+    assert audit_label(currency: "GBP", minor: 500) == "currency"
+    assert first_position(7) == 0
+}
+```
+
+The constant-name read of `amount_field_changed` can also select an
+endpoint in a temporal hook. `observed_minor` fits the name to `"minor"` on
+`Money`. The hook publishes that amount once the selected field is valid ([GEN-19][generics]).
 
 ```hgl
 fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
@@ -934,7 +958,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:300 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -960,11 +984,12 @@ passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fi
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
+passed   executable  examples.generic_stats::an_audit_row_is_led_by_its_first_name
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
-executable cases: 25 passed, 0 failed, 0 not run
+executable cases: 27 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

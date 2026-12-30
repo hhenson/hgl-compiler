@@ -290,8 +290,9 @@ hgraph: partial
 - Boxing refuses a value when its type or a part selects a program's
   `eq_` or `compare_`, or equality selection fails. This includes collection
   keys, concrete descendants of an abstract struct, hoisted branch results
-  and configuration arguments. A test checks boxes made by the helpers
-  it reaches in its own candidate view (OPS-2, TST-1, #2083, #4393).
+  and configuration arguments. Each test and application checks boxes in
+  the constants and selected definitions it reaches. A private test leaf
+  counts only in its own test (OPS-2, TST-1, UNIT-14, #2083, #4393).
 - Left: dispatch to custom `eq_` inside boxed values, `format` of `any`, and temporal
   `any` / `any?` / `atomic<any>` / `rolling_window<any>` / keyed `any`.
 
@@ -921,10 +922,15 @@ hgl-rust: partial
 
 ## TYPE-25
 
-parser: planned
+parser: done
 
-- `with key {type, .field}` on a key and within nested tuple, list, dictionary or result keys. A field part can be a path such as `.what.id` (#3884).
+- Collection keys, nested holders, generic and materialization arguments, and the keys of a `subscribe` and a `mesh` accept `with key {type, .what.id}` (#3884).
 
-analyser: planned
+analyser: partial
 
-- Key parts, their type and duplicate checks (`key.form`), and the keyed collection's identity (#3884).
+- Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
+- EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
+
+hgraph: planned
+
+- Compare and hash by the selected parts, retain the first value, and carry those rules through deltas, traces and subscriptions (#3966).

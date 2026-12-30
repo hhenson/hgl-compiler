@@ -1,5 +1,8 @@
-//! Candidate shape checks, selection diagnostics, and dictionary fallback
-//! when no candidate is selected (GEN-5, GEN-6, GEN-7).
+//! Candidate shape checks and selection diagnostics (GEN-5, GEN-6, GEN-7),
+//! and the optional fallback argument of Core's dictionary `get` (IDX-4,
+//! ERR-6). The fallback is checked before selection: a written `null` is
+//! taken out of the call, which is then the plain read. A selection that
+//! fails supplies no fallback.
 
 use super::*;
 use crate::values::call_terms::CallKeys;

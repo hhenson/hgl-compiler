@@ -45,7 +45,7 @@ export fn mapped_dense(const n: i64, const keys: i64) -> i64 =>
 /** One position of a growing list changes a cycle. */
 fn levels(tick: i64, const size: i64) -> list<i64> {
     when tick == 1 { return [for k in 0..<size: k] }
-    when tick > 1 { return delta<list<i64>>(updated: [(tick * 7919) % size: tick]) }
+    when tick > 1 { return delta<list<i64>>(updated: {(tick * 7919) % size: tick}) }
 }
 fn raised(items: list<i64>) -> list<i64> {
     when {
@@ -79,11 +79,11 @@ export fn listed_out(const n: i64, const size: i64) -> list<i64> {
 /** Eight, or 64, positions of which one changes a cycle. */
 fn eight(tick: i64) -> list<i64, 8> {
     when tick == 1 { return [for k in 0..<8: k] }
-    when tick > 1 { return delta<list<i64, 8>>(updated: [tick % 8: tick]) }
+    when tick > 1 { return delta<list<i64, 8>>(updated: {tick % 8: tick}) }
 }
 fn sixty_four(tick: i64) -> list<i64, 64> {
     when tick == 1 { return [for k in 0..<64: k] }
-    when tick > 1 { return delta<list<i64, 64>>(updated: [tick % 64: tick]) }
+    when tick > 1 { return delta<list<i64, 64>>(updated: {tick % 64: tick}) }
 }
 export fn reduced_8(const n: i64) -> i64 {
     let tick = ticks(n)

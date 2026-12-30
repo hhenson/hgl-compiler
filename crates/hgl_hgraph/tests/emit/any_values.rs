@@ -344,6 +344,168 @@ test scoped {
     );
 }
 
+/// UNIT-13, UNIT-14, TYPE-8: constants have no specialized body. Each
+/// application must still check their boxes against its own candidates.
+#[test]
+fn only_the_application_with_custom_equality_refuses_shared_constants() {
+    let emitted = emit_with(
+        &[
+            (
+                "lib.hgl",
+                r#"module lib
+export struct Grade { rank: i64 }
+export const low: any = Grade(rank: 1)
+export const high: any = Grade(rank: 2)
+"#,
+            ),
+            (
+                "p.hgl",
+                r#"application p
+use lib::{low, high}
+const fn same() -> bool => low == high
+fn compared() -> bool => same()
+eval compared()
+"#,
+            ),
+            (
+                "q.hgl",
+                r#"application q
+use lib::{Grade, low, high}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+const fn same() -> bool => low == high
+fn compared() -> bool => same()
+eval compared()
+"#,
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    let blocked = |path| {
+        emitted
+            .output
+            .applications
+            .iter()
+            .find(|app| app.path == path)
+            .unwrap()
+            .blocked
+            .as_ref()
+    };
+    assert!(blocked("p").is_none(), "{:?}", emitted.reported);
+    assert!(
+        blocked("q").is_some_and(|report| report.message.contains("boxing `Grade` into `any`")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
+/// TYPE-3, TYPE-6, TYPE-8: substitution alone produces the two parent
+/// types. Expanding one sibling must not hide the other's inferred leaf.
+#[test]
+fn sibling_parent_applications_are_independent() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Base<T> {}
+struct Leaf<T>: Base<T> { value: T }
+struct Pair<A, B> {
+    first: Base<A>
+    second: Base<B>
+}
+const fn left(x: Pair<Grade, i64>) -> any => x
+const fn right(x: Pair<i64, Grade>) -> any => x
+const fn plain(x: Pair<i64, i64>) -> any => x
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported.len(), 2, "{:?}", emitted.reported);
+    for ty in ["Pair<Grade, i64>", "Pair<i64, Grade>"] {
+        let expected = format!("boxing `{ty}` into `any` with declared equality for `Grade`");
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|message| message.contains(&expected)),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// TST-1, TST-2, TYPE-8: a private leaf affects its own test without
+/// introducing a new operator candidate. All tests use the same helper.
+#[test]
+fn test_leaves_are_checked_only_in_their_lexical_test() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Shape {}
+struct Plain: Shape { n: i64 }
+const fn wrap(x: Shape) -> any => x
+test probe {
+    struct Probe: Shape { grade: Grade }
+    let value = wrap(Probe(grade: Grade(rank: 1)))
+    assert value == value
+}
+test applied {
+    struct Extra<T>: Shape { item: T }
+    let value = wrap(Extra<Grade>(item: Grade(rank: 2)))
+    assert value == value
+}
+test ordinary {
+    let value = wrap(Plain(n: 1))
+    assert value == value
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("ordinary"), None);
+    for test in ["probe", "applied"] {
+        assert!(
+            emitted
+                .blocked(test)
+                .is_some_and(|message| message.contains("with declared equality for `Grade`")),
+            "{test} {:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// GEN-2, TST-1, TYPE-8: the test-specific instance calls the exact
+/// candidate. The ordinary definition alone reaches a box.
+#[test]
+fn a_specialized_call_does_not_check_the_replaced_body() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+operator inspect<T>(value: T) -> bool
+impl const fn inspect<T>(value: T) -> bool {
+    let boxed: any = Grade(rank: 1)
+    return boxed == boxed
+}
+const fn helper(n: i64) -> bool => inspect(n)
+test specialized {
+    impl const fn inspect(value: i64) -> bool => true
+    impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+    assert helper(1)
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("specialized"), None);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+}
+
 /// TYPE-8, OPS-2: selecting equality for a plain box during emission
 /// leaves the analysed program's structural equality records alone.
 #[test]
@@ -607,8 +769,8 @@ fn keyed_literals_order_failures() {
                 "module m\n",
                 "const fn take_set(s: set<any>, n: i64) -> i64 => n\n",
                 "const fn take_dict(d: dict<any, i64>, n: i64) -> i64 => n\n",
-                "const fn set_before_div(p: any) -> i64 => take_set([p], 1 // 0)\n",
-                "const fn dict_before_div(p: any) -> i64 => take_dict([p: 1], 1 // 0)\n",
+                "const fn set_before_div(p: any) -> i64 => take_set({p,}, 1 // 0)\n",
+                "const fn dict_before_div(p: any) -> i64 => take_dict({p: 1}, 1 // 0)\n",
                 "const fn set_before_index(p: any, items: list<any>) -> bool => {p,} == items[5]\n",
             ),
         )],
@@ -647,7 +809,7 @@ fn boxed_delta_construction_and_abstract_fields() {
                 "const fn publish_lit() -> delta<any?> => delta<any?>(value: 1)\n",
                 "const fn publish_null() -> delta<any?> => delta<any?>(value: null)\n",
                 "const fn publish_opt(p: any?) -> delta<any?> => delta<any?>(value: p)\n",
-                "const fn empty_quotes(xs: list<Quote>) -> set<any> => [xs]\n",
+                "const fn empty_quotes(xs: list<Quote>) -> set<any> => {xs,}\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,

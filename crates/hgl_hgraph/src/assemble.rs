@@ -45,37 +45,66 @@ struct Blocks {
     instances: Vec<Option<Diagnostic>>,
 }
 
-/// TST-1, TST-14: only a calling test is blocked by an equality
-/// declared in its view. Keep the shared declaration available.
-pub(crate) fn check_test_boxes(
+/// TST-1, TST-14, UNIT-14: a shared constant or helper can be reached
+/// under different candidates and with different concrete leaves. Block
+/// only the entry whose view would lose a selection.
+pub(crate) fn check_entry_boxes(
     program: &Program,
     written: &mut [Written],
-    equality: &hgl_analyser::EqualityLookup<'_>,
+    equality: &crate::emit::equality::Boxes<'_>,
     diagnostics: &mut hgl_diagnostics::Diagnostics,
 ) {
     for (index, unit) in program.modules.iter().enumerate() {
-        let Some(scope) = hgl_analyser::TestCandidateScope::of(program, unit, true) else {
-            continue;
-        };
-        for test in 0..written[index].tests.len() {
-            let pieces = &*written;
-            let root = &pieces[index].tests[test].reach;
-            if root.broken.is_some() {
+        let has_private_struct = unit
+            .declarations
+            .iter()
+            .any(|d| d.kind == DeclarationKind::Struct && (d.test_only || unit.application));
+        let pieces = &*written;
+        let module = &pieces[index];
+        let tests = module
+            .tests
+            .iter()
+            .enumerate()
+            .map(|(test, root)| (Some(test), root));
+        let application = module.application.iter().map(|root| (None, root));
+        let mut refusals = Vec::new();
+        for (test, root) in tests.chain(application) {
+            let scope = hgl_analyser::TestCandidateScope::of(program, unit, test.is_some());
+            if root.reach.broken.is_some() || (scope.is_none() && !has_private_struct) {
                 continue;
             }
+            let view = crate::emit::equality::View {
+                scope,
+                module: index,
+                test,
+            };
+            // GEN-2: a specialized definition replaces the ordinary body.
+            // Follow the same exact uses as the linker, including constants.
             let mut reached = BTreeSet::new();
-            follow_uses(root.uses.iter().cloned().collect(), &mut reached, |used| {
-                used_pieces(pieces, used).map(|piece| &piece.reach)
-            });
-            let refusal = reached
+            follow_uses(
+                root.reach.uses.iter().cloned().collect(),
+                &mut reached,
+                |used| selected_piece(pieces, used).map(|piece| &piece.reach),
+            );
+            if let Some(report) = reached
                 .iter()
-                .flat_map(|used| used_pieces(pieces, used))
-                .find_map(|piece| crate::emit::equality::test_refusal(piece, equality, scope));
-            if let Some(report) = refusal {
-                written[index].tests[test].reach.broken = Some(report.clone());
-                if !diagnostics.as_slice().contains(&report) {
-                    diagnostics.emit(report);
-                }
+                .filter_map(|used| selected_piece(pieces, used))
+                .find_map(|piece| equality.refusal(piece, view))
+            {
+                refusals.push((test, report));
+            }
+        }
+        for (test, report) in refusals {
+            let root = match test {
+                Some(test) => &mut written[index].tests[test],
+                None => written[index]
+                    .application
+                    .as_mut()
+                    .expect("application entry"),
+            };
+            root.reach.broken = Some(report.clone());
+            if !diagnostics.as_slice().contains(&report) {
+                diagnostics.emit(report);
             }
         }
     }
@@ -952,24 +981,30 @@ impl<'a> Placement<'a> {
     }
 }
 
+/// GEN-2: the one definition called by this use.
+fn selected_piece<'a>(written: &'a [Written], used: &Used) -> Option<&'a Piece> {
+    let (module, declaration, instance) = used;
+    let module = written.get(*module)?;
+    match instance {
+        None => module.declarations.get(*declaration),
+        Some(suffix) => module
+            .instances
+            .iter()
+            .find(|(of, named, _)| of == declaration && named == suffix)
+            .map(|(_, _, piece)| piece),
+    }
+}
+
 /// The declaration and, for an instance use, its specialized definition.
 fn used_pieces<'a>(
     written: &'a [Written],
     used: &Used,
 ) -> impl Iterator<Item = &'a Piece> + use<'a> {
-    let (module, declaration, instance) = used;
-    let module = written.get(*module);
-    let declaration_piece = module.and_then(|module| module.declarations.get(*declaration));
-    let instance_piece = instance.as_ref().and_then(|suffix| {
-        module.and_then(|module| {
-            module
-                .instances
-                .iter()
-                .find(|(of, named, _)| of == declaration && named == suffix)
-                .map(|(_, _, piece)| piece)
-        })
-    });
-    declaration_piece.into_iter().chain(instance_piece)
+    let declaration = written
+        .get(used.0)
+        .and_then(|module| module.declarations.get(used.1));
+    let instance = used.2.as_ref().and_then(|_| selected_piece(written, used));
+    declaration.into_iter().chain(instance)
 }
 
 /// The lookup returns both declaration and instance for the full inventory,

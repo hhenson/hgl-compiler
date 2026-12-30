@@ -39,7 +39,7 @@
 //! lane adds its family as a module here and one entry in
 //! `forms::FAMILIES`.
 
-use hgl_analyser::{DeclarationKind, EqualityLookup, Program, TestCandidateScope};
+use hgl_analyser::{DeclarationKind, Program, TestCandidateScope};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::body::Graphs;
 use hgl_lower::code::Pending;
@@ -99,9 +99,12 @@ mod windows;
 pub(crate) use apps::APPLICATION;
 pub(crate) use composites::{Layout, specialized_leaf};
 pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
+pub(crate) use windows::add_window_overloads;
 
 /// What writing a module gave.
 pub(crate) struct Written {
+    /// Value functions called with a borrowed window in this module.
+    window_readers: windows::Readers,
     /// A piece for each declaration of the module, in the order
     /// declared.
     pub(crate) declarations: Vec<Piece>,
@@ -124,6 +127,8 @@ pub(crate) struct Written {
 /// named test.
 #[derive(Default)]
 pub(crate) struct Piece {
+    /// Alternate prototype and definition for a borrowed list argument.
+    window_overload: Option<Box<values::WindowOverload>>,
     /// What the module's header declares of it: a function's prototype.
     /// Empty for a piece that declares nothing, and for a test, which
     /// its entry unit declares.
@@ -147,8 +152,8 @@ pub(crate) struct Piece {
     /// and the declarations of the program it names, whose definitions
     /// it needs, an instance by its suffix (GEN-2).
     pub(crate) reach: Reach,
-    /// TYPE-8, TST-1: payloads to check again in a calling test's view.
-    pub(crate) boxes: Vec<(Location, Vec<hgl_analyser::Type>)>,
+    /// TYPE-8, TST-1, UNIT-14: payloads to check again in the caller's view.
+    pub(crate) boxes: Vec<(Location, hgl_analyser::Type)>,
     /// For a test, where each of its statements starts: the line of
     /// its text, counted from 0, and the place in the source.
     pub(crate) statements: Vec<(usize, Location)>,
@@ -192,7 +197,7 @@ pub(crate) fn module(
     index: usize,
     provides: &dyn Fn(&str) -> bool,
     natives: &provider::Natives,
-    equality: &EqualityLookup<'_>,
+    equality: &equality::Boxes<'_>,
     positions: crate::Positions<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Written {
@@ -204,9 +209,9 @@ pub(crate) fn module(
     let graphs = &lowered.graphs;
     let mut emitter = Emitter {
         program,
+        window_readers: windows::Readers::default(),
         module: index,
-        abstract_structs: composites::abstract_structs(program),
-        boxed_applications: Default::default(),
+        abstract_structs: &equality.parents,
         struct_schemas: Vec::new(),
         provides,
         natives,
@@ -273,6 +278,7 @@ pub(crate) fn module(
         .map(|(declaration, suffix, _)| (*declaration, suffix.clone()))
         .collect();
     Written {
+        window_readers: emitter.window_readers,
         declarations,
         tests,
         application,
@@ -283,14 +289,14 @@ pub(crate) fn module(
 
 /// Writes the pieces of one module.
 struct Emitter<'a> {
+    /// Overloads requested while writing calls, including across modules.
+    window_readers: windows::Readers,
     /// The program.
     program: &'a Program,
     /// The position of the module being written in `program.modules`.
     module: usize,
     /// Structs represented by an abstract class with indirect storage.
-    abstract_structs: std::collections::HashSet<(usize, usize)>,
-    /// Generic applications available to a boxed abstract parent (TYPE-3).
-    boxed_applications: std::cell::OnceCell<Vec<hgl_analyser::Type>>,
+    abstract_structs: &'a std::collections::HashSet<(usize, usize)>,
     /// TYPE-9: completed temporal schemas by full struct application.
     /// A shared child needs one expansion across the module's pieces.
     struct_schemas: Vec<(hgl_analyser::Type, forms::StructSchema)>,
@@ -299,7 +305,7 @@ struct Emitter<'a> {
     /// The program's own native functions and their providers.
     natives: &'a provider::Natives,
     /// Isolated lookup for equality of values put in an erased box.
-    equality: &'a EqualityLookup<'a>,
+    equality: &'a equality::Boxes<'a>,
     /// The source position to show, where the driver gives one: the
     /// generated code then sets the HGL file and line of each statement
     /// with `#line` ([`Emitter::line_directive`]).

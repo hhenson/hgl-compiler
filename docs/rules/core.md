@@ -310,8 +310,9 @@ hgraph: partial
   list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
 - Boxing into `any` refuses a declared or ambiguous equality on the whole
   value or any part, including concrete descendants of an abstract struct.
-  This also applies to helpers reached by a test with its own equality
-  candidates (TYPE-8, TST-1, #2083, #4393).
+  Tests and applications check shared constants and the helper instances
+  they call with their own candidates and visible descendants
+  (TYPE-8, TST-1, UNIT-14, #2083, #4393).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 

@@ -244,7 +244,7 @@ fn the_candidate_that_widens_every_differing_literal_entry_wins() {
             "tuple<dict<str, f64>, i64>",
             dictionary,
         ],
-        &[("label(([\"a\": 1], 1))", Some(dictionary))],
+        &[("label(({\"a\": 1}, 1))", Some(dictionary))],
     );
 }
 

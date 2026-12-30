@@ -33,7 +33,7 @@ use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::read_with_children;
+use hgl_lower::types::{read_whole_all_valid, read_with_children};
 
 use super::Emitter;
 use super::expectations::Guard;
@@ -1077,11 +1077,17 @@ impl Emitter<'_> {
             &active,
             &also_woken,
         ));
-        written.push_str(&observer_wake_filter(&waking, &also_woken, body, &context));
-        // A node that follows a designation has asked already
-        // (`designation_prologue`).
-        if !watched.is_empty() || (runs_unasked && !context.loses.is_empty() && !designated.holds())
-        {
+        // TIME-3, END-7: a struct, tuple or fixed list can stay valid on
+        // one part while another changes binding or size without ticking.
+        // Such an input needs a wake test even where it needs no loss record.
+        // A node following a designation asked in `designation_prologue`.
+        let needs_wake = runs_unasked
+            && !designated.holds()
+            && (!context.loses.is_empty()
+                || waking
+                    .iter()
+                    .any(|&local| read_whole_all_valid(program, &physical.parameters[local].ty)));
+        if !watched.is_empty() || needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
             let woke = if wakes.is_empty() {
@@ -1090,6 +1096,9 @@ impl Emitter<'_> {
                 wakes.join(" || ")
             };
             written.push_str(&format!("{indent}if (!({woke})) return;\n"));
+        } else {
+            // The full wake test above already covers observer callbacks.
+            written.push_str(&observer_wake_filter(&waking, &also_woken, body, &context));
         }
         context.bound_roots = hgl_lower::nodes::bound_roots(body);
         context.kind = Kind::Hook(Hook::When);
