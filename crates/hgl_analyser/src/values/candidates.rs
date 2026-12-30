@@ -129,7 +129,7 @@ use super::operators::ReflectedCall;
 use super::read_results::Event;
 use super::requests::{Requested, from_place};
 use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
-use super::requirements::{Condition, GuardFacts, Unvalued, holds};
+use super::requirements::{Condition, GuardFacts, Unvalued, holds, intersect_results};
 pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
@@ -768,7 +768,7 @@ impl<'a> Typer<'a> {
                         let reflected = trial.request.as_ref().map(|request| Wanted {
                             said: guard.as_deref().or(wanted.said),
                             place: request.place.as_ref().or(wanted.place),
-                            among: request.among.clone(),
+                            among: intersect_results(request.result_sets.iter().cloned()),
                             explicit_result: wanted.explicit_result,
                             lifted: (wanted.lifted.clone())
                                 .map(|lifted| lifted.asking(request.place.as_ref())),
@@ -3505,13 +3505,23 @@ impl<'a> Typer<'a> {
                     .map(|(ty, _)| ty)
             })
             .map(in_place);
+        // GEN-5c.5, GEN-7: project only what was written. Inferred public
+        // arguments cannot request a listed output.
+        let said = selecting.said.as_ref().map(|written| {
+            written
+                .iter()
+                .map(|slot| slot.as_ref().map(argument_in_place))
+                .collect::<Vec<_>>()
+        });
+        let Ok(among) =
+            super::requirements::projected_results(program, &selecting.result_sets, &in_place)
+        else {
+            return AtInstance::Rejected(crate::key_types::storage_limit(selecting.name));
+        };
         let wanted = Wanted {
-            said: None,
+            said: said.as_deref(),
             place: place.as_ref(),
-            among: selecting
-                .among
-                .as_ref()
-                .map(|among| among.iter().map(in_place).collect()),
+            among,
             explicit_result: selecting.explicit_result,
             lifted: (selecting.lifted.as_ref()).map(|lifted| lifted.project(in_place)),
             callback: None,
@@ -5427,10 +5437,11 @@ mod tests {
                 declaration: 0,
             },
             operator_generics: Vec::new(),
+            said: None,
             form: crate::hir::Form::Named,
             arguments: Vec::new(),
             place: None,
-            among: None,
+            result_sets: Vec::new(),
             explicit_result: false,
             lifted: None,
             graph: false,

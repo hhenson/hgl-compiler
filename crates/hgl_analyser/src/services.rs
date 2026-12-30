@@ -781,6 +781,27 @@ impl<'a> Shape<'a> {
         };
         let at = self.sent_type_at(parameter);
         if !reported(self.diagnostics, at) {
+            let at = if self.kind == InterfaceKind::Subscribe
+                && matches!(
+                    fault.code,
+                    Some(codes::KEY_FORM | codes::KEY_UNSTABLE | codes::MEMBER_UNKNOWN)
+                )
+                && let Some(annotation) = self
+                    .body
+                    .declaration
+                    .parameters
+                    .first()
+                    .and_then(|binder| binder.annotation)
+            {
+                key_types::subscription_location(
+                    self.program,
+                    crate::body::TermKey::new(self.owner, annotation.term),
+                    at,
+                    value_type(&parameter.ty),
+                )
+            } else {
+                at
+            };
             let what = format!("the parameter of `{}`", self.declaration.name);
             self.diagnostics.emit(fault.report(at, &what));
         }
@@ -822,6 +843,13 @@ impl ParameterFault {
         };
         let message = format!("{what} is `{}`: {why}", self.ty);
         match self.code {
+            Some(codes::MEMBER_UNKNOWN) => error(
+                Category::Name,
+                codes::MEMBER_UNKNOWN,
+                at,
+                message,
+                "TYPE-25",
+            ),
             Some(code) => error(Category::Type, code, at, message, self.rule),
             None => local_error(
                 Category::Type,
@@ -893,8 +921,8 @@ pub(crate) fn parameter_fault(
         &|part| !matches!(part, Type::Delta(_)),
     );
     // A type with no children is its own atomic (TYPE-9).
-    let composite =
-        !matches!(ty, Type::Atomic(_)) && matches!(Type::atomic(ty.clone()), Type::Atomic(_));
+    let composite = !matches!(ty, Type::Atomic(_))
+        && matches!(Type::atomic(ty.without_key_parts()), Type::Atomic(_));
     match ty {
         // A function is the declaration's to report (SVC-2 item 5).
         Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::Function(_) => {
@@ -928,6 +956,12 @@ pub(crate) fn parameter_fault(
     }
     if !key {
         return None;
+    }
+    if let Some(code) = key_types::subscription_form(program, value) {
+        return fault(
+            Some(code),
+            "select distinct fields of the subscription key's struct",
+        );
     }
     match program.holds_unstable_float(value) {
         Ok(false) => None,
@@ -968,7 +1002,7 @@ pub(crate) fn instance_parameter(
 }
 
 /// MESH-1, SVC-42: projected keys use the same test as written keys.
-fn parameter_kind(program: &Program, id: Id) -> Option<InterfaceKind> {
+pub(crate) fn parameter_kind(program: &Program, id: Id) -> Option<InterfaceKind> {
     match program.modules[id.0].declarations[id.1].kind {
         DeclarationKind::Mesh => Some(InterfaceKind::Subscribe),
         kind => kind.interface(),

@@ -919,7 +919,7 @@ fn a_result_contract_compares_known_parts_of_a_generic_result() {
         "operator generic<const N: i64>(x: list<i64, N>) -> list<i64, N>\n",
         "impl const fn generic<const M: i64>(x: list<i64, M>) -> list<str, M> => [for i in 0..<M: \"a\"]\n",
         "operator dictionary<T, U>(x: T) -> dict<T, U>\n",
-        "impl const fn dictionary(x: i64) -> dict<str, bool> => [\"a\": true]\n",
+        "impl const fn dictionary(x: i64) -> dict<str, bool> => {\"a\": true}\n",
         "operator fixed<const N: i64>(x: list<i64, N>) -> list<i64, N>\n",
         "impl const fn fixed(x: list<i64, 2>) -> list<i64> => []\n",
     ));
@@ -1954,4 +1954,26 @@ fn a_temporal_candidate_keeps_the_const_on_its_configuration() {
     };
     assert_eq!(finding.code, "operator/impl.parameter");
     assert_eq!(finding.primary, "b");
+}
+
+/// GEN-6d, TYPE-25: the parts that a key is compared by belong to the
+/// result, so a candidate gives the parts that its operator promises.
+#[test]
+fn a_candidate_result_keeps_the_key_parts_of_its_operator() {
+    for (parts, expected) in [
+        (".id", Vec::new()),
+        (".rate", vec!["operator/impl.result GEN-6"]),
+    ] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str\nrate: i64 }}
+operator uniques<T>(items: list<T>) -> set<T with key {{.id}}> requires T == Bond
+native impl const fn uniques(items: list<Bond>) -> set<Bond with key {{{parts}}}>"
+        ));
+        let found: Vec<_> = checked
+            .summary()
+            .iter()
+            .map(|line| line.split_once(' ').unwrap().1.to_string())
+            .collect();
+        assert_eq!(found, expected, "{parts}: {}", checked.report);
+    }
 }

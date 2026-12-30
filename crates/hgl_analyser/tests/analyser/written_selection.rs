@@ -1131,12 +1131,17 @@ fn a_listed_type_the_call_does_not_write_binds_no_result() {
     assert_ne!(codes(declarations, function), Vec::<String>::new());
 }
 
-/// GEN-1a, condition 3, TYPE-13: a `result` with a window for either payload
-/// is no type, at any depth, so it is passed over: an open result is the
-/// window listed after it.
+/// GEN-1a, TYPE-9, TYPE-11 to TYPE-14: a window in an ordinary position
+/// makes the alternative no type. The window alone is still a result.
 #[test]
-fn a_result_of_a_window_is_no_listed_type() {
+fn a_window_in_an_ordinary_position_rules_out_a_listed_type() {
     for listed in [
+        "T?",
+        "list<T?>",
+        "set<T>",
+        "dict<T, str>",
+        "atomic<T>",
+        "rolling_window<T, 3>",
         "result<T, error>",
         "result<i64, T>",
         "list<result<T, error>>",
@@ -1207,4 +1212,172 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
         locals(&checked, "bound"),
         ["price: f64", "window: rolling_window<f64, 3>"]
     );
+}
+
+/// GEN-5c.5, GEN-7: membership trials and instances need both window sizes.
+#[test]
+fn a_generic_call_keeps_its_written_window() {
+    for condition in ["", " requires T in {f64, i64}"] {
+        accepted(&format!(
+            "{WINDOWED}fn counted<T>(price: T) -> i64{condition} {{\n\
+             \x20   let window = convert<rolling_window<T, 3>>(price)\n\
+             \x20   return len(window)\n}}\n\
+             fn count(price: f64) -> i64 => counted(price)\n"
+        ));
+    }
+}
+
+/// GEN-1a, TYPE-12, TYPE-13: a struct's fields count even without arguments.
+#[test]
+fn a_struct_with_a_window_cannot_be_a_result_payload() {
+    let checked = accepted(concat!(
+        "struct Recent { prices: rolling_window<f64, 3> }\n",
+        "operator read<T, O>(price: f64) -> O requires O in {result<T, error>, T}\n",
+        "native fn window_of<E>(price: f64) -> E\n",
+        "impl fn read<E>(price: f64) -> E => window_of<E>(price)\n",
+        "fn bound(price: f64) -> i64 {\n",
+        "    let kept = read<Recent>(price)\n    return 0\n}\n",
+    ));
+    assert_eq!(locals(&checked, "bound"), ["price: f64", "kept: Recent"]);
+}
+
+/// GEN-12b.2: sharing alone decides only when all fixed parts agree.
+#[test]
+fn different_fixed_arguments_prevent_a_sharing_preference() {
+    let call = "const fn calls() -> str => p(\"a\", \"b\", null, null)\n";
+    for (one, two) in [("Sc<1>", "Sc<2>"), ("list<i64, 1>", "list<i64, 2>")] {
+        let declarations = format!(
+            "struct Sc<const k: i64> {{ v: f64 }}\n\
+             operator p<A, B, C, D>(a: A, b: B, c: C, d: D) -> str\n\
+             impl const fn p<T>(a: T, b: T, c: {one}?, d: {two}?) -> str => \"shared\"\n\
+             impl const fn p<A, B>(a: A, b: B, c: {two}?, d: {one}?) -> str => \"independent\"\n"
+        );
+        module(&format!("{declarations}{call}")).assert_ambiguous(1);
+    }
+}
+
+/// GEN-5h.4, GEN-5l.2: integer division already gives an f64.
+#[test]
+fn a_float_result_does_not_make_its_operands_float_literals() {
+    let declarations = concat!(
+        "operator label<T>(v: T) -> i64\n",
+        "impl const fn label(v: tuple<f64?, f64>) -> i64 => 1\n",
+        "impl const fn label(v: tuple<any, f64>) -> i64 => 2\n",
+    );
+    for entry in ["1 / 2", "0.5"] {
+        let call = format!("const fn call() -> i64 => label(({entry}, 1))\n");
+        assert_eq!(codes(declarations, &call), ["operator/operator.ambiguous"]);
+    }
+}
+
+/// ERR-9, GEN-7, TYPE-1: selection and literal fitting see the same bad key.
+#[test]
+fn a_symbol_in_a_generic_graph_reports_its_unstable_key_once() {
+    for (candidate, expression) in [
+        ("add_<V>(a: set<V>, b: i64)", "{1, chosen} + 1"),
+        ("neg_<V>(a: set<V>)", "-{1, chosen}"),
+    ] {
+        for (entry, expected) in [("2", &[][..]), ("1.5", &["type/key.unstable"][..])] {
+            let checked = module(&format!(
+                "operator predicate<T>(input: T) -> bool\n\
+                 impl const fn predicate<T>(input: T) -> bool => true\n\
+                 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+                 impl const fn {candidate} -> bool => true\n\
+                 fn wrapper<T>(const input: T) -> bool {{\n\
+                 \x20   let chosen = if predicate(input) {{ {entry} }}\n\
+                 \x20   return {expression}\n}}\n\
+                 fn run_it() -> bool => wrapper(1)\n"
+            ));
+            let codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, expected, "{expression}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-41, GEN-12b.2: two unrelated parents differ even when both admit
+/// the same child and neither outranks the other.
+#[test]
+fn different_parents_prevent_a_sharing_preference() {
+    let declarations = concat!(
+        "abstract struct Left {}\nabstract struct Right {}\n",
+        "struct Both : Left, Right {}\n",
+        "operator side<A, B, C>(a: A, b: B, c: C) -> str\n",
+        "impl const fn side<T>(a: T, b: T, c: Left) -> str => \"left\"\n",
+        "impl const fn side<A, B>(a: A, b: B, c: Right) -> str => \"right\"\n",
+    );
+    let call = "const fn pick(c: Both) -> str => side(1, 1, c)\n";
+    assert_eq!(codes(declarations, call), ["operator/operator.ambiguous"]);
+}
+
+/// GEN-3, GEN-5c.5, GEN-7: each instance intersects the two lists with
+/// its own U. Neither concrete list equals list<U> at the declaration.
+#[test]
+fn listed_results_intersect_after_binding_the_callers_type() {
+    accepted(concat!(
+        "operator read<T, O>(x: T) -> O requires O in {list<T>, str} && ",
+        "O in {list<i64>, list<f64>}\n",
+        "impl const fn read<X>(x: X) -> list<X> => [x]\n",
+        "const fn count<U>(x: U) -> i64 requires U in {i64, f64} {\n",
+        "    let kept = read<U>(x)\n    return 0\n}\n",
+        "const fn ints() -> i64 => count(1)\n",
+        "const fn floats() -> i64 => count(1.5)\n",
+    ));
+}
+
+/// GEN-7: the two sets alone can carry the dependency on U.
+#[test]
+fn a_listed_result_can_be_the_calls_only_generic_dependency() {
+    accepted(concat!(
+        "operator empty<T, O>(x: str) -> O requires O in {list<T>, str} && ",
+        "O in {list<i64>, list<f64>}\n",
+        "impl const fn empty<X>(x: str) -> list<X> => []\n",
+        "const fn wrapper<U>(x: U) -> bool requires U in {i64, f64} {\n",
+        "    let kept = empty<U>(\"label\")\n    return true\n}\n",
+        "const fn used() -> bool => wrapper(1)\n",
+    ));
+}
+
+/// GEN-1a.3, TYPE-12 to TYPE-14: a field can hold a window directly,
+/// including as an optional field, but a result payload cannot.
+#[test]
+fn listed_structs_check_the_positions_of_substituted_fields() {
+    let window = "rolling_window<f64, 3>";
+    let atomic = "atomic<list<i64>>";
+    for (field, argument, expected) in [
+        ("result<V, error>", window, window),
+        ("V", window, "Boxed<rolling_window<f64, 3>>"),
+        ("V?", window, "Boxed<rolling_window<f64, 3>>"),
+        ("atomic<V>", atomic, atomic),
+        ("atomic<V>", "list<i64>", "Boxed<list<i64>>"),
+    ] {
+        let checked = accepted(&format!(
+            "struct Boxed<V> {{ item: {field} }}\n\
+             operator read<T, O>(price: f64) -> O requires O in {{Boxed<T>, T}}\n\
+             native fn window_of<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             fn bound(price: f64) -> i64 {{\n\
+             \x20   let kept = read<{argument}>(price)\n    return 0\n}}\n"
+        ));
+        assert_eq!(locals(&checked, "bound")[1], format!("kept: {expected}"));
+    }
+}
+
+/// ERR-9, GEN-7: reporting one parameter's key must leave the other
+/// operand's independent key fault visible.
+#[test]
+fn a_graph_symbol_reports_both_invalid_operands() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "impl const fn add_<A, B>(a: set<A>, b: set<B>) -> bool => true\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let real = if predicate(input) { 1.5 }\n",
+        "    let number = if predicate(input) { 2 }\n",
+        "    return {1, real} + {1, number, null}\n}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    let mut codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["type/key.unstable", "type/nullable.key"]);
 }

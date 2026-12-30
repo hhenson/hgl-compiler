@@ -157,14 +157,14 @@ struct Box { shape: Shape }
 fn boxes(x: i64) -> dict<str, atomic<Box>> {
     when {
         let b = Box(shape: Round(name: "r", radius: x))
-        if x == 1 { return ["r": b] }
-        return delta<dict<str, atomic<Box>>>(updated: ["r": b])
+        if x == 1 { return {"r": b} }
+        return delta<dict<str, atomic<Box>>>(updated: {"r": b})
     }
 }
 test dictionary_of_boxes {
     assert eval boxes(x: [1, 2]) == [
-        ["r": Box(shape: Round(name: "r", radius: 1))],
-        ["r": Box(shape: Round(name: "r", radius: 2))]]
+        {"r": Box(shape: Round(name: "r", radius: 1))},
+        {"r": Box(shape: Round(name: "r", radius: 2))}]
 }
 
 # TYPE-3, TYPE-9: a polymorphic element at each whole-value boundary.
@@ -175,7 +175,7 @@ struct Batch {
 fn batch(x: i64) -> atomic<Batch> {
     when {
         let r = Round(name: "r", radius: x)
-        return Batch(items: [r], by_name: ["r": r])
+        return Batch(items: [r], by_name: {"r": r})
     }
 }
 fn pair(x: i64) -> atomic<tuple<i64, Shape>> {
@@ -183,7 +183,7 @@ fn pair(x: i64) -> atomic<tuple<i64, Shape>> {
 }
 test nested_collections {
     let r = Round(name: "r", radius: 7)
-    assert eval batch(x: [7]) == [Batch(items: [r], by_name: ["r": r])]
+    assert eval batch(x: [7]) == [Batch(items: [r], by_name: {"r": r})]
     assert eval pair(x: [7]) == [(7, r)]
 }
 
@@ -198,16 +198,16 @@ fn row(x: i64) -> atomic<tuple<i64, list<Shape, 1>>> {
 fn rows(x: i64) -> dict<str, atomic<tuple<i64, Shape>?>> {
     when {
         if x == 0 {
-            return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: ["r": delta<atomic<tuple<i64, Shape>?>>()])
+            return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: {"r": delta<atomic<tuple<i64, Shape>?>>()})
         }
         let r: Shape = Round(name: "row", radius: x)
-        return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: ["r": (x, r)])
+        return delta<dict<str, atomic<tuple<i64, Shape>?>>>(updated: {"r": (x, r)})
     }
 }
 test fixed_and_nullable_positions {
     let r: Shape = Round(name: "row", radius: 1)
     assert eval row(x: [1]) == [(1, [r])]
-    assert eval rows(x: [1, 0, 1]) == [["r": (1, r)], ["r": null], ["r": (1, r)]]
+    assert eval rows(x: [1, 0, 1]) == [{"r": (1, r)}, {"r": null}, {"r": (1, r)}]
 }
 
 # eval-run: compiler, 13 tests: nominal bundle boundaries on hgraph (#3854)

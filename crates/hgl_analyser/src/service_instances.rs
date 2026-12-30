@@ -141,7 +141,7 @@ impl Program {
                 for (_, argument) in &mut served.arguments {
                     *argument = placed(argument, &map);
                 }
-                let given = ServedArguments::of(&served, signature_of(self, interface)?)?;
+                let given = ServedArguments::of(self, &served, signature_of(self, interface)?)?;
                 Some(ServedInstance {
                     interface,
                     generics: given.generics,

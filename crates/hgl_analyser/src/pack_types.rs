@@ -429,7 +429,7 @@ pub(crate) fn normalize_type_pack_members(
     lookup: &dyn Fn(Location) -> Option<(bool, Option<usize>)>,
 ) {
     for_each_part(ty, &mut |part| match part {
-        TypePart::Type(inner) => normalize_type_pack_members(inner, lookup),
+        TypePart::Type(inner) | TypePart::Key(inner) => normalize_type_pack_members(inner, lookup),
         TypePart::Constant(constant) => {
             normalize_constant_pack_members(&mut constant.value, lookup);
         }

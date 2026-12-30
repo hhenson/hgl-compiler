@@ -24,8 +24,9 @@ use crate::values::requirements::{
 use crate::values::unification::infer;
 use crate::values::written::same_operand;
 use crate::values::{SourceUse, law_calls};
-use crate::{codes, error, laws};
+use crate::{codes, error, laws, warning};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use std::collections::BTreeMap;
 
 /// FN-18: configuration slots precede the parameters in parentheses.
 fn selector(signature: &Signature) -> Option<&Parameter> {
@@ -134,6 +135,61 @@ pub(super) fn selectors(program: &Program, diagnostics: &mut Diagnostics) {
                 "GEN-39a",
             ));
         }
+    }
+}
+
+/// GEN-40: the meshes whose key names parts without `type`, each with its
+/// candidates for a struct below the key's. One member serves every struct
+/// that shares the parts, and the first to ask chooses for all.
+#[derive(Default)]
+pub(super) struct KeyStructs(BTreeMap<(usize, usize), Vec<Location>>);
+
+impl KeyStructs {
+    /// Takes a `candidate` whose struct is known to be below the key's.
+    pub(super) fn record(&mut self, program: &Program, mesh: OperatorRef, candidate: Location) {
+        let id = (mesh.module, mesh.declaration);
+        if let Some(Type::Atomic(value)) = mesh_key(program, id).map(|key| &key.ty)
+            && let Type::Keyed(_, parts) = value.as_ref()
+            && !parts.iter().any(|part| part == "type")
+        {
+            self.0.entry(id).or_default().push(candidate);
+        }
+    }
+
+    pub(super) fn warn(self, program: &Program, diagnostics: &mut Diagnostics) {
+        for (id, candidates) in self.0 {
+            let mesh = &program.modules[id.0].declarations[id.1];
+            let Some(key) = mesh_key(program, id) else {
+                continue;
+            };
+            let mut report = warning(
+                Category::Operator,
+                codes::MESH_KEY_STRUCT,
+                key.at,
+                format!(
+                    "the key of `{}` has no `type`, so structs with equal parts share one \
+                     member, and the first to ask chooses its implementation",
+                    mesh.name
+                ),
+                "GEN-40",
+            );
+            for at in candidates {
+                report = report.with_related(at, "a candidate for a struct below the key's");
+            }
+            diagnostics.emit(report);
+        }
+    }
+}
+
+/// The key as the mesh `id` declares it, with its parts.
+fn mesh_key(program: &Program, id: (usize, usize)) -> Option<&Parameter> {
+    match program.modules[id.0].details.get(id.1)? {
+        Detail::Callable(signature)
+            if program.modules[id.0].declarations[id.1].kind == DeclarationKind::Mesh =>
+        {
+            selector(signature)
+        }
+        _ => None,
     }
 }
 
