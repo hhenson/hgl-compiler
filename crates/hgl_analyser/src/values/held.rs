@@ -241,10 +241,12 @@ pub(crate) fn written_struct_with_a_window(
         )
     };
     window_in(ty);
-    // TYPE-6, GEN-13: visit each distinct instance within the existing
-    // instance-count, type-weight and key bounds.
-    for next in 0..crate::INSTANCES {
+    // TYPE-6, GEN-13: visit each distinct instance, bounding its type
+    // weight and key without limiting how many structs may be visited.
+    let mut next = 0;
+    loop {
         let structure = structs.borrow().get(next).cloned()?;
+        next += 1;
         let Type::Named {
             module,
             declaration,
@@ -289,7 +291,6 @@ pub(crate) fn written_struct_with_a_window(
             return Some(structure);
         }
     }
-    None
 }
 
 /// Which parts of a type the reader needs (TYPE-9, TYPE-11, TYPE-12).
