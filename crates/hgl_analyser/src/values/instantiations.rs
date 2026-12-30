@@ -12,6 +12,7 @@
 //! default, retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
+use crate::constant::NoDefault;
 use crate::values::operands::SourceOperands;
 use std::cell::RefCell;
 
@@ -31,9 +32,7 @@ use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
-use super::inference::{
-    Misfit, defaulted_argument, failing_default, generic_value_place, mentions, unsaid,
-};
+use super::inference::{Misfit, defaulted_argument, generic_value_place, mentions, unsaid};
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
@@ -837,7 +836,7 @@ impl<'r> Requested<'r> {
                 }
                 let read = typer.read_default(&default, declared, (&own, asked));
                 let known = (typer.env.program, &typer.constants);
-                let Some(failure) = read.failure(&own, asked, known) else {
+                let Some(why) = read.fault(&own, asked, known) else {
                     return Ok(defaulted_argument(
                         typer.env.program,
                         read.constant,
@@ -851,10 +850,9 @@ impl<'r> Requested<'r> {
                     .as_ref()
                     .is_some_and(|ty| mentions(ty, &[generic.at]))
                 {
-                    return Err(Box::new(failing_default(
-                        &generic.name,
-                        &read.constant.text,
-                        &failure,
+                    return Err(Box::new(why.report(
+                        (&generic.name, &read.constant.text),
+                        "call",
                         at,
                     )));
                 }
@@ -942,7 +940,7 @@ impl<'r> Requested<'r> {
                 let default = generic_default(typer.env.program, operator, generic)?;
                 let read = typer.read_default(&default, declared, (&theirs, all));
                 let known = (typer.env.program, &typer.constants);
-                if read.failure(&theirs, all, known).is_some() {
+                if read.fails(&theirs, all, known) {
                     // Preserve the failure for judged_defaults (GEN-2d.7).
                     return Some(Argument::Constant(unsaid()));
                 }
@@ -1453,6 +1451,14 @@ fn fill_defaults(
         if crate::laws::predicate(default.body(), default.used).is_some() {
             return None;
         }
+        let asked = || request.public_arguments(typer, implementation, found);
+        // LEX-12: one that gives no constant is of no type to judge.
+        if let Some(read) = typer.candidate_default_constant(implementation, generic, found, &asked)
+            && read.fault(&own, found, (typer.env.program, &typer.constants))
+                == Some(NoDefault::LeftOut)
+        {
+            return Some((read.constant, true));
+        }
         let expected = generic_value_place(declared, &own, found);
         if !matches!(
             typer.unfit_default(&default, &expected, declared),
@@ -1460,10 +1466,9 @@ fn fill_defaults(
         ) {
             return None;
         }
-        let asked = || request.public_arguments(typer, implementation, found);
         let read = typer.candidate_default_constant(implementation, generic, found, &asked)?;
         let known = (typer.env.program, &typer.constants);
-        let fails = read.failure(&own, found, known).is_some();
+        let fails = read.fails(&own, found, known);
         Some((read.constant, fails))
     };
     typer.settle_candidate_omitted(

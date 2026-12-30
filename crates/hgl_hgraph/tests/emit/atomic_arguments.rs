@@ -59,6 +59,39 @@ fn an_atomic_argument_is_kept_in_the_schema_and_the_delta() {
     }
 }
 
+/// TYPE-16a: the field and its delta property use the same settled type.
+#[test]
+fn a_generic_delta_field_holds_the_change_itself() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Slot<T> { value: delta<T> }\n",
+                "const fn held(x: Slot<i64>) -> i64 => x.value\n",
+                "const fn names(x: Slot<set<str>>) -> set<str> => x.value.added\n",
+                "test a { assert held(Slot<i64>(value: 1)) == 1 }\n",
+                "test b { assert names(Slot<set<str>>(value: delta<set<str>>(added: [\"a\"]))) == {\"a\",} }\n",
+            ),
+        )],
+        &|_| true,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let header = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .unwrap()
+        .text;
+    for ty in [
+        "::hglrt::delta_t<T_p_> value_hgl",
+        "::std::optional<::hglrt::delta_t<T_p_>> value_hgl",
+    ] {
+        assert!(header.contains(ty), "{header}");
+    }
+}
+
 /// TYPE-14, TYPE-16: an application whose value or delta the template does
 /// not say is reported: a field `T?`, and one with the parameter inside a
 /// `delta`.
@@ -81,7 +114,6 @@ fn an_application_the_template_does_not_say_is_reported() {
     assert_eq!(
         emitted.reported,
         [
-            "demo.held.hgl:4:20 the hgraph target does not write the type `delta<delta<T>>` yet",
             "demo.held.hgl:5:4 the hgraph target does not write a temporal value of `Maybe<atomic<Order>>` yet",
             "demo.held.hgl:6:4 the hgraph target does not write a temporal value of `Change<atomic<Order>>` yet",
         ]

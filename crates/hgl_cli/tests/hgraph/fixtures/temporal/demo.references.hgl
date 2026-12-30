@@ -97,7 +97,7 @@ fn route(idx: i64, items: list<i64, 2>) -> ref i64 {
 }
 
 fn set_item(slot: i64, reading: i64) -> list<i64, 2> {
-    when { return delta<list<i64, 2>>(updated: [slot: reading]) }
+    when { return delta<list<i64, 2>>(updated: {slot: reading}) }
 }
 
 fn pick_list(flag: bool, ref low: list<i64, 2>, ref high: list<i64, 2>) -> ref list<i64, 2> {
@@ -135,8 +135,8 @@ test a_designated_position_outside_the_list_fails {
 # dictionary holds none for it (TIME-1), and follows one added later.
 fn write_entry(changed_key: str, price: i64?) -> dict<str, i64> {
     when {
-        if price == null { return delta<dict<str, i64>>(removed: [changed_key]) }
-        return delta<dict<str, i64>>(updated: [changed_key: price])
+        if price == null { return delta<dict<str, i64>>(removed: {changed_key,}) }
+        return delta<dict<str, i64>>(updated: {changed_key: price})
     }
 }
 

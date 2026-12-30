@@ -291,6 +291,15 @@ impl StructWidths {
     }
 }
 
+/// GEN-10d: the parameter that takes the argument at `index` of a split.
+pub(crate) fn slot_of(widths: &[usize], index: usize) -> Option<usize> {
+    let mut end = 0;
+    widths.iter().position(|width| {
+        end += *width;
+        index < end
+    })
+}
+
 /// What a written type means.
 ///
 /// `Box<Type>` is a `Type` stored elsewhere and pointed to: a type that
@@ -433,6 +442,9 @@ pub enum Type {
     /// judges the condition. `values::requirements::strip_null` reads
     /// it; outside a `requires` the read pass reports `type.not_a_type`.
     StripNull(Box<Type>),
+    /// TYPE-25: a struct in a key and the sorted parts selecting its
+    /// identity. A field starts with a dot, unlike the actual `type`.
+    Keyed(Box<Type>, Vec<String>),
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
@@ -441,14 +453,18 @@ pub enum Type {
 /// GEN-13: each requirement can wrap the previous instance's type in
 /// another list. Copy the whole run with one stack frame while the
 /// requirement tests themselves are still on the stack.
-fn clone_lists(mut ty: &Type) -> Type {
+fn clone_lists(mut ty: &Type, plain: bool) -> Type {
     let mut sizes = Vec::new();
     while let Type::List { element, size } = ty {
         sizes.push(size);
         ty = element;
     }
     // TYPE-10: rebuild from the inside out with each list's own size.
-    let mut copy = ty.clone();
+    let mut copy = if plain {
+        ty.without_key_parts()
+    } else {
+        ty.clone()
+    };
     for size in sizes.into_iter().rev() {
         copy = Type::List {
             element: Box::new(copy),
@@ -501,7 +517,7 @@ impl Clone for Type {
                 pattern: pattern.clone(),
             },
             Self::List { element, .. } if matches!(**element, Self::List { .. }) => {
-                clone_lists(self)
+                clone_lists(self, false)
             }
             Self::List { element, size } => Self::List {
                 element: element.clone(),
@@ -537,6 +553,7 @@ impl Clone for Type {
             },
             Self::Function(function) => Self::Function(function.clone()),
             Self::Nullable(inner) => Self::Nullable(inner.clone()),
+            Self::Keyed(inner, parts) => Self::Keyed(inner.clone(), parts.clone()),
             Self::StripNull(inner) => Self::StripNull(inner.clone()),
             Self::Unknown => Self::Unknown,
         }
@@ -699,7 +716,9 @@ impl Type {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner) => part(inner),
-            Type::StripNull(inner) | Type::Expansion { pattern: inner, .. } => part(inner),
+            Type::Keyed(inner, _)
+            | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. } => part(inner),
             Type::Dict { key, value } => part(key) || part(value),
             Type::RollingWindow {
                 value,
@@ -726,6 +745,38 @@ impl Type {
         match payload {
             nullable @ Type::Nullable(_) => nullable,
             other => Type::Nullable(Box::new(other)),
+        }
+    }
+
+    /// TYPE-25.7: a value taken out of a key loses the parts at each
+    /// position except those of collections which remain keys themselves.
+    pub fn without_key_parts(&self) -> Type {
+        match self {
+            Self::Keyed(inner, _) => inner.without_key_parts(),
+            Self::Tuple(items) => Self::Tuple(items.iter().map(Self::without_key_parts).collect()),
+            Self::List { .. } => clone_lists(self, true),
+            Self::Nullable(inner) => Self::nullable(inner.without_key_parts()),
+            Self::Dict { key, value } => Self::Dict {
+                key: key.clone(),
+                value: Box::new(value.without_key_parts()),
+            },
+            Self::Result { value, error } => Self::Result {
+                value: Box::new(value.without_key_parts()),
+                error: Box::new(error.without_key_parts()),
+            },
+            _ => self.clone(),
+        }
+    }
+
+    /// The type that a parameter has in its body and for its callers. The
+    /// parts of a `subscribe`'s or a mesh's key belong to the declaration
+    /// alone (TYPE-25.7, SVC-42, GEN-40). A `result` is its own atomic, so
+    /// its arms can have parts with no `atomic` around it (TYPE-9). The keys
+    /// of a collection keep theirs.
+    pub fn without_declared_key(&self) -> Type {
+        match self {
+            Self::Atomic(payload) => Self::atomic(payload.without_key_parts()),
+            _ => self.without_key_parts(),
         }
     }
 
@@ -850,6 +901,7 @@ impl Type {
             | Type::Endpoint(_)
             | Type::Trace { .. }
             | Type::Function(_)
+            | Type::Keyed(_, _)
             | Type::StripNull(_)
             | Type::Expansion { .. }
             | Type::Unknown => Type::Delta(Box::new(of)),
@@ -1281,7 +1333,21 @@ impl Type {
             },
             Type::Endpoint(target) => write!(f, "endpoint<{}>", target.with_aliases(alias)),
             Type::Signal => f.write_str("signal"),
-            Type::Atomic(payload) => write!(f, "atomic<{}>", payload.with_aliases(alias)),
+            Type::Atomic(payload) => match payload.as_ref() {
+                Type::Keyed(base, parts) => write!(
+                    f,
+                    "atomic<{}> with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                Type::Nullable(inner) if let Type::Keyed(base, parts) = inner.as_ref() => write!(
+                    f,
+                    "atomic<{}?> with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                _ => write!(f, "atomic<{}>", payload.with_aliases(alias)),
+            },
             Type::Result { value, error } => write!(
                 f,
                 "result<{}, {}>",
@@ -1332,7 +1398,21 @@ impl Type {
                 }
                 Ok(())
             }
-            Type::Nullable(inner) => write!(f, "{}?", inner.with_aliases(alias)),
+            Type::Nullable(inner) => match inner.as_ref() {
+                Type::Keyed(base, parts) => write!(
+                    f,
+                    "{}? with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                _ => write!(f, "{}?", inner.with_aliases(alias)),
+            },
+            Type::Keyed(inner, parts) => write!(
+                f,
+                "{} with key {{{}}}",
+                inner.with_aliases(alias),
+                parts.join(", ")
+            ),
             Type::StripNull(inner) => write!(f, "strip_null({})", inner.with_aliases(alias)),
             Type::Expansion { pattern, .. } => write!(f, "...{}", pattern.with_aliases(alias)),
             Type::Unknown => f.write_str("_"),
@@ -1370,6 +1450,8 @@ pub struct DeltaInput {
 /// A `set<E>` or `dict<K, V>` key position written in source (TYPE-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyTypeInput {
+    /// A generic argument may be nullable until used as a collection key.
+    pub generic: bool,
     /// TYPE-1: the operand in its enclosing declaration.
     pub key: crate::body::TermKey,
     /// Where the element or key type is written.
@@ -1524,9 +1606,9 @@ impl Signature {
             .collect()
     }
 
-    /// This signature as the source writes it: without the `path` that every
-    /// mesh has (MESH-9), which no candidate declares.
-    pub fn as_written(&self) -> Cow<'_, Signature> {
+    /// This signature as its candidates write it: without the `path` that
+    /// every mesh has (MESH-9), and without the parts of its key (GEN-40).
+    pub fn for_candidates(&self) -> Cow<'_, Signature> {
         if !self.parameters.iter().any(Parameter::unwritten) {
             return Cow::Borrowed(self);
         }
@@ -1534,6 +1616,9 @@ impl Signature {
         written
             .parameters
             .retain(|parameter| !parameter.unwritten());
+        for parameter in &mut written.parameters {
+            parameter.ty = parameter.ty.without_declared_key();
+        }
         Cow::Owned(written)
     }
 
@@ -1804,11 +1889,7 @@ impl StructType {
     /// GEN-10d: locate an argument even when adjacent packs are empty.
     pub fn slot_in(&self, index: usize, count: usize, widths: Option<&[usize]>) -> Option<usize> {
         if let Some(widths) = widths {
-            let mut end = 0;
-            return widths.iter().position(|width| {
-                end += *width;
-                index < end
-            });
+            return slot_of(widths, index);
         }
         (0..self.generics.len()).find(|&slot| self.taken(slot, count).contains(&index))
     }
@@ -1914,7 +1995,7 @@ pub struct Member {
 
 /// A field a struct writes, by where it is: one of the struct's own
 /// `fields`, a `name = value` among them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldRef {
     /// The position of the struct's module in `Program::modules`.
     pub module: usize,

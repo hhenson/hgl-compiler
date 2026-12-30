@@ -2097,9 +2097,9 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .map(|ty| {
                     if reads {
-                        held_type(self.env.program, ty)
+                        held_type(self.env.program, ty).without_key_parts()
                     } else {
-                        ty.clone()
+                        ty.without_key_parts()
                     }
                 })
                 .collect();
@@ -2277,11 +2277,8 @@ impl<'a> Typer<'a> {
                         ));
                     } else if let Ok(value) = &read
                         && !crate::constant::worked_out(value)
-                        && crate::constant::reads_left_out_offset(
-                            self.env.program,
-                            (written.owner, written.used),
-                            &crate::constant::Followed::default(),
-                        )
+                        && (self.constants)
+                            .reads_left_out(self.env.program, (written.owner, written.used))
                     {
                         // LEX-12: a constant computed from a zoned datetime
                         // with no offset "is worked out as the program runs".

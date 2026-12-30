@@ -281,7 +281,7 @@ fn row_report(q: list<list<i64, 2>, 2>) -> tuple<bool, bool> {
     when modified(q) {
         let change = delta_value(q)
         let row: dict<i64, i64> = {0: 8, 1: 9}
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (change.updated[0].updated == row, change.removed == none)
     }
 }
@@ -315,7 +315,7 @@ test a_whole_switch_samples_a_shared_nested_row_recording {
 # so its arrival of the cycle is held, not received; a continuing arrival still is.
 fn make_fixed(x: i64) -> list<rolling_window<i64, 2, 1>, 1> {
     when {
-        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: [0]) }
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: {0,}) }
         return delta<list<rolling_window<i64, 2, 1>, 1>>(updated: {0: x})
     }
 }
@@ -466,7 +466,7 @@ fn stop_checked(q: list<i64, 2>) -> tuple<bool, bool> {
         if modified(q) {
             let last = delta_value(q)
             let held: dict<i64, i64> = {0: 8}
-            let none: set<i64> = []
+            let none: set<i64> = {,}
             let agreed: list<i64> = if last.updated == held && last.removed == none { [0] } else { [] }
             let checked = agreed[0]
         }
@@ -804,7 +804,7 @@ fn quiet_report(q: list<i64, 2>) -> tuple<bool, bool> {
     when modified(q) {
         let change = delta_value(q)
         let held: dict<i64, i64> = {0: 8}
-        let gone: set<i64> = []
+        let gone: set<i64> = {,}
         return (change.updated == held, change.removed == gone)
     }
 }

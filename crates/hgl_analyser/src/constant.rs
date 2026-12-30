@@ -65,21 +65,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 use hgl_lexer::literal::{
     MAX_INTEGER_MAGNITUDE, decode_duration, decode_float, decode_integer, decode_string,
-    decode_temporal, decode_tenor,
+    decode_tenor,
 };
 use hgl_source::FileId;
 use hgl_value_rules as rules;
 
 use crate::body::terms::{
     Arm, CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive, Role,
-    TypeConstructor,
+    TermId, TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
 use crate::codes;
-use crate::hir::{
-    BinaryOperator, CalendarDate, ClockTime, Temporal, TypePackArgument, UnaryOperator, Value,
-};
+use crate::constant_terms::{operators_checked, temporal};
+use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -89,8 +88,11 @@ use crate::types::{
 };
 
 mod left_out;
+mod operator_calls;
 mod parts;
-pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
+pub(crate) use left_out::LEFT_OUT;
+use left_out::{Followed, reads_left_out_offset};
+use operator_calls::declared_result;
 pub(crate) use parts::{ConstantParts, position};
 
 // ---- What a reading is given ----
@@ -155,7 +157,7 @@ pub(crate) struct Constants {
     /// How many of those reads are being worked out inside one another.
     depth: Cell<usize>,
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
-    left_out: Followed,
+    left_out: RefCell<Followed>,
 }
 
 impl Constants {
@@ -166,6 +168,34 @@ impl Constants {
             defer_type_queries: true,
             ..Self::default()
         }
+    }
+
+    /// Reads on as a call that sees the candidates of `view` does (TST-1,
+    /// UNIT-14). What a constant is computed from may differ in another view,
+    /// so what was worked out in the last one is dropped.
+    pub(crate) fn see(&self, view: Option<crate::TestCandidateScope>) {
+        if self.left_out.borrow().view() == view {
+            return;
+        }
+        self.known.borrow_mut().clear();
+        self.parts.borrow_mut().clear();
+        *self.left_out.borrow_mut() = Followed::in_view(view);
+    }
+
+    /// LEX-12: whether the expression at `used` reads a `zoned_datetime`
+    /// literal with no offset, itself or through what it names.
+    pub(crate) fn reads_left_out(&self, program: &Program, used: (OwnerId, Use)) -> bool {
+        self.reads_left_out_short_of(program, used, &[])
+    }
+
+    /// [`Constants::reads_left_out`], short of the terms `short_of` in it.
+    pub(crate) fn reads_left_out_short_of(
+        &self,
+        program: &Program,
+        used: (OwnerId, Use),
+        short_of: &[TermId],
+    ) -> bool {
+        reads_left_out_offset(program, used, short_of, &self.left_out.borrow())
     }
 
     /// Keep a type query's checked operand type without its value or effects,
@@ -248,6 +278,10 @@ pub(crate) struct Typed {
     /// Known bad operands, as distinct from an operator whose candidate
     /// cannot yet be selected when numbering enums (TYPE-7).
     pub(crate) invalid_operands: bool,
+    /// Whether an operand in it is of a type that its operator does not take,
+    /// in an element of a list or a tuple too: EXPR-6 skips an evaluation, and
+    /// no check of a type.
+    mistyped: bool,
 }
 
 /// How a constant read with no type expected may still take its
@@ -384,6 +418,7 @@ impl Typed {
             untold: false,
             failed: false,
             invalid_operands: false,
+            mistyped: false,
         }
     }
 
@@ -398,6 +433,7 @@ impl Typed {
     fn invalid_operation() -> Typed {
         Typed {
             invalid_operands: true,
+            mistyped: true,
             ..Typed::unevaluated(None)
         }
     }
@@ -1049,7 +1085,7 @@ fn is_float(ty: &Type) -> bool {
 }
 
 /// `ty` under any `?`.
-fn non_null(ty: &Type) -> &Type {
+pub(crate) fn non_null(ty: &Type) -> &Type {
     match ty {
         Type::Nullable(inner) => non_null(inner),
         other => other,
@@ -1415,31 +1451,6 @@ pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
         }
         _ => None,
     }
-}
-
-/// The parts of a temporal literal and its type, which goes by the
-/// parts it writes (LEX-11: "Date/time with no offset and no zone is
-/// civil, not an implicit UTC instant. A zoned datetime may leave out its
-/// offset"). `None` for one the lexer has reported.
-fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
-    let literal = decode_temporal(text).ok()?;
-    let parts = Temporal {
-        date: literal.date.map(|date| CalendarDate {
-            year: date.year,
-            month: date.month,
-            day: date.day,
-        }),
-        time: literal.time.map(|time| ClockTime {
-            hour: time.hour,
-            minute: time.minute,
-            second: time.second,
-            microsecond: time.microsecond,
-        }),
-        offset: literal.offset.map(|offset| offset.minutes),
-        zone: literal.zone.map(str::to_string),
-    };
-    let scalar = temporal_type(&parts);
-    Some((parts, scalar))
 }
 
 /// A constant as the literal it is.
@@ -2060,10 +2071,10 @@ fn constant_expression(
     // same as itself, and not known beside any other.
     let named = |ty: Option<Type>| {
         let offset_left_out = expression.is_some_and(|expression| {
-            reads_left_out_offset(program, (owner, expression), &scope.constants.left_out)
+            (scope.constants).reads_left_out(program, (owner, expression))
         });
         let key = (module, declaration);
-        scope.constants.left_out.keep(key, offset_left_out);
+        scope.constants.left_out.borrow().keep(key, offset_left_out);
         Typed::of(
             ConstantValue::Named {
                 module,
@@ -2628,10 +2639,12 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     let mut parts = Vec::new();
     let mut failed = false;
     let mut untold = false;
+    let mut mistyped = false;
     for entry in written_inputs(at) {
         let read = placed_value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
         untold |= element.is_some_and(|element| !read.tells_boxes(element, scope.program));
+        mistyped |= read.mistyped || types.first().is_some_and(|first| differ(first, &read.ty));
         types.push(read.ty.clone());
         values.push(match element {
             Some(element) => fit(read, Some(element), scope.program)?,
@@ -2655,6 +2668,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
         failed,
         untold,
         open: if held { Open::Brackets } else { Open::No },
+        mistyped,
         ..Typed::of(
             ConstantValue::List(values),
             Some(Type::List {
@@ -2681,6 +2695,8 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     let mut fault = None;
     let mut entries = Vec::new();
     let mut told = true;
+    let mut mistyped = false;
+    let mut firsts = [None, None];
     for entry in written_inputs(at) {
         let entry = at.to(entry.value);
         let used = match kind {
@@ -2693,6 +2709,8 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
         let mut read = Vec::new();
         for (index, (used, expected)) in used.into_iter().zip(sides).enumerate() {
             let side = value(at.to(used), expected, scope).and_then(|side| {
+                mistyped |= side.mistyped || differ(&firsts[index], &side.ty);
+                firsts[index].get_or_insert_with(|| side.ty.clone().unwrap_or(Type::Unknown));
                 // With no type expected, the entry is given one later. That
                 // may be a box, which tells two of different types apart.
                 let Some(expected) = expected else {
@@ -2771,6 +2789,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
             Vec::new()
         },
         failed,
+        mistyped,
         ..Typed::of(value, Some(ty))
     })
 }
@@ -2880,11 +2899,13 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     let mut parts = Vec::new();
     let mut failed = false;
     let mut untold = false;
+    let mut mistyped = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
         let read = placed_value(*entry, element, scope)?;
         failed |= read.failed;
         untold |= element.is_some_and(|element| !read.tells_boxes(element, scope.program));
+        mistyped |= read.mistyped;
         types.push(read.ty.clone());
         if element.is_none() {
             parts.push(read.clone());
@@ -2905,6 +2926,7 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         parts,
         failed,
         untold,
+        mistyped,
         ..Typed::of(ConstantValue::Tuple(values), Some(ty))
     })
 }
@@ -3041,8 +3063,8 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // EXPR-6: `!` requires a bool. Its operand's integer type cannot
     // make `!1` an integer expression.
     let not_bool = |ty: &Type| !unknown(ty) && *ty != Type::Scalar(Scalar::Bool);
-    let invalid_operands = read.invalid_operands
-        || (operator == UnaryOperator::Not && read.ty.as_ref().is_some_and(not_bool));
+    let of_no_bool = operator == UnaryOperator::Not && read.ty.as_ref().is_some_and(not_bool);
+    let invalid_operands = read.invalid_operands || of_no_bool;
     // NUM-2: the negation of the least `i64` is no `i64`; OPS-10 and
     // TEN-2 say the same of a duration and a tenor counts.
     let fails = operator == UnaryOperator::Negate
@@ -3064,6 +3086,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         untold: false,
         failed: read.failed || fails,
         invalid_operands,
+        mistyped: read.mistyped || of_no_bool,
     })
 }
 
@@ -3215,8 +3238,24 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // among them, but `==` and `!=`, which compare two of a `T?`; "A T
     // is a value where a `T?` is expected", and so is `null`.
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let compares = equality
+        || matches!(
+            operator,
+            BinaryOperator::Less
+                | BinaryOperator::LessEqual
+                | BinaryOperator::Greater
+                | BinaryOperator::GreaterEqual
+        );
+    // OPS-12: a program may declare a candidate for two such types. Where this
+    // reader cannot tell that it is selected, the typing pass may.
+    let types = (left.ty.clone(), right.ty.clone());
+    let declared = || declared_for(at, operator, &types, scope);
+    let unchecked = || !operators_checked(scope.program, (at.owner, at.used));
+    left.mistyped |= compares && differ(&left.ty, &right.ty) && declared().is_none() && unchecked();
+    let mistyped = left.mistyped || right.mistyped;
     if !equality && (nullable(&left) || nullable(&right) || left.is_box() || right.is_box()) {
-        return Ok(Typed::invalid_operation());
+        let read = Typed::invalid_operation();
+        return Ok(apart(read, mistyped, declared(), unchecked));
     }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
     let boolean = Type::Scalar(Scalar::Bool);
@@ -3233,7 +3272,12 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     if equality {
         (left, right) = match equated(operator, (left_node, left), (right_node, right), scope) {
             Ok(operands) => operands,
-            Err(settled) => return Ok(*settled),
+            Err(settled) => {
+                return Ok(Typed {
+                    mistyped,
+                    ..*settled
+                });
+            }
         };
         let boolean = Some(Type::Scalar(Scalar::Bool));
         if has_deferred_type_query(&left.value) || has_deferred_type_query(&right.value) {
@@ -3250,7 +3294,89 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
             Some(boolean),
         ));
     }
-    Ok(fold_binary(operator, left, right))
+    // LEX-12, EXPR-6: a checked `bool` that reads a literal with no offset has
+    // no value, and none is needed where the left operand skips it, now or
+    // once that is known.
+    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
+    let left_out = may_skip
+        && !worked_out(&right.value)
+        && right.ty.as_ref() == Some(&boolean)
+        && !right.failed
+        && !mistyped
+        && scope
+            .constants
+            .reads_left_out(scope.program, (at.owner, right_node.used));
+    if left_out {
+        let value = if skipped {
+            left.value
+        } else {
+            let right = if worked_out_or_left_out(&right.value) {
+                right.value
+            } else {
+                ConstantValue::Unevaluated
+            };
+            ConstantValue::Binary(operator, Box::new(left.value), Box::new(right))
+        };
+        return Ok(Typed::of(value, Some(boolean)));
+    }
+    let read = fold_binary(operator, left, right);
+    if read.invalid_operands {
+        return Ok(apart(read, mistyped, declared(), unchecked));
+    }
+    Ok(Typed { mistyped, ..read })
+}
+
+/// `read`, an operation that core's operators do not take. A candidate that a
+/// program declares gives it the type `declared` (OPS-12). It is `mistyped`
+/// where an operand is, and where no candidate is known and no later check of
+/// it is made: `unchecked`.
+fn apart(
+    read: Typed,
+    mistyped: bool,
+    declared: Option<Type>,
+    unchecked: impl FnOnce() -> bool,
+) -> Typed {
+    match declared {
+        Some(ty) => Typed {
+            failed: read.failed,
+            mistyped,
+            ..Typed::unevaluated(Some(ty))
+        },
+        None => Typed {
+            mistyped: mistyped || unchecked(),
+            ..read
+        },
+    }
+}
+
+/// [`declared_result`] of the operation at `at`, with operands of the types
+/// `types`, by the candidates that `scope` sees.
+fn declared_for(
+    at: At,
+    operator: BinaryOperator,
+    types: &(Option<Type>, Option<Type>),
+    scope: &Scope,
+) -> Option<Type> {
+    let (Some(left), Some(right)) = types else {
+        return None;
+    };
+    declared_result(
+        scope.program,
+        (at.owner, at.used),
+        operator,
+        (left, right),
+        scope.constants.left_out.borrow().candidates(),
+        &|written, file| written_type(written, scope.program, file, scope.constants),
+    )
+}
+
+/// EXPR-6: whether `left`, the left operand of an `&&` or `||`, may come to a
+/// value that skips the right one.
+fn awaits_left(left: &ConstantValue) -> bool {
+    !matches!(
+        left,
+        ConstantValue::Bool(_) | ConstantValue::Unevaluated | ConstantValue::Unknown
+    )
 }
 
 /// Fold two checked operands, retaining the literal widening options
@@ -3324,6 +3450,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         untold: false,
         failed,
         invalid_operands,
+        mistyped: left.mistyped || right.mistyped,
     }
 }
 
@@ -3475,6 +3602,29 @@ fn one_scalar_type(left: &Type, right: &Type) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether the types of two operands that a comparison takes are known not to
+/// be one (OPS-2), in their elements too. A list is compared without its size.
+fn differ(left: &Option<Type>, right: &Option<Type>) -> bool {
+    fn apart(left: &Type, right: &Type) -> bool {
+        match (left, right) {
+            _ if unknown(left) || unknown(right) => false,
+            (Type::Nullable(left), right) | (right, Type::Nullable(left)) => apart(left, right),
+            (Type::List { element: left, .. }, Type::List { element: right, .. }) => {
+                apart(left, right)
+            }
+            (Type::Tuple(left), Type::Tuple(right)) => {
+                left.len() != right.len()
+                    || (left.iter().zip(right)).any(|(left, right)| apart(left, right))
+            }
+            (Type::Scalar(_) | Type::Named { .. }, Type::Scalar(_) | Type::Named { .. }) => {
+                !one_scalar_type(left, right)
+            }
+            _ => left != right,
+        }
+    }
+    matches!((left, right), (Some(left), Some(right)) if apart(left, right))
 }
 
 /// True for `null` and for a value of a nullable type, `T?`.
@@ -4087,27 +4237,53 @@ pub(crate) fn type_has_deferred_query(ty: &Type) -> bool {
 /// what is wrong with its expression is reported where it is declared.
 /// LEX-12: one that reads a `zoned_datetime` with no offset is none.
 pub(crate) fn worked_out(value: &ConstantValue) -> bool {
+    every_part(value, &|part| {
+        !matches!(
+            part,
+            ConstantValue::Named {
+                offset_left_out: true,
+                ..
+            }
+        )
+    })
+}
+
+/// [`worked_out`], or not so only for what reads a `zoned_datetime` with no
+/// offset (LEX-12): a constant's name, or the right operand that [`joined`]
+/// keeps without a value. It has a type all the same, so `&&` and `||` may
+/// skip it (EXPR-6).
+fn worked_out_or_left_out(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Unevaluated => true,
+        ConstantValue::Unary(_, operand) => worked_out_or_left_out(operand),
+        ConstantValue::Binary(_, left, right) => {
+            worked_out_or_left_out(left) && worked_out_or_left_out(right)
+        }
+        _ => every_part(value, &|_| true),
+    }
+}
+
+/// Whether no part of `value` is without a value here, nor one that `holds`
+/// refuses.
+fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> bool {
+    let part = |value: &ConstantValue| every_part(value, holds);
     match value {
         ConstantValue::Unevaluated
-        | ConstantValue::Named {
-            offset_left_out: true,
-            ..
-        }
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
-        | ConstantValue::Constructed { from: operand, .. } => worked_out(operand),
+        | ConstantValue::Constructed { from: operand, .. } => part(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
-        | ConstantValue::RangeLength(left, right) => worked_out(left) && worked_out(right),
+        | ConstantValue::RangeLength(left, right) => part(left) && part(right),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
         | ConstantValue::Set(values, _)
-        | ConstantValue::Dict(values, _) => values.iter().all(worked_out),
-        _ => true,
+        | ConstantValue::Dict(values, _) => values.iter().all(part),
+        _ => holds(value),
     }
 }
 
@@ -4142,8 +4318,12 @@ pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
 
 /// Why the constant written at `used` of `owner`, which is not
 /// [`worked_out`], is no compile-time constant, for a report.
-pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'static str {
-    if reads_left_out_offset(program, used, &Followed::default()) {
+pub(crate) fn unknown_reason(
+    program: &Program,
+    used: (OwnerId, Use),
+    constants: &Constants,
+) -> &'static str {
+    if constants.reads_left_out(program, used) {
         LEFT_OUT
     } else {
         "this compiler does not work out its value"
@@ -4163,11 +4343,16 @@ pub(crate) enum Refused {
 impl Refused {
     /// Why the constant read at `used`, which is not [`worked_out`], is
     /// refused. `failed` says whether evaluating it fails.
-    pub(crate) fn unvalued(program: &Program, used: (OwnerId, Use), failed: bool) -> Self {
+    pub(crate) fn unvalued(
+        program: &Program,
+        used: (OwnerId, Use),
+        failed: bool,
+        constants: &Constants,
+    ) -> Self {
         if failed {
             Refused::Fails
         } else {
-            Refused::NoConstant(unknown_reason(program, used))
+            Refused::NoConstant(unknown_reason(program, used, constants))
         }
     }
 
@@ -4226,7 +4411,7 @@ impl Unvalued {
 
 /// EXPR-9, GEN-7l: a member or a key which is the same constant as one
 /// before it with what a call gives a generic value parameter.
-#[derive(Clone)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Repeated {
     kind: Keyed,
     /// Where the first and the second are written.
@@ -4270,6 +4455,52 @@ impl Repeated {
         report
             .with_related(again, "this is the same constant as an earlier one")
             .with_related(first, "first written here")
+    }
+}
+
+/// Why the default of a generic value parameter gives what takes it no
+/// compile-time constant (GEN-2d, item 7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NoDefault {
+    /// Evaluating it fails (NUM-2, NUM-12).
+    Fails,
+    /// A set or a dictionary in it repeats a member or a key (EXPR-9).
+    Repeats(Repeated),
+    /// It reads a zoned datetime with no offset (LEX-12).
+    LeftOut,
+    /// This compiler does not work it out.
+    Unknown,
+}
+
+impl NoDefault {
+    /// The report at `at`, the name of what leaves the parameter `name` to
+    /// its default, written `text`. `taker` is what takes it: `call`, or
+    /// `type` for a struct written without its arguments.
+    pub(crate) fn report(
+        self,
+        (name, text): (&str, &str),
+        taker: &str,
+        at: Location,
+    ) -> Diagnostic {
+        let why = match self {
+            Self::Fails => format!(
+                "fails when it is evaluated for this {taker}: an operation in it is out of its \
+                 type's range, divides by zero, names no member of its enum, or reads what a \
+                 list or a dictionary does not hold"
+            ),
+            Self::Repeats(repeated) => return repeated.default_report(name, text, at),
+            Self::LeftOut => {
+                format!("gives no compile-time constant for this {taker}: {LEFT_OUT}")
+            }
+            Self::Unknown => format!("gives no compile-time constant for this {taker}"),
+        };
+        crate::error(
+            Category::Type,
+            codes::GENERIC_ARGUMENT_CONSTANT,
+            at,
+            format!("this leaves `{name}` to its default, `{text}`, which {why}"),
+            "GEN-8",
+        )
     }
 }
 
@@ -4373,27 +4604,11 @@ pub(crate) fn default_failure(
     default: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-) -> Option<Unvalued> {
+) -> Option<NoDefault> {
     if fails_when_given(default, given) {
-        return Some(Unvalued::Fails);
+        return Some(NoDefault::Fails);
     }
-    repeated_when_given(default, given, known).map(Unvalued::Repeats)
-}
-
-/// The rejection of the call at `at`, which leaves the generic value parameter
-/// `name` to a default, written as `text`, that with what it gives is no
-/// compile-time constant (GEN-2d, condition 7).
-pub(crate) fn unworked_default(name: &str, text: &str, at: Location) -> Diagnostic {
-    crate::error(
-        Category::Type,
-        codes::GENERIC_ARGUMENT_CONSTANT,
-        at,
-        format!(
-            "this leaves `{name}` to its default, `{text}`, which gives no compile-time constant \
-             for this call"
-        ),
-        "GEN-8",
-    )
+    repeated_when_given(default, given, known).map(NoDefault::Repeats)
 }
 
 /// The member or key that a set or a dictionary in `value` repeats, with
@@ -4634,19 +4849,25 @@ impl ConstantValue {
             ConstantValue::Binary(operator, left, right) => {
                 let left = part(left);
                 let mut waits = held;
+                let mut left_out = false;
                 // One not worked out may be of no type, and is not skipped.
                 if let Some(skips) = skipping(*operator)
-                    && worked_out(right)
+                    && worked_out_or_left_out(right)
                 {
                     match left {
                         ConstantValue::Bool(value) if value == skips => return left,
                         ConstantValue::Bool(_) => {}
-                        _ => waits = true,
+                        _ => {
+                            waits = true;
+                            left_out = !worked_out(right);
+                        }
                     }
                 }
                 let right = right.placed(given, descriptor, waits);
                 let value = combined(*operator, &left, &right);
-                if held && unevaluated(&value) && fails(*operator, &left, &right) {
+                if unevaluated(&value)
+                    && (held && fails(*operator, &left, &right) || left_out && awaits_left(&left))
+                {
                     return ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
                 }
                 value
@@ -4687,6 +4908,7 @@ impl ConstantValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hir::{CalendarDate, ClockTime, Temporal};
     use crate::type_facts::{from_instant, same_temporal};
 
     /// TYPE-17, TEN-1, TEN-2: each count folds independently, including
