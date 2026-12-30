@@ -237,12 +237,9 @@ struct ReplaceAndFail {
     static constexpr auto name = "test::replace_and_fail";
 
     static void eval(hgraph::In<"first", NumberRef> first, hgraph::In<"second", NumberRef> second,
-                     hgraph::NodeView node, hgraph::DateTime now, hgraph::Out<NumberRef> out) {
+                     hgraph::Out<NumberRef> out) {
+        // TIME-2, TIME-7: the reader cannot run between these writes.
         out.set(first.value());
-        // Drive the reader's handoff here so the parent holder is already
-        // due in this cycle, independently of service scheduling. Failure
-        // cuts off the ordinary reader before it can report the second write.
-        hglrt::detail::return_designation(node, out.value().checked_as<hgraph::TimeSeriesReference>(), now);
         out.set(second.value());
         hglrt::fail(hglrt::codes::out_of_range, "after replacement");
     }
@@ -272,7 +269,7 @@ struct CheckReplacement {
     }
 };
 
-TEST_CASE("a due holder keeps the last designation written before failure (ERR-8, END-4)") {
+TEST_CASE("a capture keeps the last of two designations written before failure (ERR-8, TIME-7)") {
     CheckReplacement::observed = false;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto first = replayed(wiring, Dense<i64>{10});
