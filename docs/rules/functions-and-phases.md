@@ -27,6 +27,10 @@ hgraph: partial
 - During composition a constant expression that reads no parameter and supplies a `const` argument is evaluated with each `bytes` in one block (TYPE-24, #3005). This includes a default converted from a fixed list and a scalar native call that leaves out an argument. Tested by `constant_arguments`.
 - Value calls and hooks use the same runtime scope (`bytes_in_blocks`). A fixed-list default converted to an unsized list in a value call still misses it (#3005).
 
+hgl-rust: partial
+
+- Writes scalar value functions and their concrete instances from lowered code, including checks, calls and local control flow. Typed leaves still block emission.
+
 ## FN-2
 
 analyser: done
@@ -39,7 +43,7 @@ hgl-rust: partial
 - Emits a piece and wiring function from the lowered node interface for
   scalar nodes, including generic instances and nodes with no result.
 - Written handlers emit supported scalar native operations and Boolean equality.
-- Left: other interfaces, hooks, storage and general HGL value calls in handlers.
+- Left: other interfaces, hooks, storage and non-scalar calls in handlers.
 
 ## FN-3
 
@@ -93,7 +97,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Within one graph, equal lifted scalar natives share the first call's output
+- Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
@@ -160,9 +164,15 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Supported scalar natives lift over active inputs, with at most one scalar
-  argument as configuration. Equal calls share a node (FN-3).
-- Left: lifted HGL bodies and inputs with fallbacks or delayed admission.
+- Scalar natives and concrete HGL functions lift over active inputs. Boolean
+  packs admit each connected operand. Equal calls share the first site (FN-3).
+- Omitted scalar defaults of lifted value functions run in their declaration
+  scope during composition. A fault stops composition through nested calls.
+  Omitted non-const temporal inputs still require a supported literal or a
+  silent connection.
+- After all required inputs are valid, missing connected inputs take their
+  defaults in written argument order (EXPR-2, FN-11). Delayed admission and
+  collection inputs remain unsupported.
 
 ## FN-7
 
@@ -618,8 +628,9 @@ analyser: partial
 - `hgl check` follows the calls of a line as it follows a body's (GEN-7, #1915): the instance only a line asks for is made, and a fault in it is told at the line's call or at the call that makes the line's own instance (GEN-7p). It reads an instance's lines for what only they leave to it: a generic `result<U, E>`'s `result.propagation_type`, a generic value's `switch.duplicate_label` (CTRL-6), a dependent pattern (FMT-3) or index (GEN-21), and a pack read or given on (FN-19). A store key that a generic helper of a line uses is compared with its other uses (TIME-12). Tested in `tests/analyser/expectations.rs`.
 - In a generic declaration, a call of a line that takes nothing of the generic parameters is judged where it is written (GEN-7a).
 - Rejects a call by name or by symbol whose compile-time constants make a line false: `constraint`, with the listed code, at the call, the first false line in written order, its condition and its place in the report. A default that is a value counts as given; an optional temporal input left out, or given the `null` that leaves it out, does not. A call in a generic body is judged there where its callee and constants are known (GEN-7 D1), and else in each instance, at the call outside it that makes it (I2, I8). A line that needs a provider (NATIVE-7), whose evaluation fails (ERR-9) or that reads what the call gives no constant rejects nothing (`expected_calls.rs`, tested in `tests/analyser/expected_calls.rs`).
+- An open capture or forwarded callable leaves its line without a constant value. So does calling a supplied native callback that requires a provider. Later lines are still checked. A condition can run a supplied HGL value function or closed lambda with the arguments the condition gives it. A callback takes its configuration defaults separately from its ordinary arguments. A supplied argument skips its default, including when a helper supplies a fixed input of the callback template (FN-17, FN-18, UNIT-8, #4477). Core’s `len` still returns an `i64` through a callback (COLL-1).
 - A condition is evaluated by the bounded reader of `known_constants.rs`: core's symbols on scalars, `==` and `!=` of enum members and with `null`, `len` of a list or a `str`, fields and entries, and value functions written in HGL, as their instance has them (GEN-7) and with the defaults the call leaves out (UNIT-8), with their locals, assignments, `if`, `switch`, `for` over a range or a list, `while` and `return`. A default that a generic argument makes concrete is judged at the call or constructor that leaves the argument out (GEN-7 I8, TYPE-5).
-- Left (#4273): a condition this reader does not run is a guard as the program runs. No later line of the call is judged then, as the code of the first false line is the one to report: a recursive function, a call of a function a parameter holds, a result raised or read, a loop over a dictionary, a set or two names, the order of two dates or times, any other native of core, a pack's entry, and more than 65536 steps. A literal that names a zone is left to the run's provider (LEX-12).
+- Left (#4273): a condition this reader does not run is a guard as the program runs. No later line of the call is judged then, as the code of the first false line is the one to report: a recursive function, a result raised or read, a loop over a dictionary, a set or two names, the order of two dates or times, any other native of core, a pack's entry, and more than 65536 steps. A literal that names a zone is left to the run's provider (LEX-12).
 
 lowering: partial
 

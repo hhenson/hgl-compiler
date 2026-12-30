@@ -77,7 +77,12 @@ test private_type {
     assert true
 }
 
+const fn tick_label(price: i64) -> str =>
+    if price > 100 { "high" } else { "regular" }
+
 test scalar_traces {
+    assert tick_label(100) == "regular"
+    assert eval tick_label([100, 102]) == ["regular", "high"]
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
     assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]

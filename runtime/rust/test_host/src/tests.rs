@@ -274,3 +274,31 @@ fn the_first_missing_publication_is_named() {
         "the traces differ at 0s from the start: the trace written out has 0, and the eval has nothing"
     );
 }
+
+/// TST-4, TST-11, ERR-17. Only an execution failure can satisfy raises.
+#[test]
+fn ordinary_assertions_keep_faults_distinct_from_false() {
+    let tests = [
+        Test {
+            name: "caught",
+            body: |test| {
+                test.raises(1, "demo.bad", |test| {
+                    test.check(1, || Err(Fault::new("demo.bad", at(7))))
+                })
+            },
+        },
+        Test {
+            name: "false",
+            body: |test| test.raises(2, "demo.bad", |test| test.check(2, || Ok(false))),
+        },
+        Test {
+            name: "escaped",
+            body: |test| test.check(3, || Err(Fault::new("demo.bad", at(7)))),
+        },
+    ];
+    let text = results_of("ordinary", None, &["caught", "false", "escaped"], &tests);
+    assert_eq!(
+        text,
+        "start 0\npassed 0\nstart 1\nfailed 1 2 the assertion is false\nstart 2\nfailed 2 3 demo.hgl:7: demo.bad\n"
+    );
+}

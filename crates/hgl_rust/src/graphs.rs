@@ -11,7 +11,8 @@
 //!
 //! It prints the steps that lowering gives, in their order, and decides
 //! nothing. It reads no expression and no callee of the typed tree: a value is
-//! a [`Simple`] or it is declined. The first form that is not written is kept
+//! supplied by lowering as a [`Simple`], a decoded literal or a lowered default.
+//! The first form that is not written is kept
 //! in [`Reach::broken`], and the text of such a piece is not used.
 //!
 //! Every call is written with a path, `crate::f` or `::other_crate::f`, so a
@@ -39,6 +40,7 @@ use crate::natives::{self, Node};
 use crate::program::place;
 use crate::{TARGET, codes};
 
+mod lifted;
 mod structs;
 mod test_body;
 
@@ -60,6 +62,18 @@ pub(crate) struct Piece {
 }
 
 impl Piece {
+    /// Include a lowered expression, keeping the earliest refusal.
+    pub(crate) fn expression(&mut self, value: Piece) -> String {
+        self.engine.extend(value.engine);
+        self.rules |= value.rules;
+        self.fails |= value.fails;
+        self.reach.uses.extend(value.reach.uses);
+        if self.reach.broken.is_none() {
+            self.reach.broken = value.reach.broken;
+        }
+        value.text
+    }
+
     /// A piece that is not written at all: `what`, at `at`.
     pub(crate) fn left_out(at: Location, what: impl Display) -> Self {
         let reach = Reach {
@@ -91,12 +105,35 @@ pub(crate) fn refusal(reason: &Reason, detail: Option<&str>) -> String {
     reason.text.replacen("{}", detail.unwrap_or("unknown"), 1)
 }
 
+/// The engine’s shared string representation (TYPE-1).
+pub(crate) const STR: &str = "::hgl_engine::types::Str";
+
 /// A scalar represented directly by the engine.
+pub(crate) const CMP: &str = "::hgl_value_rules::compare::CmpResult";
+
+/// OPS-3. Member order in core's declaration.
+pub(crate) fn comparison_member(index: usize) -> String {
+    let member = ["Less", "Equivalent", "Greater", "Unordered"][index];
+    format!("{CMP}::{member}")
+}
+
+/// Scalar representations shared by graph and ordinary code.
 pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
     match ty {
+        Type::Named {
+            name,
+            kind: hgl_analyser::NamedKind::Enum,
+            ..
+        } if name == "CmpResult" => Some(CMP),
         Type::Scalar(Scalar::I64) => Some("i64"),
         Type::Scalar(Scalar::F64) => Some("f64"),
         Type::Scalar(Scalar::Bool) => Some("bool"),
+        Type::Scalar(Scalar::Str) => Some(STR),
+        Type::Scalar(Scalar::Date) => Some("::hgl_value_rules::temporal::Date"),
+        Type::Scalar(Scalar::Time) => Some("::hgl_value_rules::temporal::Time"),
+        Type::Scalar(Scalar::Datetime) => Some("::hgl_value_rules::temporal::DateTime"),
+        Type::Scalar(Scalar::CivilDatetime) => Some("::hgl_value_rules::temporal::CivilDateTime"),
+        Type::Scalar(Scalar::Duration) => Some("::hgl_value_rules::temporal::Duration"),
         _ => None,
     }
 }
@@ -112,11 +149,14 @@ pub(crate) struct Writer<'a> {
     vars: Vec<bool>,
     /// Which of them are connections of a struct, whose Rust is no `Copy`.
     structs: Vec<bool>,
+    text_locals: Vec<bool>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
+    /// Return immediately on construction failure. A failed plan never runs.
+    abort: String,
     piece: Piece,
 }
 
@@ -129,9 +169,11 @@ impl<'a> Writer<'a> {
             locals: Vec::new(),
             vars: Vec::new(),
             structs: Vec::new(),
+            text_locals: Vec::new(),
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
+            abort: "return;".into(),
             piece: Piece::default(),
         }
     }
@@ -164,6 +206,10 @@ impl<'a> Writer<'a> {
                 .iter()
                 .map(|local| local.kind == LocalKind::Var)
                 .collect();
+            self.text_locals = locals
+                .iter()
+                .map(|l| scalar_type(&l.ty) == Some(STR))
+                .collect();
             self.structs = locals
                 .iter()
                 .map(|local| structs::struct_of(&local.ty).is_some())
@@ -180,7 +226,10 @@ impl<'a> Writer<'a> {
             let _ = write!(parameters, ", {}: {ty}", self.locals[local]);
         }
         let result = match &signature.result {
-            Some(ty) => format!(" -> {}", self.wire_type(ty, declared.at)),
+            Some(ty) => {
+                self.abort = format!("return {};", self.silent(ty, declared.at));
+                format!(" -> {}", self.wire_type(ty, declared.at))
+            }
             None => String::new(),
         };
         let body = self.statements(&graph.graph.body, 1, signature.result.is_some());
@@ -300,7 +349,7 @@ impl<'a> Writer<'a> {
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
         let made = self.wired(wire);
         let indent = indent(depth);
-        match &wire.gives {
+        let mut text = match &wire.gives {
             Some(Output::Var(local)) => {
                 let name = &self.locals[*local];
                 let binds = match (wire.declares.is_some(), self.vars[*local]) {
@@ -320,7 +369,18 @@ impl<'a> Writer<'a> {
                 format!("{indent}let {} = {made};\n", names::temporary(name.0))
             }
             None => format!("{indent}{made};\n"),
+        };
+        // ERR-17. A tail call already returns directly to its caller.
+        if matches!(wire.what, Wired::Call { .. })
+            && !matches!(wire.gives, Some(Output::Returned(_)))
+        {
+            let _ = writeln!(
+                text,
+                "{indent}if wiring.failure().is_some() {{\n{indent}    {}\n{indent}}}",
+                self.abort
+            );
         }
+        text
     }
 
     /// The Rust expression of what `wire` connects.
@@ -371,9 +431,15 @@ impl<'a> Writer<'a> {
         if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
         }
+        let mut before = String::new();
         let mut arguments = vec![String::new(); call.inputs.len()];
         for (slot, input) in call.evaluation_order() {
             arguments[slot] = match &input.from {
+                Ok(from @ Operand::Default { .. }) if from.simple().is_none() => {
+                    let value = self.operand(from, at);
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 Ok(from) => self.operand(from, at),
                 Err(unwritten) => {
                     self.refuse(unwritten);
@@ -393,12 +459,15 @@ impl<'a> Writer<'a> {
             format!("::{}", self.names.crates[module])
         };
         arguments.insert(0, "wiring".to_string());
-        format!("{path}::{function}({})", arguments.join(", "))
+        let invoke = format!("{path}::{function}({})", arguments.join(", "));
+        if before.is_empty() {
+            invoke
+        } else {
+            format!("{{ {before}{invoke} }}")
+        }
     }
 
-    /// A value function over connections: a node of its own (FN-6). That of a
-    /// native candidate of core is written. Nothing writes that of a function yet
-    /// (slice 2b), so the call is declined. Its text is what the golden has.
+    /// FN-6. Native candidates and HGL functions share the same admission rules.
     fn lifted(&mut self, lifted: &Lifted, at: Location) -> String {
         let call = &lifted.call;
         let Some((module, declaration)) = call.callee.declaration() else {
@@ -410,33 +479,14 @@ impl<'a> Writer<'a> {
         let name = &declared.name;
         if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
             let selected = self.lowered.operations.get(module, declaration);
-            if selected.is_some_and(|id| id.get().form == OperationForm::Candidate)
-                || natives::boolean_equality(program, module, declaration, call.callee.generics())
+            if selected.is_some_and(|id| {
+                id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
+            }) || natives::boolean_equality(program, module, declaration, call.callee.generics())
             {
                 return self.native(name, signature, selected, lifted, at);
             }
         }
-        self.decline(at, format!("the lifted call of `{name}`"));
-        let (mut consts, mut inputs) = (Vec::new(), String::new());
-        for from in call
-            .inputs
-            .iter()
-            .filter_map(|input| input.from.as_ref().ok())
-        {
-            let written = self.operand(from, at);
-            match from {
-                Operand::Local { .. } | Operand::Temp { .. } => {
-                    let _ = write!(inputs, "{written},");
-                }
-                _ => consts.push(written),
-            }
-        }
-        let consts = match consts.as_slice() {
-            [one] => one.clone(),
-            many => format!("({})", many.join(", ")),
-        };
-        let node = names::type_name(name);
-        format!("wiring.node::<{node}>({consts}, ({inputs}))")
+        self.value_call(lifted, (module, declaration), name)
     }
 
     /// A lifted call of core's native candidate `name`, which `signature`
@@ -452,36 +502,7 @@ impl<'a> Writer<'a> {
         at: Location,
     ) -> String {
         let call = &lifted.call;
-        // NUM-11. Validate options before selecting or sharing a body.
         let order = call.evaluation_order();
-        for &(slot, input) in &order {
-            // FN-19: a pack can expand into more inputs than the declaration
-            // has parameters. Unsupported candidates are declined below.
-            let Some(parameter) = signature.parameters.get(slot) else {
-                continue;
-            };
-            if name != "eq_" || !parameter.configuration || !natives::is_tolerance(&parameter.name)
-            {
-                continue;
-            }
-            let from = match &input.from {
-                Ok(from) => from,
-                Err(unwritten) => {
-                    self.refuse(unwritten);
-                    return String::new();
-                }
-            };
-            if !natives::zero_tolerance(from.fitted_literal()) {
-                self.decline(
-                    at,
-                    format!(
-                        "the lifted call of `{name}` with a nondefault `{}`",
-                        parameter.name
-                    ),
-                );
-                return String::new();
-            }
-        }
         let (row, native) = match operation {
             None => (natives::boolean_equality_row(), &natives::BOOL_EQUAL),
             Some(id) => match natives::resolve(id, signature, call.callee.generics()) {
@@ -494,6 +515,25 @@ impl<'a> Writer<'a> {
                 }
             },
         };
+        if matches!(name, "all_" | "any_") {
+            return self.boolean_pack(lifted, native, row);
+        }
+        // NUM-11. The exact fast path can drop two literal zeros. Otherwise
+        // preserve both settings and let the operation validate their values.
+        if name == "eq_"
+            && order.iter().any(|(slot, input)| {
+                signature
+                    .parameters
+                    .get(*slot)
+                    .is_some_and(|p| p.configuration && natives::is_tolerance(&p.name))
+                    && !input
+                        .from
+                        .as_ref()
+                        .is_ok_and(|v| natives::zero_tolerance(v.fitted_literal()))
+            })
+        {
+            return self.numeric_equality(lifted, signature, native, row);
+        }
         let result = self.scalar(signature.result.as_ref().unwrap(), at);
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
@@ -522,8 +562,10 @@ impl<'a> Writer<'a> {
                 continue;
             }
             let from = self.operand(from, at);
-            let ty = if operation.is_none() {
-                "bool"
+            let ty = if matches!(name, "compare_" | "eq_")
+                && let [hgl_analyser::Argument::Type(ty)] = call.callee.generics()
+            {
+                self.scalar(ty, at)
             } else {
                 self.scalar(&parameter.ty, at)
             };
@@ -596,6 +638,23 @@ impl<'a> Writer<'a> {
         node.wired(&ty, row)
     }
 
+    /// UNIT-7, FN-11. Lower the default in its own scope. A missing input
+    /// takes the same numeric conversion as an ordinary argument (EXPR-5).
+    fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
+        if let Some((locals, value)) = operand.lowered_default(self.lowered) {
+            let piece =
+                crate::nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+            let expression = self.piece.expression(piece);
+            if expected == Some("f64") && scalar_type(&value.ty) == Some("i64") {
+                format!("({expression} as f64)")
+            } else {
+                expression
+            }
+        } else {
+            self.operand(operand, at)
+        }
+    }
+
     /// A connection by its name, or an ordinary value. `at` is the step's.
     fn operand(&mut self, operand: &Operand, at: Location) -> String {
         match operand {
@@ -605,8 +664,31 @@ impl<'a> Writer<'a> {
             }
             Operand::Local { local, .. } => self.locals[*local].clone(),
             Operand::Temp { name, .. } => names::temporary(name.0),
-            Operand::Value { value, .. } => self.value(operand.simple(), value.value.at),
-            Operand::Default { value, .. } => self.value(operand.simple(), value.value.at),
+            Operand::Value { value, .. }
+                if let Some(index) =
+                    hgl_lower::simple::comparison_member(self.lowered.program, &value.value) =>
+            {
+                comparison_member(index)
+            }
+            Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
+                .and_then(scalar_literal)
+                .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
+            Operand::Default { value, .. } => {
+                if let Some(literal) = operand.simple() {
+                    return self.value(Some(literal), value.value.at);
+                }
+                if let Some(literal) =
+                    hgl_lower::simple::scalar_literal(&value.value).and_then(scalar_literal)
+                {
+                    return literal;
+                }
+                // UNIT-7, ERR-17. Stop this graph at the first failing default.
+                let expression = self.fallback(operand, at, None);
+                format!(
+                    "match (|| -> ::std::result::Result<_, ::hgl_engine::Fault> {{ Ok({expression}) }})() {{ Ok(value) => value, Err(fault) => {{ wiring.fail(fault); {} }} }}",
+                    self.abort
+                )
+            }
             Operand::Input { index, .. } if *index < self.inputs.len() => {
                 self.inputs[*index].clone()
             }
@@ -630,6 +712,9 @@ impl<'a> Writer<'a> {
             // `f64`, never one that would be an integer.
             Some(Simple::Float(value)) => format!("{value:?}"),
             Some(Simple::Bool(value)) => value.to_string(),
+            Some(Simple::Local(local)) if self.text_locals[local] => {
+                format!("{}.clone()", self.locals[local])
+            }
             Some(Simple::Local(local)) => self.locals[local].clone(),
             Some(Simple::Null) => {
                 self.decline(at, "a `null` value");
@@ -703,4 +788,44 @@ fn keyword(form: Form) -> String {
 
 pub(crate) fn indent(depth: usize) -> String {
     "    ".repeat(depth)
+}
+
+/// TYPE-2, LEX-8, LEX-11. Constructors for checked literal parts.
+pub(crate) fn scalar_literal(value: &hgl_analyser::hir::Value) -> Option<String> {
+    use hgl_analyser::hir::Value;
+    let temporal = "::hgl_value_rules::temporal";
+    Some(match value {
+        Value::Str(text) => format!("{STR}::from({text:?})"),
+        Value::Duration(us) => format!("{temporal}::Duration::from_micros({us})"),
+        Value::Temporal(parts) if parts.zone.is_none() => {
+            match (parts.date, parts.time, parts.offset) {
+                (Some(d), None, _) => format!(
+                    "{temporal}::Date::new({}, {}, {}).unwrap()",
+                    d.year, d.month, d.day
+                ),
+                (None, Some(t), _) => {
+                    let micros = ((i64::from(t.hour) * 60 + i64::from(t.minute)) * 60
+                        + i64::from(t.second))
+                        * 1_000_000
+                        + i64::from(t.microsecond);
+                    format!("{temporal}::Time::from_micros({micros}).unwrap()")
+                }
+                (Some(_), Some(_), offset) => {
+                    let mut instant = parts.clone();
+                    instant.offset = Some(offset.unwrap_or_default());
+                    let ty = if offset.is_some() {
+                        "DateTime"
+                    } else {
+                        "CivilDateTime"
+                    };
+                    format!(
+                        "{temporal}::{ty}::from_micros({}).unwrap()",
+                        instant.epoch_micros()?
+                    )
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
 }

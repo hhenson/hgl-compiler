@@ -558,6 +558,18 @@ pub(super) fn guarded_logic(site: &Site, value: &Expr) -> Result<Option<Expr>, U
                     }
                 });
             }
+            // EXPR-3, ERR-12: trace a let alias back to the tested connection.
+            // Local IDs are unique in this body, including nested blocks.
+            Node::Statement(Stmt::Declare {
+                local,
+                value: Some(value),
+            }) if site.locals[*local].kind == LocalKind::Let => {
+                if let Some(source) = nullable_connection_local(value)
+                    && let Some(&test) = tests.get(&source)
+                {
+                    tests.insert(*local, test);
+                }
+            }
             Node::Statement(Stmt::Assign { .. } | Stmt::AssignPlace { .. }) => writes = true,
             _ => {}
         });

@@ -440,7 +440,7 @@ fn reject_captures(callee: &Callee, roots: &[Option<usize>], calls: &mut [Option
 /// The locals of `body`. One that holds a caller's endpoint, which a
 /// function written in place captured, is asked about and read as a held
 /// child is (FN-14, ERR-14).
-fn locals(body: &Body) -> Vec<Local> {
+pub(crate) fn locals(body: &Body) -> Vec<Local> {
     body.locals
         .iter()
         .map(|local| Local {
