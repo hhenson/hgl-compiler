@@ -139,6 +139,33 @@ impl Printer<'_> {
                     "::{ns}::atomic_element<{element}>({WIRING}, {port}, {index}{site})"
                 );
             }
+            // TYPE-9, GEN-21b.2: nor has the dictionary one holds. A node
+            // reads the entry, or a part of it, as the whole or the key ticks.
+            Selector::Entry {
+                key,
+                at: key_at,
+                path,
+                ty,
+            } => {
+                // TIME-9a: a node's result does not carry the struct of a value.
+                if emitter.keeps_given(ty) || emitter.temporal_schema_of(parent).is_none() {
+                    return emitter.missing_reason(at, &WIRE_CHILD);
+                }
+                let Some(schema) = emitter.temporal_schema(ty, at) else {
+                    return "0".into();
+                };
+                let mut port = self.projection_parent(emitter, scope, of);
+                if wire.sequenced && !self.holds(of) {
+                    port = Self::hold(emitter, scope, "dictionary", "auto", port);
+                }
+                let key = self.supply(emitter, scope, key);
+                let site = emitter.location_argument(*key_at);
+                let path: Vec<_> = path.iter().map(ToString::to_string).collect();
+                return format!(
+                    "::{ns}::atomic_entry<{schema}, ::std::index_sequence<{}>>({WIRING}, {port}, {key}{site})",
+                    path.join(", ")
+                );
+            }
             Selector::At { index, save_parent } => {
                 let port = self.projection_parent(emitter, scope, of);
                 // TIME-10: even a literal position can disappear when a growing

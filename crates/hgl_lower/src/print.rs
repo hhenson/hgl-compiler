@@ -843,6 +843,20 @@ impl<'a> Printer<'a> {
                 };
                 format!("followed {by} {} {}", self.result(line, key), at(*from))
             }
+            Selector::Entry {
+                key,
+                at: from,
+                path,
+                ty,
+            } => {
+                let path: String = path.iter().map(|index| format!(".{index}")).collect();
+                format!(
+                    "entry {}{path}: {} {}",
+                    self.result(line, key),
+                    self.ty(ty),
+                    at(*from)
+                )
+            }
         }
     }
 

@@ -15,7 +15,8 @@
 // connection with one child replaced (`replaced_field`, EXPR-15), the
 // whole value read checked (`checked_whole`), a publication of a whole value
 // or of a delta (`publish`), a field of an atomic struct's connection
-// (`atomic_field`), and each form's `endpoint_read` (endpoints.h): its delta
+// (`atomic_field`), one of an entry of an atomic dictionary (`atomic_entry`),
+// and each form's `endpoint_read` (endpoints.h): its delta
 // (TYPE-16), `all_valid` (TIME-9) and the whole value it holds, where it
 // can be read whole (`held`).
 #pragma once
@@ -1378,6 +1379,61 @@ hgraph::Port<Element> atomic_element(hgraph::Wiring& wiring, const hgraph::Port<
         static_cast<void>(detail::list_position(index, std::tuple_size_v<L>, where));
     }
     return hgraph::wire<AtomicElement<L, Element>>(wiring, whole, index, Caller{where});
+}
+
+namespace detail {
+
+/// Publishes the part of `value` that the positions of the sequence name,
+/// the outermost first, and `value` itself where there are none: a field of a
+/// struct, one an abstract struct declares among them, or a position of a tuple.
+template <class O, class T>
+void publish_part(const O& out, const T& value, std::source_location where, std::index_sequence<>) {
+    hglrt::publish(out, value, where);
+}
+template <class O, class T, std::size_t I, std::size_t... Rest>
+void publish_part(const O& out, const T& value, std::source_location where, std::index_sequence<I, Rest...>) {
+    constexpr std::index_sequence<Rest...> rest{};
+    if constexpr (is_tuple<T>::value) {
+        detail::publish_part(out, std::get<I>(value), where, rest);
+    } else if constexpr (abstract_value<T>) {
+        detail::publish_part(out, std::invoke(std::get<I>(abstract_fields<T>::members), value), where, rest);
+    } else {
+        detail::publish_part(out, value.*std::get<I>(members_of<T>), where, rest);
+    }
+}
+
+} // namespace detail
+
+/// The node of an entry of an atomic dictionary in a graph, `book[key]`, or of
+/// a part of one, `legs[key].qty`, whose positions are `Path`: the strict read
+/// of the whole dictionary `D` at each publication of it or of the key, the
+/// same value again included (GEN-21, conditions 2 and 7). A key the
+/// dictionary has not fails with `value.missing_key` (ERR-6, GEN-21b). A key
+/// that is a struct or a tuple makes no read until it can be read whole (FN-11).
+template <class D, class Key, class Part, class Path>
+struct AtomicEntry {
+    static constexpr auto name = "hgl.atomic_entry";
+
+    static void eval(hgraph::In<"whole", hgraph::TS<D>> whole, hgraph::In<"key", Key> key,
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<Part> out) {
+        const auto wanted = ::hglrt::whole<Key>::read(key);
+        if (!wanted.has_value()) {
+            return;
+        }
+        const D value = checked_whole(whole);
+        const auto where = site.value().where;
+        detail::publish_part(out, entry_at(value, *wanted, where), where, Path{});
+    }
+};
+
+/// The connection of the entry that `key` names in `whole`, a connection of an
+/// atomic dictionary, or of the part of it at `Path`, a `std::index_sequence`
+/// (EXPR-7, TYPE-9). `Part` is the form of what is read.
+template <class Part, class Path, class D, class Key>
+hgraph::Port<Part> atomic_entry(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<D>>& whole,
+                                const hgraph::Port<Key>& key,
+                                std::source_location where = std::source_location::current()) {
+    return hgraph::wire<AtomicEntry<D, Key, Part, Path>>(wiring, whole, key, Caller{where});
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and

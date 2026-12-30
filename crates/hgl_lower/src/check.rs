@@ -603,7 +603,9 @@ impl Checker {
             Wired::Child { of, by, .. } => {
                 self.result(space, of);
                 match &**by {
-                    Selector::Followed { key, .. } => self.result(space, key),
+                    Selector::Followed { key, .. } | Selector::Entry { key, .. } => {
+                        self.result(space, key);
+                    }
                     Selector::At { index, .. } => self.value(space, index),
                     Selector::Member { .. } => {}
                 }

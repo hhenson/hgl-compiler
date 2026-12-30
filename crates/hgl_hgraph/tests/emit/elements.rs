@@ -55,6 +55,45 @@ fn first(xs: atomic<list<i64, 2>>?) -> i64 => getitem_(xs, 0)
     );
 }
 
+/// TYPE-9, EXPR-7, GEN-21b.2 (#4514): one node reads an entry of an atomic
+/// dictionary and a part of it, so the struct of the entry needs no temporal
+/// form. An entry that is a connection of its own does need one.
+#[test]
+fn an_entry_of_an_atomic_dictionary() {
+    let source = r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Leg {
+    qty: f64
+    of: atomic<Instrument?> = null
+}
+fn qty_of(legs: atomic<dict<str, Leg>>, key: str) -> f64 => legs[key].qty
+fn part_of(legs: atomic<dict<str, Leg>>, key: str) -> atomic<Instrument?> => legs[key].of
+fn size_of(book: atomic<dict<str, i64>>?) -> i64 => book["a"]
+"#;
+    let unit = module(source);
+    for written in [
+        "::hglrt::atomic_entry<::hgraph::TS<::hgraph::Float>, ::std::index_sequence<0>>(wiring_, legs_hgl, key_hgl",
+        "::hglrt::atomic_entry<::hgraph::TS<::std::optional<",
+        "::hglrt::atomic_entry<::hgraph::TS<::hgraph::Int>, ::std::index_sequence<>>(wiring_, book_hgl, ",
+    ] {
+        assert_eq!(unit.matches(written).count(), 1, "`{written}` in:\n{unit}");
+    }
+
+    let whole = format!(
+        "{source}fn held(legs: atomic<dict<str, Leg>>, key: str) -> f64 {{\n    let leg = legs[key]\n    return leg.qty\n}}\n"
+    );
+    let emitted = super::emit_with(&[("m.hgl", &whole)], &hgl_hgraph::runtime::provides);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|said| said.contains("a temporal value of")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// EXPR-2, GEN-19d: bind the key before evaluating the container when
 /// named arguments are written in that order.
 #[test]
