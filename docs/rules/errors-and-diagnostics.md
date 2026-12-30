@@ -188,9 +188,10 @@ hgraph: partial
   FN-16, #2105).
 - `.value` is an output of the boundary's own. It takes the sample of a change of
   branch inside the call (CTRL-13) and keeps its last value after the part stops
-  (ERR-8). Where the call may return a designation, a node beside it publishes that
-  one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
-  gives on one, an argument, a part of one or a temporal selection, also through
+  (ERR-8). A separate node publishes the designation the call returns. Even when
+  already scheduled, it keeps the last write before failure (ERR-8, END-4, #4483).
+  A `ref` input given `.value` takes that designation from a `ref` result or a graph
+  that gives on one, an argument, a part of one or a temporal selection, also through
   nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
   An argument given on is a reference only where the caller gives one, such as a
   `ref` result, a live element or a selection (`hglrt::designates_reference`). For

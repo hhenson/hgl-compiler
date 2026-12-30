@@ -134,6 +134,9 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             if (returned.valid()) {
                 if (returned.modified()) {
                     hgraph::forward_delta(held, returned);
+                    // ERR-8, END-4: an earlier write may already have scheduled
+                    // the holder. It must publish the same reference we just forwarded.
+                    attempt.designation = held.value().checked_as<hgraph::TimeSeriesReference>();
                     attempt.designated = true;
                 }
             } else if (attempt.designated) {
