@@ -165,7 +165,7 @@ needs = ["tool:git"]
 # sandbox does not allow.
 # It serves steps with different `on` and `paths`, so it has neither and always runs. On
 # macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
-# The Linux train's three SDK steps use this same pack and its checked case lists.
+# The Linux train's SDK steps use this same pack and its checked case lists.
 #
 # hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
 # hgl_test_paths resolves Cargo paths there without modifying executables.

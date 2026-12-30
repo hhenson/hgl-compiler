@@ -57,7 +57,10 @@ pub(crate) enum Suite {
     GateSdk,
     Full,
     Integration,
-    Remaining,
+    /// Run the fixture cases in remaining.txt.
+    RemainingFixtures,
+    /// Run the ordinary and document cases in remaining.txt.
+    RemainingTests,
 }
 
 #[derive(Clone, Copy)]
@@ -97,8 +100,8 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         Suite::GateCore => {}
         Suite::Full => plan.push(Job::Harness("--full")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
-        Suite::Remaining => plan.extend([
-            Job::Harness("--remaining-fixtures"),
+        Suite::RemainingFixtures => plan.push(Job::Harness("--remaining-fixtures")),
+        Suite::RemainingTests => plan.extend([
             Job::Harness("--remaining-tests"),
             Job::Harness("--remaining-documents"),
         ]),
@@ -312,12 +315,12 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
     assert_eq!(
-        ids(Suite::Remaining, true, true),
-        [
-            "sdk:remaining-fixtures",
-            "sdk:remaining-tests",
-            "sdk:remaining-documents",
-        ]
+        ids(Suite::RemainingFixtures, true, true),
+        ["sdk:remaining-fixtures"]
+    );
+    assert_eq!(
+        ids(Suite::RemainingTests, true, true),
+        ["sdk:remaining-tests", "sdk:remaining-documents"]
     );
 }
 

@@ -193,7 +193,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # part of hgl's runtime key, and prepares its own runtime library (#3791).
 # The SDK harness uses gate.txt. Integration waits for both gate steps and
 # runs integration.txt serially. Nightly and release run the full suites.
-# The Linux train runs remaining.txt, including SDK document cases, after check-lists.
+# The Linux train splits remaining.txt into two steps after check-lists.
 # Neither half waits for `test`: they unpack the archives themselves and use
 # nothing it leaves (#4499). With `test` and both runtime tests beside them,
 # the job budgets add up to 37.25 GiB and the caps to 52 GB on Linux, 56 GB
@@ -259,17 +259,32 @@ parser = "cargo"
 needs = ["step:check-lists", "step:gate-core", "step:gate-sdk", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
+name = "sdk-remaining-fixtures"
+on = ["train"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk remaining-fixtures"
+platforms = ["linux"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "", HGL_SDK_CASE_THREADS = "3", HGL_SDK_NATIVE_JOBS = "8" }
+cargo_group = "sdk-remaining-fixtures"
+parallel_safe = true
+# Reserve the larger share of the original budget for the step with documents.
+memory_per_job_mib = 426
+job_budget_mib = 10240
+memcap_gb = 12
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
 name = "sdk-remaining"
 on = ["train"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk remaining"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk remaining-tests"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "", HGL_SDK_CASE_THREADS = "3", HGL_SDK_DOCUMENT_THREADS = "1", HGL_SDK_NATIVE_JOBS = "8" }
-cargo_group = "sdk"
+cargo_group = "sdk-remaining"
 parallel_safe = true
-# Budget for the three case slots with up to eight native jobs each.
-memory_per_job_mib = 1280
-job_budget_mib = 30720
-memcap_gb = 36
+memory_per_job_mib = 853
+job_budget_mib = 20480
+memcap_gb = 24
 time = "90m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
