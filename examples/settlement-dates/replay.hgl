@@ -1,8 +1,5 @@
 application examples.settlement_dates.replay
 
-use examples.settlement_dates::{MarketCalendar, settlement}
+use examples.settlement_dates::{replay_trades}
 
-eval settlement(
-    traded: [@2026-12-23, @2026-12-24],
-    calendar: MarketCalendar(holidays: {@2026-12-25, @2026-12-28}),
-)
+eval replay_trades()

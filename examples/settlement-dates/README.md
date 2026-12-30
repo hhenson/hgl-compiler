@@ -68,13 +68,28 @@ export fn settlement(traded: date, const calendar: MarketCalendar) -> date =>
     settles(traded, calendar)
 ```
 
-The `eval` application replays two trade dates ([RUN-3][run]).
+`sample_trades` publishes two trade dates, one second apart
+([SOURCE-1][sources], [SOURCE-2][sources]). The entry `replay_trades`
+wires that source to `settlement` and has no temporal parameters
+([RUN-1][run]).
 
 ```hgl
-eval settlement(
-    traded: [@2026-12-23, @2026-12-24],
-    calendar: MarketCalendar(holidays: {@2026-12-25, @2026-12-28}),
-)
+fn sample_trades() -> date {
+    yield 1s: @2026-12-23
+    yield 1s: @2026-12-24
+}
+
+export fn replay_trades() -> date =>
+    settlement(
+        traded: sample_trades(),
+        calendar: MarketCalendar(holidays: {@2026-12-25, @2026-12-28}),
+    )
+```
+
+The application calls that entry in `eval` mode ([RUN-3][run]).
+
+```hgl
+eval replay_trades()
 ```
 
 ## Run it
@@ -89,8 +104,8 @@ passed   executable  examples.settlement_dates::settlement_follows_trade_dates
 rejection cases: 0 passed, 0 failed
 executable cases: 3 passed, 0 failed, 0 not run
 $ hgl run .
-1970-01-01T00:00:00.000001Z  @2026-12-29
-1970-01-01T00:00:00.000002Z  @2026-12-30
+1970-01-01T00:00:01.000001Z  @2026-12-29
+1970-01-01T00:00:02.000001Z  @2026-12-30
 ran examples.settlement_dates.replay on hgraph: 2 publications
 ```
 
@@ -99,6 +114,7 @@ ran examples.settlement_dates.replay on hgraph: 2 publications
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
+[sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tenors]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
 [collections]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [calendar-connection]: https://github.com/hhenson/hgl-compiler/issues/1226

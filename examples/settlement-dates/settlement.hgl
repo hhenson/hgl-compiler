@@ -19,6 +19,17 @@ export const fn coupon_dates(
 export fn settlement(traded: date, const calendar: MarketCalendar) -> date =>
     settles(traded, calendar)
 
+fn sample_trades() -> date {
+    yield 1s: @2026-12-23
+    yield 1s: @2026-12-24
+}
+
+export fn replay_trades() -> date =>
+    settlement(
+        traded: sample_trades(),
+        calendar: MarketCalendar(holidays: {@2026-12-25, @2026-12-28}),
+    )
+
 # TEN-5, TEN-6: a nonnegative lag counts from the first business day
 # on or after the trade date.
 test settlement_skips_holidays_and_weekends {
