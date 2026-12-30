@@ -227,7 +227,7 @@ impl Typer<'_> {
     /// TYPE-25.7, FN-19: records what a call whose arguments `list` give a pack
     /// of the body on says of each type parameter that `callee` has in a key.
     /// An instance reads the call with its own types, where a `list<K>` has the
-    /// parts of the key `K` no longer ([`crate::Program::deferred_keys`]).
+    /// parts of the key `K` no longer ([`crate::Program::defer_keys`]).
     /// Nothing it reports is kept: the call has read its arguments already.
     pub(in crate::values) fn record_deferred_keys(
         &mut self,
@@ -277,8 +277,7 @@ impl Typer<'_> {
             })
             .collect();
         if !found.is_empty() {
-            let mut deferred = program.deferred_keys.borrow_mut();
-            deferred.entry(owner).or_default().insert(list.at(), found);
+            program.defer_keys(owner, list.at(), found);
         }
     }
 

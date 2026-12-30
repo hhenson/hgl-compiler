@@ -436,7 +436,7 @@ pub struct Program {
     /// What each call that waits for a pack of the body says, where it is
     /// declared, of the type parameters that its callee has in a key, by the
     /// declaration it is written in (FN-19, TYPE-25.7).
-    pub deferred_keys: std::cell::RefCell<HashMap<OwnerId, KeyArguments>>,
+    pub(crate) deferred_keys: std::cell::RefCell<HashMap<OwnerId, KeyArguments>>,
     /// The branches of an `if` on a test of a type that the declaration
     /// itself reads: its condition names no generic parameter and selects
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
@@ -612,6 +612,19 @@ impl Program {
     /// What [`Program::declare_test`] recorded of the test at `at`.
     pub fn declared_test(&self, at: Location) -> Option<Naming> {
         self.declared_tests.borrow().get(&at).copied()
+    }
+
+    /// Records what the call at `at`, written in `owner`, says of the type
+    /// parameters its callee has in a key ([`Program::deferred_keys`]).
+    pub fn defer_keys(&self, owner: OwnerId, at: Location, keys: Vec<(Location, Type)>) {
+        let mut deferred = self.deferred_keys.borrow_mut();
+        deferred.entry(owner).or_default().insert(at, keys);
+    }
+
+    /// A copy of what [`Program::defer_keys`] recorded of the calls written in
+    /// `owner`, so that the table is free while the types are read.
+    pub fn keys_deferred_in(&self, owner: OwnerId) -> Option<KeyArguments> {
+        self.deferred_keys.borrow().get(&owner).cloned()
     }
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.

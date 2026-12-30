@@ -1522,7 +1522,7 @@ fn settled_keys(
     // argument of one, so a call inside another is found here alone. The entry
     // is copied: placing a type can read a query, which may write the table.
     let owner = program.modules[module].declarations[declaration].owner;
-    let deferred = owner.and_then(|owner| program.deferred_keys.borrow().get(&owner).cloned());
+    let deferred = owner.and_then(|owner| program.keys_deferred_in(owner));
     for (at, given) in deferred.iter().flatten() {
         let given = given.iter();
         let found = given.filter_map(|(parameter, ty)| in_instance(*parameter, ty));
