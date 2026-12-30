@@ -154,6 +154,13 @@ fn last(row: list<i64>, value: i64) -> list<i64> {
     return next
 }
 
+# TYPE-16, IDX-7: removing the only value leaves the row's position in place.
+fn nested_last(groups: list<list<i64>>, xs: list<i64>, extra: i64) -> i64 {
+    var outer = groups
+    outer[0] = xs
+    return last(outer[0], extra)[0]
+}
+
 # IDX-7: a gap between the original and the extension holds no value.
 fn gap(row: list<i64>, index: i64, value: i64) -> i64 => placed(row, index, value)[1]
 
@@ -163,6 +170,9 @@ test growing_positions {
         row: [[1, 2]], index: [2, 1, 2, 0, 2, _], value: [9, _, _, _, _, 0],
     ) == [[1, 2, 9], [1, 9], [1, 2, 9], [1, 2], [1, 2, 9], [1, 2]]
     assert eval last(row: [[1], [1, 2], [3]], value: [9]) == [[9], [1, 9], [9]]
+    assert eval nested_last(
+        groups: [[[1], [2]]], xs: [[1], delta<list<i64>>(removed: {0,})], extra: [9, 10],
+    ) == [9, 10]
     assert raises("value.index_out_of_range") { eval last(row: [[]], value: [9]) }
 }
 

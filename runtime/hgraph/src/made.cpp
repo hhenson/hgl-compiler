@@ -194,9 +194,9 @@ void clear_child(const hgraph::TSOutputView& child) {
 void write_child(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool switched) {
     if (source.valid() && (switched || !target.valid())) {
         keyed_detail::sample_map_entry(target, source);
-    } else if (!source.valid() && source.schema()->is_unbounded_tsl() &&
-               keyed_detail::holds_dictionary(*source.schema())) {
-        // SET-1: invalid mapped positions may still own silent keys.
+    } else if (!source.valid() && source.schema()->is_unbounded_tsl()) {
+        // TYPE-16, IDX-7: losing the last value can leave positions
+        // that still count when a later write indexes from the end.
         publish_positions(target, source);
     } else if (has_news(source)) {
         keyed_detail::forward_map_entry(target, source);

@@ -648,8 +648,8 @@ fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str
 
 test a_trial_price_follows_the_instrument {
     assert eval trial_prices(
-        prices: [["AAPL": 10.0]], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
-    ) == [["AAPL": 12.0], ["AAPL": 10.0, "MSFT": 12.0], ["AAPL": 12.0]]
+        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+    ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
 }
 ```
 
