@@ -867,7 +867,7 @@ namespace w_
 // selected(second: bool, ref a: i64, ref b: i64) -> ref i64 (node), module demo.configurations, line 166
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> second_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
 {
-    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::selected_hgl::impl_>(wiring_, second_hgl, a_hgl, b_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::selected_hgl::impl_>(wiring_, second_hgl, ::hglrt::designated(wiring_, a_hgl), ::hglrt::designated(wiring_, b_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 

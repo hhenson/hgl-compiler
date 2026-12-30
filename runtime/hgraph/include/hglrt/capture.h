@@ -80,7 +80,8 @@ hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
                                      const hgraph::WiringPortRef* moved,
-                                     const hgraph::TSValueTypeMetaData* output);
+                                     const hgraph::TSValueTypeMetaData* output,
+                                     const hgraph::WiringPortRef* designation);
 
 /// The initial host, and the switch that owns subsequent attempts.
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor = false);
@@ -114,6 +115,105 @@ struct CaptureWiring {
     CaptureWiring(const CaptureWiring&) = delete;
     CaptureWiring& operator=(const CaptureWiring&) = delete;
     ~CaptureWiring() { current = outer; }
+};
+
+// ERR-7, FN-16, TIME-10: `.value` is an output of the boundary's own, which
+// takes the samples of a selection (CTRL-13) and keeps the last value after the
+// part has stopped (ERR-8). Where the call may return a designation, and not only
+// that of an ordinary argument, a node beside it publishes that one. A `ref`
+// input given `.value` takes it from there (`designated`), and an ordinary input
+// reads the output.
+
+/// The name of the node that publishes the designation a captured call returns.
+inline constexpr const char* capture_designation_name = "hgl.capture_designation";
+
+/// The captured part's `reader` starts: it gives the designation of this attempt.
+void returns_designation(const hgraph::NodeView& reader, hgraph::DateTime now);
+
+/// What the captured part's `reader` found the call to return: a reference, or
+/// none. An attempt that has returned none yet leaves the one before it (ERR-8).
+void return_designation(const hgraph::NodeView& reader, std::optional<hgraph::TimeSeriesReference> found,
+                        hgraph::DateTime now);
+
+/// The parent's `holder` of the designation starts.
+void holds_designation(const hgraph::NodeView& holder, hgraph::DateTime now);
+
+/// The designation for the parent's `holder` to publish, or none.
+const std::optional<hgraph::TimeSeriesReference>& held_designation(const hgraph::NodeView& holder,
+                                                                   hgraph::DateTime now);
+
+/// EXPR-7, FN-16: while a captured part is composed, the values it has a
+/// designation of apart, each with that one. A part of such a value is then
+/// designated through the same part of the designation (`designated`).
+struct CrossedArguments {
+    inline static thread_local CrossedArguments* current = nullptr;
+    CrossedArguments* outer = std::exchange(current, this);
+    std::vector<std::pair<hgraph::WiringPortRef, hgraph::WiringPortRef>> values;
+
+    CrossedArguments() = default;
+    CrossedArguments(const CrossedArguments&) = delete;
+    CrossedArguments& operator=(const CrossedArguments&) = delete;
+    ~CrossedArguments() { current = outer; }
+};
+
+/// FN-16, TIME-10: the designation of an input that a graph takes on one port
+/// with its value, from a node of the graph's own.
+template <class S>
+struct CrossedDesignation {
+    static constexpr auto name = "hgl.crossed_designation";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
+                     hgraph::Out<hgraph::REF<S>> out) {
+        follow_designation(target, out);
+    }
+};
+
+/// ERR-8, FN-16: whether `port`, an argument that a captured call may give back,
+/// is a reference, which `.value` then gives on: a `ref` result, an element
+/// selected at a live index or key, the result of a selection, or the `.value` of
+/// a capture that gives one. An ordinary connection is none. That is also the
+/// answer for the input of a branch or a `map`'s child, where it is not known.
+bool designates_reference(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port);
+
+/// Reads what the captured call returns, inside the part.
+template <class S>
+struct ReturnedDesignation {
+    static constexpr auto name = "hgl.returned_designation";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(hgraph::NodeView node, hgraph::DateTime now) { returns_designation(node, now); }
+
+    static void eval(hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
+                     hgraph::NodeView node, hgraph::DateTime now) {
+        std::optional<hgraph::TimeSeriesReference> found;
+        if (target.valid()) {
+            found = target.value();
+        }
+        return_designation(node, std::move(found), now);
+    }
+};
+
+/// Publishes the designation in the graph around the capture. It outlives each
+/// attempt. The inputs only rank it after the hosts that write to it.
+template <class S>
+struct HeldDesignation {
+    static constexpr auto name = capture_designation_name;
+
+    static void start(hgraph::NodeView node, hgraph::DateTime now) { holds_designation(node, now); }
+
+    static void eval(hgraph::In<"key", CaptureKey, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked>,
+                     hgraph::In<"initial", hgraph::TS<hgraph::CanonicalError>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>,
+                     hgraph::In<"branch", hgraph::TS<hgraph::CanonicalError>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>,
+                     hgraph::NodeView node, hgraph::DateTime now, hgraph::Out<hgraph::REF<S>> out) {
+        if (const auto& held = held_designation(node, now)) {
+            out.set(*held);
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
 };
 
 /// Register the child that try_except_ actually starts. Only this graph
@@ -187,6 +287,7 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     struct Part : named<G> {
         static R compose(hgraph::Wiring& wiring, typename CaptureArgument<P>::Type... parameters) {
             hgraph::wire<CapturePart>(wiring);
+            CrossedArguments crossed;
             if constexpr (std::is_void_v<R>) {
                 G::compose(wiring, CaptureArgument<P>::inside(wiring, parameters)...);
             } else {
@@ -281,6 +382,13 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     template <std::size_t I, class P0, class Arg>
     static void watch_argument(hgraph::Wiring& wiring, hgraph::Port<CaptureKey>& pulse, const Arg& arg) {
         using Parameter = std::remove_cvref_t<P0>;
+        // ERR-8.3: the designation beside an ordinary argument is only how it
+        // crosses. The argument's own port has the ticks that restart the part.
+        if constexpr (requires { G::capture_ignores(I); }) {
+            if constexpr (G::capture_ignores(I)) {
+                return;
+            }
+        }
         if constexpr (is_port<Parameter>) {
             using S = typename Parameter::schema;
             // ERR-8.3: follow value ticks when only the child's transport
@@ -292,6 +400,25 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
                 }
             }
             pulse = watch<S>(wiring, pulse, arg);
+        }
+    }
+
+    /// ERR-8, FN-16: whether the call may give a reference to hold beside its
+    /// value: one it makes, or an argument it passes on that is one.
+    template <class... Args>
+    static bool gives_reference(hgraph::Wiring& wiring, const Args&... args) {
+        if constexpr (requires { G::passes_designation(std::size_t{0}); }) {
+            std::size_t index = 0;
+            bool found = false;
+            ([&] {
+                if constexpr (is_port<Args>) {
+                    found = found || (G::passes_designation(index) && designates_reference(wiring, args.erased()));
+                }
+                ++index;
+            }(), ...);
+            return found;
+        } else {
+            return true;
         }
     }
 
@@ -307,6 +434,58 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
     }
 };
 } // namespace detail
+
+/// CTRL-13, EXPR-7, FN-16: one port of both routes of a connection, for a graph
+/// that gives a parameter to an ordinary reader and to a `ref` input. It has the
+/// ticks of `value`. While this is in scope, `designated` finds the designation
+/// `reference` through the port, also where the graph passes it further on.
+template <class S>
+class CrossedPort {
+  public:
+    CrossedPort(hgraph::Wiring& wiring, const hgraph::Port<S>& value, const hgraph::Port<S>& reference)
+        : port_(selected_child_result(wiring, value)) {
+        const hgraph::Port<S> designation =
+            hgraph::wire<detail::CrossedDesignation<S>>(wiring, designated(wiring, reference)).template as<S>();
+        scope_.values.emplace_back(port_.erased(), designation.erased());
+    }
+
+    [[nodiscard]] const hgraph::Port<S>& port() const { return port_; }
+
+  private:
+    detail::CrossedArguments scope_;
+    hgraph::Port<S> port_;
+};
+
+/// The argument a captured call returns a part of, or one through a selection
+/// (EXPR-7, FN-16), which no form of the call takes on both routes. With ticks
+/// of its `own` (`has_own_ticks`, CTRL-13) it is the value, by a node of the
+/// part's, from which `designated` finds the designation. Otherwise what the
+/// designation gives is the value too.
+template <class S>
+hgraph::Port<S> captured_argument(hgraph::Wiring& wiring, const hgraph::Port<S>& value,
+                                  const hgraph::Port<hgraph::REF<S>>& designation, bool own) {
+    const hgraph::Port<S> reference = designation.template as<S>();
+    if (!own) {
+        return reference;
+    }
+    const hgraph::Port<S> crossed = selected_child_result(wiring, value);
+    if (auto* scope = detail::CrossedArguments::current) {
+        scope->values.emplace_back(crossed.erased(), reference.erased());
+    }
+    return crossed;
+}
+
+/// ERR-7, FN-16: `value`, the result of a captured call, which may carry a
+/// designation: that of `reference`, where the call gives it apart (EXPR-7).
+template <class S>
+hgraph::Port<S> designating(hgraph::Wiring& wiring, hgraph::Port<S> value, const hgraph::Port<S>& reference) {
+    hgraph::wire<detail::ReturnedDesignation<S>>(wiring, designated(wiring, reference));
+    return value;
+}
+template <class S>
+hgraph::Port<S> designating(hgraph::Wiring& wiring, hgraph::Port<S> value) {
+    return designating<S>(wiring, value, value);
+}
 
 /// ERR-8, RUN-4: compose the call once and alternate between two live
 /// branches so a tick immediately following a failure selects afresh.
@@ -344,6 +523,20 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     hgraph::SwitchBranchGraph inactive{{}, std::move(ended.graph)};
     auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
                                             std::move(inactive));
+    std::optional<hgraph::WiringPortRef> designation;
+    if constexpr (requires { G::returns_designation; }) {
+        using Value = typename detail::field_of<0, typename Result::schema>::schema;
+        // ERR-4: the hosts publish the canonical error of the SDK.
+        using HostError = hgraph::TS<hgraph::CanonicalError>;
+        if (Branches::gives_reference(wiring, args...)) {
+            designation =
+                hgraph::wire<detail::HeldDesignation<Value>>(
+                    wiring, key, detail::captured_field<HostError>(Result{wiring, initial}, 1),
+                    detail::captured_field<HostError>(Result{wiring, branch}, 1))
+                    .erased();
+        }
+    }
+    const auto* designates = designation ? &*designation : nullptr;
     using Published = typename decltype(Branches::published_schema())::type;
     const auto* output = hgraph::schema_descriptor<Published>::ts_meta();
     using Keys = key_ticks::KeyTicks<typename Result::schema>;
@@ -351,10 +544,12 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
         const auto moved = key_ticks::all_key_ticks(wiring, {
             Keys::of(wiring, Result{wiring, initial}), Keys::of(wiring, Result{wiring, branch})}).erased();
         return hgraph::Port<Published>{
-            wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved, output)};
+            wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved, output,
+                                          designates)};
     } else {
         return hgraph::Port<Published>{
-            wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr, output)};
+            wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr, output,
+                                          designates)};
     }
 }
 

@@ -83,17 +83,27 @@ struct MadeReference {
     }
 };
 
+/// ERR-7, FN-16: where `port` is the `.value` of a capture, or a part of it, and
+/// the captured call may return a designation, the connection of that one. So for
+/// an argument that crossed into a captured part beside its designation, and for
+/// an element of either at a live index or key, which another node selects.
+std::optional<hgraph::WiringPortRef> captured_designation(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port);
+
 } // namespace detail
 
 /// `port` as a `REF` input is given it. TIME-10: "a connection given to a
 /// `ref` parameter becomes the designation of that connection's endpoint",
 /// whatever that holds. `[bid, ask]`, or a struct with a field rebound, is a
 /// structural port, with a source of its own for each position, and goes
-/// through `MadeReference`. Any other is itself: hgraph's reference to a
+/// through `MadeReference`. The `.value` of a capture gives the designation that
+/// the captured call returned, where it may return one. Any other is itself: hgraph's reference to a
 /// single output is present from the start.
 template <class S>
 hgraph::Port<S> designated(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
     if (!port.erased().is_structural_source()) {
+        if (auto returned = detail::captured_designation(wiring, port.erased())) {
+            return hgraph::Port<S>{wiring, std::move(*returned)};
+        }
         return port;
     }
     return ::hglrt::shared_node<detail::MadeReference<S>>(wiring, port, port).template as<S>();

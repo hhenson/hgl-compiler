@@ -209,7 +209,7 @@ fn connect(
     let mut result = Sources::new();
     // A reader or return inside the loop can observe any pass. Including
     // itself in its row keeps earlier observations when composing passes.
-    let sinks = [DemandNode::Reader, DemandNode::Return];
+    let sinks = [DemandNode::Reader, DemandNode::Observer, DemandNode::Return];
     for (key, output) in carried
         .iter()
         .map(|c| (c.input, c.output))
