@@ -340,6 +340,14 @@ pub const COMPREHENSION_RETURN: Reason = Reason {
     issue: None,
 };
 
+/// EXPR-6, CTRL-14: selecting the operand would also select a write.
+pub const GUARDED_ASSIGNMENT: Reason = Reason {
+    name: "GUARDED_ASSIGNMENT",
+    text: "an assignment in a Boolean operand that reads a guarded nullable payload",
+    rule: Some("EXPR-6"),
+    issue: None,
+};
+
 /// CTRL-10: a block that gives a connection.
 pub const WIRE_BLOCK: Reason = Reason {
     name: "WIRE_BLOCK",
@@ -479,6 +487,7 @@ pub const WIRE: &[&Reason] = &[
     &CHOICE_RETURN,
     &BLOCK_RETURN,
     &COMPREHENSION_RETURN,
+    &GUARDED_ASSIGNMENT,
     &WIRE_BLOCK,
     &COMPOSED_LIST_SIZE,
     &COMPOSED_SOURCE_SIZE,

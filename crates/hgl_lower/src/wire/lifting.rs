@@ -15,11 +15,11 @@ use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId,
-    Stmt, Value, ValueCategory,
+    Node, Stmt, Value, ValueCategory,
 };
 use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 
 /// FN-11: how a lifted connection supplies its argument.
 #[derive(Debug, Clone)]
@@ -476,61 +476,129 @@ fn form_on(form: &Expr, operand: Expr) -> Expr {
 /// EXPR-6, ERR-12: wire the continuation of a composed null guard as
 /// a branch (CTRL-2, CTRL-13). The other branch supplies the connective's
 /// short-circuit value.
-pub(super) fn guarded_logic(program: &Program, value: &Expr) -> Option<Expr> {
-    let (operator, _) = logic_arguments(program, value)?;
+pub(super) fn guarded_logic(site: &Site, value: &Expr) -> Result<Option<Expr>, Unwritten> {
+    let Some((operator, _)) = logic_arguments(site.program, value) else {
+        return Ok(None);
+    };
     let mut operands = Vec::new();
-    logic_operands(program, value, operator, &mut operands);
+    logic_operands(site.program, value, operator, &mut operands);
 
     let stop = operator == BinaryOperator::Or;
-    let mut guarded = HashSet::new();
-    if !operands.iter().any(|operand| {
-        if !guarded.is_empty() && reads_guarded_connection(operand, &guarded) {
-            return true;
+    let mut tests = HashMap::new();
+    let mut guards = Vec::new();
+    let mut assigns = false;
+    for (position, &operand) in operands.iter().enumerate() {
+        // Deduplicate repeated reads and preserve the order of the tests.
+        let mut needed = BTreeMap::new();
+        let mut writes = false;
+        operand.walk_nodes(&mut |node| match node {
+            Node::Expression(expr) => {
+                if let Some(local) = payload_local(expr)
+                    && let Some(&(index, test)) = tests.get(&local)
+                {
+                    needed.insert(index, test);
+                }
+            }
+            Node::Statement(Stmt::Assign { .. } | Stmt::AssignPlace { .. }) => writes = true,
+            _ => {}
+        });
+        if writes && !needed.is_empty() {
+            // CTRL-14: selecting this operand would also select its assignment.
+            return Err(Unwritten::new(operand.at, &reasons::GUARDED_ASSIGNMENT));
         }
+        guards.push(needed.into_values().collect::<Vec<_>>());
+        assigns |= writes;
         if let Some((tested, equal)) = null_test(operand)
             && equal == stop
+            && let Some(local) = nullable_connection_local(tested)
+            && site.locals[local].kind != LocalKind::Var
         {
-            guarded.extend(nullable_connection_local(tested));
+            // ERR-12: only immutable bindings carry a fact across operands.
+            tests.insert(local, (position, operand));
         }
-        false
-    }) {
-        return None;
+    }
+    if guards.iter().all(Vec::is_empty) {
+        return Ok(None);
     }
 
-    let (last, prefix) = operands.split_last()?;
+    // EXPR-6: leave assignments in the original call, in source order.
+    // Only duplicate tests of immutable locals, which cannot change.
+    if assigns {
+        let mut call = value.clone();
+        guard_inputs(site.program, &mut call, operator, &mut guards.into_iter());
+        return Ok(Some(call));
+    }
+
+    let (last, prefix) = operands
+        .split_last()
+        .expect("a guarded read has an operand");
     let mut continuation = (*last).clone();
     for &condition in prefix.iter().rev() {
-        let category = if condition.is_connection() || continuation.is_connection() {
-            ValueCategory::Connection
-        } else {
-            ValueCategory::Value
-        };
-        let constant = Expr {
-            kind: ExprKind::Literal(Value::Bool(stop)),
-            ty: value.ty.clone(),
-            at: condition.at,
-            category: ValueCategory::Value,
-            widened: false,
-        };
-        let (then, otherwise) = if stop {
-            (constant, continuation)
-        } else {
-            (continuation, constant)
-        };
-        continuation = Expr {
-            kind: ExprKind::If {
-                condition: Box::new(condition.clone()),
-                then: Box::new(then),
-                otherwise: Some(Box::new(otherwise)),
-                inference: IfInference::Both,
-            },
-            ty: value.ty.clone(),
-            at: value.at,
-            category,
-            widened: false,
-        };
+        continuation = selected_logic(value, condition, continuation, stop);
     }
-    Some(continuation)
+    Ok(Some(continuation))
+}
+
+/// Visit the same leaves as logic_operands, preserving grouping and call arity.
+fn guard_inputs<'a>(
+    program: &Program,
+    value: &mut Expr,
+    operator: BinaryOperator,
+    guards: &mut impl Iterator<Item = Vec<&'a Expr>>,
+) {
+    if logic_arguments(program, value).is_some_and(|(op, _)| op == operator)
+        && let ExprKind::Call { arguments, .. } = &mut value.kind
+    {
+        for argument in arguments {
+            guard_inputs(program, &mut argument.value, operator, guards);
+        }
+        return;
+    }
+    for condition in guards
+        .next()
+        .expect("one guard list per operand")
+        .into_iter()
+        .rev()
+    {
+        *value = selected_logic(
+            value,
+            condition,
+            value.clone(),
+            operator == BinaryOperator::Or,
+        );
+    }
+}
+
+fn selected_logic(value: &Expr, condition: &Expr, continuation: Expr, stop: bool) -> Expr {
+    let category = if condition.is_connection() || continuation.is_connection() {
+        ValueCategory::Connection
+    } else {
+        ValueCategory::Value
+    };
+    let constant = Expr {
+        kind: ExprKind::Literal(Value::Bool(stop)),
+        ty: value.ty.clone(),
+        at: condition.at,
+        category: ValueCategory::Value,
+        widened: false,
+    };
+    let (then, otherwise) = if stop {
+        (constant, continuation)
+    } else {
+        (continuation, constant)
+    };
+    Expr {
+        kind: ExprKind::If {
+            condition: Box::new(condition.clone()),
+            then: Box::new(then),
+            otherwise: Some(Box::new(otherwise)),
+            inference: IfInference::Both,
+        },
+        ty: value.ty.clone(),
+        at: value.at,
+        category,
+        widened: false,
+    }
 }
 
 /// Grouping with the same connective preserves the order and polarity
@@ -569,22 +637,12 @@ fn logic_arguments<'a>(
     }
 }
 
-/// Follow eager inputs, including a conditional's selector. Its arms
-/// and failure boundaries can admit their own reads.
-fn reads_guarded_connection(value: &Expr, guarded: &HashSet<LocalId>) -> bool {
-    match &value.kind {
-        ExprKind::NullRead { value, .. } => {
-            nullable_connection_local(value).is_some_and(|local| guarded.contains(&local))
-        }
-        ExprKind::Call { arguments, .. } => arguments
-            .iter()
-            .any(|argument| reads_guarded_connection(&argument.value, guarded)),
-        ExprKind::If { condition, .. } => reads_guarded_connection(condition, guarded),
-        ExprKind::Block {
-            statements,
-            value: Some(tail),
-        } if statements.is_empty() => reads_guarded_connection(tail, guarded),
-        _ => false,
+/// ERR-12: the analyser can record a contextual read or a refined local.
+fn payload_local(expr: &Expr) -> Option<LocalId> {
+    match &expr.kind {
+        ExprKind::NullRead { value, .. } => nullable_connection_local(value),
+        ExprKind::Narrowed(local) if expr.is_connection() => Some(*local),
+        _ => None,
     }
 }
 
