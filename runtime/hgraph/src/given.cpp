@@ -428,7 +428,11 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
                 return;
             }
             facts.open_parts = facts.open_parts || source->facts->open_parts;
-            facts.present = source->facts->present;
+            // Both alternatives share the collection schema. An empty
+            // constant has no presence check of its own (IDX-7, FN-11).
+            if (source->facts->present) {
+                facts.present = source->facts->present;
+            }
             for (const auto& [name, part] : *source->facts->parts) {
                 parts.emplace_back(name.has_value() ? hgraph::Value{name.view()} : hgraph::Value{},
                                    given_part(*source->facts, part));

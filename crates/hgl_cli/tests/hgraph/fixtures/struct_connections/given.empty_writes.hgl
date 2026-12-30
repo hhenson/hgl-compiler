@@ -29,4 +29,30 @@ test empty_sources {
     assert eval from_book(key: ["x", "y", "y"], second: [b]) == [5.0, 5.0, _]
 }
 
-# eval-run: compiler, 1 test: TIME-9a.1 concrete fields after a moving write into an empty collection #4054
+fn selected_length(key: str, original: list<Shape>, replacement: list<Shape>) -> i64 {
+    var rows: dict<str, list<Shape>> = {"x": original}
+    rows[key] = replacement
+    return len(rows["x"])
+}
+
+fn row_length(const n: i64, const reverse: bool, key: str, first: Round, second: Round) -> i64 {
+    var row: list<Shape> = [first]
+    row[1] = second
+    let empty: list<Shape> = [for j in 0..<n: first]
+    if reverse { return selected_length(key, empty, row) }
+    return selected_length(key, row, empty)
+}
+
+# IDX-7, FN-11: the radius alone cannot extend the selected row. The
+# incomplete Round must only count once its position exists.
+test empty_alternative {
+    let a = Round(name: "a", radius: 2.0)
+    assert eval row_length{n: 0, reverse: false}(
+        key: ["y"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [1, 2]
+    assert eval row_length{n: 0, reverse: true}(
+        key: ["x"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [1, 2]
+}
+
+# eval-run: compiler, 2 tests: Hgraph concrete fields and length guards with empty collections #4054
