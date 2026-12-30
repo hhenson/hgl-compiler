@@ -76,7 +76,7 @@ enum Mode {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
-    /// Run the plain SDK and Core checks in one relocated pack.
+    /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
