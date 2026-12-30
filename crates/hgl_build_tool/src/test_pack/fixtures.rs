@@ -298,7 +298,7 @@ fn run_diff(tree: &Path, diff: &[u8], errors: &mut impl Write) -> Result<u8> {
 
 #[cfg(test)]
 #[path = "../../../hgl_driver/tests/support/executable.rs"]
-mod executable;
+pub(super) mod executable;
 
 #[cfg(test)]
 mod tests {

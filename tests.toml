@@ -74,7 +74,7 @@ parser = "lines"
 needs = ["tool:tar"]
 
 # Check only the changed Rust test sources before they join the landing stack.
-# SDK fixtures stay on the stack. The Ready probe for struct_connections
+# `run-changed-fixtures` runs changed SDK fixtures. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
 # Before-and-after Ready times for one edited Rust test file await
 # activation of the recipe that supplies the comparison base.
@@ -92,6 +92,83 @@ memcap_gb = 8
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]
+
+# Run the cases of each changed SDK fixture before it joins the landing stack
+# (#4478), through the gate's own harness and with the gate's settings.
+# `check-changed-fixtures` comes first: a fixture that does not check is not run.
+# The launcher unpacks the SDK only where the change leaves a file for the step,
+# which can be a companion with no case.
+# After ten minutes it stops the fixture that runs, starts no other and names
+# each as "not run here". The rest of `time` is for unpacking.
+# Where the host sets HGL_NATIVE_LIBRARIES, hgl takes the kept runtime library
+# from there. The step's log counts the runtime libraries built.
+[[step]]
+name = "run-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "15m"
+parser = "cargo"
+needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "macos-run-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "15m"
+parser = "cargo"
+needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
+
+# The landing stack's part of #4478: the changed fixtures of the suites that
+# gate.txt and integration.txt leave out, such as those under `full/`. Without
+# it a fixture that had no time in Ready would first run at night. Here a
+# fixture that does not fit fails the step, and so does a pack with no base.
+[[step]]
+name = "gate-changed-fixtures"
+on = ["train"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "macos-gate-changed-fixtures"
+on = ["train"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed sdk-fixtures --sdk artifacts/hgraph-sdk/hgraph-sdk.tar --landing"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 # --- The workspace's tests ---
 # `check-lists` has passed the static list checks on this same pack, so `test` leaves them
@@ -200,7 +277,8 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # Neither half waits for `test`: they unpack the archives themselves and use
 # nothing it leaves (#4499). With `test` and both runtime tests beside them,
 # the job budgets add up to 37.25 GiB and the caps to 52 GB on Linux, 56 GB
-# on macOS. Keep the existing job and memory grants for each half.
+# on macOS. Where a fixture changed, `gate-changed-fixtures` adds 10 GiB and
+# 14 GB. Keep the existing job and memory grants for each half.
 [[step]]
 name = "gate-core"
 on = ["main", "train", "workflow-dispatch"]
