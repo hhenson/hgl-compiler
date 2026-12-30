@@ -72,7 +72,25 @@ impl Typer<'_> {
             // One that can never be is not read: along a chain of calls
             // each reading would read all those inside it again.
             && !(settled(self.env.program, &given.value) && apart(alone, ty))
+            && !(whole(alone) && self.awaits_probed_call(ty))
             && self.fits_argument_place(given, ty, widening)
+    }
+
+    /// FN-4, FN-17: whether `ty` names a type that a call whose role is being
+    /// probed has yet to decide. The probe reads a callback under the template
+    /// as it is declared, so the `n` of `ap(fn(n) => n + ap(..., 1), 1)` is of
+    /// the `T` of `ap` there. An argument that has a type alone is not read
+    /// again as that `T`: the reading would tell nothing of the role, and each
+    /// level of nested callbacks would read all those inside it again (#4508).
+    /// A parameter of the declaration being read is left to the ordinary
+    /// reading (GEN-7).
+    fn awaits_probed_call(&self, ty: &Type) -> bool {
+        let own = &self.env.signature.generics;
+        let awaited = |part: &Type| match part {
+            Type::Parameter { at, .. } => own.iter().all(|generic| generic.at != *at),
+            _ => false,
+        };
+        self.selection.probing_pair_role > 0 && ty.any_part(&awaited, &|_| false)
     }
 
     /// `operand` of an `==` beside one of type `other`. TYPE-14, OPS-2: beside
