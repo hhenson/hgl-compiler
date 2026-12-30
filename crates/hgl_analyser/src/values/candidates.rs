@@ -3571,6 +3571,9 @@ impl<'a> Typer<'a> {
     /// Fits `value` to `place`, what a graph gives out: its result, or
     /// the output an adaptor assigns (SVC-10).
     pub(super) fn fit_result(&mut self, value: Expr, result: &Type, place: &str) -> Expr {
+        if self.modes.graph() && self.reject_window_publication(&value, result) {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         // A graph may already admit the provisional connection, while
         // a nullable result still decides how it reads the selected call.
         if self.modes.graph() && matches!(result, Type::Nullable(_)) {

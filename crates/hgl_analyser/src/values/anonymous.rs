@@ -434,7 +434,11 @@ impl Typer<'_> {
             })
             .collect();
         let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);
-        for argument in &arguments {
+        // FN-7, TYPE-12: check the value before inferring its parameter.
+        for argument in &mut arguments {
+            if !self.modes.graph() && self.reject_window_value(&argument.value) {
+                argument.value.ty = Type::Unknown;
+            }
             if let Some(index) = argument.parameter {
                 parameters[index]
                     .1

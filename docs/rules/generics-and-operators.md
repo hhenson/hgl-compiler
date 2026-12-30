@@ -198,7 +198,12 @@ analyser: partial
   R5 compares their written payloads in their own places, and R6 uses the
   supplied payload when ranking inherited parents. R7 compares differing
   literal readings separately for the success and failure sides
-  (GEN-5l, GEN-41, GEN-5h.4, ERR-2, #4443).
+  (GEN-5l, GEN-41, GEN-5h.4, ERR-2, #4443). A delta of a nullable result
+  widens a written `ok` or `err`. A block or an `if` passes its place to
+  one, and each entry of a list, set or dictionary supplies its payload to
+  R6 (TYPE-16, CTRL-10, GEN-5e, #4502). The payload alone binds no generic
+  of a `result` parameter, so such a candidate is not admitted (ERR-2,
+  GEN-2b). Tests: `aggregate_candidates`, `demo.tagged_places.hgl`.
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
 - Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
 - For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).
