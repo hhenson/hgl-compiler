@@ -30,7 +30,7 @@ use std::collections::HashMap;
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
-use crate::declared::{MemberBinding, MemberTypes, substitute_within};
+use crate::declared::{MemberBinding, MemberTypes, packs_of, splits_pack, substitute_within};
 use crate::hir::ValueCategory;
 use crate::program::Program;
 use crate::substitution::{Specialization, tests_a_pack_key};
@@ -38,8 +38,8 @@ use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
 
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar,
-    Signature, Type, WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
+    WrittenType,
 };
 use crate::{codes, error};
 
@@ -679,18 +679,21 @@ pub(super) fn call_sizes(
     (own, given, type_packs): (&[Location], &[Argument], &[crate::hir::TypePackArgument]),
     diagnostics: &mut Diagnostics,
 ) {
-    let packs = crate::pack_types::PackTypes::new(&signature.generics, type_packs);
-    let map: Vec<_> = own.iter().copied().zip(given).collect();
+    // A pack that is still to be completed has no known number of types. It
+    // stays as it is written, and what the others give is put in place.
+    let settled: Vec<_> = (type_packs.iter())
+        .filter(|pack| !pack.infer_from_arguments && pack.forwarded_from.is_none())
+        .cloned()
+        .collect();
+    let packs = crate::pack_types::PackTypes::new(&signature.generics, &settled);
+    let places: Vec<Location> = packs.bindings().iter().map(|(at, _)| *at).collect();
+    let open: Vec<Location> = (packs_of(&signature.generics).into_iter())
+        .filter(|at| !places.contains(at))
+        .collect();
+    let map: Vec<_> = (own.iter().copied().zip(given))
+        .filter(|(at, _)| !open.contains(at))
+        .collect();
     let place = |ty: &Type| packs.project(ty, &map).ok();
-    // A pack that is still to be completed has no known number of types.
-    let open = |pack: &crate::hir::TypePackArgument| {
-        pack.infer_from_arguments || pack.forwarded_from.is_some()
-    };
-    let places = if type_packs.iter().any(open) {
-        Vec::new()
-    } else {
-        pack_places(signature)
-    };
     let project = SizeProjection {
         packs: &places,
         place: &place,
@@ -708,14 +711,6 @@ pub(super) fn call_sizes(
     {
         diagnostics.emit(fault.report(at, &what, Some("its result")));
     }
-}
-
-/// Where each type pack of `signature` is declared.
-fn pack_places(signature: &Signature) -> Vec<Location> {
-    (signature.generics.iter())
-        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
-        .collect()
 }
 
 /// Where each generic parameter of `signature` is declared. An instance's
@@ -837,7 +832,7 @@ pub(crate) fn instance_sizes(
     let Some((signature, written)) = body_types(program, callee) else {
         return;
     };
-    let (own, packs) = (generic_places(signature), pack_places(signature));
+    let (own, packs) = (generic_places(signature), packs_of(&signature.generics));
     let project = SizeProjection {
         packs: &packs,
         place,
@@ -959,16 +954,23 @@ fn struct_fault(
     // GEN-10d, GEN-17c: a pack takes a sequence of the arguments, which
     // says which of its keys it has.
     let binding = MemberBinding::of(read, arguments, widths.as_deref())?;
-    let packs = binding.pack_places();
+    // A pack passed on past the struct's own leaves open what each takes: that
+    // is held once an instance or a call gives its types.
+    let split = widths.is_none() && splits_pack(read, arguments, &|at| program.is_type_pack(at));
+    let packs = if split {
+        Vec::new()
+    } else {
+        binding.pack_places()
+    };
     let map = binding.singles();
     let own: Vec<Location> = (map.iter().map(|(at, _)| *at))
         .chain(packs.iter().copied())
         .collect();
     let place = |ty: &Type| Some(program.specialize_member(&binding, ty));
-    let project = SizeProjection {
+    let project = (!split).then_some(SizeProjection {
         packs: &packs,
         place: &place,
-    };
+    });
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
         path.push(member.name.clone());
@@ -978,7 +980,7 @@ fn struct_fault(
             (map, &own),
             (&path, depth + 1),
             seen,
-            Some(project),
+            project,
         )
     })
 }

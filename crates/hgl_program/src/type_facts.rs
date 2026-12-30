@@ -207,12 +207,21 @@ impl ConstantValue {
                 (at == other).then_some(true)
             }
             (
-                V::PackKeyMembership { pack, key },
+                V::PackKeyMembership {
+                    pack,
+                    key,
+                    sequence,
+                },
                 V::PackKeyMembership {
                     pack: other_pack,
                     key: other_key,
+                    sequence: other_sequence,
                 },
-            ) if pack == other_pack => alike(key.compared(other_key, floats)),
+            ) if sequence == other_sequence && (sequence.is_some() || pack == other_pack) => {
+                // With what an application gives it, which pack is asked says
+                // nothing more.
+                alike(key.compared(other_key, floats))
+            }
             (
                 V::Named {
                     module,
@@ -809,8 +818,16 @@ impl ConstantValue {
             ConstantValue::Boxed(ty, value, _) => {
                 mentions_where(ty, named) || value.names_where(named)
             }
-            ConstantValue::PackKeyMembership { pack, key } => {
-                named(*pack) || key.names_where(named)
+            ConstantValue::PackKeyMembership {
+                pack,
+                key,
+                sequence,
+            } => {
+                let asked = match sequence {
+                    Some(positions) => positions.names_where(named),
+                    None => named(*pack),
+                };
+                asked || key.names_where(named)
             }
             ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {

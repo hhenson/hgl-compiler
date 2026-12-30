@@ -1615,6 +1615,7 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .unwrap_or_else(|| ConstantValue::PackKeyMembership {
             pack: *declared,
             key: Box::new(key),
+            sequence: None,
         });
     Ok(Typed::scalar(value, Scalar::Bool))
 }
@@ -5205,11 +5206,24 @@ impl ConstantValue {
             }
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
-            ConstantValue::PackKeyMembership { pack, key } => {
-                descriptor(&ConstantValue::PackKeyMembership {
-                    pack: *pack,
-                    key: Box::new(part(key)),
-                })
+            ConstantValue::PackKeyMembership {
+                pack,
+                key,
+                sequence,
+            } => {
+                let key = part(key);
+                let test = match sequence {
+                    Some(positions) => ConstantValue::in_positions(*pack, key, positions.clone()),
+                    None => ConstantValue::PackKeyMembership {
+                        pack: *pack,
+                        key: Box::new(key),
+                        sequence: None,
+                    },
+                };
+                match test {
+                    ConstantValue::Bool(_) => test,
+                    test => descriptor(&test),
+                }
             }
             ConstantValue::Unary(operator, operand) => {
                 let operand = part(operand);

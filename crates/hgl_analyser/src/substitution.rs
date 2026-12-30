@@ -22,7 +22,7 @@ use std::borrow::Cow;
 
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
-use crate::types::{Argument, Constant, ConstantValue, EnumOf, Type};
+use crate::types::{Argument, Constant, ConstantValue, EnumOf, PackPositions, Type};
 
 /// Resolve a bound query by checking it, or by reading its lowered identity.
 pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) -> Option<Type> + 'a;
@@ -1712,12 +1712,18 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::PackKeyMembership { pack, key } => {
-            simplest_within(key, rules, room)?.map(|key| ConstantValue::PackKeyMembership {
+        ConstantValue::PackKeyMembership {
+            pack,
+            key,
+            sequence,
+        } => simplest_within(key, rules, room)?.map(|key| match sequence {
+            Some(positions) => ConstantValue::in_positions(*pack, key, positions.clone()),
+            None => ConstantValue::PackKeyMembership {
                 pack: *pack,
                 key: Box::new(key),
-            })
-        }
+                sequence: None,
+            },
+        }),
         ConstantValue::Field(of, name, projection) => {
             let of = simplest_within(of, rules, room)?;
             of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), projection.clone()))
@@ -2023,25 +2029,36 @@ fn holds_pack_key_test(value: &ConstantValue) -> bool {
 
 /// GEN-17c: put what `known` says of a pack, by where it is declared, and a
 /// key in the place of each `key in arg_keys(Ps)` in `ty`. One it says
-/// nothing of stays as it is.
+/// nothing of stays as it is. `taken` says what a pack that a struct
+/// application passes on stands for (GEN-10d).
 pub(crate) fn place_pack_keys(
     ty: &mut Type,
     known: &dyn Fn(Location, &ConstantValue) -> Option<ConstantValue>,
+    taken: &dyn Fn(Location) -> Option<PackPositions>,
 ) {
     for_each_part(ty, &mut |part| match part {
-        TypePart::Type(inner) | TypePart::Key(inner) => place_pack_keys(inner, known),
+        TypePart::Type(inner) | TypePart::Key(inner) => place_pack_keys(inner, known, taken),
         TypePart::Constant(constant) if holds_pack_key_test(&constant.value) => {
             // ERR-9: what fails with these keys is kept as written, for
             // the check of the type to report.
             constant.value = constant.value.placed(
                 &|_| None,
                 &|value| match value {
-                    ConstantValue::PackKeyMembership { pack, key } => {
-                        known(*pack, key).unwrap_or_else(|| value.clone())
-                    }
+                    ConstantValue::PackKeyMembership {
+                        pack,
+                        key,
+                        sequence,
+                    } => match sequence {
+                        Some(positions) => ConstantValue::in_positions(
+                            *pack,
+                            (**key).clone(),
+                            positions.placed(taken),
+                        ),
+                        None => known(*pack, key).unwrap_or_else(|| value.clone()),
+                    },
                     ConstantValue::Type(ty) => {
                         let mut ty = ty.clone();
-                        place_pack_keys(&mut ty, known);
+                        place_pack_keys(&mut ty, known, taken);
                         ConstantValue::Type(ty)
                     }
                     _ => value.clone(),

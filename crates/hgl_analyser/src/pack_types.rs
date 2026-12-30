@@ -11,7 +11,7 @@ use crate::program::Program;
 use crate::substitution::{TypePart, for_each_part, place_pack_keys};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
-    Type,
+    PackPositions, Type,
 };
 
 /// Generic type packs read in the scope of one specialization.
@@ -314,13 +314,22 @@ impl<'p> PackTypes<'p> {
 
     /// GEN-17: give each open membership the keys of its concrete pack.
     fn project_pack_keys(&self, ty: &mut Type, unresolved: &[Location]) {
-        place_pack_keys(ty, &|pack, key| {
+        let given = |pack: Location| {
             if unresolved.contains(&pack) {
                 return None;
             }
             let (_, given) = self.packs.iter().find(|(at, _)| *at == pack)?;
-            crate::constant::known_pack_membership(given, key)
-        });
+            Some(*given)
+        };
+        place_pack_keys(
+            ty,
+            &|pack, key| crate::constant::known_pack_membership(given(pack)?, key),
+            &|pack| {
+                let given = given(pack)?;
+                (given.forwarded_from.is_none() && !given.infer_from_arguments)
+                    .then(|| PackPositions::known(given.types.len()))
+            },
+        );
     }
 }
 

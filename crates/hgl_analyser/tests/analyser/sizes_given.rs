@@ -947,6 +947,101 @@ fn a_fields_size_can_test_for_a_key_of_its_structs_pack() {
     );
 }
 
+/// GEN-10d, GEN-17c, TYPE-10: a pack passed on over a fixed parameter and the
+/// struct's own pack says which keys that pack has only once an instance gives
+/// its types.
+#[test]
+fn a_size_waits_for_a_pack_passed_on_past_the_structs_own() {
+    let source = |present: i64, absent: i64| {
+        format!(
+            "const FIRST: i64 = 0\n\
+             const WIDTHS: dict<bool, i64> = {{true: {present}, false: {absent}}}\n\
+             struct First<A, ...Ps> {{ items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }}\n\
+             const fn held<...Us{{2}}>(x: First<...Us>) -> i64 => 1\n\
+             const fn made<...Us{{2}}>(xs: tuple<...Us>) -> First<...Us>? => null\n\
+             const fn two() -> i64 => if made((1, 2)) == null {{ 0 }} else {{ 1 }}\n"
+        )
+    };
+    let checked = module(&source(2, -1));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+
+    let checked = module(&source(-1, 2));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [found]
+            if found.starts_with("m.hgl:6:") && found.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: an inherited field's size keeps what its
+/// parent's pack is given, with a pack passed on twice or a key still open,
+/// until the child's own arguments tell it.
+#[test]
+fn an_inherited_size_can_test_for_a_key_of_its_parents_pack() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const THIRD: i64 = 2\n",
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 2}\n",
+        "abstract struct Base<...Ps> { items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "abstract struct Third<...Ps> { items: list<i64, WIDTHS[THIRD in arg_keys(Ps)]> }\n",
+        "abstract struct Keyed<const K: i64, ...Ps> { items: list<i64, WIDTHS[K in arg_keys(Ps)]> }\n",
+        "struct Child<...Us> : Base<...Us, ...Us> { n: i64 = 0 }\n",
+        "struct Twice<...Us> : Third<...Us, ...Us> { n: i64 = 0 }\n",
+        "struct Picked<const K: i64> : Keyed<K, i64> { n: i64 = 0 }\n",
+        "fn accepted(a: Child, b: Twice<i64>, c: Picked<1>) {}\n",
+        "const fn child(x: Child) -> list<i64, 2> => x.items\n",
+        "const fn twice(x: Twice<i64>) -> list<i64, 2> => x.items\n",
+        "const fn picked(x: Picked<1>) -> list<i64, 2> => x.items\n",
+        "fn one(x: Child<i64>) {}\n",
+        "fn four(x: Twice<i64, str>) {}\n",
+        "fn first(x: Picked<0>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:11 type/list.size TYPE-10",
+            "m.hgl:15:12 type/list.size TYPE-10",
+            "m.hgl:16:13 type/list.size TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2, GEN-10, GEN-17c, TYPE-10: a call that settles one pack is held to the
+/// sizes that pack selects, though it passes on another whose types are open.
+#[test]
+fn a_settled_pack_selects_a_size_beside_an_open_one() {
+    let shared = concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 2}\n",
+        "struct Row<...Ps> { items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "const fn make<...As, ...Bs>(a: tuple<...As>, b: tuple<...Bs>) -> Row<...As>? => null\n",
+        "const fn beside<...As, ...Bs>(a: tuple<...As>, b: tuple<...Bs>) -> ",
+        "list<tuple<...Bs>, WIDTHS[FIRST in arg_keys(As)]>? => null\n",
+    );
+    for name in ["make", "beside"] {
+        let source = |given: &str| {
+            format!(
+                "{shared}const fn wraps<...Us>(xs: tuple<...Us>) -> i64 => \
+                 if {name}({given}, xs) == null {{ 0 }} else {{ 1 }}\n"
+            )
+        };
+        let checked = module(&source("()"));
+        assert_eq!(checked.summary(), [""; 0], "{name}{}", checked.report);
+        let checked = module(&source("(1,)"));
+        let summary = checked.summary();
+        assert!(
+            matches!(summary.as_slice(), [found]
+                if found.starts_with("m.hgl:6:") && found.ends_with("type/list.size TYPE-10")),
+            "{name}{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-8c, GEN-17, UNIT-13: the same entry is read in braces that a type is
 /// given, so a pack with that key gives the type its members say.
 #[test]

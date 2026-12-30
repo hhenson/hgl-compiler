@@ -36,7 +36,8 @@ use crate::substitution::{
 };
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
-    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, StructWidths, Type,
+    GenericKind, GenericParameter, Member, NamedKind, PackPositions, Scalar, StructType,
+    StructWidths, Type,
 };
 use crate::{codes, error};
 
@@ -587,6 +588,15 @@ pub(crate) fn splits_pack(
     })
 }
 
+/// Where each type pack among `generics` is declared.
+pub(crate) fn packs_of(generics: &[GenericParameter]) -> Vec<Location> {
+    generics
+        .iter()
+        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .collect()
+}
+
 /// What a struct's type pack takes.
 struct PackBinding {
     /// Where the pack parameter is declared.
@@ -846,7 +856,12 @@ impl Program {
     /// `ty` with `binding`'s arguments in place, its queries as they are.
     pub(crate) fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
         if binding.packs.is_empty() {
-            return substitute_within(ty, &binding.map);
+            let mut placed = substitute_within(ty, &binding.map);
+            // An inherited size can wait for a key alone (GEN-17c).
+            if tests_a_pack_key(ty) {
+                self.fold_entries(&mut placed);
+            }
+            return placed;
         }
         let mut sequences = Vec::new();
         let mut bound = 1;
@@ -931,52 +946,49 @@ impl Program {
         );
         // GEN-17c, TYPE-4: a field's size can ask whether the pack has a key.
         if tests_a_pack_key(ty) {
-            place_pack_keys(&mut placed, &|at, key| {
-                self.applied_membership(sequence(at)?, key)
-            });
+            place_pack_keys(
+                &mut placed,
+                &|at, key| Some(self.applied_membership(at, sequence(at)?, key)),
+                &|at| Some(PackPositions::of(sequence(at)?)),
+            );
             self.fold_entries(&mut placed);
         }
         placed
     }
 
-    /// GEN-17c: whether a struct's pack that takes `types`, each under its
-    /// position (GEN-17a), has `key`. Past the types written out, a pack
-    /// passed on among them has the rest, so that pack is asked in its place.
-    /// `None` where that is not told here.
+    /// GEN-17c: whether a struct's pack declared at `at` that takes `types`,
+    /// each under its position (GEN-17a), has `key`. Past the types written
+    /// out, one pack passed on among them has the rest, so that pack is asked
+    /// in its place. Where more are passed on, or the key is open, the test
+    /// keeps what the pack takes until the arguments tell it.
     pub(crate) fn applied_membership(
         &self,
+        at: Location,
         types: &[Type],
         key: &ConstantValue,
-    ) -> Option<ConstantValue> {
-        let passed_on: Vec<Location> = types
-            .iter()
-            .filter_map(|ty| match ty {
-                Type::Expansion { pack, .. } => Some(*pack),
-                _ => None,
-            })
-            .collect();
-        let written = i64::try_from(types.len() - passed_on.len()).ok()?;
-        let rest = match key {
-            ConstantValue::Str(_) => return Some(ConstantValue::Bool(false)),
-            ConstantValue::Int(position) if *position < written => {
-                return Some(ConstantValue::Bool(*position >= 0));
-            }
-            ConstantValue::Int(position) => ConstantValue::Int(position - written),
-            // A key that is still open has no known distance to go.
-            key if written == 0 => key.clone(),
-            _ => return None,
-        };
-        match passed_on[..] {
-            [] => matches!(rest, ConstantValue::Int(_)).then_some(ConstantValue::Bool(false)),
+    ) -> ConstantValue {
+        let positions = PackPositions::of(types);
+        if positions.has(key).is_none()
+            && let Some((pack, written)) = positions.single()
             // A pack keyed by name has no positions to ask for.
-            [pack] if !self.generic_at(pack)?.keyed_by_name => {
-                Some(ConstantValue::PackKeyMembership {
+            && self.generic_at(pack).is_some_and(|generic| !generic.keyed_by_name)
+        {
+            let rest = match key {
+                ConstantValue::Int(position) => i64::try_from(written)
+                    .ok()
+                    .map(|written| ConstantValue::Int(position - written)),
+                // A key that is still open has no known distance to go.
+                key => (written == 0).then(|| key.clone()),
+            };
+            if let Some(rest) = rest {
+                return ConstantValue::PackKeyMembership {
                     pack,
                     key: Box::new(rest),
-                })
+                    sequence: None,
+                };
             }
-            _ => None,
         }
+        ConstantValue::in_positions(at, key.clone(), positions)
     }
 
     /// TYPE-16 and TYPE-18: project stored fields for either storage
