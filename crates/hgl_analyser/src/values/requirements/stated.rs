@@ -258,7 +258,188 @@ impl Given<'_> {
     }
 }
 
+impl super::PackPredicate {
+    /// GEN-7b, GEN-10: test just this entry. Giving the pack a made-up
+    /// length would also settle unrelated predicates about other entries.
+    pub(super) fn admits(
+        &self,
+        typer: &Typer<'_>,
+        given: &[(Location, &Argument)],
+        key: &Constant,
+        by_position: bool,
+        ty: &Type,
+    ) -> bool {
+        let program = typer.env.program;
+        let argument = self.argument(ty, key);
+        let mut bindings = given.to_vec();
+        bindings.push((self.bound, &argument));
+        // GEN-17a.1, GEN-17b.2: an explicit integer key is known even
+        // for a pack that accepts names. GEN-17c, GEN-32: a tuple position
+        // also identifies that key if the declaration requires it.
+        let generics = &typer.env.signature.generics;
+        let constants = match &key.value {
+            ConstantValue::Str(_) => bindings.as_slice(),
+            ConstantValue::Int(i)
+                if *i >= 0 && (!by_position || typer.states_pack_key(self.pack, &key.value)) =>
+            {
+                bindings.as_slice()
+            }
+            _ => given,
+        };
+        let value_of = |name: &str| {
+            let at = if name == self.name {
+                self.bound
+            } else {
+                generics.iter().find(|g| g.name == name)?.at
+            };
+            match constants.iter().find(|(slot, _)| *slot == at)?.1 {
+                Argument::Constant(value) if super::known_constant(&value.value) => {
+                    Some(value.value.clone())
+                }
+                _ => None,
+            }
+        };
+        let scope = Scope {
+            program,
+            file: typer.env.file,
+            parameter: &|at| {
+                if at == self.bound {
+                    return crate::constant::given_type(program, &value_of(&self.name)?);
+                }
+                typer
+                    .value_parameter(at)
+                    .map(|ty| substitute_within(&ty, &bindings))
+            },
+            arguments: constants,
+            type_packs: &[],
+            constants: &typer.constants,
+        };
+        let member = |pack, _: &str, index: &Constant| {
+            (pack == self.pack && index.value.same(&key.value) == Some(true)).then(|| ty.clone())
+        };
+        let written = |node: &SourceUse| {
+            if let Some(at) = super::queried_parameter(program, node)
+                && let Some((_, Argument::Type(ty))) = given.iter().find(|(slot, _)| *slot == at)
+            {
+                return Some(ty.clone());
+            }
+            let read = program.written_of(node.owner, node.used)?;
+            let projected =
+                substitute_with_members(&read.ty, &bindings, &member, crate::declared::weight(ty));
+            (whole(&projected) && !names_parameter(&projected)).then_some(projected)
+        };
+        // A named operation or an unresolved operand cannot exclude a trial.
+        super::holds(
+            &self.body,
+            &super::Condition {
+                program,
+                stated: &[],
+                value_of: &value_of,
+                constant: &|node, name| {
+                    let expected = crate::constant::given_type(program, &value_of(name)?);
+                    crate::constant::read((node.owner, node.used), expected.as_ref(), &scope).ok()
+                },
+                equal: &|left, right, _| {
+                    crate::constant::equal(
+                        (left.owner, left.used),
+                        (right.owner, right.used),
+                        &scope,
+                    )
+                },
+                type_of: &|_| None,
+                declared: &|_| None,
+                annotation: &written,
+                callable: &|_| None,
+                caller_type: &written,
+                field_category: &|_, _| None,
+                unvalued: &std::cell::Cell::new(None),
+                open_alternatives: true,
+            },
+        ) != Some(false)
+    }
+}
+
 impl Typer<'_> {
+    /// GEN-3b.5, GEN-7: another parameter can exclude a choice without
+    /// appearing in an operand, as U does in T != U. Independent conditions
+    /// need not multiply the trials of this call.
+    pub(in crate::values) fn call_memberships(
+        &self,
+        domains: &FiniteDomains,
+        relevant: &[Location],
+        dependencies: &[Location],
+        forwarded_values: &[Location],
+    ) -> Vec<(Location, Vec<Argument>)> {
+        let seeds = relevant.iter().chain(dependencies).copied();
+        let related = match self.env.declaration.written_condition(self.env.program) {
+            Some(condition) => {
+                // GEN-10h: the type of a loop's field is no parameter of the
+                // declaration. What its conditions read can exclude it too.
+                let mut seeds: Vec<_> = seeds.collect();
+                for field in self.flow.fields() {
+                    if let Type::Parameter { at: subject, .. } = &field.over
+                        && seeds.contains(&field.at)
+                    {
+                        for fact in self.field_conditions(&condition, *subject) {
+                            seeds.extend(fact.term.generic_reads(self.env.program));
+                        }
+                    }
+                }
+                self.related_parameters(&condition, &self.env.signature.generics, seeds)
+            }
+            None => seeds.collect(),
+        };
+        let mut memberships: Vec<_> = domains
+            .parameter_memberships()
+            .filter(|(at, choices)| {
+                // An each does not require a nonempty pack. Keep an empty
+                // domain for a parameter used directly by the call.
+                related.contains(at)
+                    && (!choices.is_empty() || relevant.contains(at) || !dependencies.contains(at))
+            })
+            .map(|(at, choices)| (at, choices.to_vec()))
+            .collect();
+        // GEN-13b: a connected type(N) can rule out an operand type
+        // even when the call never reads N. A value already gives its type.
+        // GEN-7c: a callee receives a forwarded value symbolically.
+        // Its type-only evidence is checked by stated_type_trials, including
+        // the GEN-7 diagnostic when no stated type survives.
+        for generic in &self.env.signature.generics {
+            let at = generic.at;
+            if !related.contains(&at)
+                || forwarded_values.contains(&at)
+                || generic.stated_types.is_none()
+                || memberships.iter().any(|(slot, _)| *slot == at)
+            {
+                continue;
+            }
+            let GenericKind::Value(declared) = &generic.kind else {
+                continue;
+            };
+            // GEN-3b.5, GEN-13b: an equality can already supply N.
+            // A type-only trial would hide its value from other predicates.
+            if let Some((_, value @ Argument::Constant(constant))) =
+                self.flow.bound().iter().find(|(slot, _)| *slot == at)
+                && super::known_constant(&constant.value)
+            {
+                memberships.push((at, vec![value.clone()]));
+                continue;
+            }
+            let types = self
+                .untyped_parameter_types(at)
+                .into_iter()
+                .filter(|ty| {
+                    !whole(declared)
+                        || names_parameter(declared)
+                        || same_type(ty, declared) != Some(false)
+                })
+                .map(Argument::Type)
+                .collect();
+            memberships.push((at, types));
+        }
+        memberships
+    }
+
     /// The combinations of `memberships` to judge a call for. More than the
     /// limit are left whole for the caller to report.
     pub(in crate::values) fn admitted_trials(
@@ -290,18 +471,26 @@ impl Typer<'_> {
         let Some(own) = own else {
             return true;
         };
+        let mut value_types = Vec::new();
         let arguments: Vec<_> = generics
             .iter()
-            .map(|generic| {
-                trial
+            .enumerate()
+            .map(|(slot, generic)| {
+                let given = trial
                     .iter()
                     .chain(self.flow.bound())
                     .find(|(at, _)| *at == generic.at)
-                    .map(|(_, given)| given.clone())
-                    .unwrap_or_else(|| match generic.kind {
-                        GenericKind::Value(_) => Argument::Constant(unsaid()),
-                        _ => Argument::Type(Type::Unknown),
-                    })
+                    .map(|(_, given)| given);
+                match (&generic.kind, given) {
+                    // GEN-13b: a trial of type(N) does not bind N.
+                    (GenericKind::Value(_), Some(Argument::Type(ty))) => {
+                        value_types.push((slot, ty.clone()));
+                        Argument::Constant(unsaid())
+                    }
+                    (_, Some(argument)) => argument.clone(),
+                    (GenericKind::Value(_), None) => Argument::Constant(unsaid()),
+                    (_, None) => Argument::Type(Type::Unknown),
+                }
             })
             .collect();
         let map: Vec<_> = generics
@@ -324,7 +513,7 @@ impl Typer<'_> {
             type_packs: &[],
             constants: &self.constants,
         };
-        if declared_requirement(&scope, own, &arguments, &[]) == Some(false) {
+        if declared_requirement(&scope, own, (&arguments, &[]), &value_types) == Some(false) {
             return false;
         }
         // GEN-10h: S itself may still be open. Its selected field has a
@@ -344,8 +533,8 @@ impl Typer<'_> {
                     &scope,
                     own,
                     (&arguments, &[]),
-                    &fact.term,
-                    Some((&fact.name, ty)),
+                    (&fact.term, Some((&fact.name, ty))),
+                    &value_types,
                 ) == Some(false)
                 {
                     return false;
@@ -1537,14 +1726,15 @@ pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option
 /// GEN-6: what the operator's condition says of the types and values
 /// bound by the candidate's declared parameters. Callability requirements
 /// and options the declaration leaves open still need call-site facts.
-pub(in crate::values) fn declared_requirement(
+/// GEN-13b: a membership trial may know a value's type alone.
+fn declared_requirement(
     scope: &Scope,
     operator: (usize, usize),
-    arguments: &[Argument],
-    type_packs: &[TypePackArgument],
+    given: (&[Argument], &[TypePackArgument]),
+    value_types: &[(usize, Type)],
 ) -> Option<bool> {
     let (_, condition) = required(scope.program, operator)?;
-    declared_condition(scope, operator, (arguments, type_packs), &condition)
+    declared_condition_with_field(scope, operator, given, (&condition, None), value_types)
 }
 
 /// [`declared_requirement`] of `condition` alone, a part of the `requires` of
@@ -1555,17 +1745,18 @@ pub(in crate::values) fn declared_condition(
     given: (&[Argument], &[TypePackArgument]),
     condition: &SourceUse,
 ) -> Option<bool> {
-    declared_condition_with_field(scope, owner, given, condition, None)
+    declared_condition_with_field(scope, owner, given, (condition, None), &[])
 }
 
 /// GEN-10h: a field trial binds the quantified type in the same
 /// declaration scope that dispatch uses for a standalone condition.
+/// GEN-13b: `value_types` has the values known by their type alone, by slot.
 fn declared_condition_with_field(
     scope: &Scope,
     owner: (usize, usize),
     (arguments, type_packs): (&[Argument], &[TypePackArgument]),
-    condition: &SourceUse,
-    field: Option<(&TokenSite, &Type)>,
+    (condition, field): (&SourceUse, Option<(&TokenSite, &Type)>),
+    value_types: &[(usize, Type)],
 ) -> Option<bool> {
     requires_holds(
         scope.program,
@@ -1575,7 +1766,7 @@ fn declared_condition_with_field(
         &Told {
             field,
             stated: &[],
-            value_types: &[],
+            value_types,
             used_value_type: None,
             options: &[],
             constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
