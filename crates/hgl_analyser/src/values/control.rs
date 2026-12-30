@@ -1142,7 +1142,7 @@ impl<'a> Typer<'a> {
             });
             // GEN-10h, GEN-7d: declaration trials predate the field. Include
             // it for conversions, keeping exact `is` bounds out of operators.
-            self.flow.state_trials(self.trials_stated());
+            self.refresh_conversion_bounds();
             if let Some(choices) = self.finite_domains().parameter_choices(at) {
                 let types = choices
                     .iter()

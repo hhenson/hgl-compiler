@@ -505,6 +505,40 @@ TEST_CASE("a zone literal is checked by the provider's catalogue, and its offset
     CHECK(hglrt::zoned_time_literal(hgraph::time_of_day(9, 30), "UTC").zone() == hgraph::ZoneId{"UTC"});
 }
 
+TEST_CASE("the date and clock properties are read in UTC, in the value's zone or as written (TYPE-2, IDX-8)") {
+    const hglrt::date leap = year{2024} / 2 / 29;
+    CHECK(hglrt::year_of(leap) == 2024);
+    CHECK(hglrt::month_of(leap) == 2);
+    CHECK(hglrt::day_of(leap) == 29);
+    const hglrt::time clock = hgraph::time_of_day(9, 30, 5, 12'000);
+    CHECK(hglrt::hour_of(clock) == 9);
+    CHECK(hglrt::minute_of(clock) == 30);
+    CHECK(hglrt::second_of(clock) == 5);
+    CHECK(hglrt::microsecond_of(clock) == 12'000);
+    CHECK(hglrt::minute_of(hglrt::zoned_time_literal(clock, "Europe/London")) == 30);
+    CHECK(hglrt::day_of(civil(leap, 23, 59)) == 29);
+    CHECK(hglrt::hour_of(civil(leap, 23, 59)) == 23);
+
+    // One instant: the 2nd in UTC, and the 3rd in London.
+    const hglrt::datetime instant = sys_days{year{2026} / 9 / 2} + 23h + 30min;
+    CHECK(hglrt::day_of(instant) == 2);
+    CHECK(hglrt::hour_of(instant) == 23);
+    const hglrt::zoned_datetime london = hglrt::zoned_datetime_literal(instant, 3600, "Europe/London");
+    CHECK(hglrt::day_of(london) == 3);
+    CHECK(hglrt::hour_of(london) == 0);
+
+    CHECK(hglrt::year_of(first_instant) == 1);
+    CHECK(hglrt::hour_of(first_instant) == 0);
+    CHECK(hglrt::year_of(last_instant) == 9999);
+    CHECK(hglrt::microsecond_of(last_instant) == 999'999);
+    const hglrt::datetime early = sys_days{year{1969} / 12 / 31} + 23h + 59min + 58s + 7us;
+    CHECK(hglrt::year_of(early) == 1969);
+    CHECK(hglrt::day_of(early) == 31);
+    CHECK(hglrt::hour_of(early) == 23);
+    CHECK(hglrt::second_of(early) == 58);
+    CHECK(hglrt::microsecond_of(early) == 7);
+}
+
 TEST_CASE("a timezone and a zoned_time name themselves and write as HGL writes them (TYPE-2)") {
     CHECK(hglrt::type_name<hglrt::timezone>() == "timezone");
     CHECK(hglrt::type_name<hglrt::zoned_time>() == "zoned_time");

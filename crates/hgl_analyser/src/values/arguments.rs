@@ -1375,7 +1375,14 @@ impl<'a> Typer<'a> {
             && slot.any_size
             && (self.composes(&value) || slot.listed || slot.constant)
             && self.fixed_list_input(&slot.ty, slot.listed, &value);
-        if lifted || fixed_list || (!traced && holds_trace(&value.ty)) {
+        // TYPE-14, TST-5: each publication of T can replay at a T? input.
+        // Preserve the trace's original cell type and notation.
+        let nullable_trace = traced
+            && matches!(
+                (slot.ty.trace_payload(), value.ty.trace_payload()),
+                (Some(Type::Nullable(payload)), Some(actual)) if *payload == actual
+            );
+        if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value.ty)) {
             value
         } else {
             let place = position.map_or_else(
@@ -1411,6 +1418,15 @@ impl<'a> Typer<'a> {
             Takes::Fields => "it is stored in no field",
             Takes::Parameters => "it is a temporal argument only of an eval",
         };
+        self.report_trace_escape(at, how);
+    }
+
+    /// TST-3: a trace cannot be stored inside an ordinary value.
+    pub(super) fn trace_storage(&mut self, at: Location) {
+        self.report_trace_escape(at, "it is stored in no ordinary value");
+    }
+
+    fn report_trace_escape(&mut self, at: Location, how: &str) {
         self.results.diagnostics.emit(
             error(
                 Category::Type,

@@ -2399,10 +2399,12 @@ fn angle_reading_checks_a_generic_call_inside_a_comparison() {
 /// change the outermost call, tuple or list.
 #[test]
 fn angle_reading_exposes_a_nested_comma() {
-    for (expr, result) in [
-        ("g(a<b<c,d>(e)>(f))", "bool"),
-        ("(a<b<c,d>(e)>(f))", "tuple<bool,bool>"),
-        ("[a<b<c,d>(e)>(f)]", "list<bool>"),
+    for (expr, result, count) in [
+        ("g(a<b<c,d>(e)>(f))", "bool", 2),
+        ("(a<b<c,d>(e)>(f))", "tuple<bool,bool>", 2),
+        ("[a<b<c,d>(e)>(f)]", "list<bool>", 2),
+        // Independent entries survive both enclosing replacements.
+        ("[a<b,c>(d), a<b<c,d>(e)>(f), a<b,c>(d)]", "list<bool>", 4),
     ] {
         let checked = module(&format!(
             "impl const fn gt_(l:bool,r:i64) -> bool => l\n\
@@ -2412,7 +2414,7 @@ fn angle_reading_exposes_a_nested_comma() {
         ));
         assert_eq!(checked.summary(), NONE, "{}", checked.report);
         let decisions = &checked.program.module("m").unwrap().decisions;
-        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions.len(), count);
         assert!(decisions.iter().all(|d| d.constructor == Some(false)));
     }
 }
@@ -2541,7 +2543,7 @@ fn angle_reading_keeps_contextual_domains() {
 /// and resets for the next. No guessed arm supplies a diagnostic.
 #[test]
 fn angle_reading_limit_is_local_to_the_expression() {
-    let list = ["a<b,c>(d)"; 24].join(",");
+    let list = ["a<b,c>(d)"; 24].join(" + ");
     let checked = module(&format!(
         "const fn foo(a:i64,b:i64,c:i64,d:i64) -> bool {{\nlet many = [{list}]\nreturn (a<b,c>(d)) == (true,true)\n}}\n"
     ));
@@ -2552,6 +2554,139 @@ fn angle_reading_limit_is_local_to_the_expression() {
         checked.report
     );
     assert_eq!(checked.program.module("m").unwrap().decisions.len(), 1);
+}
+
+/// GEN-14: independent runs in a comma list are settled by their own
+/// names, including calls with multiple value arguments (#2198).
+#[test]
+fn angle_reading_takes_a_long_list_of_independent_runs() {
+    let calls = |count: usize, label: &str| -> String {
+        let written: Vec<String> = (0..count)
+            .map(|at| {
+                let label = label.replace('#', &at.to_string());
+                format!("{label}make<Key, Val>({at})")
+            })
+            .collect();
+        written.join(", ")
+    };
+    let labelled: Vec<String> = (0..9).map(|at| format!("a{at}: i64")).collect();
+    let checked = module(&format!(
+        "struct Key {{ k: i64 }}\nstruct Val {{ v: i64 }}\n\
+         const fn make<T, U>(x: i64) -> i64 requires T in struct && U in struct => x\n\
+         const fn conv<T, U>(x:i64, y:i64) -> i64 => x + y\n\
+         const fn sum({}) -> i64 => a0 + a8\n\
+         const fn table() -> list<i64> => [{}]\n\
+         const fn pairs() -> list<i64> => [{}]\n\
+         const fn braced() -> set<i64> => {{{}}}\n\
+         const fn grouped() -> i64 => ({})[8]\n\
+         const fn named() -> i64 => sum({})\n\
+         const fn placed() -> i64 => sum({})\n\
+         const fn mixed(a:i64,b:i64,c:i64,d:i64) -> bool => ({}, a<b, c>(d))[10]\n",
+        labelled.join(", "),
+        calls(200, ""),
+        ["conv<Key, Val>(1, 2)"; 8].join(", "),
+        calls(9, ""),
+        calls(9, ""),
+        calls(9, "a#: "),
+        calls(9, ""),
+        calls(9, ""),
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let decisions = &checked.program.module("m").unwrap().decisions;
+    assert_eq!(decisions.len(), 200 + 8 + 9 * 5 + 1);
+    let comparisons = decisions.iter().filter(|d| d.constructor == Some(false));
+    assert_eq!(comparisons.count(), 1);
+}
+
+/// GEN-14, EXPR-2, FN-10: the chosen entries stand in written order.
+/// Tuple indexing and argument binding see their final positions.
+#[test]
+fn angle_reading_puts_the_chosen_entries_in_the_list() {
+    let make = "const fn make<T, U>(x: i64) -> i64 => x\n";
+    let names = "a:i64,b:i64,c:i64,d:i64,e:str";
+    for (before, body, expected) in [
+        ("", format!("({names}) -> str => (a<b, c>(d), e)[2]"), ""),
+        (
+            "",
+            format!("({names}) -> tuple<bool, bool, str> => (a<b, c>(d), e)"),
+            "",
+        ),
+        (
+            "",
+            format!("({names}) -> str => (a<b, c>(d), e)[3]"),
+            "index",
+        ),
+        (
+            "const fn g(h:const fn(i64) -> bool,y:bool) -> bool => y\n",
+            format!("({names}) -> bool => g(fn(x) => x<b, c>(d))"),
+            "",
+        ),
+        (
+            "const fn g(x:bool) -> bool => x\n",
+            format!("({names}) -> bool => g(a<b, c>(d))"),
+            "argument",
+        ),
+        (
+            "const fn make<T, U>(x: bool) -> bool => x\n",
+            format!("({names}) -> list<bool> => [make<i64, str>(true), a<b, c>(d)]"),
+            "",
+        ),
+        // A group and a tuple keep their choice on the parentheses.
+        (
+            "",
+            format!("({names}) -> tuple<bool, bool> => (a<b, c>(d))"),
+            "",
+        ),
+        (make, "() -> i64 => (make<i64, str>(0))".into(), ""),
+        (
+            make,
+            "() -> tuple<str, i64> => (\"x\", make<i64, str>(0))".into(),
+            "",
+        ),
+        (
+            "const fn make<T, U>(x: i64, y: i64) -> i64 => x\n",
+            "() -> list<i64> => [make<i64, str>(make<i64, str>(1, 2), make<str, str>(3, 4)), 5]"
+                .into(),
+            "",
+        ),
+        // A local make gives the labelled call four arguments.
+        (
+            "const fn g(a0:bool,a1:bool) -> bool => a0\n",
+            "(make:i64,Key:i64,Val:i64) -> bool => g(a0: make<Key, Val>(0), a1: make<Key, Val>(1))"
+                .into(),
+            "argument",
+        ),
+    ] {
+        let checked = module(&format!("{before}const fn f{body}\n"));
+        let summary = checked.summary();
+        if expected.is_empty() {
+            assert_eq!(summary, NONE, "{body}\n{}", checked.report);
+        } else {
+            assert!(
+                !summary.is_empty() && summary[0].contains(expected),
+                "{body}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-14: an independent run leaves the overlap limit unchanged.
+#[test]
+fn angle_reading_overlap_keeps_its_limit_beside_an_independent_run() {
+    let limit = |before: &str| {
+        (4..24).find(|&count| {
+            let runs = vec!["a<b,c>(d)"; count].join(" + ");
+            module(&format!(
+                "const fn f(a:i64,b:i64,c:i64,d:i64) -> i64 {{\nlet x = [{before}{runs}]\nreturn 1\n}}\n"
+            ))
+            .report
+            .contains("choice_limit")
+        })
+    };
+    let alone = limit("a < b, c > (d),");
+    assert!(alone.is_some());
+    assert_eq!(limit("a<b,c>(d),"), alone);
 }
 
 /// FN-10, FN-14, GEN-14: the second guard stands outside the arrow
@@ -2632,10 +2767,32 @@ fn angle_reading_skips_hidden_guards() {
     }
 }
 
+/// GEN-14, GEN-17, FN-19: a limited application must reach dispatch
+/// before the loop inspects its arguments. Its body still resolves.
+#[test]
+fn angle_reading_limit_precedes_pack_domain_classification() {
+    let overlap = ["a<b,c>(d)"; 24].join(" + ");
+    let domain = format!("arg_keys(a<b,c>(d), [{overlap}])");
+    for body in [
+        format!("for k in {domain} {{ let x = missing(k) }}"),
+        format!("let xs = {{for k in {domain}: missing(k)}}"),
+    ] {
+        let source = format!("fn foo(a:i64,b:i64,c:i64,d:i64) {{ {body} }}\n");
+        let checked = module(&source);
+        assert_eq!(checked.findings.len(), 2, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "local:type/generic.choice_limit");
+        assert_eq!(checked.findings[1].code, "name/name.unknown");
+        assert_eq!(checked.findings[1].primary, "missing");
+        let m = checked.program.module("m").unwrap();
+        assert!(m.decisions.is_empty());
+        assert!(m.uses.iter().any(|u| u.name == "k"));
+    }
+}
+
 /// UNIT-10, GEN-14: a rejected domain leaves its binders and body.
 #[test]
 fn angle_reading_limit_preserves_loop_body_resolution() {
-    let list = ["a<b,c>(d)"; 24].join(",");
+    let list = ["a<b,c>(d)"; 24].join(" + ");
     let checked = module(&format!(
         "const fn foo(a:i64,b:i64,c:i64,d:i64) {{ for item in [{list}] {{ let value = missing(item) }} }}\n"
     ));

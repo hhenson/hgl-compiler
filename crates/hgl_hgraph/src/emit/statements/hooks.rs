@@ -119,7 +119,7 @@ impl Emitter<'_> {
             ValueKind::Typed(expr) => &**expr,
             _ => return None,
         };
-        self.structure_view(scope, endpoint)
+        self.structure_delta_view(scope, endpoint)
     }
 }
 

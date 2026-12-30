@@ -9,6 +9,7 @@ impl const fn and_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs
 # EXPR-20 (#3886): a configured link evaluates both operands, so its left one
 # proves nothing in its right one: `y` is a `str?`, and the arm is skipped. So
 # `both<Round>` is accepted; a plain `&&` would reject it with `key.unstable`.
+# Shared scalar cases
 const fn both<T>(x: str?, args: ...Point) -> i64 {
     let check = x != null &&{strict: true} {
         let y = x
@@ -35,6 +36,7 @@ const fn absent<T>(x: str?, args: ...Point) -> i64 {
 
 instantiate absent<Round>
 
+# Configured graph controls
 # EXPR-6, EXPR-20: the link of a temporal input proves nothing either.
 fn eager<T, ...Ts>(x: str?, args: ...Ts) -> bool {
     return x != null &&{strict: true} {

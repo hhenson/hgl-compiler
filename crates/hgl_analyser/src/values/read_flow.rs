@@ -63,6 +63,8 @@ pub(super) struct Flow {
     /// Inferred hook locals whose held value is non-nullable in at least
     /// one admitted instance (TYPE-14, GEN-7d).
     held_null_rejections: HashSet<Location>,
+    /// Hook bindings that read a value even when given an endpoint (ERR-14).
+    typed_lets: HashSet<Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under
@@ -117,6 +119,8 @@ pub(super) struct Flow {
     /// each group of related parameters (GEN-3b.5, GEN-7d). `Rc` shares one
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
+    /// Exact type relationships used in declaration-time conversions (GEN-7d).
+    conversion_types: Rc<[(Location, Argument)]>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
@@ -185,6 +189,7 @@ pub(super) struct LoopMark {
     ranges: usize,
     fields: usize,
     stated_trials: Rc<[Vec<Trial>]>,
+    conversion_types: Rc<[(Location, Argument)]>,
     nothing_left: bool,
 }
 
@@ -352,6 +357,14 @@ impl Flow {
         all
     }
 
+    /// Symbolic types for conversion checking, unless the bounds rule out every trial.
+    pub(super) fn conversion_types(&self) -> &[(Location, Argument)] {
+        if self.nothing_left {
+            return &[];
+        }
+        &self.conversion_types
+    }
+
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
     pub(super) fn nothing_left(&self) -> bool {
         self.nothing_left
@@ -453,12 +466,23 @@ impl Flow {
         self.assigned = vec![true; self.locals.len()];
     }
 
+    /// ERR-14: a written type makes this binding a whole read.
+    pub(super) fn record_typed_let(&mut self, at: Location) {
+        self.typed_lets.insert(at);
+    }
+
+    /// The hook bindings with a written type, for the TIME-7 pass.
+    pub(super) fn typed_lets(&self) -> &HashSet<Location> {
+        &self.typed_lets
+    }
+
     /// Leaves every local out of scope (UNIT-7).
     pub(super) fn leave_locals_out(&mut self) {
         self.locals.clear();
         self.declared.clear();
         self.assigned.clear();
         self.held_null_rejections.clear();
+        self.typed_lets.clear();
     }
 
     /// Hands over the locals at the end of a read.
@@ -716,6 +740,11 @@ impl Flow {
         self.stated_trials = stated.unwrap_or_default().into();
     }
 
+    /// Sets the exact relationships used to check conversions (GEN-7d).
+    pub(super) fn state_conversion_types(&mut self, types: Vec<(Location, Argument)>) {
+        self.conversion_types = types.into();
+    }
+
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
     /// (FN-19, CTRL-16). Gives what [`Flow::leave_pack_pass`] takes.
     pub(super) fn enter_pack_pass(
@@ -752,8 +781,9 @@ impl Flow {
         LoopMark {
             ranges: self.unrolled_range_bindings.len(),
             fields: self.fields.len(),
-            // Share the outer conversion trials until a field loop replaces them.
+            // Share the outer conversion bounds until a field loop replaces them.
             stated_trials: Rc::clone(&self.stated_trials),
+            conversion_types: Rc::clone(&self.conversion_types),
             nothing_left: self.nothing_left,
         }
     }
@@ -780,6 +810,7 @@ impl Flow {
         self.unrolled_range_bindings.truncate(outer.ranges);
         self.fields.truncate(outer.fields);
         self.stated_trials = outer.stated_trials;
+        self.conversion_types = outer.conversion_types;
         self.nothing_left = outer.nothing_left;
     }
 }
