@@ -87,6 +87,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `shapes: dict<str, atomic<Shape>>`, `sample: atomic<ShapeSample>` with `shape: Shape` | On hgraph, a dictionary entry carries a whole descendant, and a whole sample carries its shape together with its other fields. Read the declared fields with `shapes["main"].area` or `sample.shape.area`. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `spread({1, 2})`, `Limits(sizes: {"a": 1})` | Braces write a set or a dictionary. Given to a `set<T>` or a `dict<K, T>`, their entries say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for an empty `[]`, `{:}` or `{,}` beside them | [EXPR-9][expr], [GEN-2][gen] |
+| `limits == Limits(sizes: {"a": 1})`, `newer(limits, Limits(sizes: {"a": 1}))` | A constructor that writes no types takes those of the struct before it, as an operand or as the argument that decided the `T`: for a `limits: Limits<str, f64>` the `1` is an `f64`. Written first, `Limits(sizes: {"a": 1})` is a `Limits<str, i64>` and `==` takes no such pair | [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
 | `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
@@ -95,6 +96,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))` | A `const fn` or an `if` of constants where a call needs a constant: a generic value argument, or a `const` parameter in value code or a hook | [GEN-8][gen], [FN-1][fn] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
+| `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R`. It holds no `state`, `cache` or hook: `node.in_value_function` there, `node.in_composition` where a `fn` is expected | [FN-17][fn] |
 | `const fn(x: i64, x: i64) -> i64` | A callback signature with a repeated parameter name reports `name.duplicate` at the second `x`. Parameters may also be unnamed. | [FN-17][fn], [UNIT-5][unit] |
@@ -126,7 +128,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `Side(n)`, `Side(name)` | The member with that number or name. An ordinary nullable or result argument reads its payload. | [TYPE-7][types] |
 | `levels[at]`, `levels[-1]` | In a graph, of a connection `levels: list<T>`: the connection at that position, which moves with a connected `at` and with the length. Below zero counts from the end. Outside the list it has no value; of a `list<T, N>` that raises `value.index_out_of_range` | [EXPR-7][expr], [GEN-21][gen] |
 | `quote.bid = price`, `bump(quote.bid)` | With an ordinary `var quote: Quote?`, writes the bid of the quote it holds. A null raises `value.null` after evaluating the right side or the call's arguments | [GEN-20g][gen], [FN-15][fn] |
-| `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. Not at a live index, nor in a `list<T>` or a `dict<K, V>` | [EXPR-15][expr] |
+| `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index is ordinary | [EXPR-15][expr] |
+| `next[symbol] = price`, `next[0] = price` | In a graph, replace a dictionary entry or a position of a growing list. When the key moves, the old entry returns to what the original holds | [GEN-21g][gen] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
 | `struct Slot<T> { value: delta<T> }` | `Slot<i64>` holds an integer. `Slot<set<str>>` holds the added and removed names | [TYPE-16a][types], [TYPE-3][types] |
 | `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
@@ -142,6 +145,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `prices["b"]` | The entry; in value code, a missing one raises `value.missing_key` | [IDX-4][idx] |
 | `when all_valid(prices) { let r: result<i64, error> = prices["b"]`<br>`let r: result<i64, error>? = prices["b"]` | In a hook, a missing entry gives an `err` in either result slot. A nullable payload gets `null`. A plain payload read fails with `value.unset_read`. | [ERR-14][err] |
 | `book: dict<Side, i64>`, `book[Side.buy]` | The entry of an enum. A struct, a tuple or a list may be a key too; a `subscribe` takes a struct as an `atomic` | [TYPE-1][types], [SVC-42][svc] |
+| `let held: set<Asset> = {asset,}` | An abstract key checks the concrete struct. If that struct holds an `f64`, the operation fails with `key.unstable`. A known unstable descendant also triggers a warning at the written key type | [TYPE-1][types] |
 | `held: set<Bond with key {type, .id}>` | A key can select the actual struct and its identifier. The checker accepts this form. Execution is **not yet** supported (#3966) | [TYPE-25][types] |
 
 ## Time
@@ -218,6 +222,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `[for size in sizes: size + offset]` | In a graph, over a `const sizes: list<T>`: an entry for each, as the graph is built | [EXPR-17][expr] |
 | `width([for i in 0..<3: i])` | For a parameter `list<i64, N>`, the three passes give `N` its value. A runtime bound cannot supply `N` | [EXPR-17][expr], [GEN-5d][gen] |
 | `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
+| `[for i in 0..<2: legs[i]]`<br>`for i in 0..<2 { if i == 0 { total = total + legs[i] } }` | In a graph, over a range of constant bounds, `i` is a constant in each pass: it indexes a tuple, and an `if` on it checks only the branch it selects | [CTRL-16][ctrl], [EXPR-16][expr] |
 | `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
@@ -289,6 +294,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
 | `let seen = capture(attempt_number, value)` | A failure as a tick, and the run goes on. In a graph only | `try_except_`; of one node, `exception_time_series` | [ERR-7][err] |
+| `if show { code_seen(seen.error) } else { "hidden" }` | In a branch, either connection of a capture made outside it. The capture runs on while no branch reads it | `switch_` given that output | [ERR-7][err], [CTRL-2][ctrl] |
+| `saved(take, seen.value)` | Where the captured call has a `ref` result, the connection it returned: `saved` keeps the bid after `best` moves to the ask | `out` keeps the value. A `REF[TS[int]]` beside it gives a `ref` reader the connection | [ERR-7][err], [FN-16][fn] |
 | `capture{restart: false}(attempt_number, value)` | `restart` is `true` unless written. With `false` the first failure is the last: no new instance starts, `seen.error` ticks once, and `seen.value` keeps its last value. | none | [ERR-8][err] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |
@@ -393,6 +400,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `fixed_origin<Saved>((1, "east"))` | The point gives the receiving slot type `tuple<i64, str>`, which admits `Saved` declared with that type | none | [GEN-10][gen], [GEN-13a][gen], [EXPR-5][expr] |
 | `properties<i64> { associative, commutative, identity = 0 }` | What `reduce` may rely on, for these types | `is_associative=` of a `reduce` | [GEN-9][gen] |
 | `requires associative(f) && T in {i64, f64}`, `requires T in {strip_null(U), str}` | Conditions on a generic can also use `==`, `is`, `!` and <code>&#124;&#124;</code>. The second accepts `str` or any type the caller supplies for `U` without its outer `?` | `requires=` | [GEN-3][gen], [GEN-7][gen], [GEN-18][gen] |
+| `requires T in {i64, Share} && T != Share => a < b`, `requires type(N) in {i64, f64} => N < 0` | The first comparison needs only the remaining type, `i64`. The second must work for both possible types of `N` when the function is declared | `requires=` | [GEN-3b][gen], [GEN-7b][gen], [GEN-13b][gen] |
 | `requires T == delta<strip_null(bool?)>` | A candidate with this requirement accepts `bool` because stripping the outer `?` gives `bool`, whose delta is itself | none | [GEN-3d][gen], [TYPE-16a][types] |
 | `requires N in {-1, -2}`, `from_end<-1>([3.0, 5.0])` | The negative numbers make `N` a value parameter. Here `-1` selects the last reading | none | [GEN-13a][gen], [EXPR-7][expr] |
 | `type(U) == any`, `x: any = U`, `held<type(1)>()` | The query requires `U` itself to have type `any`, which conflicts with `U in {i64, f64}`. The default can box a descriptor while `U` still has type `Type` | none | [GEN-13b][gen], [GEN-5d][gen], [TYPE-8][types], [TYPE-18][types] |
@@ -467,7 +475,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
-| `next[symbol] = price`, `next[0] = price` | In a graph, an entry of a dictionary or of a list that grows, given another connection; its run is **not yet** ([4054][i4054]) | [GEN-21g][gen] |
 | `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | A temporal struct that holds a window of a nullable, a collection or a tuple: **not yet** ([4092][i4092]) | [TYPE-11][types] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
@@ -519,7 +526,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
-[i4054]: https://github.com/hhenson/hgl-compiler/issues/4054
 [i3905]: https://github.com/hhenson/hgl-compiler/issues/3905
 [i3848]: https://github.com/hhenson/hgl-compiler/issues/3848
 [i4092]: https://github.com/hhenson/hgl-compiler/issues/4092

@@ -1255,6 +1255,15 @@ impl<'a> Typer<'a> {
         let Some((expected, place)) = index_operand(collection) else {
             return value;
         };
+        if matches!(atomic_payload(collection), Type::Dict { .. }) {
+            crate::key_types::check_key_value(
+                self.env.program,
+                expected,
+                &value,
+                "TYPE-1",
+                self.results.diagnostics,
+            );
+        }
         let expected = &expected.without_key_parts();
         let received = received_type(&value.ty, |_| false);
         if matches!(atomic_payload(collection), Type::Dict { .. })
@@ -1495,6 +1504,10 @@ impl<'a> Typer<'a> {
             // constant reader holds that value by its declaration even
             // when it cannot work it out for this lookup.
             _ if named_key(&value) => return PackEntryKey::Deferred,
+            // GEN-7j: each pass of the instance supplies the range's value.
+            _ if value.names_one_of(&self.pending_pass_names().collect::<Vec<_>>()) => {
+                return PackEntryKey::Deferred;
+            }
             _ if (self.env.inputs.pack_inputs.is_none()
                 || self.env.inputs.partial_pack_entries)
                 && self
@@ -1540,12 +1553,23 @@ impl<'a> Typer<'a> {
         let Some(place) = type_pack(of, &signature.generics) else {
             return self.deferred_pack_entry(pack);
         };
+        // GEN-17: retain the iteration binding, so an each over
+        // this pack can supply the operation for this entry.
+        let pack = signature.generics[place].at;
+        let key = self
+            .local_use(index)
+            .map(|id| &self.flow.locals()[id])
+            .filter(|local| self.flow.symbolic_pack(local.at) == Some(pack))
+            .map_or(ConstantValue::Unknown, |local| ConstantValue::Parameter {
+                name: local.name.clone(),
+                at: local.at,
+            });
         let member = Type::PackMember {
-            pack: signature.generics[place].at,
+            pack,
             name: signature.generics[place].name.clone(),
             key: Constant {
                 text: index.text().trim().to_owned(),
-                value: ConstantValue::Unknown,
+                value: key,
             },
             by_position: false,
             sequence: None,
@@ -1692,24 +1716,27 @@ impl<'a> Typer<'a> {
         if size.is_none() && !fold {
             return;
         }
+        let length = match size.as_ref().map(|size| &size.value) {
+            Some(ConstantValue::Int(length)) if *length >= 0 => Some(*length),
+            _ => None,
+        };
         let Ok(ConstantValue::Int(position)) = self.constant_index(index, written) else {
+            // CTRL-16: a range's name is a constant index in each pass,
+            // though one reading of the body stands for all of them.
+            if let Some(length) = length
+                && let Some(node) = self.index_source(index, written).map(Written::retain)
+            {
+                self.check_range_index(index, &node, length);
+            }
             return;
         };
         if fold {
             index.kind = ExprKind::Literal(Value::Int(position));
         }
-        if let Some(size) = size
-            && let ConstantValue::Int(length) = size.value
-            && length >= 0
+        if let Some(length) = length
             && !(-length..length).contains(&position)
         {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::LIST_INDEX,
-                index.at,
-                format!("the index {position} is outside a list of length {length}"),
-                "EXPR-7",
-            ));
+            self.report_list_index(index.at, position, length);
         }
     }
 }

@@ -64,6 +64,8 @@ mod file_order;
 mod fixed_lists;
 #[path = "emit/formatting.rs"]
 mod formatting;
+#[path = "emit/indexed_writes.rs"]
+mod indexed_writes;
 #[path = "emit/input.rs"]
 mod input;
 #[path = "emit/keyed_fields.rs"]
@@ -86,6 +88,8 @@ mod negative_indices;
 mod no_result_maps;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
+#[path = "emit/nullable_guards.rs"]
+mod nullable_guards;
 #[path = "emit/nullable_reduction.rs"]
 mod nullable_reduction;
 #[path = "emit/omitted_defaults.rs"]
@@ -140,6 +144,17 @@ struct Emitted {
 }
 
 impl Emitted {
+    /// Include numbered translation units when the writer splits a module.
+    fn module_cpp(&self, stem: &str) -> String {
+        let prefix = format!("modules/mod-{stem}.");
+        self.output
+            .files
+            .iter()
+            .filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".cpp"))
+            .map(|file| file.text.as_str())
+            .collect()
+    }
+
     /// A place as `file:line:column`.
     fn place(&self, at: hgl_diagnostics::Location) -> String {
         let source = self.sources.file(at.file);
@@ -883,7 +898,7 @@ fn a_compound_update_publishes_a_whole_atomic_output() {
         "}\n",
     ));
     assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
-    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+    assert_eq!(unit.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
 }
 
 /// TYPE-9: a whole atomic struct can carry supported set, map and growing
@@ -1097,16 +1112,7 @@ fn configurations_are_written() {
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
-    // The module is long enough to be written as more than one unit.
-    let unit: String = emitted
-        .output
-        .files
-        .iter()
-        .filter(|file| {
-            file.path.starts_with("modules/mod-demo-configurations.") && file.path.ends_with(".cpp")
-        })
-        .map(|file| file.text.as_str())
-        .collect();
+    let unit = emitted.module_cpp("demo-configurations");
     for written in [
         "::hgraph::Scalar<\"by\", ::std::tuple<::hgraph::Int, ::hgraph::Int>> by_hgl",
         "::hgraph::Scalar<\"members\", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl",
@@ -2008,10 +2014,7 @@ fn a_source_of_a_struct_window_yields_each_arrival() {
         ),
         "{unit}"
     );
-    assert!(
-        unit.contains("::hglrt::window_push(out_, value_)"),
-        "{unit}"
-    );
+    assert!(unit.contains("::hglrt::publish(out_, value_)"), "{unit}");
 }
 
 /// TIME-7, TYPE-16, GEN-5: a generic source's yields are as its instance's
@@ -2089,17 +2092,17 @@ fn references_are_written() {
         // designation when the `return` executes".
         "out_.set(::hglrt::designation(high_hgl));",
         // "a `ref` result is a connection of T to whoever reads it".
-        "(wiring_, flag_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         // An input designated is given again, and followed.
-        "(wiring_, flag_hgl, low_hgl, high_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, low_hgl, high_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         "::hgraph::In<\"designated:low\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_",
         "if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))",
         // FN-16: a position of a fixed list designated, `items[idx]`: each
         // position given again, the index checked, and the one it names
         // published.
-        "(wiring_, idx_hgl, items_hgl, ::hglrt::element_port(items_hgl, 0), ::hglrt::element_port(items_hgl, 1))",
+        "(wiring_, idx_hgl, items_hgl, ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 0)), ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 1)))",
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
-        "= ::hglrt::designated_position(::hglrt::checked_value(idx_hgl), 2);",
+        "= ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
         // EXPR-7: a dictionary's entry selected in a graph, a node of its
         // own whose result designates it, given as a connection of the
@@ -2176,7 +2179,7 @@ fn child_designations_are_written() {
         "out_.set(::hglrt::designation(designated_00_f1_));",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
-        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx_hgl), state_.modify().designated_01_elem_, out_);",
+        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_whole(idx_hgl), state_.modify().designated_01_elem_, out_);",
         "::hglrt::refresh_element_designation(designated_01_elem_, state_.modify().designated_01_elem_, out_);",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
@@ -2274,114 +2277,6 @@ fn a_live_index_selects_a_lists_child() {
     assert_eq!(emitted.blocked("observed"), None);
 }
 
-/// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
-/// field or a tuple position of a `var` connection, at any depth, is a new
-/// structural port that the `var` is given; the `let` taken before keeps
-/// the port it took (#944). A fixed list's element is replaced in the same
-/// way, at the index read before the value (GEN-21e, #1577). An unsized
-/// list's is not written yet.
-#[test]
-fn a_field_assignment_rebinds_the_var() {
-    let emitted = emit_with(
-        &[
-            (
-                "demo.rebind_place.hgl",
-                include_str!(
-                    "../../hgl_cli/tests/hgraph/fixtures/full/places/demo.rebind_place.hgl"
-                ),
-            ),
-            (
-                "m.hgl",
-                concat!(
-                    "module m\n",
-                    "\n",
-                    "fn changed(items: list<i64, 2>, second: i64) -> i64 {\n",
-                    "    var held = items\n",
-                    "    held[0] = second\n",
-                    "    return held[0]\n",
-                    "}\n",
-                    "fn growing(items: list<i64>, second: i64) -> i64 {\n",
-                    "    var held = items\n",
-                    "    held[0] = second\n",
-                    "    return held[0]\n",
-                    "}\n",
-                ),
-            ),
-        ],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:10:5 the hgraph target does not write an assignment to this part of a connection yet"
-        ]
-    );
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-demo-rebind_place.cpp")
-        .unwrap()
-        .text;
-    for written in [
-        "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::rebind_place_hgl::m_::Point_hgl>> alias_hgl = chosen_hgl;",
-        "chosen_hgl = ::hglrt::replaced_field<0>(chosen_hgl, second_hgl);",
-        // The innermost field is replaced first, in the port of its parent.
-        "const auto parent_00_ = ::hglrt::field_port<0>(moved_hgl);",
-        "moved_hgl = ::hglrt::replaced_field<0>(moved_hgl, ::hglrt::replaced_field<1>(parent_00_, height_hgl));",
-        "held_hgl = ::hglrt::replaced_field<1>(held_hgl, second_hgl);",
-    ] {
-        assert!(unit.contains(written), "{written} in\n{unit}");
-    }
-    // GEN-21e.2–3: plain writeback reads after the selection. Compound
-    // writeback must reuse the one path read before it (EXPR-18).
-    let assignment = |name: &str| {
-        let start = unit
-            .split_once(&format!("namespace n_::{name}_hgl\n"))
-            .unwrap()
-            .1;
-        let body = start.split_once("current_hgl = first_hgl;").unwrap().1;
-        body.split_once("current_hgl = ::hglrt::replaced_field")
-            .unwrap()
-    };
-    let (plain, _) = assignment("plain");
-    assert!(
-        plain
-            .split_once("current_hgl = ::hglrt::selection_field")
-            .unwrap()
-            .1
-            .contains("::hglrt::field_port<0>(current_hgl)")
-    );
-    let (compound, writeback) = assignment("compound");
-    let (left, _) = compound
-        .split_once("current_hgl = ::hglrt::selection_field")
-        .unwrap();
-    assert!(left.contains("const auto parent_00_ = current_hgl;"));
-    assert!(left.contains("const auto port_01_ = ::hglrt::field_port<0>(parent_00_);"));
-    assert!(left.contains("::hglrt::field_port<1>(port_01_)"));
-    assert_eq!(compound.matches("::hglrt::field_port<").count(), 2);
-    assert!(writeback.starts_with("<0>(parent_00_, ::hglrt::replaced_field<1>(port_01_,"));
-    // EXPR-2: the first written argument is the last parameter.
-    let ordered = unit.split_once("namespace n_::ordered_hgl\n").unwrap().1;
-    let (before, after) = ordered
-        .split_once("current_hgl = ::hglrt::selection_field")
-        .unwrap();
-    assert!(before.contains("const auto argument_00_ = current_hgl;"));
-    assert!(after.contains("const auto argument_09_ = current_hgl;"));
-    assert!(after.contains("digits_hgl(wiring_, argument_09_, port_08_, argument_00_)"));
-    for test in [
-        "earlier_alias",
-        "nested_field",
-        "tuple_position",
-        "compound_and_constant",
-        "other_field_ticks",
-        "saved_parents",
-        "written_order",
-    ] {
-        assert_eq!(emitted.blocked(test), None, "{test}");
-    }
-}
-
 /// FN-16, TIME-10: an ordinary struct input's field, nested field, or
 /// multiple fields designated by a `ref` result follow `hglrt::field_port`.
 #[test]
@@ -2420,7 +2315,7 @@ fn struct_field_reference_designations_are_written() {
     for written in [
         "::hgraph::In<\"designated:input.0\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f0_",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f1_",
-        "::hglrt::field_port<0>(input_hgl), ::hglrt::field_port<1>(input_hgl)",
+        "::hglrt::designated(wiring_, ::hglrt::field_port<0>(input_hgl)), ::hglrt::designated(wiring_, ::hglrt::field_port<1>(input_hgl))",
         "::hgraph::In<\"designated:input.0.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f0_1_",
         "::hglrt::field_port<1>(::hglrt::field_port<0>(input_hgl))",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
@@ -3071,20 +2966,22 @@ fn lifting_code_is_written() {
     // FN-11: an input whose parameter has a default is not required valid,
     // and binds the default where it is not.
     assert!(unit.contains("::hgraph::InputValidity::Unchecked> input_00_"));
-    assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_value(input_00_)} : ::hgraph::Int{2}"));
+    assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_whole(input_00_)} : ::hgraph::Int{2}"));
     // ERR-7: a capture is hgraph's `try_except_` of a graph of its own.
     assert!(unit.contains("::hglrt::capture<captured_"));
     // ERR-4, FN-6: a direct property of an error connection is a read
     // node of its own, whose eval reads the payload and applies the
     // part, failing on a read of a null context (ERR-12).
-    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).message);"));
+    assert!(unit.contains("::hglrt::publish(out_, (::hglrt::checked_whole(input_)).message);"));
     assert!(unit.contains(
-        "out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);"
+        "::hglrt::publish(out_, (::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_whole(input_)).context, ::std::source_location::current())).phase);"
     ));
     // ERR-3, FN-6: `is_ok` and `is_err` of a result connection are a
     // read node of their own, whose eval tests the whole result's tag.
-    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).has_value());"));
-    assert!(unit.contains("out_.set((!(::hglrt::checked_value(input_)).has_value()));"));
+    assert!(unit.contains("::hglrt::publish(out_, (::hglrt::checked_whole(input_)).has_value());"));
+    assert!(
+        unit.contains("::hglrt::publish(out_, (!(::hglrt::checked_whole(input_)).has_value()));")
+    );
 }
 
 /// ERR-3: a tag test of a connection grants no payload fact, so an
@@ -3562,7 +3459,7 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 /// path through the selected handlers, mutually exclusive ones included. A
 /// whole read of a dictionary `out` in a condition or a body writes
 /// directly; one confined to `stop` leaves staging in place. Each read is
-/// written as `::hglrt::keyed_value(out_)`, the `stop` one too.
+/// written as `::hglrt::checked_whole(out_)`, the `stop` one too.
 #[test]
 fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
     for (read, staged) in [
@@ -3588,7 +3485,7 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
             "{read}\n{unit}"
         );
         assert_eq!(
-            unit.contains("::hglrt::keyed_value(out_)"),
+            unit.contains("::hglrt::checked_whole(out_)"),
             !read.is_empty(),
             "{read}\n{unit}"
         );
@@ -4024,8 +3921,11 @@ fn a_dictionary_or_list_out_is_read_whole() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    assert!(unit.contains("::hglrt::keyed_value(out_)"), "{unit}");
-    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::checked_whole(out_)").count(),
+        2,
+        "{unit}"
+    );
 }
 
 /// TIME-1: an entry or an element of `out` is a child endpoint, read
@@ -4903,7 +4803,7 @@ test renders { assert eval describe(value: [7]) == ["EXPECTED"] }"#
         let render = unit
             .text
             .lines()
-            .find(|line| line.contains("format_text_") && line.contains("out_.set("))
+            .find(|line| line.contains("format_text_") && line.contains("::hglrt::publish(out_, "))
             .expect("the graph format return expression");
         assert_eq!(
             render.matches(".evaluation_time()").count(),
@@ -5600,13 +5500,13 @@ fn shared(x: i64) -> i64 {
 }
 "#;
     let unit = module(source);
-    let read = "::hglrt::checked_value(x_hgl)";
+    let read = "::hglrt::checked_whole(x_hgl)";
     for part in [
         "const ::hglrt::list<::hgraph::Int> argument_00_ = items_hgl; ",
         "const ::hgraph::Int argument_00_ = ::hglrt::item(items_hgl, 0); ",
         "m_::first_and_hgl(argument_00_, argument_01_); }()",
         "m_::sum_hgl(argument_00_, argument_01_); }()",
-        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_value(y_hgl))"),
+        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_whole(y_hgl))"),
         &format!("m_::less_hgl({read}, 2, ::std::nullopt)"),
         "static_cast<void>([&] { ::hgraph::Int argument_00_ = n_hgl; \
          ::hgraph::Int argument_01_ = n_hgl; ",
@@ -5647,7 +5547,7 @@ fn in_place(x: i64) -> i64 {
             "const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child(xs_hgl, 0)); \
              const ::hgraph::Int argument_01_ = {}\
              return ::hgl::m_hgl::m_::diff_hgl(argument_01_, argument_00_); }}()",
-            divided("::hglrt::checked_value(z_hgl)", 1)
+            divided("::hglrt::checked_whole(z_hgl)", 1)
         ),
         &format!(
             "const ::hgraph::Int& argument_00_ = ::hglrt::item(xs_hgl, 0); \
@@ -5656,7 +5556,7 @@ fn in_place(x: i64) -> i64 {
             divided("z_hgl", 1),
             divided("z_hgl", 2)
         ),
-        "out_.set(::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
+        "::hglrt::publish(out_, ::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
     ] {
         assert!(unit.contains(part), "{part}\n{unit}");
     }
@@ -6574,7 +6474,7 @@ test views { assert eval quote(px: [7], bid: ["bid"]) == [1] }"#,
     for name in ["pack_0_0", "pack_0_1", "pack_1_0_side"] {
         assert!(call.contains(name), "{call}");
     }
-    assert!(!call.contains("checked_value"), "{call}");
+    assert!(!call.contains("checked_whole"), "{call}");
 }
 
 /// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing

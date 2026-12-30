@@ -280,6 +280,10 @@ class KeyBook {
 
     /// `client` holds `key` from this cycle on, or none (CSVC-29).
     void hold(requestor_id client, const std::optional<K>& key, datetime now) {
+        // SVC-42: validate before comparing keys or changing membership.
+        if (key.has_value()) {
+            ::hglrt::detail::check_stable_key(*key, std::source_location::current());
+        }
         const auto held = held_.find(client.number);
         if (held != held_.end()) {
             if (key.has_value() && held->second == *key) {
@@ -721,7 +725,7 @@ struct RequestEntries {
             delta.removed.insert(key);
         }
         if (!out.valid() || !delta.updated.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -764,7 +768,7 @@ struct KeyEntries {
     static void eval(InstanceOf<KeyBook<K>> instance, hgraph::Out<hgraph::TSS<K>> out) {
         const set_delta<K> delta = instance.value().book->entries();
         if (!out.valid() || !delta.added.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -848,12 +852,11 @@ struct Receive {
             return;
         }
         const auto here = std::source_location::current();
-        hglrt::detail::publish_part(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
-        hglrt::detail::publish_part(child<1>(out),
-                                    response->outcome
-                                        ? *static_cast<const result<Resp>*>(response->outcome.get())
-                                        : result<Resp>{std::unexpected(timed_out())},
-                                    here);
+        hglrt::publish(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
+        hglrt::publish(child<1>(out),
+                       response->outcome ? *static_cast<const result<Resp>*>(response->outcome.get())
+                                         : result<Resp>{std::unexpected(timed_out())},
+                       here);
     }
 };
 

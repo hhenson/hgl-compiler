@@ -265,8 +265,32 @@ impl<'a> Typer<'a> {
         }
         let at = self.env.program.written_of(owner, used)?.at;
         let resolved = self.resolve_deferred_in_type(at, written);
-        self.results
-            .record_written(self.env.tree().annotation_key(owner, used), &resolved);
+        let in_pass = !self.flow.field_passes().is_empty();
+        // CTRL-16, TYPE-10: the structs a pass applies are held here to the
+        // sizes they give, and followed as those of any written type are.
+        if in_pass {
+            let program = self.env.program;
+            let written = crate::types::WrittenType {
+                at,
+                ty: resolved.clone(),
+            };
+            for report in crate::values::sizes::applied_faults(program, &written) {
+                self.results.diagnostics.emit(report);
+            }
+            self.follow_branch_type(at, &resolved);
+        }
+        // CTRL-16: what names a range whose passes are an instance's stays
+        // open for it.
+        let pending: Vec<_> = self.pending_pass_names().collect();
+        if !resolved.any_part(&|_| false, &|constant| {
+            constant.value.names_one_of(&pending)
+        }) {
+            self.results.record_written(
+                self.env.tree().annotation_key(owner, used),
+                &resolved,
+                in_pass,
+            );
+        }
         Some(Cow::Owned(resolved))
     }
 }

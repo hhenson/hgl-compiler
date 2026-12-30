@@ -6,7 +6,7 @@ use super::in_scope;
 use crate::body::Slot;
 use crate::body::terms::{Literal, Operand, Predicate, Term};
 use crate::constant::{self, Constants, Scope};
-use crate::declared::{names_parameter, same_type, substitute_within};
+use crate::declared::{names_parameter, parents_above, same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
@@ -14,7 +14,7 @@ use crate::types::{
 };
 use crate::values::candidates::ParameterTypes;
 use crate::values::dependent_packs::covers_widths;
-use crate::values::fit::{known_same, parents_above, whole};
+use crate::values::fit::{known_same, whole};
 use crate::values::inference::{pack_bounds, unsaid};
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::requirements::{

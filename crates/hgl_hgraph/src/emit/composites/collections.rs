@@ -252,22 +252,47 @@ impl Emitter<'_> {
             ));
         }
         let copied = bound.iter().any(|local| scope.copies.copied(*local));
-        let (whole, binding) = match (&sequence.ty, names.as_slice()) {
+        self.collection_loop(
+            scope,
+            &names,
+            &sequence.ty,
+            copied,
+            !self.refers(sequence),
+            at,
+            indent,
+            |e, s| e.expression(s, sequence),
+        )
+    }
+
+    /// CTRL-12. Keep the snapshot alive for all passes.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::emit) fn collection_loop(
+        &mut self,
+        scope: &mut Scope,
+        names: &[String],
+        ty: &Type,
+        copied: bool,
+        temporary: bool,
+        at: Location,
+        indent: &str,
+        write: impl FnOnce(&mut Self, &mut Scope) -> String,
+    ) -> Option<String> {
+        let (whole, binding) = match (ty, names) {
             (Type::List { element, .. }, [name]) => {
                 let element = self.written_type(element, at)?;
                 let reference = if copied { "" } else { "&" };
                 (
-                    self.written_type(&sequence.ty, at)?,
+                    self.written_type(ty, at)?,
                     format!("const {element}{reference} {name}"),
                 )
             }
             (Type::Set(element), [name]) => {
-                let whole = self.written_type(&sequence.ty, at)?;
+                let whole = self.written_type(ty, at)?;
                 let element = self.written_type(element, at)?;
                 (whole, format!("[[maybe_unused]] const {element}& {name}"))
             }
             (Type::Dict { .. }, [key, value]) => (
-                self.written_type(&sequence.ty, at)?,
+                self.written_type(ty, at)?,
                 format!("[[maybe_unused]] const auto& [{key}, {value}]"),
             ),
             _ => {
@@ -275,10 +300,10 @@ impl Emitter<'_> {
                 return None;
             }
         };
-        let items = self.expression(scope, sequence);
+        let items = write(self, scope);
         // Keep the snapshot with the loop header. Source directives inside
         // a multiline collection expression already have their own indentation.
-        let (setup, over) = if copied || !self.refers(sequence) {
+        let (setup, over) = if copied || temporary {
             let held = names::temporary("items", self.temporary());
             (format!("const {whole} {held} = {items};\n{indent}"), held)
         } else {

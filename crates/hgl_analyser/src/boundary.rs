@@ -71,6 +71,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/attribute_reads.rs",
     "values/member_calls.rs",
     "values/children.rs",
+    "values/candidates/adapting.rs",
     "values/candidates/sequence_readings.rs",
     // Slice 5 (#1441), C2: calls.
     "values/calls.rs",
@@ -100,6 +101,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidates/public_conditions.rs",
     "values/candidates/slices.rs",
     "values/candidates/tag_tests.rs",
+    "values/candidates/tests.rs",
     "values/reports.rs",
     "values/readings.rs",
     "values/candidate_contracts.rs",
@@ -156,6 +158,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirements/options.rs",
     "values/requirements/pack_instances.rs",
     "values/requirements/pack_keys.rs",
+    "values/requirements/pack_predicates.rs",
     "values/requirements/rejections.rs",
     "values/requirements/solving.rs",
     "values/requirements/stated.rs",
@@ -193,6 +196,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/operator_defaults.rs",
     "values/position_selection.rs",
     "values/provisional_types.rs",
+    "values/range_passes.rs",
     "values/read_flow.rs",
     "values/read_results.rs",
     "values/read_state.rs",
@@ -203,6 +207,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "hgl_program/lookup.rs",
     // Slice 6: instance reads.
     "values/tables.rs",
+    "values/instance_checks.rs",
     "values/instance_requests.rs",
     "obligations.rs",
     "instance.rs",
@@ -278,7 +283,9 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/packs.rs", 1),
     ("read/scan.rs", 5),
     ("hgl_program/types.rs", 0),
-    ("constant.rs", 49),
+    // EXPR-9: braces with pairs are a dictionary where its type,
+    // `dict<K, V>`, is expected (#2266).
+    ("constant.rs", 51),
     ("constant/parts.rs", 17),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
@@ -302,6 +309,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/attribute_reads.rs", 0),
     ("values/member_calls.rs", 0),
     ("values/children.rs", 0),
+    ("values/candidates/adapting.rs", 0),
     ("values/candidates/sequence_readings.rs", 0),
     // Slice 5 (#1441), C2: calls.
     ("values/calls.rs", 0),
@@ -331,6 +339,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidates/public_conditions.rs", 0),
     ("values/candidates/slices.rs", 0),
     ("values/candidates/tag_tests.rs", 0),
+    ("values/candidates/tests.rs", 0),
     ("values/reports.rs", 0),
     ("values/readings.rs", 0),
     ("values/candidate_contracts.rs", 0),
@@ -388,6 +397,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/requirements/options.rs", 0),
     ("values/requirements/pack_instances.rs", 0),
     ("values/requirements/pack_keys.rs", 0),
+    ("values/requirements/pack_predicates.rs", 0),
     ("values/requirements/rejections.rs", 0),
     ("values/requirements/solving.rs", 0),
     ("values/requirements/stated.rs", 0),
@@ -424,6 +434,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/operator_defaults.rs", 0),
     ("values/position_selection.rs", 0),
     ("values/provisional_types.rs", 0),
+    ("values/range_passes.rs", 0),
     ("values/read_flow.rs", 0),
     ("values/read_results.rs", 0),
     ("values/read_state.rs", 0),
@@ -436,6 +447,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
+    ("values/instance_checks.rs", 0),
     ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),

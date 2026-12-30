@@ -116,4 +116,21 @@ struct KeyTicks<hgraph::TSL<V, N>> {
     }
 };
 
+/// The two sources of a fixed read through a moving write (IDX-7).
+/// Watch the original fields directly, as the read can bypass the writer.
+template <class S>
+hglrt::detail::GivenChoice watch_choice(hgraph::Wiring& wiring, const hglrt::detail::GivenChoice& choice,
+                                       const hgraph::WiringPortRef* before, const hgraph::WiringPortRef* after) {
+    if constexpr (KeyTicks<S>::any) {
+        std::vector<hgraph::Port<void>> keys;
+        for (const auto* source : {before, after}) {
+            if (source) {
+                keys.push_back(KeyTicks<S>::of(wiring, hgraph::Port<S>{wiring, *source}));
+            }
+        }
+        return {choice.selector, all_key_ticks(wiring, keys).erased()};
+    }
+    return choice;
+}
+
 } // namespace hglrt::key_ticks

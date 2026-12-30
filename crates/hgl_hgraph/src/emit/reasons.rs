@@ -37,7 +37,6 @@ catalogue! {
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
-    LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;
     CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
     EXPECT_INSTANCE = "an `expect` line that does not read in its instance of a generic declaration", Some("FN-20"), None;
@@ -120,7 +119,7 @@ catalogue! {
     ENUM_FROM_VALUE = "an enum's member made from a value", Some("TYPE-7"), None;
     STRUCT_CONSTRUCTION = "this construction", Some("TYPE-5"), None;
     UNKNOWN_STRUCT_ARGUMENT = "an argument given to no field", Some("TYPE-5"), None;
-    GENERIC_FIELD_DEFAULT = "a default of a generic struct's field", Some("TYPE-5"), Some(728);
+    GENERIC_FIELD_DEFAULT = "a default of a generic struct's field", Some("TYPE-5"), Some(2871);
     MISSING_STRUCT_ARGUMENT = "a construction that leaves out `{}`", Some("TYPE-5"), None;
     STRUCT_FIELD = "this field", Some("TYPE-3"), None;
     DELTA_PROPERTY = "this property of a delta", Some("TYPE-16"), None;

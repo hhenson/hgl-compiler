@@ -198,7 +198,7 @@ struct NamesWritten {
 struct NamesRead {
     static constexpr auto name = "test::names_read";
     static void eval(hgraph::In<"names", Names> names) {
-        const hglrt::result<list<Named>> read = hglrt::checked_whole_result(names);
+        const hglrt::result<list<Named>> read = hglrt::checked_whole<hglrt::read_as::result>(names);
         names_read.push_back(read.has_value() ? std::optional{*read} : std::nullopt);
         names_changed.push_back(hglrt::fn_delta_value(names));
     }

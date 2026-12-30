@@ -16,7 +16,8 @@ use crate::body::{
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
-use super::expressions::ExpressionFit;
+use super::constants::INTEGER;
+use super::expressions::{ExpressionFit, ListEntry};
 use super::fit::{no_context, not_null, nullable, open, pending_box, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
@@ -26,6 +27,7 @@ use super::lifting::{
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
+use super::range_passes::RangePasses;
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -619,8 +621,7 @@ impl<'a> Typer<'a> {
                 return self.instance_branches(kind, branches, place, node, admit);
             };
             Some(selected)
-        } else if self.instance_field_condition(&guard)
-            || self.defer_concrete_field_condition(&guard, &condition)
+        } else if self.instance_pass_condition(&guard, &condition)
             || self.open_pass_condition(&guard)
         {
             // CTRL-16: "such an `if` ... has its branch selected and
@@ -644,7 +645,7 @@ impl<'a> Typer<'a> {
                 checked_condition = Some(self.condition(&condition));
             }
             let selected = self
-                .active_field_condition(&condition)
+                .active_range_condition(&condition, &mut checked_condition)
                 .or_else(|| self.active_pack_condition(&condition))
                 .or_else(|| {
                     if self.flow.field_passes().is_empty() || checked_condition.is_some() {
@@ -1076,6 +1077,9 @@ impl<'a> Typer<'a> {
                 });
             return pass_block(statements, at);
         }
+        if let Some(statement) = self.range_loop(node, &domain, &sequence, &names) {
+            return statement;
+        }
         let (names, outer, _, generic_fields) =
             self.bind_iteration(&domain, &sequence, &names, !self.modes.graph());
         let body = self.with_iteration_admission(generic_fields, |typer| {
@@ -1192,6 +1196,91 @@ impl<'a> Typer<'a> {
         (names, outer, over, generic_fields)
     }
 
+    /// CTRL-15, CTRL-16: the loop `node` over the range `sequence`, read at
+    /// `domain`, whose passes its body needs one by one. Each composes the
+    /// body with the name as its constant. `None` for any other loop.
+    fn range_loop(
+        &mut self,
+        node: &SourceUse,
+        domain: &SourceUse,
+        sequence: &Expr,
+        names: &[TokenSite],
+    ) -> Option<Stmt> {
+        let (at, block) = (node.at(), node.iteration_body()?);
+        let (name, passes) = self.passes_of(domain, sequence, names, &block)?;
+        let RangePasses::Known(values) = passes else {
+            // GEN-7j, condition 1: where the passes are each instance's, the
+            // body is checked here with a name whose value is not known.
+            let local = self.declare(&name.0, name.1, LocalKind::Iteration, INTEGER.clone(), true);
+            self.flow.settle_category(local, ValueCategory::Value);
+            let outer = self.enter_loop(domain, sequence, &[local]);
+            if matches!(passes, RangePasses::InInstance) {
+                self.flow.bind_pending_range(local);
+            }
+            let reported = self.results.diagnostics.len();
+            let body = self.loop_body(Some(&block));
+            self.flow.leave_loop(outer);
+            self.tell_pass_limit(&passes, reported, sequence.at);
+            return Some(Stmt::For {
+                names: vec![local],
+                sequence: sequence.clone(),
+                body,
+                at,
+            });
+        };
+        let name = (name.0.as_str(), name.1);
+        let count = pass_total(&values);
+        let passes = self.telling_once(|typer| {
+            values
+                .map(|value| {
+                    let body = typer
+                        .in_range_pass(name, value, count, |typer| typer.loop_body(Some(&block)));
+                    pass_block(body, at)
+                })
+                .collect()
+        });
+        Some(pass_block(passes, at))
+    }
+
+    /// CTRL-16: a loop of more passes than are read one by one is read with
+    /// its name as an ordinary value. Where that reading rejects, from the
+    /// report `reported` on, the limit may be why, and is told.
+    fn tell_pass_limit(&mut self, passes: &RangePasses, reported: usize, at: Location) {
+        if matches!(passes, RangePasses::TooMany) && self.results.diagnostics.len() != reported {
+            let what = "reads a loop's name as a constant";
+            self.report_pass_limit(at, what, crate::INSTANCES);
+        }
+    }
+
+    /// The name, with where it is declared, and the passes of a graph's loop
+    /// over `sequence`, a range of constant bounds, where `body` needs them
+    /// one by one (CTRL-16).
+    fn passes_of(
+        &mut self,
+        domain: &SourceUse,
+        sequence: &Expr,
+        names: &[TokenSite],
+        body: &SourceUse,
+    ) -> Option<((String, Location), RangePasses)> {
+        let [name] = names else {
+            return None;
+        };
+        if !self.modes.graph()
+            || !self.constant_range(domain, sequence)
+            || !self.bounds_answered_by_core(sequence)
+        {
+            return None;
+        }
+        let at = Location::new(self.env.file, name.span);
+        let passes = self.range_passes(domain, at, body)?;
+        // GEN-5, GEN-7: an operator can select another candidate in each pass,
+        // at one place. An instance selects them as it reads the passes.
+        if self.env.inputs.arguments.is_none() && !self.env.generic_locations().is_empty() {
+            self.defer_use(body, Entry::Pass, body.at());
+        }
+        Some(((name.text.to_string(), at), passes))
+    }
+
     /// GEN-7, GEN-17: `for key in arg_keys(Ps)` composes its body once
     /// per key of the type pack, in the order the pack declares them.
     /// The passes exist only where the pack is known, in an instance;
@@ -1236,9 +1325,20 @@ impl<'a> Typer<'a> {
         }
         // GEN-7: the passes exist only where the pack is known.
         let Some(pack) = self.iterable_pack(iterable) else {
-            self.name_pass_tests(name, node.iteration_body(), |typer, body| {
-                typer.loop_body(Some(body));
-            });
+            // GEN-7b.3: the instance unrolls the loop, but the declaration
+            // must already justify operations on an arbitrary entry.
+            if let Some(crate::program::Binding::Local { at: pack, .. }) = self.binding(&pack) {
+                let key = Location::new(self.env.file, name.span);
+                self.read_deferred_arms(
+                    node.iteration_body(),
+                    ArmAdmission::Whole,
+                    |typer, body| {
+                        typer.declare(&name.text, key, LocalKind::Iteration, Type::Unknown, true);
+                        typer.flow.bind_symbolic_key(key, *pack);
+                        typer.loop_body(Some(body));
+                    },
+                );
+            }
             return Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackKeyLoop,
                 ty: Type::Unknown,
@@ -1316,10 +1416,6 @@ impl<'a> Typer<'a> {
         let name = &names[0];
         let name_at = Location::new(self.env.file, name.span);
         let type_queries = self.type_query_locations.len();
-        // A written type inside the loop may differ in every pass.
-        // Each HIR binding keeps its own type. The module's written
-        // table can store only one type at a source location.
-        let outer_written = self.results.collect_written(None);
         let selections = self.results.selections_recorded();
         let reported = self.results.diagnostics.len();
         for field in members {
@@ -1391,7 +1487,6 @@ impl<'a> Typer<'a> {
                 reports.list_cases(observed);
             }
         }
-        self.results.collect_written(outer_written);
         // GEN-7e, CTRL-16: reread each pass with its own field binding when
         // an instance must select a call. ERR-9: keep declaration rejections here.
         if self.results.selections_recorded() != selections
@@ -1498,6 +1593,16 @@ impl<'a> Typer<'a> {
         (read, outcome, node.used)
     }
 
+    /// CTRL-16: in a generic body, a condition that is a constant once the
+    /// loops around it, over a struct's fields or a range, have their passes,
+    /// or once an instance supplies what it compares a pass's name with.
+    /// `guard` is `condition` without its grouping.
+    fn instance_pass_condition(&mut self, guard: &SourceUse, condition: &SourceUse) -> bool {
+        self.instance_field_condition(guard)
+            || self.leaves_range_condition(guard)
+            || self.defer_concrete_field_condition(guard, condition)
+    }
+
     /// CTRL-16: in a generic body, a condition that is a constant once
     /// the field loops around it have their passes. It reads the name of
     /// such a loop, no other local and no call; the instance selects its
@@ -1548,6 +1653,23 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// CTRL-16: [`Typer::active_field_condition`], where a pass of a range can
+    /// be among those being read. Its guard is checked as any is, which says
+    /// whether the constant reader works its operators out.
+    fn active_range_condition(
+        &mut self,
+        condition: &SourceUse,
+        checked: &mut Option<Expr>,
+    ) -> Option<bool> {
+        if !self.flow.range_counts().is_empty() && !Self::holds_pack_membership(condition) {
+            let read = checked.get_or_insert_with(|| self.condition(condition));
+            if !self.answered_by_core(read) {
+                return None;
+            }
+        }
+        self.active_field_condition(condition)
+    }
+
     /// CTRL-16: a graph range whose bounds are compile-time constants
     /// gives each pass a constant name. Track it only while reading that
     /// pass's body. Over any other range the name is an ordinary value.
@@ -1555,6 +1677,11 @@ impl<'a> Typer<'a> {
         let outer = self.flow.loop_mark();
         if self.modes.graph() && self.constant_range(node, sequence) {
             self.flow.bind_range(names);
+            if let [name] = names {
+                let known = self.bounds_answered_by_core(sequence);
+                self.flow
+                    .bind_range_domain(*name, known.then(|| node.clone()));
+            }
         }
         outer
     }
@@ -1744,6 +1871,10 @@ impl<'a> Typer<'a> {
                 fit,
             );
         }
+        let passes = self.passes_of(&sequence_node, &sequence, &names, &entry);
+        if let Some((name, RangePasses::Known(values))) = &passes {
+            return self.range_list(node, (&entry, name), values, expected, fit);
+        }
         let (bindings, outer, over, generic_fields) =
             self.bind_iteration(&sequence_node, &sequence, &names, true);
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
@@ -1752,30 +1883,17 @@ impl<'a> Typer<'a> {
             _ => (None, None),
         };
         let fixed = expected_size.filter(|size| !matches!(size.value, ConstantValue::Unbounded));
-        // It is possible to make no entries. What happens in an entry
-        // cannot prove a binding assigned, present, or returned after it.
-        let before = self.flow.assigned().to_vec();
-        let returned = self.flow.returned();
-        let present = self.flow.present().len();
+        let reported = self.results.diagnostics.len();
+        if let (Some((_, RangePasses::InInstance)), [name]) = (&passes, bindings.as_slice()) {
+            self.flow.bind_pending_range(*name);
+        }
         let value = self.with_iteration_admission(generic_fields, |typer| {
-            let (value, _) = typer.expression_with_fit(&entry, element, ValueUse::Required, fit);
-            match element {
-                Some(element) => {
-                    let pattern_type = fit.input_type(&value, element);
-                    typer.with_input_fit_report(fit, |typer| {
-                        typer.fit_input(
-                            value,
-                            pattern_type.as_ref().unwrap_or(element),
-                            "this list entry",
-                        )
-                    })
-                }
-                None => value,
-            }
+            typer.list_entry(&entry, element, fit)
         });
         self.flow.leave_loop(outer);
-        self.flow.cut_facts(present);
-        self.flow.resume(&before, returned, true);
+        if let Some((_, passes)) = &passes {
+            self.tell_pass_limit(passes, reported, sequence.at);
+        }
         // GEN-8c: prove a constant collection once, while its lexical
         // scope is available. Keep that proof through graph settlement.
         let mut collection_size = if self.modes.graph()
@@ -1863,6 +1981,81 @@ impl<'a> Typer<'a> {
         )
     }
 
+    /// EXPR-17, CTRL-16: the list that the loop form `node` makes of `entry`,
+    /// read once for each of `values`, "the name being the constant it is
+    /// there": the list of the same entries written out (EXPR-9).
+    fn range_list(
+        &mut self,
+        node: &SourceUse,
+        (entry, name): (&SourceUse, &(String, Location)),
+        values: &std::ops::Range<i64>,
+        expected: Option<&Type>,
+        fit: ExpressionFit,
+    ) -> (ExprKind, Type) {
+        // A loop form makes a list. The place of another collection says
+        // nothing of its entries, and reports the list.
+        let expected = expected.filter(|expected| {
+            !matches!(
+                not_null(Some(*expected)),
+                Some(Type::Set(_) | Type::Dict { .. } | Type::Trace { .. })
+            )
+        });
+        let count = pass_total(values);
+        let (kind, mut ty) = self.telling_once(|typer| {
+            let items: Vec<ListEntry> = values
+                .clone()
+                .map(|value| {
+                    let pass = (name.0.as_str(), name.1);
+                    let (tail, null) =
+                        typer.in_range_pass(pass, value, count, |typer| typer.pass_tail(entry));
+                    ListEntry {
+                        node: entry.clone(),
+                        tail,
+                        null,
+                        pass: Some((name.clone(), value, count)),
+                    }
+                })
+                .collect();
+            typer.sequence_entries(node, &items, expected, fit)
+        });
+        // EXPR-17: ordinary entries make the ordinary list they would make
+        // written out. A connection keeps the count.
+        if let (ExprKind::Sequence(entries), Type::List { size, .. }) = (&kind, &mut ty)
+            && (size.as_ref()).is_none_or(|size| matches!(size.value, ConstantValue::Unbounded))
+            && (entries.iter()).any(|entry| self.category(entry) != ValueCategory::Value)
+        {
+            *size = Self::pass_count(entries.len());
+        }
+        (kind, ty)
+    }
+
+    /// CTRL-16: what `entry` ends in in the pass being read, through each block
+    /// and each `if` that a constant condition selects a branch of, and whether
+    /// that is the null of an `if` with no `else` (CTRL-10).
+    fn pass_tail(&mut self, entry: &SourceUse) -> (SourceUse, bool) {
+        let mut tail = ungrouped(entry.clone());
+        loop {
+            if tail.block()
+                && let Some(value) = tail.tail()
+            {
+                tail = ungrouped(value);
+                continue;
+            }
+            let Some(guard) = tail.guard().filter(|_| tail.conditional()) else {
+                break;
+            };
+            let mark = self.mark();
+            let selected = self.active_range_condition(&guard, &mut None);
+            self.take_back(mark, false);
+            match selected.map(|selected| tail.branch(selected)) {
+                Some(Some(branch)) => tail = ungrouped(branch),
+                Some(None) => return (tail, true),
+                None => break,
+            }
+        }
+        (tail, false)
+    }
+
     /// A fixed comprehension's size is the count of its passes, known
     /// before composition or wherever a fixed list is expected (EXPR-17).
     fn comprehension_size(
@@ -1881,7 +2074,8 @@ impl<'a> Typer<'a> {
             };
             match (read(Operand::Lower), read(Operand::Upper)) {
                 (Some(lower), Some(upper))
-                    if crate::constant::worked_out(&lower)
+                    if self.bounds_answered_by_core(sequence)
+                        && crate::constant::worked_out(&lower)
                         && crate::constant::worked_out(&upper) =>
                 {
                     Some(ConstantValue::range_length(lower, upper))
@@ -2002,10 +2196,18 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 match constant {
-                    ConstantValue::List(items) => Self::pass_count(items.len()),
+                    ConstantValue::List(items) | ConstantValue::Set(items, _) => {
+                        Self::pass_count(items.len())
+                    }
                     ConstantValue::StringSet(items) => Self::pass_count(items.len()),
                     _ => None,
                 }
+            }
+            // A substituted dictionary has the parameter's spelling too.
+            (ExprKind::Pairs(items), Type::Dict { .. })
+                if node.view().ungrouped().aggregate().is_none() =>
+            {
+                Self::pass_count(items.len())
             }
             (ExprKind::Pairs(items), ty @ Type::Dict { value, .. }) => {
                 for pair in node.view().ungrouped().entries() {
@@ -2633,6 +2835,11 @@ impl<'a> Typer<'a> {
             self.flow.returning_tails().get(&tail.at).map(Vec::as_slice)
         }
     }
+}
+
+/// How many passes a range of `values` has, as many as are read one by one.
+fn pass_total(values: &std::ops::Range<i64>) -> usize {
+    usize::try_from(values.end - values.start).unwrap_or(usize::MAX)
 }
 
 fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {

@@ -11,6 +11,7 @@
 //! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
 //! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held)` and `::hglrt::struct_cast<Round?, F>(wiring_, held)`, which asks each value |
 //! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
+//! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
 //! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>`, and `GivenBranches<S, true>` where it gives several (`control`) |
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};
@@ -428,9 +429,8 @@ impl Given {
     /// The connection the node is wired to, for `port`.
     pub(super) fn wired(self, emitter: &mut Emitter, port: String, at: Location) -> String {
         let native = match self {
-            Self::AsDeclared => return port,
+            Self::AsDeclared | Self::Structure => return port,
             Self::Whole => "whole_port",
-            Self::Structure => "structure_port",
         };
         let at = emitter.source_location(at);
         format!("::{}::{native}({WIRING}, {port}, {at})", runtime::NAMESPACE)
@@ -447,6 +447,8 @@ pub(super) struct HeldBack {
     pub(super) port: String,
     /// The statement of `eval`.
     pub(super) admission: String,
+    /// FN-12 checks that follow admission of every argument.
+    pub(super) read: String,
 }
 
 impl HeldBack {
@@ -457,18 +459,29 @@ impl HeldBack {
         port: &str,
         at: Location,
         indent: &str,
+        given: Given,
     ) -> Self {
+        let lib = runtime::NAMESPACE;
         let name = super::names::temporary("held_back", emitter.temporary());
         let at = emitter.source_location(at);
+        let (native, schema, held, read) = if given == Given::Structure {
+            (
+                "structure_held_back_port",
+                "Int",
+                format!("{name}.value() == ::{lib}::detail::incomplete"),
+                format!("{indent}::{lib}::check_structure_read({name}, {at});\n"),
+            )
+        } else {
+            let held = format!("{name}.value()");
+            ("held_back_port", "Bool", held, String::new())
+        };
         Self {
             parameter: format!(
-                "::hgraph::In<\"held_back_{id}\", ::hgraph::TS<::hgraph::Bool>, ::hgraph::InputValidity::Unchecked> {name}"
+                "::hgraph::In<\"held_back_{id}\", ::hgraph::TS<::hgraph::{schema}>, ::hgraph::InputValidity::Unchecked> {name}"
             ),
-            port: format!(
-                "::{}::held_back_port({WIRING}, {port}, {at})",
-                runtime::NAMESPACE
-            ),
-            admission: format!("{indent}if ({name}.valid() && {name}.value()) return;\n"),
+            port: format!("::{lib}::{native}({WIRING}, {port}, {at})"),
+            admission: format!("{indent}if ({name}.valid() && {held}) return;\n"),
+            read,
         }
     }
 }

@@ -11,8 +11,8 @@
 //! the layers, answers it.
 
 use crate::constant::{
-    ConstantParts, ConstantSubstitution, combined, contains_unknown, negated_or_not, skipping,
-    worked_out,
+    ConstantParts, ConstantSubstitution, Keyed, combined, contains_unknown, distinct,
+    negated_or_not, skipping, worked_out,
 };
 use crate::hir::BinaryOperator;
 use crate::values::InstanceQueries;
@@ -679,9 +679,10 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
             .map(|(_, argument)| argument_weight_with(argument, sizes))),
-        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
-            sum(&mut parts.iter().map(constant_weight))
-        }
+        ConstantValue::List(parts)
+        | ConstantValue::Tuple(parts)
+        | ConstantValue::Set(parts, _)
+        | ConstantValue::Dict(parts, _) => sum(&mut parts.iter().map(constant_weight)),
         ConstantValue::Constructed { from: part, .. }
         | ConstantValue::PackKeyMembership { key: part, .. }
         | ConstantValue::Field(part, _)
@@ -1343,9 +1344,10 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
             ConstantValue::Binary(_, first, second)
             | ConstantValue::Entry(first, second)
             | ConstantValue::RangeLength(first, second) => 2 + length(first) + length(second),
-            ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
-                1 + parts.iter().map(length).sum::<usize>()
-            }
+            ConstantValue::List(parts)
+            | ConstantValue::Tuple(parts)
+            | ConstantValue::Set(parts, _)
+            | ConstantValue::Dict(parts, _) => 1 + parts.iter().map(length).sum::<usize>(),
             ConstantValue::Type(ty) => 2 + length_within(ty),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 let of = |(_, argument): &(Location, Argument)| match argument {
@@ -1601,6 +1603,13 @@ fn with_simplest_parts(
             let values = simplest_each(values, rules, room)?;
             values.map(ConstantValue::Tuple)
         }
+        // EXPR-9: one that would repeat a member or a key stays as written.
+        ConstantValue::Set(values, written) => simplest_each(values, rules, room)?
+            .map(|values| distinct(Keyed::Member, values, written))
+            .filter(|folded| !failed(folded)),
+        ConstantValue::Dict(values, written) => simplest_each(values, rules, room)?
+            .map(|values| distinct(Keyed::Key, values, written))
+            .filter(|folded| !failed(folded)),
         // TYPE-18: a type held as a value names constants too.
         ConstantValue::Type(ty) => {
             placed_type(ty, rules, room)?.map(|ty| ConstantValue::Type(Box::new(ty)))
@@ -2104,6 +2113,57 @@ mod tests {
             arguments: vec![Argument::Constant(constant(value))],
             kind: NamedKind::Struct,
         }
+    }
+
+    /// The set of `members`, and the dictionary that holds 1 for each.
+    fn braces(members: &[ConstantValue]) -> [ConstantValue; 2] {
+        let ConstantValue::Parameter { at, .. } = parameter("n", 0) else {
+            unreachable!("`parameter` makes a parameter");
+        };
+        let written = vec![at; members.len()];
+        let entry =
+            |key: &ConstantValue| ConstantValue::Tuple(vec![key.clone(), ConstantValue::Int(1)]);
+        [
+            ConstantValue::set(members.to_vec(), written.clone()),
+            ConstantValue::dictionary(members.iter().map(entry).collect(), written),
+        ]
+    }
+
+    /// EXPR-9, GEN-7, D1: a rule reaches the members of a set and the keys of
+    /// a dictionary, and leaves one that it would make repeat another.
+    #[test]
+    fn an_equal_constant_is_placed_in_a_set_and_a_dictionary() {
+        let (n, m) = (parameter("n", 0), parameter("m", 2));
+        let next = sum(m.clone(), ConstantValue::Int(1));
+        let equated = EqualConstants::new(vec![(n.clone(), next.clone())]);
+        let two = ConstantValue::Int(2);
+        let written = braces(&[next.clone(), two.clone()]);
+        for (written, placed) in written.into_iter().zip(braces(&[n.clone(), two])) {
+            assert_eq!(equated.placed_in(&tag(written)), Some(tag(placed)));
+        }
+        for repeating in braces(&[next, n]) {
+            assert_eq!(equated.placed_in(&tag(repeating)), None);
+        }
+    }
+
+    /// GEN-10: a set and a dictionary weigh what their parts do, and long
+    /// texts and a query's arguments in them count where sizes do.
+    #[test]
+    fn a_set_and_a_dictionary_weigh_their_parts() {
+        let long = ConstantValue::Str("x".repeat(100 * TEXT_UNIT));
+        let ConstantValue::Parameter { at, .. } = parameter("n", 0) else {
+            unreachable!("`parameter` makes a parameter");
+        };
+        let query = ConstantValue::InstanceTypeQuery {
+            at,
+            bindings: vec![(at, Argument::Constant(constant(long.clone())))],
+        };
+        let [set, dictionary] = braces(&[query, ConstantValue::Int(1)]);
+        // The query and its text, and the 1; an entry adds itself and its 1.
+        assert_eq!(constant_weight(&set), 4);
+        assert_eq!(constant_weight(&dictionary), 8);
+        assert_eq!(constant_weight_with(&set, true), 104);
+        assert_eq!(constant_weight_with(&dictionary, true), 108);
     }
 
     /// GEN-10, GEN-13d: the whole type is weighed, and one that would weigh

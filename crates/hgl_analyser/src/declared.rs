@@ -34,7 +34,7 @@ use crate::read::written_type;
 use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
-    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, Type,
+    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, StructWidths, Type,
 };
 use crate::{codes, error};
 
@@ -643,9 +643,110 @@ impl<'a> MemberBinding<'a> {
     }
 }
 
+/// Gives `visit` each struct that `ty` inherits from until it answers
+/// `false`, and `None` for parents that are not known.
+pub(crate) fn parents_above(
+    program: &Program,
+    ty: &Type,
+    visit: &mut dyn FnMut(Option<&Type>) -> bool,
+) {
+    /// A step of the walk, which is kept in a list: a chain of parents is as
+    /// long as the source makes it, and the call stack is not.
+    enum Step {
+        Enter(Type),
+        Leave((usize, usize)),
+    }
+    // The applications whose parents have been looked at. One reached by two
+    // lines is looked at once, so a ladder of diamonds is walked in step with
+    // its length.
+    let mut followed: HashMap<(usize, usize), Vec<Type>> = HashMap::new();
+    // The structs between `ty` and the one looked at. One met again inherits
+    // from itself, which has been reported (TYPE-6), and its arguments may
+    // grow at each turn.
+    let mut below: HashSet<(usize, usize)> = HashSet::new();
+    let mut to_do = vec![Step::Enter(ty.clone())];
+    while let Some(step) = to_do.pop() {
+        let current = match step {
+            Step::Enter(current) => current,
+            Step::Leave(id) => {
+                below.remove(&id);
+                continue;
+            }
+        };
+        let Type::Named {
+            module,
+            declaration,
+            widths,
+            arguments,
+            kind: crate::NamedKind::Struct,
+            ..
+        } = &current
+        else {
+            continue;
+        };
+        let id = (*module, *declaration);
+        if below.contains(&id) {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        }
+        let applications = followed.entry(id).or_default();
+        if applications.contains(&current) {
+            continue;
+        }
+        applications.push(current.clone());
+        let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+            continue;
+        };
+        let Some(parents) = program.specialized_parents(read, arguments, widths.as_deref()) else {
+            if !visit(None) {
+                return;
+            }
+            continue;
+        };
+        below.insert(id);
+        to_do.push(Step::Leave(id));
+        for above in parents {
+            if !visit(Some(&above)) {
+                return;
+            }
+            to_do.push(Step::Enter(above));
+        }
+    }
+}
+
 /// The members and parents of a struct for its arguments.
 #[ext(MemberTypes)]
 impl Program {
+    /// GEN-10d: a flat list gives every pack after the first one argument.
+    /// The widths of the inferred `packs` of `read`, each with its parameter,
+    /// where that would change the split, including an empty later pack.
+    pub(crate) fn inferred_widths(
+        &self,
+        read: &StructType,
+        packs: &[(usize, &[Type])],
+    ) -> Option<StructWidths> {
+        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let first = read.generics.iter().position(is_pack)?;
+        let split = packs.iter().any(|(slot, types)| {
+            *slot > first
+                && match types {
+                    [Type::Parameter { at, .. }] => self.is_type_pack(*at),
+                    [ty] => matches!(ty, Type::Expansion { .. }),
+                    _ => true,
+                }
+        });
+        if !split {
+            return None;
+        }
+        let mut counts = vec![1; read.generics.len()];
+        for (slot, types) in packs {
+            *counts.get_mut(*slot)? = types.len();
+        }
+        Some(StructWidths::inferred(first, counts.into_boxed_slice()))
+    }
+
     /// The type of each member of the struct `read`, with the struct's
     /// generic `arguments` in place, in the members' order. See
     /// [`Program::specialized_member`]; `None` where a pack's arguments are
@@ -821,6 +922,23 @@ impl Program {
         arguments: &[Argument],
         widths: Option<&[usize]>,
     ) -> impl Iterator<Item = Option<Type>> {
+        self.project_stored(
+            read,
+            arguments,
+            widths,
+            read.members.iter().map(|field| &field.ty),
+        )
+    }
+
+    /// [`Program::project_storage`] for `types` written in the struct `read`:
+    /// its parents as well as its fields (GEN-39f), its packs in place.
+    pub(crate) fn project_stored<'t>(
+        &self,
+        read: &StructType,
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+        types: impl Iterator<Item = &'t Type>,
+    ) -> impl Iterator<Item = Option<Type>> {
         let map = read.single_arguments_in(arguments, widths);
         let pack = move |at| {
             let slot = read.generics.iter().position(|generic| {
@@ -834,11 +952,11 @@ impl Program {
             .map(argument_weight)
             .fold(0, usize::saturating_add)
             .max(1);
-        read.members.iter().map(move |field| {
+        types.map(move |ty| {
             let member = |at, name: &str, key: &Constant| {
                 Some(project_pack_member(at, name, key, &pack(at)?))
             };
-            substitute_storage(&field.ty, &map, &member, &pack, weight)
+            substitute_storage(ty, &map, &member, &pack, weight)
         })
     }
 

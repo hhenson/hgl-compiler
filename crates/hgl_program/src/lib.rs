@@ -435,6 +435,8 @@ pub mod codes {
     /// A set's element or a dictionary's key is `f64` or holds `f64` at any
     /// depth (TYPE-1).
     pub const KEY_UNSTABLE: &str = "key.unstable";
+    /// A key's abstract struct has a known descendant that holds `f64` (TYPE-1).
+    pub const KEY_UNSTABLE_STRUCT: &str = "key.unstable_struct";
     /// TYPE-25: invalid key owner, repeated part or invalid field path.
     pub const KEY_FORM: &str = "key.form";
     /// A cardinality's upper bound is below its lower (GEN-10).
@@ -752,6 +754,10 @@ pub mod codes {
         /// (SVC-13, SVC-40).
         pub const CHANNEL_CALL: &str = "channel.call";
 
+        /// A graph's loop over a range whose name is a constant in each pass
+        /// (CTRL-16), of more passes than this compiler reads one by one.
+        pub const RANGE_PASSES: &str = "range.passes";
+
         /// `burst` or `conflate` given what is no channel call with a
         /// result, or a `max_burst` that is no constant expression or not
         /// more than zero (SVC-16).
@@ -773,7 +779,7 @@ pub mod codes {
         pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 29] = [
+        pub const ALL: [&str; 30] = [
             TRACE_TOLERANCE_UNSUPPORTED,
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
@@ -799,6 +805,7 @@ pub mod codes {
             ADAPTOR_IMPLEMENTATION,
             CHANNEL_TYPE,
             CHANNEL_CALL,
+            RANGE_PASSES,
             CHANNEL_RECEIVING,
             BIND_ADAPTOR,
             BIND_BOUND,

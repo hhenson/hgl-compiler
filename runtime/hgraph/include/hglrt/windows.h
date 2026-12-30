@@ -17,7 +17,7 @@
 // value] before the window is `all_valid` fails with `value.unset_read`, or
 // gives an `err` of an `error` with that code where its place takes a
 // `result<list<V>, error>`", where hgraph reads the values held whatever
-// the minimum. `window_value` and `window_value_checked` stand for that
+// the minimum. `checked_whole` stands for that
 // read, and `tests/hgraph_window_read.cpp` shows hgraph's own.
 #pragma once
 
@@ -171,6 +171,8 @@ struct schema_value<S> {
 template <class S>
     requires detail::is_window<S>::value
 struct whole<S> {
+    static constexpr const char* read_error(const auto&) { return "a window that is not all valid is read"; }
+
     template <class E>
     static std::optional<schema_value_t<S>> read(const E& window) {
         if (!fn_all_valid(window)) {
@@ -183,24 +185,6 @@ struct whole<S> {
 /// The V of the window view `E`.
 template <window_view E>
 using window_value_t = typename schema_of<E>::value_type;
-
-/// `return value` or `out = value` to a window result (TIME-7: "A result of
-/// `rolling_window<V, Max, Min>` takes a V, which arrives, and nothing
-/// else"; END-9: "A node publishes a V to a window, which arrives"): `value`
-/// arrives at the window, which drops its oldest value where it is a full
-/// window of a tick count.
-template <window_view E>
-void window_push(const E& window, const window_value_t<E>& value) {
-    window.push(value);
-}
-
-/// TIME-7: "One of a nullable V takes its delta as well, `delta<f64?>(value:
-/// 1.0)` or `delta<f64?>()`, as the arrival it holds".
-template <window_view E, class W>
-    requires std::is_same_v<window_value_t<E>, std::optional<W>>
-void window_push(const E& window, const nullable_delta<W, W>& delta) {
-    window.push(delta.value);
-}
 
 namespace detail {
 /// hgraph's value of the window form `S` that holds `samples`, oldest first:
@@ -230,13 +214,13 @@ struct publisher<S> {
     template <class O>
     static void change(const O& window, const typename endpoint_read<S>::delta_type& delta,
                        std::source_location) {
-        window_push(window, delta);
+        window.push(detail::window_arrival<typename S::value_type>::value(delta));
     }
     /// A V written to a window that is a part of another value, where its
-    /// delta is another type: a T or a null for a `T?` (`publish_as_form`).
+    /// delta is another type: a T or a null for a `T?` (`publish`).
     template <class O>
     static void arrival(const O& window, const typename S::value_type& value) {
-        window_push(window, value);
+        window.push(value);
     }
 };
 
@@ -311,7 +295,7 @@ class WindowArrival {
             }
             hgraph::TSOutput detached{*source.output()};
             const E view{detached.view(now), now};
-            window_push(view, *held_);
+            hglrt::publish(view, *held_);
             preview_.emplace(std::move(detached));
         }
         return E{preview_->view(now), now};
@@ -354,7 +338,7 @@ class WindowArrival {
             const window_value_t<E> value = std::move(*held_);
             held_.reset();
             preview_.reset();
-            window_push(window_, value);
+            hglrt::publish(window_, value);
         }
     }
 
@@ -444,33 +428,9 @@ template <window_view E>
 window_samples<window_value_t<E>> borrow_window(
     const E& window, std::source_location where = std::source_location::current()) {
     if (!fn_all_valid(window)) {
-        unset_read("a window that is not all valid is read", where);
+        unset_read(whole<schema_of<E>>::read_error(window), where);
     }
     return window_samples<window_value_t<E>>{detail::viewed(window).data_view()};
-}
-
-/// A read of a window's value in a hook or for a lifted helper (TYPE-11,
-/// END-9): "a `list<V>` of the values held, oldest first. Before the window
-/// is all valid that read fails with `value.unset_read`". hgraph reads the
-/// values held at any size, which this guards.
-template <window_view E>
-list<window_value_t<E>> window_value(const E& window,
-                                     std::source_location where = std::source_location::current()) {
-    if (!fn_all_valid(window)) {
-        unset_read("a window that is not all valid is read", where);
-    }
-    return detail::held(window);
-}
-
-/// The same read where its place expects `result<list<V>, error>` (TYPE-11,
-/// ERR-14): `ok` of the values held, oldest first, or, before the window is
-/// all valid, "an `err` of an `error` with that code".
-template <window_view E>
-result<list<window_value_t<E>>> window_value_checked(const E& window) {
-    if (!fn_all_valid(window)) {
-        return detail::unset_result("a window that is not all valid is read");
-    }
-    return detail::held(window);
 }
 
 /// `removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>)`

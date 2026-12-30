@@ -215,6 +215,7 @@ results_writers = 1
 "values/channels" = 10
 "values/selected_calls" = 10
 "values/slice_constants" = 10
+"values/range_passes" = 10
 "values/open_cases" = 10
 "formatting" = 10
 # 11 Typing: expressions
@@ -251,6 +252,7 @@ results_writers = 1
 "const_inputs" = 14
 "obligations" = 14
 "store_keys" = 14
+"values/instance_checks" = 14
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
@@ -278,10 +280,6 @@ results_writers = 1
 
 [exceptions."substitution"]
 "values/type_queries" = 2
-
-[exceptions."values"]
-"const_inputs" = 1
-"store_keys" = 2
 
 [exceptions."values/anonymous"]
 "values/control" = 1

@@ -78,7 +78,7 @@ fn branch(w: rolling_window<i64, 2, 1>) -> list<i64> => selected(w)
             .any(|line| { line.contains("anonymous_") && line.contains("const auto&") })
     );
     has(&unit, "return xs_hgl;", 2);
-    has(&unit, "::hglrt::window_value(", 0);
+    has(&unit, "::hglrt::checked_whole(", 0);
 }
 
 /// CTRL-17: an entry that changes its source visits the original values.
@@ -118,7 +118,7 @@ fn squared(w: rolling_window<i64, 3, 1>) -> list<i64> => squares(w)
 ",
     );
     has(&unit, "::hglrt::borrow_window(", 3);
-    has(&unit, "::hglrt::window_value(", 0);
+    has(&unit, "::hglrt::checked_whole(", 0);
     has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 3);
     has(&unit, "const auto& ys_hgl = xs_hgl;", 2);
     has(&unit, "pick_hgl(ys_hgl, 0)", 2);
@@ -188,7 +188,7 @@ fn wide(w: rolling_window<i64, 3, 1>) -> i64 => many(w)
 fn narrow(w: rolling_window<i64, 3, 1>) -> i64 => few(w)
 ",
     );
-    has(&unit, "many_hgl(::hglrt::window_value(", 1);
+    has(&unit, "many_hgl(::hglrt::checked_whole(", 1);
     has(&unit, "few_hgl(::hglrt::borrow_window(", 1);
     has(&unit, "::hgraph::Int rotate_hgl(", 8);
     has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 8);

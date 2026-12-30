@@ -11,6 +11,7 @@
 #include <hglrt/capabilities.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/given.h>
 #include <hglrt/scalar.h>
 #include <hglrt/temporal.h>
 #include <hglrt/values.h>
@@ -73,12 +74,10 @@ struct Constant {
     using Storage = std::conditional_t<direct, T, configured<T>>;
 
     static void eval(hgraph::Scalar<"value", Storage> value, hgraph::Out<Schema> out) {
-        if constexpr (atomic) {
-            out.set(value.value());
-        } else if constexpr (direct) {
-            publish_as_form(out, value.value(), std::source_location::current());
+        if constexpr (direct) {
+            hglrt::publish(out, value.value());
         } else {
-            publish_as_form(out, value.value().held, std::source_location::current());
+            hglrt::publish(out, value.value().held);
         }
     }
 };
@@ -108,9 +107,17 @@ hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
         }
         hgraph::NodeBuilder builder;
         builder.implementation<Node>();
-        return hgraph::Port<Schema>{wiring, wiring.add_unique_node(typeid(Node), std::move(builder),
-                                                                   std::span<const hgraph::WiringPortRef>{},
-                                                                   std::move(scalars))};
+        hgraph::Port<Schema> made{wiring, wiring.add_unique_node(typeid(Node), std::move(builder),
+                                                                  std::span<const hgraph::WiringPortRef>{},
+                                                                  std::move(scalars))};
+        // TIME-9a.1: empty literals and zero-iteration lists have no prior
+        // producers. A moving write can supply the only concrete struct.
+        if constexpr (detail::holds_abstract<Schema> && (detail::is_list<T>::value || detail::is_dict<T>::value)) {
+            if (value.empty()) {
+                made.set_parts({}, nullptr);
+            }
+        }
+        return made;
     }
 }
 

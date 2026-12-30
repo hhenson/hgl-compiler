@@ -2,6 +2,7 @@
 //! reading, including the laws of function arguments (GEN-3c, GEN-4,
 //! GEN-15, GEN-18). Part of candidate selection in [`super`].
 
+use super::packs::CandidateCall;
 use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -142,13 +143,14 @@ impl<'a> Typer<'a> {
     /// GEN-3c, GEN-4: a public binding can unlock another equality of the
     /// candidate, which `bind_own` solves. Repeat only when the public
     /// pass filled an open slot.
-    pub(super) fn bind_with_operator(
+    pub(super) fn bind_in_turn(
         &self,
-        (candidate, signature): (&Declaration, &Signature),
-        (places, given, wanted): (PackPlaces<'_>, &[Given], &Wanted),
+        (candidate, signature, given, bound, wanted): CandidateCall<'_>,
+        packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
         bind_own: &dyn Fn(&mut [Option<Argument>]),
     ) {
+        let places = (packs, bound);
         bind_own(found);
         while self.bind_by_operator(candidate, signature, places, (given, wanted), found) {
             bind_own(found);
