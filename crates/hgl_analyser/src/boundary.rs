@@ -71,6 +71,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/attribute_reads.rs",
     "values/member_calls.rs",
     "values/children.rs",
+    "values/candidates/adapting.rs",
     "values/candidates/sequence_readings.rs",
     // Slice 5 (#1441), C2: calls.
     "values/calls.rs",
@@ -195,6 +196,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/operator_defaults.rs",
     "values/position_selection.rs",
     "values/provisional_types.rs",
+    "values/range_passes.rs",
     "values/read_flow.rs",
     "values/read_results.rs",
     "values/read_state.rs",
@@ -281,7 +283,9 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/packs.rs", 1),
     ("read/scan.rs", 5),
     ("hgl_program/types.rs", 0),
-    ("constant.rs", 49),
+    // EXPR-9: braces with pairs are a dictionary where its type,
+    // `dict<K, V>`, is expected (#2266).
+    ("constant.rs", 51),
     ("constant/parts.rs", 17),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
@@ -305,6 +309,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/attribute_reads.rs", 0),
     ("values/member_calls.rs", 0),
     ("values/children.rs", 0),
+    ("values/candidates/adapting.rs", 0),
     ("values/candidates/sequence_readings.rs", 0),
     // Slice 5 (#1441), C2: calls.
     ("values/calls.rs", 0),
@@ -429,6 +434,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/operator_defaults.rs", 0),
     ("values/position_selection.rs", 0),
     ("values/provisional_types.rs", 0),
+    ("values/range_passes.rs", 0),
     ("values/read_flow.rs", 0),
     ("values/read_results.rs", 0),
     ("values/read_state.rs", 0),

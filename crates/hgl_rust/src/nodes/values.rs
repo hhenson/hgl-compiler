@@ -92,6 +92,15 @@ impl Writer<'_> {
                 StatementKind::Give(_) => {
                     self.decline(statement.at, "a value function's `return` in a node");
                 }
+                StatementKind::Var { .. }
+                | StatementKind::Set { .. }
+                | StatementKind::Do { .. }
+                | StatementKind::Append { .. }
+                | StatementKind::For { .. }
+                | StatementKind::While { .. }
+                | StatementKind::Switch { .. } => {
+                    self.decline(statement.at, "a value function statement in a node")
+                }
                 StatementKind::Typed(_) => self.decline(statement.at, "a `Typed` statement"),
             }
         }

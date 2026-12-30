@@ -249,7 +249,7 @@ pub const WIRE_FIELD_DEFAULT: Reason = Reason {
     name: "WIRE_FIELD_DEFAULT",
     text: "a default of a generic struct's field",
     rule: Some("TYPE-5"),
-    issue: Some(728),
+    issue: Some(2871),
 };
 
 /// MAP-9: a keyed map with a const key parameter.
@@ -337,6 +337,14 @@ pub const COMPREHENSION_RETURN: Reason = Reason {
     name: "COMPREHENSION_RETURN",
     text: "a `return` from the enclosing graph in a list comprehension",
     rule: Some("CTRL-5"),
+    issue: None,
+};
+
+/// EXPR-6, CTRL-14: selecting the operand would also select a write.
+pub const GUARDED_ASSIGNMENT: Reason = Reason {
+    name: "GUARDED_ASSIGNMENT",
+    text: "an assignment in a Boolean operand that reads a guarded nullable payload",
+    rule: Some("EXPR-6"),
     issue: None,
 };
 
@@ -479,6 +487,7 @@ pub const WIRE: &[&Reason] = &[
     &CHOICE_RETURN,
     &BLOCK_RETURN,
     &COMPREHENSION_RETURN,
+    &GUARDED_ASSIGNMENT,
     &WIRE_BLOCK,
     &COMPOSED_LIST_SIZE,
     &COMPOSED_SOURCE_SIZE,

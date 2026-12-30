@@ -601,8 +601,8 @@ fn composition_ranges_counted_when_built_give_unsized_lists() {
 /// EXPR-16, EXPR-17, TYPE-10, CTRL-16 (#2605): a place that takes
 /// `list<T, N>` rejects a range counted when the graph is built, whatever
 /// the initializer of its bound. A connection is no bound (FN-3). The name
-/// of a pass over a compile-time range is a constant, which gives no
-/// `list<T>`: that count is not worked out yet, and is reported alone.
+/// of a pass over a compile-time range is a constant, so a range that it
+/// bounds has a known count in each pass (#1277).
 #[test]
 fn a_range_counted_when_built_has_no_size_and_an_ordinary_name() {
     let checked = module(concat!(
@@ -635,7 +635,6 @@ fn a_range_counted_when_built_has_no_size_and_an_ordinary_name() {
             ("[for i in 0..<n: i + offset]", "type/type.mismatch"),
             ("[for i in 0..<n: offset + i]", "type/type.mismatch"),
             ("n", "phase/connection.as_constant"),
-            ("0..<i", "type/list.size"),
             ("i == 0", "type/type.mismatch"),
         ],
         "{}",
@@ -1041,4 +1040,39 @@ fn wrong(x: i64) -> list<i64, 3> => [for i in {10, 20}: i + x]
         "{}",
         checked.report
     );
+}
+
+/// ERR-12, EXPR-6: a graph's test of a var does not refine the read
+/// after an operand rebinds it. Lowering needs the contextual read.
+#[test]
+fn a_rebound_connection_keeps_its_nullable_read() {
+    let checked = module(
+        r#"fn step(c: i64, a: i64?, b: i64?) -> tuple<bool, i64?> {
+    var x: i64? = a
+    let fine = x != null && ({
+        x = b
+        c > 0
+    }) && x > 3
+    return (fine, x)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let body = body(&checked, "step");
+    let x = body
+        .locals
+        .iter()
+        .position(|local| local.name == "x")
+        .unwrap();
+    let mut reads = 0;
+    walk_statements(&body.statements, &mut |expr| {
+        assert!(!matches!(expr.kind, ExprKind::Narrowed(id) if id == x));
+        if let ExprKind::NullRead { value, .. } = &expr.kind
+            && value.local_read() == Some(x)
+        {
+            assert!(value.is_connection());
+            reads += 1;
+        }
+    });
+    assert_eq!(reads, 1);
 }

@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 
 use clap::Subcommand;
@@ -22,6 +22,8 @@ use crate::{
 };
 
 const MANIFEST: &str = "target/debug/programs.json";
+
+mod changed;
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -38,6 +40,8 @@ pub(crate) enum PackCommand {
         #[arg(long)]
         lists_passed: bool,
     },
+    /// Run tests from the build's NUL-delimited list of changed paths.
+    Changed,
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate, integration or full suite of SDK cases.
@@ -269,6 +273,7 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
             &b.path,
         ))
     });
+    changed::pack_cases(&tree, &source, &pack)?;
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
@@ -310,12 +315,36 @@ fn test(
     lists_passed: bool,
     report: &Report,
 ) -> HarnessResult<u8> {
+    let configure = |command: &mut Command| {
+        command
+            .env("RUST_TEST_THREADS", threads.to_string())
+            .env("CARGO_BUILD_JOBS", threads.to_string());
+        if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
+            let passed = list_checks::static_tests(name);
+            if !passed.is_empty() {
+                // `--exact` holds for what is skipped too.
+                command.arg("--exact");
+                command.args(passed.iter().flat_map(|test| ["--skip", *test]));
+            }
+        }
+    };
+    execute_harness(tree, program, report, None, configure, |child| {
+        children::wait(child).map(Some)
+    })?
+    .ok_or_else(|| "workspace harness did not return a status".into())
+}
+
+fn execute_harness(
+    tree: &Path,
+    program: &Program,
+    report: &Report,
+    case: Option<&str>,
+    configure: impl FnOnce(&mut Command),
+    wait: impl FnOnce(Child) -> Result<Option<ExitStatus>>,
+) -> HarnessResult<Option<u8>> {
     let path = tree.join(&program.path);
     let mut command = Command::new(&path);
-    command
-        .current_dir(tree.join(&program.crate_dir))
-        .env("RUST_TEST_THREADS", threads.to_string())
-        .env("CARGO_BUILD_JOBS", threads.to_string());
+    command.current_dir(tree.join(&program.crate_dir));
     // Cargo gives local harnesses absolute paths. The packed manifest
     // records paths relative to the extracted tree.
     if program.path.is_relative() {
@@ -324,20 +353,14 @@ fn test(
         // cargo run may have supplied the launcher's own crate directory.
         command.env_remove("CARGO_MANIFEST_DIR");
     }
+    configure(&mut command);
+    let case = case.map_or_else(String::new, |name| format!("::{name}"));
     let header = if program.kind == "doc" {
         command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
         format!("   {}", program.label)
     } else {
-        format!("     Running {} ({})", program.label, path.display())
+        format!("     Running {}{case} ({})", program.label, path.display())
     };
-    if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
-        let passed = list_checks::static_tests(name);
-        if !passed.is_empty() {
-            // `--exact` holds for what is skipped too.
-            command.arg("--exact");
-            command.args(passed.iter().flat_map(|test| ["--skip", *test]));
-        }
-    }
     // Keep each Cargo record together.
     let mut log = Report::capture(&mut command)?;
     let child = match children::spawn(&mut command) {
@@ -345,12 +368,16 @@ fn test(
         Err(error) if children::stopped() => return Err(error.into()),
         Err(error) => {
             let mut output = io::stdout().lock();
-            writeln!(output, "error: could not start {}: {error}", path.display())?;
+            writeln!(
+                output,
+                "error: could not start {}{case}: {error}",
+                path.display()
+            )?;
             report.result(output, &program.id(), false)?;
-            return Ok(1);
+            return Ok(Some(1));
         }
     };
-    let status = children::wait(child);
+    let status = wait(child);
     let mut output = io::stdout().lock();
     writeln!(output, "{header}")?;
     log.rewind()?;
@@ -360,17 +387,19 @@ fn test(
         output.flush()?;
         return Err("tests interrupted".into());
     }
-    let status = status.map_err(|e| e.to_string())?;
+    let Some(status) = status.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
     if !status.success() {
         writeln!(
             output,
-            "error: {} of {} failed ({status})",
+            "error: {}{case} of {} failed ({status})",
             program.label,
             program.crate_dir.display()
         )?;
     }
     report.result(output, &program.id(), status.success())?;
-    Ok(exit_code(status))
+    Ok(Some(exit_code(status)))
 }
 
 fn run_programs(
@@ -574,6 +603,9 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     let pack = read_pack(&root.join("tree"))?;
+    if matches!(mode, PackCommand::Changed) {
+        return changed::run(root, &pack);
+    }
     let tree = relocate(root)?;
     let lists_passed = matches!(
         mode,
@@ -584,6 +616,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     );
     let mut report = Report::default();
     let programs = match mode {
+        PackCommand::Changed => unreachable!(),
         PackCommand::All { shard, shards, .. } => {
             report = Report::from_env()?;
             if shard == 0 || shard > shards {

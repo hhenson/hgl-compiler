@@ -17,7 +17,7 @@ struct impl_
         // when, line 10 (TIME-3)
         if (::hglrt::fn_modified(flag_hgl))
         {
-            if (::hglrt::checked_value(flag_hgl))
+            if (::hglrt::checked_whole(flag_hgl))
             {
                 out_.set(::hglrt::designation(high_hgl));
                 return;
@@ -33,7 +33,7 @@ namespace w_
 // pick(flag: bool, ref low: i64, ref high: i64) -> ref i64 (node), module demo.references, line 9
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pick_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -48,7 +48,7 @@ struct impl_
     {
         // when, line 18 (TIME-3)
         {
-            out_.set(::hglrt::checked_value(item_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(item_hgl));
             return;
         }
     }
@@ -147,10 +147,10 @@ struct impl_
         {
             if (::hglrt::fn_valid(target_hgl))
             {
-                out_.set(wakes_hgl);
+                ::hglrt::publish(out_, wakes_hgl);
                 return;
             }
-            out_.set(::hglrt::neg__i64(1));
+            ::hglrt::publish(out_, ::hglrt::neg__i64(1));
             return;
         }
     }
@@ -176,7 +176,7 @@ namespace w_
 // present(probe: bool, ref target: i64) -> i64 (node), module demo.references, line 37
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> present_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::present_hgl::impl_>(wiring_, probe_hgl, target_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::present_hgl::impl_>(wiring_, probe_hgl, ::hglrt::designated(wiring_, target_hgl));
 }
 }  // namespace w_
 
@@ -267,20 +267,20 @@ struct impl_
         // when, line 72 (TIME-3)
         if (::hglrt::fn_valid(flag_hgl) && ::hglrt::fn_valid(low_hgl) && ::hglrt::fn_valid(high_hgl) && ::hglrt::fn_modified(flag_hgl))
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 1, 0.0, 0.0))
             {
                 invalidated_.designate();
                 designates_ = 0;
                 out_.set(::hglrt::designation(designated_01_));
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 2, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 2, 0.0, 0.0))
             {
                 invalidated_.designate();
                 designates_ = 1;
                 out_.set(::hglrt::designation(designated_02_));
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 0, 0.0, 0.0))
             {
                 designates_ = -1;
                 (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
@@ -309,7 +309,7 @@ namespace w_
 // choose(flag: i64, low: i64, high: i64) -> ref i64 (node), module demo.references, line 70
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choose_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::choose_hgl::impl_>(wiring_, flag_hgl, low_hgl, high_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::choose_hgl::impl_>(wiring_, flag_hgl, low_hgl, high_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -398,7 +398,7 @@ struct impl_
         // when, line 96 (TIME-3)
         if (::hglrt::fn_valid(idx_hgl) && ::hglrt::fn_valid(items_hgl) && ::hglrt::fn_modified(idx_hgl))
         {
-            const ::hgraph::Int position_00_ = ::hglrt::designated_position(::hglrt::checked_value(idx_hgl), 2);
+            const ::hgraph::Int position_00_ = ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);
             designates_ = 0 + position_00_;
             out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));
             return;
@@ -426,7 +426,7 @@ namespace w_
 // route(idx: i64, items: list<i64, 2>) -> ref i64 (node), module demo.references, line 95
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> route_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> idx_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> items_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::route_hgl::impl_>(wiring_, idx_hgl, items_hgl, ::hglrt::element_port(items_hgl, 0), ::hglrt::element_port(items_hgl, 1)).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::route_hgl::impl_>(wiring_, idx_hgl, items_hgl, ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 0)), ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 1))).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -441,7 +441,7 @@ struct impl_
     {
         // when, line 100 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_value(slot_hgl), ::hglrt::checked_value(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
+            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_whole(slot_hgl), ::hglrt::checked_whole(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
             return;
         }
     }
@@ -468,7 +468,7 @@ struct impl_
         // when, line 104 (TIME-3)
         if (::hglrt::fn_modified(flag_hgl))
         {
-            if (::hglrt::checked_value(flag_hgl))
+            if (::hglrt::checked_whole(flag_hgl))
             {
                 out_.set(::hglrt::designation(high_hgl));
                 return;
@@ -531,12 +531,12 @@ struct impl_
     {
         // when, line 137 (TIME-3)
         {
-            if ((!::hglrt::nullable_value(price_hgl).has_value()))
+            if ((!::hglrt::checked_whole(price_hgl).has_value()))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hglrt::checked_value(changed_key_hgl)}});
+                ::hglrt::publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hglrt::checked_whole(changed_key_hgl)}});
                 return;
             }
-            ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hglrt::checked_value(changed_key_hgl), ::hglrt::nullable_payload(price_hgl)}}), ::hglrt::set<::hgraph::Str>{}});
+            ::hglrt::publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hglrt::checked_whole(changed_key_hgl), ::hglrt::nullable_payload(price_hgl)}}), ::hglrt::set<::hgraph::Str>{}});
             return;
         }
     }
@@ -604,7 +604,7 @@ struct impl_
         // when, line 155 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl))
         {
-            out_.set(::hglrt::fn_valid(item_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(item_hgl));
             return;
         }
     }
@@ -716,7 +716,7 @@ struct impl_
         // when, line 184 (TIME-3)
         if (::hglrt::fn_modified(on_hgl))
         {
-            if (::hglrt::checked_value(on_hgl))
+            if (::hglrt::checked_whole(on_hgl))
             {
                 invalidated_.designate();
                 out_.set(::hglrt::designation(low_hgl));
@@ -732,7 +732,7 @@ namespace w_
 // withdrawn(on: bool, ref low: i64) -> ref i64 (node), module demo.references, line 182
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> withdrawn_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> on_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::withdrawn_hgl::impl_>(wiring_, on_hgl, low_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::withdrawn_hgl::impl_>(wiring_, on_hgl, ::hglrt::designated(wiring_, low_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -759,7 +759,7 @@ namespace w_
 // handed(take: bool, ref target: i64) -> ref i64 (node), module demo.references, line 190
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> handed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_hgl::impl_>(wiring_, take_hgl, target_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -815,7 +815,7 @@ namespace w_
 // handed_if_valid(take: bool, ref target: i64) -> ref i64 (node), module demo.references, line 204
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> handed_if_valid_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_if_valid_hgl::impl_>(wiring_, take_hgl, target_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::handed_if_valid_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_
 
@@ -860,7 +860,7 @@ struct impl_
         // when, line 220 (TIME-3)
         if (::hglrt::fn_modified(take_hgl))
         {
-            out_.set(::hglrt::fn_valid(target_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(target_hgl));
             return;
         }
     }
@@ -871,7 +871,7 @@ namespace w_
 // holds_one(take: bool, ref target: i64) -> bool (node), module demo.references, line 219
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> holds_one_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::holds_one_hgl::impl_>(wiring_, take_hgl, target_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::holds_one_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl));
 }
 }  // namespace w_
 
@@ -914,7 +914,7 @@ struct impl_
         static constexpr auto name = "demo.references:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1032,7 +1032,7 @@ namespace w_::i_::sampled_hgl
 // sampled(take: bool, ref target: i64) -> ref i64 (node), the instance `i64`, module demo.references, line 51
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_i64_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> target_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::i_::sampled_hgl::of_i64_hgl::impl_>(wiring_, take_hgl, target_hgl).as<::hgraph::TS<::hgraph::Int>>();
+    return ::hgraph::wire<::hgl::demo_hgl::references_hgl::m_::n_::i_::sampled_hgl::of_i64_hgl::impl_>(wiring_, take_hgl, ::hglrt::designated(wiring_, target_hgl)).as<::hgraph::TS<::hgraph::Int>>();
 }
 }  // namespace w_::i_::sampled_hgl
 

@@ -89,7 +89,7 @@ struct Observe {
          hgraph::DateTime now) {
         std::optional<std::string> code;
         if (hglrt::fn_modified(failure)) {
-            code = hglrt::checked_value(failure).code.value_or("(no code)");
+            code = hglrt::checked_whole(failure).code.value_or("(no code)");
         }
         seen.push_back(Seen{now, hglrt::fn_modified(value) ? std::optional<i64>{value.value()} : std::nullopt,
                             hglrt::fn_valid(failure), code});
@@ -154,7 +154,7 @@ struct KeepErrors {
     static constexpr auto name = "test::keep_errors";
 
     static void eval(hgraph::In<"failure", hgraph::TS<hglrt::error>> failure) {
-        errors.push_back(hglrt::checked_value(failure));
+        errors.push_back(hglrt::checked_whole(failure));
     }
 };
 
@@ -249,8 +249,8 @@ struct KeepPair {
     static constexpr auto name = "test::keep_pair";
     static void eval(hgraph::In<"left", hgraph::TS<hglrt::error>> left,
                      hgraph::In<"right", hgraph::TS<hglrt::error>> right) {
-        errors.push_back(hglrt::checked_value(left));
-        errors.push_back(hglrt::checked_value(right));
+        errors.push_back(hglrt::checked_whole(left));
+        errors.push_back(hglrt::checked_whole(right));
     }
 };
 
@@ -562,13 +562,13 @@ struct WriteRows {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<BookSchema> out) {
         switch (command.value()) {
         case 1:
-            hglrt::keyed_publish(out, Book{{"a", 1}});
+            hglrt::publish(out, Book{{"a", 1}});
             break;
         case 2:
-            hglrt::keyed_publish(out, BookDelta{{{"a", 2}}, {}});
+            hglrt::publish(out, BookDelta{{{"a", 2}}, {}});
             break;
         case 3:
-            hglrt::keyed_publish(out, BookDelta{{{"b", 3}}, {}});
+            hglrt::publish(out, BookDelta{{{"b", 3}}, {}});
             break;
         default:
             break;
@@ -593,7 +593,7 @@ struct KeepKeys {
     static constexpr auto name = "test::keep_keys";
 
     static void eval(hgraph::In<"keys", KeysSchema> keys, hgraph::DateTime now) {
-        keys_seen.emplace_back(now, hglrt::keyed_value(keys));
+        keys_seen.emplace_back(now, hglrt::checked_whole(keys));
     }
 };
 
@@ -770,7 +770,7 @@ struct KeepOutcomes {
     static constexpr auto name = "test::keep_outcomes";
 
     static void eval(hgraph::In<"outcome", hgraph::TS<hglrt::result<i64>>> outcome) {
-        outcomes.push_back(hglrt::checked_value(outcome));
+        outcomes.push_back(hglrt::checked_whole(outcome));
     }
 };
 

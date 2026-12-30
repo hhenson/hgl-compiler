@@ -82,9 +82,9 @@ struct DictionaryReplay {
     static void publish(Out& out, const Step& step) {
         for (const auto& write : step.writes) {
             if (const auto* delta = std::get_if<Delta>(&write)) {
-                hglrt::keyed_publish(out, *delta);
+                hglrt::publish(out, *delta);
             } else if (const auto* whole = std::get_if<Value>(&write)) {
-                hglrt::keyed_publish(out, *whole);
+                hglrt::publish(out, *whole);
             } else {
                 hglrt::fn_invalidate(out);
                 CHECK_FALSE(hglrt::fn_valid(out));

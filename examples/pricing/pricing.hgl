@@ -219,6 +219,17 @@ test a_feed_quotes_whole_ticks {
     assert eval price_from_ticks(ticks: [800, _, 803]) == [100.0, _, 100.375]
 }
 
+# GEN-8, EXPR-9: braces give a generic parameter its table.
+/** A price in whole points as ticks of its venue. How many ticks a point has is fixed when the program is compiled. */
+const fn in_ticks<const per_point: dict<str, i64>>(points: i64, venue: str) -> i64 => points * per_point[venue]
+
+/** A price in the ticks of the venue it comes from: a cent in New York, an eighth in London. */
+export fn venue_ticks(points: i64, venue: str) -> i64 => in_ticks<{"XNYS": 100, "XLON": 8}>(points, venue)
+
+test each_venue_counts_in_its_own_ticks {
+    assert eval venue_ticks(points: [12, _, 13], venue: ["XNYS", "XLON", _]) == [1200, 96, 104]
+}
+
 # TYPE-3, TYPE-9: one feed carries both trades and indicative prices.
 abstract struct Mark { price: f64 }
 struct Trade : Mark { size: i64 }
