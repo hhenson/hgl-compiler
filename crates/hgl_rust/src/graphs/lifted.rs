@@ -1,5 +1,6 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
+use crate::nodes;
 use hgl_lower::wire::Lifted;
 use std::fmt::Write as _;
 
@@ -53,6 +54,50 @@ impl Writer<'_> {
         );
         let args = ports.arguments.join(", ");
         self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
+    }
+
+    /// FMT-6, FN-11. A lifted call of the native `format` is a node that writes
+    /// the text each time an argument ticks. `None` for any other call.
+    pub(super) fn format_call(&mut self, lifted: &Lifted, name: &str) -> Option<String> {
+        let (mut locals, value) = lifted.formatted(self.lowered)?;
+        // The entries of one pack have one name (FN-8), and Rust needs several.
+        for (index, local) in locals.iter_mut().enumerate() {
+            local.name = format!("argument{index}");
+        }
+        // The locals are in the order of evaluation, and the ports in that of
+        // the parameters.
+        let order = lifted.call.evaluation_order();
+        let slots: Vec<usize> = order.into_iter().map(|(slot, _)| slot).collect();
+        let types: Vec<_> = (0..slots.len())
+            .filter_map(|slot| {
+                let local = slots.iter().position(|&at| at == slot)?;
+                locals.get(local).map(|local| &local.ty)
+            })
+            .collect();
+        let Some(ports) = self.ports(lifted, name, &types) else {
+            return Some(String::new());
+        };
+        let mut body = String::from("{ ");
+        for (slot, local) in slots.iter().zip(&locals) {
+            let _ = write!(body, "let {} = {}; ", local.name, ports.arguments[*slot]);
+        }
+        let text = nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+        body.push_str(&self.piece.expression(text));
+        body.push_str(" }");
+        // FN-3. Two calls are one node only where the same port fills each place.
+        let plan = value.format.as_ref()?;
+        let filled: Vec<_> = plan
+            .arguments
+            .iter()
+            .map(|argument| slots[argument.written].to_string())
+            .collect();
+        let key = format!(
+            "format:{:?}:{}:{}",
+            plan.pattern,
+            filled.join(","),
+            ports.shape
+        );
+        Some(self.adapt(ports, name, &key, lifted.at, Some(STR), &body))
     }
 
     /// OPS-5. Each expanded operand participates in admission before reduction.

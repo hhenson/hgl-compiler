@@ -247,3 +247,25 @@ fn scalar_value_functions_on_the_sdk() {
         fs::read_to_string(root.join("desk.txt")).unwrap()
     );
 }
+
+/// FMT-2, FMT-4 to FMT-6, FN-6. Same record as the generated Rust runner's
+/// `formatted_text_has_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn formatted_text_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
+    let source = fs::read_to_string(root.join("format.hgl")).unwrap();
+    let directory = scratch("records_format");
+    let file = write(&directory, "format.hgl", &source);
+    let record = directory.join("record.txt");
+    let output = record_on_sdk(&file, &record);
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(
+        fs::read_to_string(record).unwrap(),
+        fs::read_to_string(root.join("format.txt")).unwrap()
+    );
+}
