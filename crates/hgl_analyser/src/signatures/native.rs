@@ -542,7 +542,7 @@ enum ConstraintToken {
     Generic(usize),
     Declaration(usize, Vec<usize>),
     Nominal(usize, usize),
-    TypeIdentity(String),
+    KnownType(Box<Type>),
 }
 
 impl Constraint<'_> {
@@ -614,13 +614,7 @@ impl Constraint<'_> {
                     same_type(left, right)
                 })
             }
-            (Written(a, left), Written(b, right)) if a == b => {
-                if !left.is_empty() && left == right {
-                    Some(true)
-                } else {
-                    different_existential_types(left, right).then_some(false)
-                }
-            }
+            (Written(a, left), Written(b, right)) if a == b => compare_written(left, right),
             (Written(shape, _), atom) | (atom, Written(shape, _)) if atom.has_shape(shape) => None,
             _ => Some(false),
         }
@@ -637,25 +631,26 @@ impl Constraint<'_> {
     }
 }
 
-/// GEN-10: otherwise identical existential tests can ask for distinct types.
-fn different_existential_types(left: &[ConstraintToken], right: &[ConstraintToken]) -> bool {
-    if left.len() != right.len() {
-        return false;
+/// GEN-10: compare the known type in otherwise identical existential
+/// tests. Other differences in deferred source require specialization.
+fn compare_written(left: &[ConstraintToken], right: &[ConstraintToken]) -> Option<bool> {
+    if left.is_empty() || left.len() != right.len() {
+        return None;
     }
-    let mut different = false;
+    let mut types_match = Some(true);
     for (left, right) in left.iter().zip(right) {
         match (left, right) {
-            (ConstraintToken::TypeIdentity(left), ConstraintToken::TypeIdentity(right)) => {
-                different |= left != right;
+            (ConstraintToken::KnownType(left), ConstraintToken::KnownType(right)) => {
+                types_match = same_type(left, right);
             }
             (ConstraintToken::Nominal(a, left), ConstraintToken::Nominal(b, right)) => {
-                different |= (a, left) != (b, right);
+                types_match = Some((a, left) == (b, right));
             }
-            _ if left != right => return false,
+            _ if left != right => return None,
             _ => {}
         }
     }
-    different
+    types_match
 }
 
 /// Read a conjunct without resolving its generic parameters (GEN-3c).
@@ -827,8 +822,8 @@ fn constraint_tokens(
         if !comparable_constraint_member(ty) {
             return None;
         }
-        let identity = ty.identity()?;
-        Some((body.origin(used.at).span, identity))
+        ty.identity()?;
+        Some((body.origin(used.at).span, ty))
     });
     let nominal = nominal.and_then(|used| walk::name(body, used));
     let mut references: std::collections::HashMap<_, _> = walk::references(body, used)
@@ -865,12 +860,12 @@ fn constraint_tokens(
         .collect();
     let mut written = Vec::new();
     for token in walk::subtree_tokens(body, used) {
-        if let Some((span, identity)) = &known_type
+        if let Some((span, ty)) = known_type
             && token.span.start >= span.start
             && token.span.end <= span.end
         {
             if token.span.start == span.start {
-                written.push(ConstraintToken::TypeIdentity(identity.clone()));
+                written.push(ConstraintToken::KnownType(Box::new(ty.clone())));
             }
             continue;
         }
