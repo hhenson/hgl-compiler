@@ -20,7 +20,7 @@
 use crate::substitution::Specialization;
 use crate::values::tables::BranchTables;
 use crate::values::written::OperandUses;
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::body::Slot;
 use crate::hir::TypePackArgument;
@@ -148,15 +148,11 @@ fn types_stand<'t>(
         // matters. A signal result is already barred by TYPE-12 below.
         if let Some(target) = written.dependent_ref()
             && let Some(bound) = project(target)
-            && (matches!(bound.omission_removed(), Type::RollingWindow { .. })
-                || (written.place == Place::RefInput && is_signal(&bound)))
+            && invalid_ref_target(&bound, written.place == Place::RefInput)
         {
-            diagnostics.emit(error(
-                Category::FunctionKind,
-                codes::REF_POSITION,
+            diagnostics.emit(ref_position_error(
                 written.at,
-                format!("this instance gives `{target}` the type `{bound}`, which cannot be marked `ref`"),
-                "FN-16",
+                format!("this instance gives `{target}` the type `{bound}`"),
             ));
             return;
         }
@@ -192,6 +188,22 @@ fn types_stand<'t>(
             }
         }
     }
+}
+
+/// FN-16: only the whole type under a ref mark matters.
+pub(super) fn invalid_ref_target(ty: &Type, input: bool) -> bool {
+    matches!(ty.omission_removed(), Type::RollingWindow { .. }) || input && is_signal(ty)
+}
+
+/// FN-16: a resolved ref mark rejects at the site selected by the reader.
+pub(super) fn ref_position_error(at: Location, target: String) -> Diagnostic {
+    error(
+        Category::FunctionKind,
+        codes::REF_POSITION,
+        at,
+        format!("{target}, which cannot be marked `ref`"),
+        "FN-16",
+    )
 }
 
 /// Where a written type stands for TYPE-12 and FN-16.

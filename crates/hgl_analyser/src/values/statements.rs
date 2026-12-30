@@ -910,6 +910,7 @@ impl<'a> Typer<'a> {
             self.check_trace_variable(&ty, at, reports_before);
         }
         let local = self.declare(name.text.as_ref(), at, kind, ty, assigned);
+        self.record_rejected_initializer(local, kind, value.as_ref(), written.as_ref());
         if annotation.is_none() {
             self.record_inferred_held_local(local, value.as_ref());
         } else if kind == LocalKind::Let && self.modes.hook().is_some() {
@@ -944,6 +945,24 @@ impl<'a> Typer<'a> {
             self.remember_immediate_local(local, value);
         }
         Stmt::Declare { local, value }
+    }
+
+    /// ERR-9: a rejected initializer cannot supply type evidence through a let.
+    fn record_rejected_initializer(
+        &mut self,
+        local: LocalId,
+        kind: LocalKind,
+        value: Option<&Expr>,
+        written: Option<&SourceUse>,
+    ) {
+        if kind == LocalKind::Let
+            && let Some(value) = value
+            && value.ty == Type::Unknown
+            && (self.flow.reads_rejected_local(value)
+                || written.is_some_and(|source| self.reported_within(source)))
+        {
+            self.flow.record_rejected_local(local);
+        }
     }
 
     /// An annotated local stores ordinary data (TST-3, EXPR-3).
