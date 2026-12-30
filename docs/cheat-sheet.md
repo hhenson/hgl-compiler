@@ -88,6 +88,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type. | [EXPR-19][expr], [TYPE-5][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
+| `struct Frame : values::Shape { inner: atomic<values::Shape?> = null }`<br>`struct Group : values::Shape { parts: dict<str, atomic<values::Shape>> = {:} }` | A struct that can hold its own kind by way of a parent in another module, which the field names inside an `atomic`. The field can be null or empty, so that the values end | [TYPE-6][types] |
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
 | `shapes: dict<str, atomic<Shape>>`, `sample: atomic<ShapeSample>` with `shape: Shape` | On hgraph, a dictionary entry carries a whole descendant, and a whole sample carries its shape together with its other fields. Read the declared fields with `shapes["main"].area` or `sample.shape.area`. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
@@ -421,7 +422,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `follows{k: true}(f, a, b, c)` | With `requires law == k`, giving `k` binds `law` before defaults. The default for `k` cannot supply an unstated law because both defaults are taken together | none | [GEN-2d][gen], [GEN-18b][gen] |
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
 | `requires posts == gaps + 1`, `list<i64, gaps + 1>`, `posts_for(widths)` | One size computed from another. In the body a `list<i64, posts>` is a `list<i64, gaps + 1>`. A call that gives only `gaps` binds `posts`; it does not work `gaps` out from `posts` | none | [GEN-3c][gen], [GEN-7][gen] |
-| `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind` | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
+| `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind`. So is an `if` | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>` | A pack-key test can select a constant size | none | [GEN-17][gen], [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `instantiate same<i64>`, `instantiate same<_>` | The concrete instance is made without a call. `_` keeps its slot open. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
@@ -462,6 +463,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
 | `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
+| `sqrt(9.0)` | 3.0 | none | [NUM-14][num] |
 | `let boxed: any = 3` | An owned value with its exact type. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
 | `let kind: Type = type(42)` | A type as a value, as the source gives it | `type_`, of the value held | [TYPE-18][types] |
 | `const fn type(x: i64) -> i64 => x`, `operator type(x: i64) -> i64` | A function or operator named `type` reports `name.reserved`. A callback parameter named `type` reports `name.duplicate`. An ordinary parameter such as `type: i64` is allowed. | none | [UNIT-10][unit], [UNIT-12][unit], [TYPE-18][types] |
@@ -492,7 +494,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `struct Asks { prices: rolling_window<f64?, 3, 1> }` | A temporal struct that holds a window of a nullable, a collection or a tuple: **not yet** ([4092][i4092]) | [TYPE-11][types] |
 | `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
 | `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
-| `sqrt(value)` | **Not yet** ([core 745][c745]) | [NUM-14][num] |
 | `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
 [asg]: https://github.com/hhenson/hgl_core/blob/main/spec/compound-assignment.md
@@ -531,7 +532,6 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [c423]: https://github.com/hhenson/hgl_core/issues/423
 [c718]: https://github.com/hhenson/hgl_core/issues/718
 [c744]: https://github.com/hhenson/hgl_core/issues/744
-[c745]: https://github.com/hhenson/hgl_core/issues/745
 [i370]: https://github.com/hhenson/hgl-compiler/issues/370
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1042]: https://github.com/hhenson/hgl-compiler/issues/1042

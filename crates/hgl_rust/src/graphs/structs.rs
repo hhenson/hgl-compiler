@@ -40,6 +40,9 @@ use crate::names::{self, ProgramNames};
 use crate::natives;
 use crate::program::place;
 
+/// What is said of a cell whose value is not written out.
+const NO_LITERAL: &str = "a cell of a trace that is no literal";
+
 /// The Rust type of a struct's connection.
 pub(crate) const WIRE: &str = "::hgl_engine::StructWire";
 
@@ -596,9 +599,25 @@ impl Writer<'_> {
             self.decline(at, format!("the type `{ty}`"));
             return String::new();
         }
+        let cells = self.cells_of(replayed, ty, start);
+        let published: Vec<_> = cells
+            .into_iter()
+            .map(|(time, leaves, _)| (time, leaves))
+            .collect();
+        self.replayed(ty, at, &mut Vec::new(), &published)
+    }
+
+    /// CEVAL-1: the cells of the trace `replayed` that publish, each with its time,
+    /// its leaves and its place. `ty` is the composite that a cell holds.
+    fn cells_of<'t>(
+        &mut self,
+        replayed: &'t Replayed,
+        ty: &Type,
+        start: i64,
+    ) -> Vec<(i64, Leaves<'t>, Location)> {
         let Trace::Cells(cells) = &replayed.trace else {
-            self.decline(at, "a trace that is not written out");
-            return String::new();
+            self.decline(replayed.at, "a trace that is not written out");
+            return Vec::new();
         };
         let mut published = Vec::new();
         for (index, cell) in (0..).zip(cells) {
@@ -609,11 +628,11 @@ impl Writer<'_> {
                 continue;
             };
             match simple::leaves(self.lowered.program, ty, value) {
-                Some(leaves) => published.push((time, leaves)),
-                None => self.decline(value.at, "a cell of a trace that is no literal"),
+                Some(leaves) => published.push((time, leaves, value.at)),
+                None => self.decline(value.at, NO_LITERAL),
             }
         }
-        self.replayed(ty, at, &mut Vec::new(), &published)
+        published
     }
 
     /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
@@ -677,27 +696,14 @@ impl Writer<'_> {
         whole: &Type,
         start: i64,
     ) -> String {
-        let at = replayed.at;
-        let ty = self.port(&replayed.ty, at);
-        let Trace::Cells(cells) = &replayed.trace else {
-            self.decline(at, "a trace that is not written out");
-            return String::new();
-        };
+        let ty = self.port(&replayed.ty, replayed.at);
         let mut written = String::new();
-        for (index, cell) in (0..).zip(cells) {
-            let Some(value) = &cell.value else {
-                continue;
-            };
-            let Some(time) = self.cell_time(cell, index, start, TraceUse::Replay) else {
-                continue;
-            };
-            let text = simple::leaves(self.lowered.program, whole, value)
-                .and_then(|leaves| self.plain(whole, &mut Vec::new(), &leaves, value.at));
-            match text {
+        for (time, leaves, at) in self.cells_of(replayed, whole, start) {
+            match self.plain(whole, &mut Vec::new(), &leaves, at) {
                 Some(text) => {
                     let _ = write!(written, "({time}, {text}), ");
                 }
-                None => self.decline(value.at, "a cell of a trace that is no literal"),
+                None => self.decline(at, NO_LITERAL),
             }
         }
         format!("wiring.replay::<{ty}>(vec![{written}])")

@@ -1,11 +1,11 @@
 === fixture nodes/code/m.hgl
 === instances 8
---- core instance 0 `gt_` @s3:160479..160482 line 4200
+--- core instance 0 `gt_` @s3:161712..161715 line 4250
   suffix:
     "i64"
   key:
     InstanceKey {
-      declaration: (0, 115),
+      declaration: (0, 117),
       generics: [Type(Whole("i64"))],
       packs: [],
       functions: [],
@@ -13,8 +13,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: (0, 39),
+          declaration: (0, 548),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -28,7 +28,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:160486..160489,
+          at: @s3:161719..161722,
           configuration: false,
           constant: false,
           var: false,
@@ -40,7 +40,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:160494..160497,
+          at: @s3:161727..161730,
           configuration: false,
           constant: false,
           var: false,
@@ -56,12 +56,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `join` @s3:175969..175973 line 4548
+--- core instance 1 `join` @s3:177202..177206 line 4598
   suffix:
     "arguments_1_0__list_str_"
   key:
     InstanceKey {
-      declaration: (0, 177),
+      declaration: (0, 179),
       generics: [],
       packs: [],
       functions: [],
@@ -77,7 +77,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:175974..175983,
+          at: @s3:177207..177216,
           configuration: true,
           constant: false,
           var: false,
@@ -89,7 +89,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:175996..176002,
+          at: @s3:177229..177235,
           configuration: false,
           constant: false,
           var: false,
@@ -110,14 +110,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 184),
+      declaration: (0, 186),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -145,7 +145,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -161,14 +161,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 185),
+      declaration: (0, 187),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -196,7 +196,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -212,14 +212,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 192),
+      declaration: (0, 194),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -259,7 +259,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -275,14 +275,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 193),
+      declaration: (0, 195),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -322,7 +322,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -338,7 +338,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 194),
+      declaration: (0, 196),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -383,7 +383,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -399,7 +399,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 195),
+      declaration: (0, 197),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -444,7 +444,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,

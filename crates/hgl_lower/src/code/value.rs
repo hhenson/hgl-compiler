@@ -167,10 +167,9 @@ impl Value {
                     arguments.any(|argument| argument.value.leaves())
                 });
                 let element = self.element.as_ref();
-                let made = self.make.as_ref();
-                format
-                    || element.is_some_and(|of| of.list.leaves() || of.index.leaves())
-                    || made.is_some_and(|make| make.parts.iter().any(|(_, part)| part.leaves()))
+                // The plans of a part and of a construction are left out: the C++
+                // target asks this too, and its text does not depend on them.
+                format || element.is_some_and(|of| of.list.leaves() || of.index.leaves())
             }
             _ => false,
         }

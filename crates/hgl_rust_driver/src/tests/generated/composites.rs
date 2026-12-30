@@ -17,7 +17,8 @@ fn fixed_parts_have_one_record_on_both_targets() {
 
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
-/// with a text, given on from node to node.
+/// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in
+/// a local and one that an `atomic` holds are read as any list is.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn composites_compile_in_the_other_places() {
@@ -42,9 +43,29 @@ fn picked(x: i64) -> i64 {
     let made = row(x)
     return made[1][0]
 }
+fn plain(x: i64) -> i64 {
+    when {
+        let xs: list<i64, 2> = [x, x + 1]
+        var sum = xs[1]
+        for v in xs { sum += v }
+        return sum
+    }
+}
+fn pair_of(x: i64) -> atomic<list<i64, 2>> { when { return [x, x + 1] } }
+fn held(xs: atomic<list<i64, 2>>) -> i64 {
+    when {
+        var sum = xs[0]
+        for v in xs { sum += v }
+        return sum
+    }
+}
+fn passed(xs: atomic<list<i64, 2>>) -> atomic<list<i64, 2>> { when { return xs } }
+fn holds(x: i64) -> i64 => held(passed(pair_of(x)))
 test runs {
     assert eval both([1, 2]) == [5, 8]
     assert eval picked([1, 2]) == [2, 3]
+    assert eval plain([1, 2]) == [5, 8]
+    assert eval holds([1, 2]) == [4, 7]
 }
 ";
     let directory = scratch();
@@ -52,8 +73,10 @@ test runs {
     assert_eq!(
         made,
         "target hgl-rust\n\
-         test m::runs\neval 14\ncell 0 5\ncell 1 8\nended\n\
-         eval 15\ncell 0 2\ncell 1 3\nended\npassed\n"
+         test m::runs\neval 32\ncell 0 5\ncell 1 8\nended\n\
+         eval 33\ncell 0 2\ncell 1 3\nended\n\
+         eval 34\ncell 0 5\ncell 1 8\nended\n\
+         eval 35\ncell 0 4\ncell 1 7\nended\npassed\n"
     );
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }

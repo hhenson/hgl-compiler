@@ -492,9 +492,9 @@ fn a_dormant_node_is_warned_of() {
         "        return a\n",
         "    }\n",
         "}\n",
-        // Dormant by design: the chapter's `null_sink`.
+        // Dormant by design: as core's `null_sink` is.
         "@suppress_warning(\"node.no_activation\")\n",
-        "fn null_sink(a: f64) {\n",
+        "fn discarded(a: f64) {\n",
         "    when modified([]) { }\n",
         "}\n",
         // Another warning's name acknowledges nothing of this one.

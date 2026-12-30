@@ -26,6 +26,10 @@ pub(super) enum Repr {
     Optional(&'static str),
     Elements(&'static str),
     Entries(&'static str, &'static str),
+    /// The engine's form of a composite, for the result of a node and what it is
+    /// made of (`composites`). It is only expected: a list in a local is
+    /// [`Elements`](Self::Elements), of a fixed length too.
+    Composite,
 }
 
 const BYTES: &str = "::std::vec::Vec<u8>";
@@ -58,6 +62,7 @@ impl Repr {
             Self::Elements(ty) => format!("::std::vec::Vec<{ty}>"),
             Self::Entries(key, value) => format!("::std::vec::Vec<({key}, {value})>"),
             Self::Optional(ty) => format!("::std::option::Option<{ty}>"),
+            Self::Composite => unreachable!("no type of its own has this form"),
         }
     }
 }
@@ -100,7 +105,8 @@ impl Writer<'_> {
                     change: Change::Whole(value),
                 } => {
                     // TIME-7. The whole value is evaluated before it is written.
-                    let written = self.value(value, depth);
+                    let expected = self.publishes_parts().then_some(Repr::Composite);
+                    let written = self.fitted(value, expected, depth);
                     let value = self.written(value, written);
                     // TYPE-11, END-5. A value given to a window of a tick count
                     // arrives there.
@@ -286,7 +292,16 @@ impl Writer<'_> {
         use ValueKind as K;
         let at = value.at;
         let intrinsic = Repr::of(&value.ty);
-        let repr = intrinsic.or(expected);
+        let composite = matches!(expected, Some(Repr::Composite));
+        if composite && !self.composes(value) {
+            let what = format!("this value of the type `{}` as a result", value.ty);
+            return self.missing(at, what);
+        }
+        let repr = if composite {
+            expected
+        } else {
+            intrinsic.or(expected)
+        };
         let rust = match &value.kind {
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
@@ -319,6 +334,7 @@ impl Writer<'_> {
                     written
                 }
             }
+            K::Read(local) if composite => self.whole(*local, at),
             K::Read(local) => self.read(*local, at),
             K::Proved(local) => {
                 // ERR-12. Lowering records which read uses the refined binding.
@@ -390,7 +406,13 @@ impl Writer<'_> {
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_) if let Some(of) = &value.part => self.part(of, value, depth),
-            K::Typed(_) if let Some(make) = &value.make => self.make(make, value, depth),
+            K::Typed(_) if let Some(make) = &value.make => {
+                if composite {
+                    self.make(make, value, depth)
+                } else {
+                    self.make_list(make, value, depth)
+                }
+            }
             K::Typed(_) if value.has_call_text() => {
                 self.missing(at, "a formatter with `Call.text`")
             }
@@ -660,15 +682,11 @@ impl Writer<'_> {
                     return list;
                 }
                 let binding = &self.bindings[local];
-                if self.composite(local).is_some() {
-                    let what = format!("a read of the whole of the input `{}`", binding.name);
-                    return self.missing(at, what);
+                if let Some(read) = self.read_composite(local, at) {
+                    return read;
                 }
                 let view = self.view(local);
-                // TYPE-9. The value of an `atomic` may hold a text too.
-                let how = if scalar_type(&binding.ty) == Some(crate::graphs::STR)
-                    || matches!(binding.ty, Type::Atomic(_))
-                {
+                let how = if scalar_type(&binding.ty) == Some(crate::graphs::STR) {
                     "cloned"
                 } else {
                     "copied"

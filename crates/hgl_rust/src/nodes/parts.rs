@@ -144,8 +144,88 @@ impl Writer<'_> {
         format!("{PATH}::{method}(&{place})")
     }
 
-    /// TYPE-5, EXPR-2. A plain value put together, its parts evaluated in the
-    /// order written.
+    /// Whether the result of the node is a composite, or an `atomic` one.
+    pub(super) fn publishes_parts(&self) -> bool {
+        let output = self.node.and_then(|node| node.output.as_ref());
+        output.is_some_and(|output| match &output.ty {
+            Type::Atomic(whole) => self.shape(whole).is_some(),
+            ty => self.shape(ty).is_some(),
+        })
+    }
+
+    /// Whether `value` can be written in the engine's form of a composite: one that
+    /// is put together, or read whole, on each path that gives a value.
+    pub(super) fn composes(&self, value: &Value) -> bool {
+        match &value.kind {
+            ValueKind::If(arms, _) => arms.otherwise.is_some(),
+            ValueKind::Do(..) | ValueKind::Read(_) => true,
+            ValueKind::Typed(_) => value.make.is_some(),
+            _ => false,
+        }
+    }
+
+    /// TYPE-9. The whole of `local` in the engine's form, for a result. Only an
+    /// `atomic` holds that.
+    pub(super) fn whole(&mut self, local: LocalId, at: Location) -> String {
+        let binding = &self.bindings[local];
+        if !matches!(binding.role, Role::Input | Role::Out) {
+            let what = format!("the local `{}` as a result with parts", binding.name);
+            return self.missing(at, what);
+        }
+        if !matches!(binding.ty, Type::Atomic(_)) {
+            return self.read(local, at);
+        }
+        let read = format!("{}.value().cloned()", self.view(local));
+        self.take(read, "value.unset_read", at)
+    }
+
+    /// TIME-1, TYPE-9. A read of the whole of `local`, an input or the result, as an
+    /// ordinary value. An `atomic` list of scalars gives a list, as a window does. No
+    /// other composite has a form in a local. `None` where it has no parts.
+    pub(super) fn read_composite(&mut self, local: LocalId, at: Location) -> Option<String> {
+        let binding = &self.bindings[local];
+        let shape = match &binding.ty {
+            Type::Atomic(whole) => self.shape(whole),
+            ty => self.shape(ty),
+        }?;
+        if let (Type::Atomic(_), Shape::List(element, _)) = (&binding.ty, &shape)
+            && matches!(**element, Shape::Leaf(_))
+        {
+            let read = format!("{}.value().map(|temp3| temp3.0.to_vec())", self.view(local));
+            return Some(self.take(read, "value.unset_read", at));
+        }
+        let what = match binding.role {
+            Role::Out => "a read of the whole of the result".to_owned(),
+            _ => format!("a read of the whole of the input `{}`", binding.name),
+        };
+        Some(self.missing(at, what))
+    }
+
+    /// EXPR-9. A list of scalars put together as an ordinary value. No other
+    /// composite has a form outside a result.
+    pub(super) fn make_list(&mut self, make: &Make, value: &Value, depth: usize) -> String {
+        let element = match self.shape(&value.ty) {
+            Some(Shape::List(element, _)) => match *element {
+                Shape::Leaf(ty) => Some(ty),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(ty) = element else {
+            let what = format!("a value of the type `{}` outside a result", value.ty);
+            return self.missing(value.at, what);
+        };
+        // EXPR-2. The entries of a list are written in the order of its positions.
+        let entries: Vec<_> = make
+            .parts
+            .iter()
+            .map(|(_, part)| self.fitted(part, Some(Repr::Scalar(ty)), depth))
+            .collect();
+        format!("::std::vec::Vec::<{ty}>::from([{}])", entries.join(", "))
+    }
+
+    /// TYPE-5, EXPR-2. A composite put together for a result, its parts evaluated
+    /// in the order written.
     pub(super) fn make(&mut self, make: &Make, value: &Value, depth: usize) -> String {
         let parts: Vec<_> = match self.shape(&value.ty) {
             Some(Shape::Members(members)) => members,
@@ -161,10 +241,10 @@ impl Writer<'_> {
                 return self.missing(part.at, "this part of a value");
             };
             let repr = match shape {
-                Shape::Leaf(ty) => Some(Repr::Scalar(ty)),
-                _ => None,
+                Shape::Leaf(ty) => Repr::Scalar(ty),
+                _ => Repr::Composite,
             };
-            let from = self.fitted(part, repr, depth);
+            let from = self.fitted(part, Some(repr), depth);
             let _ = write!(text, "let temp{}: {} = {from}; ", place + 3, shape.value());
         }
         let parts = (0..parts.len()).map(|place| format!("temp{}", place + 3));

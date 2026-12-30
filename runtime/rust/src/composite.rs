@@ -27,7 +27,7 @@ use std::marker::PhantomData;
 use crate::memory::{Link, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
-use crate::views::{In, NEVER, Out, Stamp, Time, Write};
+use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 /// A part that readers can have: a value with its stamp.
@@ -81,8 +81,12 @@ registered! {
     // END-4, END-11. The parts go with the whole.
     fn invalidate_children(out: &mut Out<'_, Self>) {
         if out.valid() {
+            // Every write is whole, so a part had a value before this evaluation
+            // exactly where the whole had one. An earlier walk of the cycle may have
+            // given it, or taken it away.
             let now = out.now();
-            out.inside().0.lose(now);
+            let lost = out.was_valid() || out.last == -now;
+            out.inside().0.lose(now, lost);
         }
     }
 }
@@ -131,10 +135,10 @@ pub trait Placed: Stored + Sized {
     /// Publishes each part at `now`, with the history of the one before.
     #[doc(hidden)]
     fn carry(&mut self, previous: Option<&Self>, now: Time);
-    /// Takes the value of each part away at `now`. One that had none before the
-    /// cycle has lost nothing (END-5).
+    /// Takes the value of each part away at `now`. Without `lost` they had none
+    /// before the evaluation, and nothing has happened to them (END-5).
     #[doc(hidden)]
-    fn lose(&mut self, now: Time);
+    fn lose(&mut self, now: Time, lost: bool);
     /// Shows each leaf in order: its offset and its `Link`.
     #[doc(hidden)]
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any));
@@ -173,15 +177,12 @@ impl<T: Stored + Default> Placed for Stamped<T> {
         *self.history_mut() = before.changed(now);
     }
 
-    fn lose(&mut self, now: Time) {
-        if self.stamp() > NEVER {
-            let before = *self.history();
-            *self.history_mut() = if before.held_before(now) {
-                before.changed(-now)
-            } else {
-                Stamp::default()
-            };
-        }
+    fn lose(&mut self, now: Time, lost: bool) {
+        *self.history_mut() = if lost {
+            self.history().changed(-now)
+        } else {
+            Stamp::default()
+        };
     }
 
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -224,7 +225,7 @@ impl Placed for () {
 
     fn carry(&mut self, _: Option<&Self>, _: Time) {}
 
-    fn lose(&mut self, _: Time) {}
+    fn lose(&mut self, _: Time, _: bool) {}
 
     fn leaves(_: Spot<Self>, _: &mut dyn FnMut(u32, &dyn Any)) {}
 
@@ -267,9 +268,9 @@ impl<A: Placed, B: Placed> Placed for Both<A, B> {
         self.rest.carry(previous.map(|both| &both.rest), now);
     }
 
-    fn lose(&mut self, now: Time) {
-        self.first.lose(now);
-        self.rest.lose(now);
+    fn lose(&mut self, now: Time, lost: bool) {
+        self.first.lose(now, lost);
+        self.rest.lose(now, lost);
     }
 
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -329,9 +330,9 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
         }
     }
 
-    fn lose(&mut self, now: Time) {
+    fn lose(&mut self, now: Time, lost: bool) {
         for part in &mut self.0 {
-            part.lose(now);
+            part.lose(now, lost);
         }
     }
 
@@ -456,4 +457,67 @@ pub fn position<T: Copy>(parts: &[T], index: i64) -> Option<T> {
         index
     };
     parts.get(usize::try_from(at).ok()?).copied()
+}
+
+/// The parts go with the whole on each walk of a cycle.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::composites::{Quote, quote};
+
+    type Place = Stamped<InPlace<Quote>>;
+
+    /// Writes a quote, takes it away, or both, in one evaluation at `now`.
+    fn evaluate(place: &mut Place, now: Time, writes: bool, invalidates: bool) {
+        let mut out = Out::new(place, now);
+        if writes {
+            out.write(InPlace::of(quote(1, 2)));
+        }
+        if invalidates {
+            out.invalidate();
+        }
+    }
+
+    /// What the reader of the whole and that of each part find at `now`: whether it
+    /// has a value, whether it lost one, and whether it held one before the cycle.
+    fn seen(place: &Place, now: Time) -> [bool; 3] {
+        fn of<T>(view: In<'_, T>) -> [bool; 3] {
+            [view.valid(), view.lost(), view.held_before()]
+        }
+        let whole = of(In::new(place, now));
+        let parts = &place.inside().0;
+        assert_eq!(of(In::new(&parts.first, now)), whole);
+        assert_eq!(of(In::new(&parts.rest.first, now)), whole);
+        whole
+    }
+
+    /// END-4, END-5, CTRL-13. A second walk can lose what the first one gave.
+    #[test]
+    fn a_later_walk_takes_the_parts_away() {
+        let mut place = Place::never(InPlace::default());
+        evaluate(&mut place, 1, true, false);
+        assert_eq!(seen(&place, 1), [true, false, false]);
+        evaluate(&mut place, 1, false, true);
+        assert_eq!(seen(&place, 1), [false, true, false]);
+    }
+
+    /// END-5. What one evaluation gives and takes away has not happened.
+    #[test]
+    fn a_value_of_one_evaluation_alone_is_no_loss() {
+        let mut place = Place::never(InPlace::default());
+        evaluate(&mut place, 1, true, true);
+        assert_eq!(seen(&place, 1), [false, false, false]);
+    }
+
+    /// CTRL-13. A loss of the first walk stands after a second one that gives and
+    /// takes away.
+    #[test]
+    fn an_earlier_loss_stands() {
+        let mut place = Place::never(InPlace::default());
+        evaluate(&mut place, 1, true, false);
+        evaluate(&mut place, 2, false, true);
+        assert_eq!(seen(&place, 2), [false, true, true]);
+        evaluate(&mut place, 2, true, true);
+        assert_eq!(seen(&place, 2), [false, true, true]);
+    }
 }
