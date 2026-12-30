@@ -411,12 +411,7 @@ impl Emitter<'_> {
     /// Recover the result type for an expectation of a recorded delta.
     /// TST-5 and TYPE-16: the publication type alone cannot distinguish
     /// a trace of a collection from a trace whose value is its delta.
-    fn expected_delta(
-        &self,
-        scope: &Scope<'_>,
-        opposite: &Side,
-        source: Node<'_>,
-    ) -> Option<Type> {
+    fn expected_delta(&self, scope: &Scope<'_>, opposite: &Side, source: Node<'_>) -> Option<Type> {
         let plan = self.runs.test(self.module, self.test?)?;
         let ty = match opposite {
             Side::Eval(at) => {
@@ -512,8 +507,9 @@ impl Emitter<'_> {
         match side {
             Side::Eval(at) => self.eval(scope, *at, Node::Statement(statement)),
             Side::Cells { at, ty, cells } => {
-                let delta = opposite
-                    .and_then(|other| self.expected_delta(scope, other, Node::Statement(statement)));
+                let delta = opposite.and_then(|other| {
+                    self.expected_delta(scope, other, Node::Statement(statement))
+                });
                 self.trace_cells(scope, cells, *at, delta.as_ref().unwrap_or(ty))
             }
             Side::Local(local) => {
