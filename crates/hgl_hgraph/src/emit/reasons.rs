@@ -104,6 +104,7 @@ catalogue! {
     NO_RESULT_TEMPLATE_ARGUMENT = "a generic argument with no result", Some("GEN-2"), None;
     CONSTANT_TEMPLATE_ARGUMENT = "the generic argument `{}`", Some("GEN-13"), None;
     DEFAULT_FAILURE = "a default that propagates a failure", Some("UNIT-8"), None;
+    CALLABLE_TOTAL_LIMIT = "a function argument to `{}` whose specialization would take the total above {} copied nodes", Some("FN-17"), None;
     CALLABLE_SIZE_LIMIT = "a function argument to `{}` whose specialization copies more than {} nodes", Some("FN-17"), None;
     CALLABLE_DEPTH_LIMIT = "a function argument to `{}` with a specialized body deeper than {} nodes", Some("FN-17"), None;
     CALLABLE_GROWTH_LIMIT = "a function argument to `{}` with more than {} deeper specializations on one call chain", Some("FN-17"), None;

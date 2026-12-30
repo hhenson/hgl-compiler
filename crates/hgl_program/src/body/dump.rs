@@ -501,6 +501,7 @@ fn primitive_text(primitive: Primitive) -> String {
                 TypeConstructor::Function(_) => "Function",
             }
         ),
+        Primitive::Entries => "entries".to_string(),
         Primitive::Specialize => "specialize".to_string(),
         Primitive::TypeQuery => "type_query".to_string(),
         Primitive::Predicate(predicate) => format!(

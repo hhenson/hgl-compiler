@@ -331,6 +331,7 @@ fn a_test_against_null_asks_for_no_part_equality() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
+        total: 2_000_000,
         depth: 512,
         growth: 64,
     };
