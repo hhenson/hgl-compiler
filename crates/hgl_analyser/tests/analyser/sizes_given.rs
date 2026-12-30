@@ -1131,15 +1131,15 @@ fn an_if_written_in_a_size_is_rejected() {
             "type/list.size",
         ),
         (
-            "struct Held { items: list<i64, if W > 1 { 2 } else { 1 }> }\n",
+            "struct Held { items: list<i64, if W == 2 { 2 } else { 1 }> }\n",
             "type/list.size",
         ),
         (
-            "fn most(x: rolling_window<i64, if W > 1 { 2 } else { 1 }>) {}\n",
+            "fn most(x: rolling_window<i64, if W == 2 { 2 } else { 1 }>) {}\n",
             "type/rolling_window.size_kind",
         ),
         (
-            "fn least(x: rolling_window<i64, 4, if W > 1 { 2 } else { 1 }>) {}\n",
+            "fn least(x: rolling_window<i64, 4, if W == 2 { 2 } else { 1 }>) {}\n",
             "type/rolling_window.size_kind",
         ),
     ] {
