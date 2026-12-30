@@ -94,7 +94,7 @@ fn a_settled_place_reaches_a_later_argument() {
         "",
         &[
             ("1", "same((chosen, 1.5), (1, id(1)))", &[]),
-            ("1", "same({1: chosen}, [1: chosen])", &[]),
+            ("1", "same({1: chosen}, {1: chosen})", &[]),
             ("1", "same([(chosen, 1.5)], [(1, id(1))])", &[]),
             ("1.5", "same(chosen, id(1))", &[]),
             ("1.5", "same(chosen, if true { 1 } else { 2 })", &[]),
@@ -503,16 +503,16 @@ fn a_literal_with_a_late_entry_is_the_collection_of_its_place() {
         &[
             ("1", "unique({1, chosen})", &[]),
             ("1.5", "unique({1, chosen})", &["type/key.unstable"]),
-            ("1", "sets([chosen], [1, 2])", &[]),
-            ("1", "sets([], [chosen])", &[]),
-            ("1", "table([1: 1, chosen: 2])", &[]),
-            ("1.5", "table([1: 1, 2: chosen])", &[]),
-            ("1.5", "tables([2: chosen], [1: 1])", &[]),
-            ("1", "tables([], [1: chosen])", &[]),
-            ("1", "tables([1: 1, 2: chosen, 3: null], [1: null])", &[]),
-            ("1", "nested([[1: chosen]])", &[]),
-            ("1", "absent([1: chosen])", &[]),
-            ("1.5", "given(Table(d: [1: 1, 2: chosen]))", &[]),
+            ("1", "sets({chosen,}, {1, 2})", &[]),
+            ("1", "sets({,}, {chosen,})", &[]),
+            ("1", "table({1: 1, chosen: 2})", &[]),
+            ("1.5", "table({1: 1, 2: chosen})", &[]),
+            ("1.5", "tables({2: chosen}, {1: 1})", &[]),
+            ("1", "tables({:}, {1: chosen})", &[]),
+            ("1", "tables({1: 1, 2: chosen, 3: null}, {1: null})", &[]),
+            ("1", "nested([{1: chosen}])", &[]),
+            ("1", "absent({1: chosen})", &[]),
+            ("1.5", "given(Table(d: {1: 1, 2: chosen}))", &[]),
         ],
     );
 }
@@ -747,7 +747,7 @@ fn late_graph_contextual_fields() {
     let checked = late_graph(
         "struct Nested<K, V> { a: list<dict<K, V>>\n b: list<dict<K, V>> }",
         "list<dict<i64, i64>>",
-        "let n = Nested(a: [[]], b: [[1: chosen]])\nreturn n.a",
+        "let n = Nested(a: [{:}], b: [{1: chosen}])\nreturn n.a",
     );
     settled_graph(&checked);
 }
@@ -763,7 +763,7 @@ fn late_graph_key_and_null_checks() {
          let kept = {x, 1}\n\
          let unplaced = {1: (1, null)}\n\
          let late_null = {1: (chosen, null)}\n\
-         return takes({x, 1}) && takes(Unique(s: [1, x])) && takes(Unique(s: {1, chosen, null}))",
+         return takes({x, 1}) && takes(Unique(s: {1, x})) && takes(Unique(s: {1, chosen, null}))",
     );
     assert_eq!(
         checked.summary(),
@@ -778,6 +778,40 @@ fn late_graph_key_and_null_checks() {
         "{}",
         checked.report
     );
+}
+
+/// ERR-9, GEN-7: a constructor's first key fault covers only its own field.
+#[test]
+fn late_graph_keys_in_sibling_fields() {
+    let checked = late_graph(
+        "struct PairOfSets<V> { a: set<V>\n b: set<V> }\nconst fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(PairOfSets(b: {1, x}, a: {x, 1}))",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:13:24 type/key.unstable TYPE-1",
+            "m.hgl:13:24 type/key.unstable TYPE-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9, GEN-7: two literals in one argument can have the same bad key.
+#[test]
+fn late_graph_keys_in_one_tuple_field() {
+    let checked = late_graph(
+        "struct PairOfSets<V> { pair: tuple<set<V>, set<V>> }\n\
+         const fn takes<V>(a: V) -> bool => true",
+        "bool",
+        "let x = if predicate(input) { 1.5 }\n\
+         return takes(PairOfSets(pair: ({1, x}, {x, 1})))",
+    );
+    let codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
+    assert_eq!(codes, ["type/key.unstable"; 2], "{}", checked.report);
 }
 
 /// GEN-2b, TYPE-10: only a written or expected type can accept another size.

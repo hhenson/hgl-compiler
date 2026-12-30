@@ -2,11 +2,11 @@ module keyed_format
 
 # FMT-1, FN-1, EXPR-7
 
-const FORMATS: dict<str, str> = ["small": "{}"]
+const FORMATS: dict<str, str> = {"small": "{}"}
 const PATTERN: str = FORMATS["small"]
-const KEY: dict<i64, i64> = [1: 2, 3: 4]
-const REVERSED_KEY: dict<i64, i64> = [3: 4, 1: 2]
-const KEYED_FORMATS: dict<dict<i64, i64>, str> = [KEY: "{}"]
+const KEY: dict<i64, i64> = {1: 2, 3: 4}
+const REVERSED_KEY: dict<i64, i64> = {3: 4, 1: 2}
+const KEYED_FORMATS: dict<dict<i64, i64>, str> = {KEY: "{}"}
 const KEYED_PATTERN: str = KEYED_FORMATS[REVERSED_KEY]
 const fn show(value: i64) -> str => format(PATTERN, value)
 const fn show_keyed(value: i64) -> str => format(KEYED_PATTERN, value)
@@ -19,5 +19,5 @@ test keyed {
 }
 test projected_parameter {
     assert show_from(FORMATS, 42) == "42"
-    assert show_from(["small": "{:x}"], 42) == "2a"
+    assert show_from({"small": "{:x}"}, 42) == "2a"
 }

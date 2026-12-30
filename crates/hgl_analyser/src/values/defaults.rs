@@ -37,7 +37,8 @@ use crate::{codes, error};
 /// UNIT-8, TYPE-7: keep the selected calls in generic defaults and enum
 /// numbers for UNIT-13. CORE-11 can also observe these and law identities.
 /// GEN-8: publish operator failures in concrete generic defaults even
-/// when the constant reader folded the enclosing expression.
+/// when the constant reader folded the enclosing expression. ERR-9: one
+/// that is refused as a whole, for it is no constant, is reported already.
 pub(super) fn header_constants<'a>(
     (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
     signature: &'a Signature,
@@ -116,7 +117,8 @@ pub(super) fn header_constants<'a>(
             None
         };
         let (value, diagnostics) = read(written, place);
-        if diagnostics.has_errors() && declaration.kind != DeclarationKind::Enum {
+        let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
+        if diagnostics.has_errors() && !refused && declaration.kind != DeclarationKind::Enum {
             let default = written.retain();
             for report in diagnostics.as_slice() {
                 if settled_operator_error(program, &signature.generics, &default, ty, report)

@@ -59,7 +59,7 @@ fn settled_pack_keeps_fields_beside_contextual_aggregates() {
     for (ty, value) in [
         ("list<tuple<...Ps>?>", "[null]"),
         ("list<tuple<...Ps>?>", "[]"),
-        ("dict<str, tuple<...Ps>?>", "[\"k\": null]"),
+        ("dict<str, tuple<...Ps>?>", "{\"k\": null}"),
         ("result<tuple<...Ps>?, error>", "ok(null)"),
     ] {
         let good = paired_fields("\"ok\"", ty, value);
@@ -1041,10 +1041,9 @@ fn partial_pack_reports_where_it_is_declared() {
             &[MISMATCH],
         ),
         (set, "f({(chosen, null),})", &[NULL]),
-        (set, "f([(chosen, [])])", &[EMPTY]),
+        (set, "f({(chosen, []),})", &[EMPTY]),
         (set, "f({(chosen, 1),})", &[]),
         (dict, "f({1: (chosen, null)})", &[NULL]),
-        (dict, "f([1: (chosen, null)])", &[NULL]),
         (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
         (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
         (keys, "f({(chosen, null): 1})", &[NULL]),
@@ -1081,6 +1080,7 @@ fn partial_pack_reads_a_field_as_an_argument() {
         ("[null]", "1", MISMATCH),
         // TYPE-7: the decided type names the member's enum.
         ("{1: .bad}", "{1: Side.buy}", "name/member.unknown"),
+        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
         // ERR-2: so does it say what an `ok` or an `err` is.
         ("ok(1)", "1", "type/result.context_type"),
         ("err(1)", "1", "type/result.context_type"),
@@ -1088,7 +1088,6 @@ fn partial_pack_reads_a_field_as_an_argument() {
         ("[1: .buy]", "{(1, Side.buy),}", MISMATCH),
         ("{1: .buy}", "{(1, Side.buy),}", MISMATCH),
         ("{.buy,}", "[Side.buy]", EMPTY),
-        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
     ] {
         for first in [first.to_owned(), some_if(first), left_if(first)] {
             let fields = format!("a: (chosen, {first}), b: (chosen, {second})");
@@ -1098,8 +1097,8 @@ fn partial_pack_reads_a_field_as_an_argument() {
         }
     }
     for (first, second) in [
-        ("[1: .buy]", "{1: Side.buy}"),
         ("{1: .buy}", "{1: Side.buy}"),
+        ("[1: .buy]", "{1: Side.buy}"),
         ("[.buy]", "{Side.buy,}"),
         ("null", "if true { 1 }"),
     ] {

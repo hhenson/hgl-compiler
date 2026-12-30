@@ -175,7 +175,7 @@ impl<'a> Typer<'a> {
         if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
-            && matches!(only.value.ty, Type::Unknown)
+            && (matches!(only.value.ty, Type::Unknown) || self.pending_brace(&only.value))
         {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
             return (
@@ -1413,12 +1413,12 @@ impl<'a> Typer<'a> {
         // A graph operand may gain its type during instance selection
         // (GEN-7). Keep the identity when only the types of already-read
         // operands prevent selection, and leave intrinsic forms alone.
-        if blocked
-            && self.modes.graph()
+        if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
+            && (blocked || self.pending_brace(&left.value) || self.pending_brace(&right.value))
             && [&left, &right].into_iter().all(|operand| {
-                !operand.by_place
+                (!operand.by_place || self.pending_brace(&operand.value))
                     && !stands_alone(operand)
                     && (!as_written(operand) || !whole(&operand.value.ty))
             })
@@ -1532,6 +1532,17 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         self.call_symbol(symbol, identity, given)
+    }
+
+    /// GEN-7, EXPR-9: braces already identify a set or dictionary, but a
+    /// graph entry can still determine its type. An empty literal waiting
+    /// only for a candidate's parameter must go through selection now.
+    fn pending_brace(&self, value: &Expr) -> bool {
+        matches!(
+            (&value.kind, &value.ty),
+            (ExprKind::Sequence(_), Type::Set(_)) | (ExprKind::Pairs(_), Type::Dict { .. })
+        ) && !whole(&value.ty)
+            && super::shared_packs::waiting_for_part(self, value)
     }
 
     /// Select a graph symbol once its operands have settled (GEN-5, GEN-7).
@@ -2441,7 +2452,7 @@ impl<'a> Typer<'a> {
         // An implicit configuration default can read the operator's
         // generics without changing what the symbol asks of its candidates.
         let has_default = has_generic_configuration_default(public);
-        let (requested, among, operator_generics) = if said || has_default {
+        let (requested, result_sets, operator_generics) = if said || has_default {
             from_place(public, symbol.place.as_ref(), &mut found);
             let requested = self.argument_output_requested(operator, public, found, &given, said);
             if let Some(unfit) = &requested.unfit {
@@ -2451,20 +2462,27 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, symbol.form), symbol.unjudged);
             }
             if said {
-                (requested.place, requested.among, requested.call_generics)
+                let sets = Ok(requested.result_sets);
+                (requested.place, sets, requested.call_generics)
             } else {
                 (
                     None,
-                    self.result_among(operator, public, &[], &own_generics),
+                    self.listed_sets(operator, public, &[], &own_generics, None),
                     requested.call_generics,
                 )
             }
         } else {
             (
                 None,
-                self.result_among(operator, public, &[], &own_generics),
+                self.listed_sets(operator, public, &[], &own_generics, None),
                 Vec::new(),
             )
+        };
+        let Ok(result_sets) = result_sets else {
+            self.results
+                .diagnostics
+                .emit(crate::key_types::storage_limit(symbol.at));
+            return (self.unselected(given, symbol.form), symbol.unjudged);
         };
         // GEN-5c condition 6: as a named call's place is.
         let lifted = (symbol.place.as_ref())
@@ -2473,7 +2491,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             said: None,
             place: requested.as_ref().or(symbol.place.as_ref()),
-            among,
+            among: super::requirements::intersect_results(result_sets.iter().cloned()),
             explicit_result: false,
             lifted: lifted.map(|lifted| lifted.asking(requested.as_ref())),
             callback: None,
@@ -2520,6 +2538,7 @@ impl<'a> Typer<'a> {
                 operator,
                 &given,
                 (&wanted, None, &operator_generics),
+                &result_sets,
                 (symbol.form, written, symbol.at),
                 (untold, provisional),
             );

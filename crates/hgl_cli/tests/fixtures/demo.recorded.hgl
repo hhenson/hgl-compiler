@@ -39,8 +39,8 @@ test a_silent_cycle {
 }
 
 test a_lost_key {
-    let change = delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"])
-    assert eval same(book: [["b": 1, "a": 2], change]) == [["a": 2, "b": 1], change]
+    let change = delta<dict<str, i64>>(updated: {"c": 3}, removed: {"b",})
+    assert eval same(book: [{"b": 1, "a": 2}, change]) == [{"a": 2, "b": 1}, change]
 }
 
 test a_broken_run {
