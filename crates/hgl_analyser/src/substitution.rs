@@ -1717,7 +1717,7 @@ fn with_simplest_parts(
             key,
             sequence,
         } => simplest_within(key, rules, room)?.map(|key| match sequence {
-            Some(positions) => ConstantValue::in_positions(*pack, key, positions.clone()),
+            Some(positions) => ConstantValue::in_positions(*pack, key, (**positions).clone()),
             None => ConstantValue::PackKeyMembership {
                 pack: *pack,
                 key: Box::new(key),

@@ -5213,7 +5213,9 @@ impl ConstantValue {
             } => {
                 let key = part(key);
                 let test = match sequence {
-                    Some(positions) => ConstantValue::in_positions(*pack, key, positions.clone()),
+                    Some(positions) => {
+                        ConstantValue::in_positions(*pack, key, (**positions).clone())
+                    }
                     None => ConstantValue::PackKeyMembership {
                         pack: *pack,
                         key: Box::new(key),

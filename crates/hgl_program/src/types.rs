@@ -1097,8 +1097,9 @@ pub enum ConstantValue {
         key: Box<ConstantValue>,
         /// GEN-10d, GEN-17a: what a struct application gives `pack`, where
         /// the packs passed on in it, or the key, leave the answer open.
-        /// `None` where `pack` itself is to be asked.
-        sequence: Option<PackPositions>,
+        /// `None` where `pack` itself is to be asked. Boxed, since its wide
+        /// count would raise the size and alignment of every constant and type.
+        sequence: Option<Box<PackPositions>>,
     },
     /// A constant of a module (UNIT-13) whose value this compiler does
     /// not work out: a struct or a dictionary, or what its expression
@@ -1957,7 +1958,7 @@ impl ConstantValue {
             None => ConstantValue::PackKeyMembership {
                 pack,
                 key: Box::new(key),
-                sequence: Some(positions),
+                sequence: Some(Box::new(positions)),
             },
         }
     }
