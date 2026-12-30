@@ -796,7 +796,7 @@ fn is_float(ty: &Type) -> bool {
 }
 
 /// `ty` under any `?`.
-fn non_null(ty: &Type) -> &Type {
+pub(crate) fn non_null(ty: &Type) -> &Type {
     match ty {
         Type::Nullable(inner) => non_null(inner),
         other => other,

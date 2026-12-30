@@ -785,11 +785,16 @@ hgraph: planned
 
 ## GEN-40
 
-analyser: partial
+parser: done
 
+- A mesh's key may name its parts, `atomic<Instrument> with key {type, .id}`. A candidate's may not (#3884).
+
+analyser: done
+
+- Check the parts as those of a `subscribe`'s key (SVC-42). The body, the callers and the candidates have the plain `atomic` (TYPE-25.7, #3884). The parts do not change which implementation a struct takes.
+- `mesh.key_struct` warns once at a key that names parts without `type`, and names each candidate for a struct below the key's (tests in `meshes.rs`).
 - A mesh's candidates are checked where they are declared, with the key in the selector's place. A key that is the `atomic` of an abstract struct is narrowed as a selector is. Any other key is taken as the mesh declares it, and beside a block a candidate that restricts no generic argument is `impl.default` at its name. To repeat what the mesh requires, or to require what every argument meets, as `N == N` or `on in {true, false}`, restricts none. A node that repeats an operator requirement of a graph does restrict, as only value candidates answer it (GEN-16b). No candidate declares `path` (MESH-9, tests in `meshes.rs`).
 - Each program has a table for each set of generic arguments that it asks with, the one that a `dispatch` has. By struct it holds a choice for each concrete descendant, and the block for a struct that the program does not know. For any other key it holds one implementation, whose key is the very type of that set and no parent of it. `impl.missing` and `operator.ambiguous` name that set at the program's entry. An ask in an implementation counts as a call and ends the search for rounds (GEN-39d, GEN-39g, tests in `meshes.rs`).
-- Left: a key with parts and the `mesh.key_struct` warning (#3884).
 
 lowering: partial
 

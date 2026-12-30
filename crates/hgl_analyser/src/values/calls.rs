@@ -85,8 +85,10 @@ impl FunctionCall<'_, '_> {
     /// one that is not `const`. TST-5: "Each cell is one cycle's
     /// publication: it is read as the `delta<T>` (TYPE-16) of its
     /// parameter's type T". A type that names a generic parameter
-    /// stands for its cells until they say what it is.
+    /// stands for its cells until they say what it is. The parts of a
+    /// declared key are none of the caller's (TYPE-25.7).
     fn taken(&self, parameter: &Parameter, ty: Type) -> Type {
+        let ty = ty.without_declared_key();
         if self.evaluating && !parameter.constant && !matches!(ty, Type::Function(_)) {
             trace_input_type(ty)
         } else {
@@ -154,6 +156,28 @@ struct Unstated {
     left: Vec<usize>,
     /// These wait: a default is last of all (GEN-8d).
     waiting: Vec<usize>,
+}
+
+/// GEN-2b.8: explicit arguments and a known result key fix key parts.
+fn fixed_key_parameters(
+    signature: &Signature,
+    found: &[Option<Argument>],
+    expected: Option<&Type>,
+) -> Vec<Location> {
+    signature
+        .generics
+        .iter()
+        .zip(found)
+        .filter(|(generic, argument)| {
+            argument.is_some()
+                || expected.is_some_and(|ty| !open(ty))
+                    && signature
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| super::unification::key_mentions(result, generic.at))
+        })
+        .map(|(generic, _)| generic.at)
+        .collect()
 }
 
 /// GEN-7c: whether an argument carries any of the caller's parameters.
@@ -450,6 +474,7 @@ impl<'a> Typer<'a> {
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
+        let fixed_keys = fixed_key_parameters(signature, &found, expected);
         let result_fallback = signature
             .result
             .as_ref()
@@ -470,6 +495,7 @@ impl<'a> Typer<'a> {
             patterns: patterns.iter().collect(),
             generics,
             declaration: callee,
+            fixed_keys,
             settled: !computed && !late,
             awaited: signature.result.as_ref().filter(|_| !computed && late),
             aside: &value_names,
@@ -1371,17 +1397,24 @@ impl<'a> Typer<'a> {
         let generics = &signature.generics;
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        let resolved: Vec<Argument> = read
+        let mut resolved: Vec<Argument> = read
             .read
             .found
             .into_iter()
             .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let arguments = read.read.arguments;
+        let mut type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
+        if crate::services::parameter_kind(self.env.program, (module, declaration)).is_some() {
+            self.env.program.normalize_service_arguments(
+                (module, declaration),
+                &mut resolved,
+                &mut type_packs,
+            );
+        }
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
         // TYPE-10, TYPE-11, SVC-42: the sizes and the keys the callee's
         // parameters and result have with what was resolved.
-        let type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
         self.instance_parts(
             (at, name.text.as_ref()),
             (module, declaration),
@@ -4027,13 +4060,17 @@ impl<'a> Typer<'a> {
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
         let inferring = given.is_none() && !read.generics.is_empty();
-        let structure = |arguments, widths| Type::Named {
-            widths,
-            name: declared.name.clone(),
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
+        let structure = |mut arguments: Vec<Argument>,
+                         widths: Option<crate::types::StructWidths>| {
+            program.normalize_key_arguments(module, declaration, &mut arguments, widths.as_deref());
+            Type::Named {
+                widths,
+                name: declared.name.clone(),
+                module,
+                declaration,
+                arguments,
+                kind: NamedKind::Struct,
+            }
         };
         // FN-19: a constructor receives the named entries through its
         // ordinary field binding once the enclosing pack is known.
@@ -4105,6 +4142,7 @@ impl<'a> Typer<'a> {
                     patterns: read.members.iter().map(|member| &member.ty).collect(),
                     generics: &read.generics,
                     declaration: declared,
+                    fixed_keys: Vec::new(),
                     settled,
                     awaited: None,
                     aside: &[],

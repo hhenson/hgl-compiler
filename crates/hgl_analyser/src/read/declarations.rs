@@ -267,6 +267,7 @@ impl DescriptorUse {
         match ty {
             // GEN-3d, TYPE-9, TYPE-16a: follow the operand.
             Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Atomic(inner)
             | Type::Delta(inner) => self.admits(inner),

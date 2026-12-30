@@ -404,7 +404,13 @@ impl<'a> Typer<'a> {
                         let waiting = self.modes.graph()
                             && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
                         let set = Type::Set(element);
-                        self.check_collection_constants(node.view().entries(), &set);
+                        if let ExprKind::Sequence(entries) = &kind {
+                            self.check_collection_constants(
+                                node.view().entries(),
+                                entries.iter(),
+                                &set,
+                            );
+                        }
                         // ERR-9, GEN-7: the application checks a contextual
                         // key, and graph replay checks an unsettled one.
                         if !matches!(context, Some(Type::Set(_))) && !waiting {
@@ -1873,6 +1879,8 @@ impl<'a> Typer<'a> {
             Some((key, value)) => (key, value),
             None => (&unknown, &unknown),
         };
+        let plain_key = key_type.without_key_parts();
+        let key_type = &plain_key;
         let mut key_null = false;
         let mut value_null = false;
         let entries: Vec<(Expr, Expr)> = items
@@ -1911,6 +1919,7 @@ impl<'a> Typer<'a> {
                     .filter_map(SourceUse::pair_key)
                     .collect::<Vec<_>>()
                     .into_iter(),
+                entries.iter().map(|(key, _)| key),
                 ty,
             );
         }
@@ -2062,6 +2071,14 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         if let (Some(element), Some(expected)) = (element, expected) {
+            // TYPE-25.7: the collection keeps its key, entries are values.
+            let plain;
+            let element = if matches!(expected, Type::Set(_)) {
+                plain = element.without_key_parts();
+                &plain
+            } else {
+                element
+            };
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {
@@ -2071,7 +2088,7 @@ impl<'a> Typer<'a> {
                 .collect();
             if matches!(expected, Type::Set(_)) {
                 let entries: Vec<_> = items.iter().map(|item| item.view()).collect();
-                self.check_collection_constants(entries.into_iter(), expected);
+                self.check_collection_constants(entries.into_iter(), elements.iter(), expected);
             }
             // TYPE-10: "Size participates in identity."
             if let Type::List {
@@ -2663,7 +2680,7 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(node, &ty, &written);
+        self.delta_overlap(node, &ty, &written, &arguments);
         self.delta_lost_fields(node, &ty, &written, &arguments);
         self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);

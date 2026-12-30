@@ -226,6 +226,7 @@ impl Reader<'_> {
         {
             return match constructor {
                 TypeConstructor::Nullable => self.nullable(used, position),
+                TypeConstructor::Keyed => self.keyed(used, position),
                 TypeConstructor::PackMember => self.pack_member(used),
                 TypeConstructor::StripNull => self.strip_null(used),
                 TypeConstructor::Tuple => Type::Tuple(
@@ -258,6 +259,7 @@ impl Reader<'_> {
                     let element = self.inner(used, Position::value("a set's element", "TYPE-9"));
                     if let Some(element_node) = element_node {
                         self.key_type_inputs.push(KeyTypeInput {
+                            generic: false,
                             key: crate::body::TermKey::new(self.owner, element_node.term),
                             at: self.location(element_node),
                             ty: element.clone(),
@@ -607,6 +609,11 @@ impl Reader<'_> {
     /// TYPE-14: a set's element and a dictionary's key are never null
     /// and take no `?`.
     fn key(&mut self, used: Use, what: &str) {
+        if self.is_constructor(used, TypeConstructor::Keyed)
+            && let Some(inner) = super::type_input(self.body(), used)
+        {
+            return self.key(inner, what);
+        }
         if self.is_constructor(used, TypeConstructor::Nullable) {
             self.diagnostics.emit(
                 error(
@@ -618,6 +625,39 @@ impl Reader<'_> {
                 )
                 .with_note("a list's element and a dictionary's value may be nullable"),
             );
+        }
+    }
+
+    /// TYPE-25: retain the dots, so the field `.type` differs from
+    /// `type`. The parser has already checked the shape of each part.
+    fn keyed(&mut self, used: Use, position: Position) -> Type {
+        let base = self.inner(used, position);
+        let body = self.body();
+        let Term::Apply { inputs, .. } = body.term(walk::own(body, used).term) else {
+            return Type::Unknown;
+        };
+        let mut parts: Vec<String> = inputs
+            .iter()
+            .filter_map(|input| match body.term(input.value.term) {
+                Term::Atom(Literal::KeyPart(path, _)) => Some(path.to_string()),
+                _ => None,
+            })
+            .collect();
+        // Identity is independent of the order in which parts are given.
+        parts.sort_by(|a, b| (a != "type", a).cmp(&(b != "type", b)));
+        match base {
+            Type::Atomic(inner) if matches!(self.holds(used), Holds::Parameter) => {
+                // TYPE-25.3: the `?` stays outside the parts, where the
+                // check of a nullable key reads it (SVC-42).
+                Type::Atomic(Box::new(match *inner {
+                    Type::Nullable(base) => Type::Nullable(Box::new(Type::Keyed(base, parts))),
+                    base => Type::Keyed(Box::new(base), parts),
+                }))
+            }
+            // TYPE-12 takes precedence over key.form.
+            Type::Atomic(_) | Type::Signal | Type::RollingWindow { .. } | Type::Unknown => base,
+            Type::Nullable(inner) => Type::Nullable(Box::new(Type::Keyed(inner, parts))),
+            _ => Type::Keyed(Box::new(base), parts),
         }
     }
 
@@ -854,6 +894,7 @@ impl Reader<'_> {
             self.key(key_node, "a dictionary's key");
             let ty = self.type_(key_node, Position::value("a dictionary's key", "TYPE-9"));
             self.key_type_inputs.push(KeyTypeInput {
+                generic: false,
                 key: crate::body::TermKey::new(self.owner, key_node.term),
                 at: self.location(key_node),
                 ty: ty.clone(),

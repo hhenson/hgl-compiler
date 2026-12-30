@@ -662,6 +662,11 @@ impl Reader<'_> {
                         arguments
                     }
                 };
+                let mut arguments = arguments;
+                // TYPE-25.8: a struct's parameter matters to key identity
+                // only if the struct uses it in a collection key.
+                self.program
+                    .normalize_key_arguments(*module, index, &mut arguments, None);
                 let ty = Type::Named {
                     widths: None,
                     name: declaration.name.clone(),
@@ -1170,6 +1175,29 @@ impl Reader<'_> {
             .map(|(_, name, _)| format!("`{}` of `{}`", name.text, parameters.values_name))
     }
 
+    /// Reads a type argument. `unsettled` says that nothing has settled the
+    /// kind of its parameter (GEN-13).
+    ///
+    /// Keep the parts that `argument` writes for the check of key types. An
+    /// argument that is no key loses them before that check (TYPE-25.8).
+    fn keyed_argument(&mut self, argument: Use, position: Position, unsettled: bool) -> Type {
+        let before = std::mem::replace(&mut self.unsettled_target, unsettled);
+        let ty = self.type_argument(argument, position);
+        self.unsettled_target = before;
+        if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+            && ty != ty.without_key_parts()
+        {
+            self.key_type_inputs.push(crate::types::KeyTypeInput {
+                generic: true,
+                key: crate::body::TermKey::new(self.owner, argument.term),
+                at: self.location(argument),
+                ty: ty.clone(),
+                dict: false,
+            });
+        }
+        ty
+    }
+
     /// The arguments of `<...>`: each a type or a constant.
     ///
     /// `target` is the generic type they are given to, when the name
@@ -1492,9 +1520,7 @@ impl Reader<'_> {
                 // kind nothing has settled says nothing of what the
                 // name is (GEN-13).
                 let unsettled = parameter.is_some() && want == Kind::Unknown;
-                let before = std::mem::replace(&mut self.unsettled_target, unsettled);
-                let ty = self.type_argument(argument, position);
-                self.unsettled_target = before;
+                let ty = self.keyed_argument(argument, position, unsettled);
                 // A name that is not known may yet be a constant; one
                 // known to be a type is not: a declared type, or a
                 // generic parameter settled as a type.

@@ -3969,6 +3969,7 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
             element: part(*element)?,
             size,
         }),
+        Type::Keyed(inner, parts) => Some(Type::Keyed(part(*inner)?, parts)),
         Type::Set(inner) => Some(Type::Set(part(*inner)?)),
         Type::Expansion { pack, pattern } => Some(Type::Expansion {
             pack,

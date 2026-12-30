@@ -9,8 +9,8 @@ mod placing;
 
 use self::packs::pack_bindings;
 use super::unification::{
-    bare_parameter, expanded_pack, infer, infer_callback_parts, infer_whole_packs,
-    tuple_pack_cardinality, type_pack, value_position,
+    bare_parameter, expanded_pack, infer, infer_callback_parts, infer_key_parts, infer_whole_packs,
+    key_mentions, tuple_pack_cardinality, type_pack, value_position,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
@@ -50,7 +50,7 @@ use crate::services::{callable_value_pattern, callable_value_patterns, inferred_
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionParameter, FunctionType,
-    GenericKind, GenericParameter, Pack, Parameter, Scalar, Signature, Type,
+    GenericKind, GenericParameter, NamedKind, Pack, Parameter, Scalar, Signature, Type,
 };
 use crate::{Program, codes, error};
 
@@ -1621,6 +1621,22 @@ impl<'a> Typer<'a> {
         Some(given)
     }
 
+    /// GEN-8: a call may supply at most the declared number of arguments.
+    fn excess_generic_arguments(&mut self, name: &TokenSite, count: usize, given: usize) {
+        let takes = match count {
+            0 => "no generic arguments".to_string(),
+            1 => "1 generic argument".to_string(),
+            count => format!("{count} generic arguments"),
+        };
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::GENERIC_ARGUMENT_COUNT,
+            Location::new(self.env.file, name.span),
+            format!("`{}` takes {takes} and is given {given}", name.text),
+            "GEN-8",
+        ));
+    }
+
     /// What the generic arguments a call writes say of the callee's
     /// generic parameters `generics`: an entry for each parameter,
     /// `None` for one the call does not write, and whether an argument
@@ -1644,18 +1660,7 @@ impl<'a> Typer<'a> {
         };
         let callee = name.text.as_ref();
         if given.len() > generics.len() {
-            let takes = match generics.len() {
-                0 => "no generic arguments".to_string(),
-                1 => "1 generic argument".to_string(),
-                count => format!("{count} generic arguments"),
-            };
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_ARGUMENT_COUNT,
-                Location::new(self.env.file, name.span),
-                format!("`{callee}` takes {takes} and is given {}", given.len()),
-                "GEN-8",
-            ));
+            self.excess_generic_arguments(name, generics.len(), given.len());
             return None;
         }
         let mut faulty = false;
@@ -2214,7 +2219,8 @@ impl<'a> Typer<'a> {
             || self.waits_for_schema(node, widenable)
             || !(mentions(pattern, &unfound)
                 || mentions(pattern, &open_packs)
-                || widenable.is_some())
+                || widenable.is_some()
+                || places.has_open_key(pattern, &learned.found) && !typed_by_place(node))
         {
             return;
         }
@@ -2503,6 +2509,10 @@ impl<'a> Typer<'a> {
         // constrain the result of the argument that can supply it.
         let input_waits = !self.env.signature.generics.is_empty() && waiting_for_part(self, value);
         let before: Vec<bool> = learned.found.iter().map(Option::is_some).collect();
+        if places.has_open_key(pattern, &learned.found) {
+            let fixed = &places.fixed_keys;
+            infer_key_parts(pattern, actual, generics, fixed, &mut learned.found);
+        }
         infer(pattern, actual, generics, &mut learned.found);
         for (index, was) in before.into_iter().enumerate() {
             if was {
@@ -3456,6 +3466,8 @@ pub(super) struct Places<'s> {
     pub(super) generics: &'s [GenericParameter],
     /// The declaration they are of, whose `requires` may bind them.
     pub(super) declaration: &'s Declaration,
+    /// GEN-2b.8: arguments fixed explicitly or by a result key.
+    pub(super) fixed_keys: Vec<Location>,
     /// True when nothing later says more of these places: the call's
     /// own place is known, or it has none. False while the call is read
     /// before its place is, which may yet say what a parameter is.
@@ -3483,6 +3495,19 @@ pub(super) struct Places<'s> {
     /// The core activity query checks a projected pack child's shape in
     /// its instance before rejecting it as an indirect input (TIME-9).
     pub(super) defer_endpoint_child: bool,
+}
+
+impl Places<'_> {
+    /// TYPE-25.7: a collection can add parts to an already known
+    /// struct, including one inside a tuple or list.
+    fn has_open_key(&self, pattern: &Type, found: &[Option<Argument>]) -> bool {
+        self.generics.iter().zip(found).any(|(generic, given)| {
+            matches!(given, Some(Argument::Type(ty))
+                if !self.fixed_keys.contains(&generic.at)
+                    && key_mentions(pattern, generic.at)
+                    && ty.any_part(&|ty| matches!(ty, Type::Named { kind: NamedKind::Struct, .. }), &|_| false))
+        })
+    }
 }
 
 /// What [`Typer::infer_arguments`] read.
