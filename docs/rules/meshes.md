@@ -76,7 +76,7 @@ lowering: done
 - Condition 2: `ServicePlan::composition` includes hosts. Direct service reads lead to the host and its sends and publications lead to their readers. Feedback breaks these dependencies.
 - Conditions 3 and 4: every implementation laid out must have its services bound. The group calls them as one adaptor. An outside ask counts as a call of a subscribe for cycle detection. Tests in `meshes`, `flow` and `service_timing`.
 - Condition 3: admission checks a selected implementation even when it has no instance. A default block that the choice replaced contributes no calls (GEN-40, SVC-11).
-- A dispatch target ruled out by the selector contributes neither asks nor service calls (GEN-39e.7). The run still checks every implementation laid out for a mesh.
+- Service timing and cycle checks follow each program's dispatch choices. A concrete selector calls one body. An abstract selector gates the reachable bodies as a temporal switch (GEN-39e, SVC-23, SVC-39). The run still checks every implementation laid out for a mesh. Tests in `meshes` and `service_timing`.
 
 ## MESH-9
 

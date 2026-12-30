@@ -423,6 +423,62 @@ fn check_client(client: &str, helpers: &str, cycle: bool) {
     }
 }
 
+/// GEN-39e.5, SVC-39: a request sent by a generic candidate closes the
+/// connection cycle only if the request reads the feed.
+#[test]
+fn a_request_sent_by_a_dispatch_candidate() {
+    let helpers = r#"
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> { when { return Share(id: "a") } }
+dispatch send<T>(what: atomic<Instrument>, v: T) -> i64
+impl fn send<T>(what: atomic<Share>, v: T) -> i64 => ask(echo_sent()).request
+"#;
+    let client = "    return send(make_share(), y)";
+    check_client(client, helpers, true);
+    let open = helpers.replace("ask(echo_sent()).request", "ask(1).request + echo_sent()");
+    check_client(client, &open, false);
+}
+
+/// GEN-39d, GEN-39e.7, SVC-23: the same graph wires an extra arm only
+/// in the test that declares a concrete derivative. Only that arm reads n.
+#[test]
+fn dispatch_feedback_is_specific_to_the_test() {
+    let source = r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+abstract struct Derivative : Instrument {}
+fn make_share() -> atomic<Share> => Share(id: "a")
+dispatch pick(what: atomic<Instrument>, n: i64) -> i64 => 1
+impl fn pick(what: atomic<Derivative>, n: i64) -> i64 => n
+fn pick_any(what: atomic<Instrument>, n: i64) -> i64 => pick(what, n)
+subscribe s(key: i64) -> i64
+fn count_of(keys: set<i64>) -> i64 { when valid(keys) { return 1 } }
+fn known(n: i64) -> dict<i64, i64> { when valid(n) { return {:} } }
+adaptor x serves s { s = known(pick_any(make_share(), count_of(s.keys))) }
+fn entry(y: i64) -> i64 => s(y)
+test plain {
+    bind x
+    assert eval entry([1]) == [1]
+}
+test more {
+    struct Swap : Derivative {}
+    bind x
+    assert eval entry([1]) == [1]
+}
+"#;
+    let program = super::program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let arrivals: Vec<_> = lowered
+        .services
+        .plans()
+        .map(|(_, _, plan)| plan.graphs[0].serves[0].arrives)
+        .collect();
+    assert_eq!(arrivals, [Some(Delivery::Direct), Some(Delivery::FedBack)]);
+}
+
 /// SVC-39: an unused call before or after the one feeding `ask` must
 /// leave the same connection to `echo_sent` (hgl-compiler#3488).
 #[track_caller]

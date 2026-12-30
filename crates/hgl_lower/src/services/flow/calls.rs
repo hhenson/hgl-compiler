@@ -4,14 +4,17 @@
 use hgl_analyser::hir::{
     AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, LocalId, ValueCategory,
 };
-use hgl_analyser::{DeclarationKind, Detail, InterfaceKind, Phase, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, DispatchChoice, InterfaceKind, Phase, Type, dispatch_choices,
+    dispatch_selector,
+};
 use hgl_diagnostics::Location;
 
 use super::super::{bodies::Named, omitted_null};
 use super::generics::Generics;
 use super::shape::{Certainty, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
-use super::walk::{node, read, root, source};
+use super::walk::{Arm, node, read, root, source};
 use super::{BodyId, CallId, Flows, Given, Id, ServiceCall};
 use crate::calls::{
     KeyedMap, KeyedMapInput, LeftOut, OrderedReduction, keyed_map_call, left_out,
@@ -161,8 +164,7 @@ impl<'a> Flows<'a> {
             // that is not known.
             return Shape::Leaf(all(&given).possible());
         };
-        let (program, instances) = (self.program, self.instances);
-        let owner = &program.modules[module];
+        let owner = &self.program.modules[module];
         // MESH-8, SVC-23 item 1: an outside ask behaves like a subscribe
         // even if the implementation ignores the key. Connections cuts the
         // send at its feedback and reads the host directly (MESH-3).
@@ -174,6 +176,78 @@ impl<'a> Flows<'a> {
                 path,
             );
         }
+        if owner.declarations[declaration].kind == DeclarationKind::Dispatch {
+            let choices = dispatch_choices(self.program, callee, arguments);
+            let choice = match self.view {
+                Some(view) => choices.iter().find(|one| one.programs.contains(&view)),
+                None if choices.len() > 1 => {
+                    let given = &given;
+                    let arms = choices.iter().map(|choice| -> Arm<'_, 'a> {
+                        Box::new(move |flows, path| {
+                            flows.dispatch(choice, callee, arguments, given, path)
+                        })
+                    });
+                    return self.choose(path, arms.collect());
+                }
+                None => choices.first(),
+            };
+            return match choice {
+                Some(choice) => self.dispatch(choice, callee, arguments, &given, path),
+                None => Shape::Leaf(all(&given).possible()),
+            };
+        }
+        self.implementation(callee, arguments, given, path)
+    }
+
+    /// GEN-39c.7, GEN-39e: a concrete selector makes a plain call. An
+    /// abstract one gates every reachable implementation, even a sole arm.
+    fn dispatch(
+        &mut self,
+        choice: &DispatchChoice,
+        callee: &Callee,
+        arguments: &[Argument],
+        given: &[Given],
+        path: &mut Path,
+    ) -> Shape {
+        if let [only] = choice.arms.as_slice()
+            && !choice.chooses
+        {
+            let inputs = only.arguments(arguments);
+            return self.implementation(&only.callee, &inputs, given.to_vec(), path);
+        }
+        let (slot, _) = dispatch_selector(self.program, callee, arguments).expect("dispatch");
+        let selector = arguments
+            .iter()
+            .zip(given)
+            .find(|(argument, _)| argument.parameter == Some(slot))
+            .map(|(_, input)| input.shape.whole())
+            .unwrap_or_default();
+        // GEN-39f: an unmatched value fails at runtime. With no known
+        // arms, wiring still continues after the call.
+        if choice.arms.is_empty() {
+            return node(selector, path);
+        }
+        let arms = choice.arms.iter().map(|arm| -> Arm<'_, 'a> {
+            Box::new(move |flows, path| {
+                let inputs = arm.arguments(arguments);
+                flows.implementation(&arm.callee, &inputs, given.to_vec(), path)
+            })
+        });
+        self.select(&selector, &all(given), path, arms.collect())
+    }
+
+    /// Enter a resolved call directly. A selected default has the dispatch's
+    /// own declaration and must not start selection again (GEN-39e.5).
+    fn implementation(
+        &mut self,
+        callee: &Callee,
+        arguments: &[Argument],
+        given: Vec<Given>,
+        path: &mut Path,
+    ) -> Shape {
+        let (module, declaration) = callee.declaration().expect("resolved call");
+        let (program, instances) = (self.program, self.instances);
+        let owner = &program.modules[module];
         let graph = owner.phases.get(declaration).copied().flatten() == Some(Phase::Graph);
         if !graph {
             return self.native(arguments, &given, path);

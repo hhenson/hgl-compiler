@@ -1058,18 +1058,46 @@ test t {
     assert eval entry(id: ["a"]) == [_, ok(1.0)]
 }
 "#;
-    lowered(text, |lowered| {
-        let (_, _, plan) = lowered.services.plans().next().expect("one run");
-        let host = |name| Composition::Host(plan.host(id(lowered.program, name)).expect("host"));
-        assert_eq!(
-            plan.composition,
-            [host("base"), Composition::Adaptor(0), host("price")]
-        );
-    });
     let joined = text.replace("=> ok(own_of(id))", "{ base(id)\n return ok(own_of(id)) }");
     let direct = text.replace("owned(base(", "owned(price(");
-    for cycle in [joined, direct] {
-        let rejected = failures(&[("m.hgl", &cycle)]);
+
+    // GEN-39e.5, MESH-8: a plain dispatch calls only the selected host.
+    let dispatched = text
+        .replace(
+            "adaptor quotes",
+            r#"abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> {
+    when { return Share(id: "a") }
+}
+dispatch ask_price(what: atomic<Instrument>) -> result<f64, error>
+impl fn ask_price(what: atomic<Share>) -> result<f64, error> => base(what.id)
+adaptor quotes"#,
+        )
+        .replace("owned(base(\"a\"))", "owned(ask_price(make_share()))");
+    for separate in [text, &dispatched] {
+        lowered(separate, |lowered| {
+            let (_, _, plan) = lowered.services.plans().next().expect("one run");
+            let host =
+                |name| Composition::Host(plan.host(id(lowered.program, name)).expect("host"));
+            assert_eq!(
+                plan.composition,
+                [host("base"), Composition::Adaptor(0), host("price")]
+            );
+        });
+    }
+    let candidate = dispatched.replace("=> base(what.id)", "=> price(what.id)");
+    let replaced = candidate
+        .replace("=> price(what.id)", "=> ok(1.0)")
+        .replace("\nimpl fn", " => price(what.id)\nimpl fn");
+    let files = [("m.hgl", replaced.as_str())];
+    assert!(failures(&files).is_empty());
+    assert!(reports(&files).is_empty());
+
+    for cycle in [joined, direct, candidate] {
+        let files = [("m.hgl", cycle.as_str())];
+        let rejected = failures(&files);
+        assert_eq!(rejected, reports(&files));
         assert_eq!(rejected.len(), 1, "{rejected:?}");
         assert!(
             rejected[0].starts_with("admission.call_cycle SVC-39"),

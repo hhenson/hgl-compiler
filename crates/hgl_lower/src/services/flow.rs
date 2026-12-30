@@ -54,6 +54,7 @@ use hgl_diagnostics::Location;
 
 use super::{BodyId, Id};
 use crate::instances::Instances;
+use crate::meshes::View;
 
 mod calls;
 mod generics;
@@ -124,6 +125,8 @@ pub struct Summary {
 /// One set of facts a body is walked with.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Invocation {
+    /// GEN-39d: even a nested dispatch can change this body's summary.
+    view: Option<View>,
     body: BodyId,
     /// What reaches each parameter.
     given: Vec<Shape>,
@@ -386,6 +389,7 @@ pub struct Flows<'a> {
     program: &'a Program,
     instances: &'a Instances,
     children: Children,
+    view: Option<View>,
     calls: Vec<ServiceCall>,
     /// The bodies whose walk is final. `None` for one that never ends.
     finished: HashMap<Key, Option<Exit>>,
@@ -416,6 +420,7 @@ impl<'a> Flows<'a> {
             program,
             instances,
             children,
+            view: None,
             calls: Vec::new(),
             finished: HashMap::new(),
             round: HashMap::new(),
@@ -427,6 +432,14 @@ impl<'a> Flows<'a> {
             changed: false,
             room: PASSES,
             generics: Generics::default(),
+        }
+    }
+
+    /// GEN-39d: use the dispatch tables of this application or test.
+    /// Without a view, programs are alternative wiring choices.
+    pub fn set_view(&mut self, view: View) {
+        if !self.program.dispatch_tables.is_empty() {
+            self.view = Some(view);
         }
     }
 
@@ -527,6 +540,7 @@ impl<'a> Flows<'a> {
         }
         let known = given.iter().enumerate();
         let call = Rc::new(Invocation {
+            view: self.view,
             body: id,
             given: given.iter().map(|given| given.shape.clone()).collect(),
             known: known
