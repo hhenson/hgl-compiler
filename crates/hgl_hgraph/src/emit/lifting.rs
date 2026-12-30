@@ -374,9 +374,8 @@ impl Emitter<'_> {
                                 && (observes_failures
                                     || super::nodes::holds_sized_entries(program, ty))
                             {
-                                admission.push_str(&format!(
-                                    "{indent}if (!{valid}({name})) return;\n"
-                                ));
+                                admission
+                                    .push_str(&format!("{indent}if (!{valid}({name})) return;\n"));
                             }
                             let policy = if observes_failures {
                                 // ERR-12 and ERR-15: observe failures even
