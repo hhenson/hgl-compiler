@@ -1610,6 +1610,79 @@ fn reads_delta(value: &Expr) -> bool {
     )
 }
 
+/// FN-17c, CTRL-10: a nullable place with an unknown payload supplies
+/// no evidence for T. TYPE-14: point to the literal when one is written.
+pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
+    /// A returning branch contributes no value. Stop at any other value.
+    fn only_null(value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
+        match &value.kind {
+            ExprKind::Literal(Value::Null) => {
+                at.get_or_insert(value.at);
+                true
+            }
+            ExprKind::Block { value, .. } => value
+                .as_deref()
+                .is_none_or(|tail| only_null(tail, implicit, at)),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                if !only_null(then, implicit, at) {
+                    return false;
+                }
+                if let Some(otherwise) = otherwise {
+                    return only_null(otherwise, implicit, at);
+                }
+                if implicit {
+                    at.get_or_insert(value.at);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    if not_null(Some(&value.ty)) != Some(&Type::Unknown) {
+        return None;
+    }
+    let mut at = None;
+    only_null(value, implicit, &mut at).then_some(at).flatten()
+}
+
+/// CTRL-10: in an explicit `return if ...`, a returning branch gives
+/// no value and the missing else gives null on the false path.
+pub(super) fn null_alone(value: &Expr) -> Option<Location> {
+    null_site(value, true)
+}
+
+/// FN-17c, TYPE-14: the null returns of one callback. The walk visits
+/// an outer return before its branches, so compare literal positions
+/// within the body and use an implicit null only as a fallback.
+#[derive(Default)]
+pub(super) struct NullReturns {
+    literal: Option<Location>,
+    fallback: Option<Location>,
+}
+
+impl NullReturns {
+    /// Record a return that gives only null and say whether it did.
+    pub(super) fn record(&mut self, value: &Expr) -> bool {
+        let Some(at) = null_alone(value) else {
+            return false;
+        };
+        self.fallback.get_or_insert(at);
+        if let Some(literal) = null_site(value, false)
+            && self.literal.is_none_or(|first| literal.span < first.span)
+        {
+            self.literal = Some(literal);
+        }
+        true
+    }
+
+    /// The site to report if these returns supply no payload type.
+    pub(super) fn site(&self) -> Option<Location> {
+        self.literal.or(self.fallback)
+    }
+}
+
 /// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.
 pub(super) fn null_context(at: Location) -> Diagnostic {
     error(

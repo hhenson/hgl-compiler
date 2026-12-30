@@ -453,6 +453,19 @@ impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
 
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 
+const fn positive_fills(fills: i64) -> i64? {
+    let count = transform(fn(n) {
+        if n > 0 { return n }
+        return null
+    }, fills)
+    return count
+}
+
+test only_positive_fills_have_a_count {
+    assert positive_fills(3) == 3
+    assert positive_fills(0) == null
+}
+
 fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
     let lots = if active_batch(batch) { fills }
     return transform(neg_, lots)

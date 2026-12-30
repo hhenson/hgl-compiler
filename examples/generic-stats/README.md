@@ -33,6 +33,8 @@ function compares two values of any struct field by field.
   ([GEN-4][generics], [GEN-5][generics]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
+- In `positive_fills`, the callback returns the fill count or null.
+  Its two returns give `transform` an `i64?` result ([FN-17c][functions], [CTRL-10][control]).
 - The helper `latest<C>` reads the last element of a list with
   `getitem_(batch, -1)`, even though the module declares a generic candidate
   that returns zero ([GEN-7][generics], [GEN-19][generics]).
@@ -817,6 +819,19 @@ impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
 
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 
+const fn positive_fills(fills: i64) -> i64? {
+    let count = transform(fn(n) {
+        if n > 0 { return n }
+        return null
+    }, fills)
+    return count
+}
+
+test only_positive_fills_have_a_count {
+    assert positive_fills(3) == 3
+    assert positive_fills(0) == null
+}
+
 fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
     let lots = if active_batch(batch) { fills }
     return transform(neg_, lots)
@@ -922,6 +937,7 @@ passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type
 passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
 passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
 passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
+passed   executable  examples.generic_stats::only_positive_fills_have_a_count
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::begins_batches_with_the_first_reading
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills

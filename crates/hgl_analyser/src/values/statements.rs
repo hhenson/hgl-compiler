@@ -16,16 +16,16 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::Typer;
 use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
+use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
-use super::fit::{may_be_float, widen_tail};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{held_type, ordinary_place, struct_with_a_window};
 use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
 use crate::hir::{
-    BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, Value,
-    ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
+    BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, ValueCategory,
+    walk_statement_nodes, walk_statement_nodes_mut,
 };
 use crate::program::{Binding, DeclarationKind, Injectable, LocalKind};
 use crate::program_tables::Entry;
@@ -60,24 +60,6 @@ fn bare_return(at: Location, result: &Type) -> Diagnostic {
         format!("this returns no value, and the function's result is `{result}`"),
         "FN-7",
     )
-}
-
-/// True for a `null` whose place gives it no type: one written alone, or
-/// where every path of a block or an `if` that gives a value gives one
-/// (CTRL-10).
-fn null_alone(value: &Expr) -> bool {
-    /// Whether a null is given, or `None` where another value is.
-    fn null(value: &Expr) -> Option<bool> {
-        match &value.kind {
-            ExprKind::Literal(Value::Null) => Some(true),
-            ExprKind::Block { value, .. } => value.as_deref().map_or(Some(false), null),
-            ExprKind::If {
-                then, otherwise, ..
-            } => Some(null(then)? | otherwise.as_deref().map_or(Some(false), null)?),
-            _ => None,
-        }
-    }
-    value.ty == Type::Unknown && null(value) == Some(true)
 }
 
 /// The `return` of a null the nullable `ty` gives a type.
@@ -150,7 +132,7 @@ fn widen_returns(body: &mut [Stmt], ty: &Type) {
             value: Some(value), ..
         }) = node
         {
-            if null_alone(value) {
+            if null_alone(value).is_some() {
                 typed(value, ty);
             } else {
                 widen_tail(value, ty);
@@ -317,7 +299,7 @@ impl<'a> Typer<'a> {
         fill_returned_tuples(body);
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
-        let mut null = None;
+        let mut nulls = NullReturns::default();
         walk_statement_nodes(body, &mut |node| {
             let Node::Statement(Stmt::Return { value, at }) = node else {
                 return;
@@ -326,8 +308,7 @@ impl<'a> Typer<'a> {
                 bare.push(*at);
                 return;
             };
-            if null_alone(value) {
-                null.get_or_insert(value.at);
+            if nulls.record(value) {
                 return;
             }
             let mut value = value.clone();
@@ -349,6 +330,7 @@ impl<'a> Typer<'a> {
                 *earlier = value;
             }
         });
+        let null = nulls.site();
         if let Some(null) = null {
             match &mut given {
                 Some(given) => {
@@ -357,10 +339,9 @@ impl<'a> Typer<'a> {
                         widen_returns(body, &given.ty);
                     }
                 }
-                None if *result == Type::Unknown => {
+                None => {
                     self.results.diagnostics.emit(null_context(null));
                 }
-                None => {}
             }
         }
         let Some(given) = given else {
@@ -418,7 +399,9 @@ impl<'a> Typer<'a> {
             }
             // A null written there is one of the `return`s that settle
             // the result ([`Typer::given_result`]).
-            Outcome::Null if value_use == ValueUse::Inferred && null_alone(&value) => {
+            Outcome::Null
+                if value_use == ValueUse::Inferred && null_site(&value, false).is_some() =>
+            {
                 self.flow.record_return();
                 Stmt::Return {
                     value: Some(value),
@@ -729,7 +712,7 @@ impl<'a> Typer<'a> {
         if self.env.anonymous.is_some()
             && !whole(result)
             && !whole(&value.ty)
-            && !null_alone(value)
+            && null_alone(value).is_none()
             && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
         {
             self.report_missing_context(node, result, (&[], &[]), (reported, false));

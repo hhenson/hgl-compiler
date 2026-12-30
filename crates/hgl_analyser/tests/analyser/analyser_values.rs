@@ -19,6 +19,7 @@ mod is_tests;
 mod left_out_offsets;
 mod lifted_ties;
 mod negative_indices;
+mod nullable_callbacks;
 mod nullable_comparisons;
 mod operator_symbols;
 mod pack_slices;
