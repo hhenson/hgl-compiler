@@ -2,6 +2,7 @@ module demo.map_over_sets
 
 # A map that splits a set: each child reads the member under its own key
 # (MAP-1, MAP-2, hgl-compiler#4519).
+# eval-run: compiler, 17 tests: Hgraph dictionary of its members that a split set is wired as #4519
 
 fn price(id: str) -> f64 { when { return convert<f64>(len(id)) } }
 
@@ -125,7 +126,7 @@ struct Pair {
     first: i64
     second: i64
 }
-fn total(pair: Pair) -> i64 { when { return pair.first + pair.second } }
+fn total(pair: Pair) -> i64 { when all_valid(pair) { return pair.first + pair.second } }
 fn product(pair: atomic<Pair>) -> i64 { when { return pair.first * pair.second } }
 fn totals(wanted: set<Pair>) -> dict<Pair, i64> => map(total, wanted)
 fn products(wanted: set<Pair>) -> dict<Pair, i64> => map(product, wanted)

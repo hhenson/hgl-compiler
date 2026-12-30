@@ -499,7 +499,7 @@ fn a_map_splits_a_set_for_its_member() {
 struct Pair { first: i64 }
 fn price(id: str) -> i64 { when { return 1 } }
 fn worth(pair: atomic<Pair>) -> i64 { when { return 1 } }
-fn sized(id: str?, size: i64) -> i64 { when valid([]) { return 1 } }
+fn sized(id: str?, size: i64?) -> i64 { when valid([]) { return 1 } }
 fn after(all: set<i64>, key: str, id: str) { when { debug_print("{}", id) } }
 fn plain(wanted: set<str>) -> dict<str, i64> => map(price, wanted)
 fn atomics(wanted: set<Pair>) -> dict<Pair, i64> => map(worth, wanted)
