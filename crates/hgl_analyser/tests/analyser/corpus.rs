@@ -224,11 +224,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-3c: a binding must make every term of a `requires` true (#2415), and one from a type that names the caller's parameter (#2398)",
     ),
     (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_integer_literals",
-        "GEN-5h: a literal given to a constructor (#2277)",
-    ),
-    (
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",

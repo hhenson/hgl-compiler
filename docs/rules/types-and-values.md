@@ -67,6 +67,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine checks date, time, datetime, civil datetime and duration layouts against their scalar domains. Zoned values remain open.
+- The same datetime range applies to clock estimates and dated wall-clock
+  wakes (CAP-3, CAP-4, CAP-8).
 
 ## TYPE-3
 
@@ -284,7 +286,9 @@ hgraph: partial
   boxed `Type` values work with `any::text()`.
 - `by_value` excludes `any`; `configuration::direct` excludes `any`;
   `nodes::holds_f64` treats `any` as potentially holding `f64`.
-- Left: custom `eq_` inside boxed structs, `format` of `any`, and temporal
+- Boxing refuses a struct whose equality of two operands selects a program
+  candidate, including through collection keys and members (OPS-2, #2083).
+- Left: dispatch to custom `eq_` inside boxed structs, `format` of `any`, and temporal
   `any` / `any?` / `atomic<any>` / `rolling_window<any>` / keyed `any`.
 
 ## TYPE-9
@@ -731,6 +735,11 @@ hgraph: partial
 - An invalid or null nullable struct needs a complete delta to publish a
   present value. A partial delta that sets a field fails, and a delta that
   sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).
+- The runtime reads a keyed nullable struct or tuple whole and packs its
+  payload through hgraph's value adapter. A partial struct delta uses the
+  entry's held fields, including those written earlier in the same evaluation
+  (TYPE-14, TYPE-16, TIME-7, #3229). The emitter still declines these
+  dictionary entries.
 - Left: a nullable of a struct with an optional struct field or a list field
   (at any depth, including behind an atomic field), a graph's null test of a
   `Quote?` connection and its comparison of two are declined (#965, #1234).
@@ -745,11 +754,13 @@ analyser: partial
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)
 - Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value` (`delta<V>?`), an `atomic<W?>`'s `value` (`W?`), a struct's one for each field and `removed` (`set<str>`), but where a field has that name, a tuple's `updated` (a tuple of each position's delta under a `?`) and `removed` (`set<i64>`); none is assigned (`binding.immutable`)
 - It is constructed by them, by name, each a value of the property's type; a name that is none and one given twice are rejected (`delta.argument_name`, `delta.duplicate_argument`)
+- A constructor whose delta shape depends on a generic operand keeps its symbolic type in the declaration. Each instance checks the constructor against the substituted operand (TYPE-16d, GEN-7).
 - A generic graph instance fills inferred types inside a retained `delta<T>` wrapper, derives a property's type from its settled base and fits a constructor's property value (GEN-7, EXPR-5, EXPR-7).
 - A delta that is another type the language has, a scalar's, a non-nullable atomic's or a non-nullable window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
 - A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
+- A set member, dictionary key or list position that a generic value parameter supplies is checked for overlap in each instance (TYPE-16h, GEN-7l).
 - A tuple of the type of `updated`, written out or held, is taken where the tuple's delta is expected, with nothing removed: a widening (GEN-5d). A `tuple<A, B>` itself is not (TYPE-16d)
 - A constant name in a struct's `removed` that is no field is `member.unknown`, a constant position in a tuple's outside it `delta.index_bounds`, and either beside a value that cannot be null `delta.overlap` (TYPE-16i). One that a generic value parameter gives is judged in each instance (GEN-7)
 
@@ -763,6 +774,7 @@ hgraph: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
+- A distinct delta value travels whole on one endpoint (TYPE-16b), including as a struct field or as the payload of a nullable connection. Its own delta is the value it holds.
 - Publishing a struct's or a tuple's delta takes the value of each part in `removed`. A name that is no field fails with `value.no_field`, and a position outside the tuple with `value.index_out_of_range` (TYPE-16i). One that is not valid is left as it is (TYPE-16h). What a read of one names is under END-3.
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).

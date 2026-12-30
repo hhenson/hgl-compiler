@@ -712,6 +712,28 @@ pub fn body<'a>(checked: &'a Checked, name: &str) -> &'a Body {
 /// and parameter types; `lifted` before one a lifted call selects.
 pub fn selected(checked: &Checked, function: &str) -> Vec<String> {
     let mut found = Vec::new();
+    visit_selected(checked, function, |candidate, signature, lifted| {
+        let parameters: Vec<String> = signature
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty.to_string())
+            .collect();
+        found.push(format!(
+            "{}{}({})",
+            if lifted { "lifted " } else { "" },
+            candidate.name,
+            parameters.join(", ")
+        ));
+    });
+    found
+}
+
+/// Visits each selected candidate declaration, its signature and whether its call is lifted.
+pub fn visit_selected(
+    checked: &Checked,
+    function: &str,
+    mut visit: impl FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
+) {
     walk_statement_nodes(&body(checked, function).statements, &mut |node| {
         let Node::Expression(Expr {
             kind:
@@ -734,19 +756,8 @@ pub fn selected(checked: &Checked, function: &str) -> Vec<String> {
         let Detail::Callable(signature) = &unit.details[*declaration] else {
             return;
         };
-        let parameters: Vec<String> = signature
-            .parameters
-            .iter()
-            .map(|parameter| parameter.ty.to_string())
-            .collect();
-        found.push(format!(
-            "{}{}({})",
-            if *lifted { "lifted " } else { "" },
-            unit.declarations[*declaration].name,
-            parameters.join(", ")
-        ));
+        visit(&unit.declarations[*declaration], signature, *lifted);
     });
-    found
 }
 
 /// The generic arguments of each call of the function or the candidate
