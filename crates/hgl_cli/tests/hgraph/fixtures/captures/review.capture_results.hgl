@@ -1,0 +1,674 @@
+module review.capture_results
+
+# ERR-7, FN-16, TIME-10, END-10 (#2111): `.value` of a `capture` passes on the
+# designation that the call returns. A reader that saves it keeps the bid
+# where the quote moves to the ask, and an ordinary reader follows the quote.
+
+fn quote(side: i64, bid: i64, ask: i64) -> ref i64 {
+    when modified(side) && valid([]) {
+        if side == 1 { return bid }
+        if side == 2 { return ask }
+    }
+}
+
+fn remember(take: bool, ref price: i64) -> ref i64 {
+    when modified(take) { return price }
+}
+
+fn report(saved: i64, current: i64) -> tuple<i64, i64> {
+    when { return (saved, current) }
+}
+
+fn prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(quote, side, bid, ask)
+    let saved = remember(take, seen.value)
+    return report(saved, seen.value)
+}
+
+test both { assert eval prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+# Without the capture the readers see the same.
+fn uncaptured(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = quote(side, bid, ask)
+    return report(remember(take, seen), seen)
+}
+
+test control { assert eval uncaptured([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+# A move between equal prices is still a move.
+test equal_prices {
+    assert eval prices([0, 1, 2, _], [7, _, _, 9], [7, _, _, 12], [_, true, _, _]) == [_, (7, 7), (7, 7), (9, 12)]
+    assert eval uncaptured([0, 1, 2, _], [7, _, _, 9], [7, _, _, 12], [_, true, _, _]) == [_, (7, 7), (7, 7), (9, 12)]
+}
+
+# A graph that returns the connection.
+fn forwarded(side: i64, bid: i64, ask: i64) -> i64 {
+    let price = quote(side, bid, ask)
+    return price
+}
+
+fn forwarded_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(forwarded, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+test through_a_graph { assert eval forwarded_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+# An instance of a generic function.
+fn choose<T>(side: i64, bid: T, ask: T) -> ref T {
+    when modified(side) && valid([]) {
+        if side == 1 { return bid }
+        if side == 2 { return ask }
+    }
+}
+
+fn generic_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(choose, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+test through_an_instance { assert eval generic_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+# An argument that the captured graph returns.
+fn same(price: i64) -> i64 => price
+
+fn argument_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(same, quote(side, bid, ask))
+    return report(remember(take, seen.value), seen.value)
+}
+
+test a_returned_argument { assert eval argument_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+# A capture inside a capture, of a node and of a returned argument.
+fn inner(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture(quote, side, bid, ask)
+    return seen.value
+}
+
+fn nested_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(inner, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn inner_same(price: i64) -> i64 {
+    let seen = capture(same, price)
+    return seen.value
+}
+
+fn nested_argument(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(inner_same, quote(side, bid, ask))
+    return report(remember(take, seen.value), seen.value)
+}
+
+# ERR-8: a written restart option leaves the designation as it is.
+fn inner_kept(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: true}(quote, side, bid, ask)
+    return seen.value
+}
+
+fn nested_kept(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture{restart: false}(inner_kept, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+test a_written_restart_option { assert eval nested_kept([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+test nested_captures {
+    assert eval nested_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+    assert eval nested_argument([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+}
+
+# A graph that reads the price in an ordinary node returns that node's own
+# connection, which a saved reader goes on following.
+fn copied(price: i64) -> i64 { when { return price } }
+fn copied_quote(side: i64, bid: i64, ask: i64) -> i64 => copied(quote(side, bid, ask))
+
+fn copied_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(copied_quote, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+test an_ordinary_node_makes_a_new_connection { assert eval copied_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (11, 11), (12, 12)] }
+
+# ERR-8: what the part wrote before it failed in the same pass stands.
+fn quote_then_fail(side: i64, bid: i64, ask: i64) -> ref i64 {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid([]) {
+        if side == 1 { out = bid }
+        if side == 2 { out = ask }
+        share = 10 // (side - 2)
+    }
+}
+
+fn failed_prices(side: i64, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(quote_then_fail, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+test a_write_before_a_failure { assert eval failed_prices([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)] }
+
+# TIME-10: no reference before the first write, one whose target has no price
+# yet, and none again after a withdrawal.
+fn present(probe: i64, ref price: i64) -> bool {
+    when modified(probe) && valid([]) { return valid(price) }
+}
+
+fn pick(side: i64, bid: i64) -> ref i64 {
+    inject out
+    when modified(side) && valid([]) {
+        if side == 1 { return bid }
+        if side == 2 { invalidate(out) }
+    }
+}
+
+fn presence(probe: i64, side: i64, bid: i64) -> bool {
+    let seen = capture(pick, side, bid)
+    return present(probe, seen.value)
+}
+
+test presence_of_the_reference {
+    assert eval presence([1, 2, 3], [_, 1, _], [_, _, 7]) == [false, true, true]
+    assert eval presence([1, 2, 3], [1, 2, 1], [7]) == [true, false, true]
+}
+
+# EXPR-7: an ordinary reader of a part of what is designated.
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn pick_pair(side: i64, a: Pair, b: Pair) -> ref Pair {
+    when modified(side) && valid([]) {
+        if side == 1 { return a }
+        if side == 2 { return b }
+    }
+}
+
+fn left_of(side: i64, a: Pair, b: Pair) -> i64 {
+    let seen = capture(pick_pair, side, a, b)
+    return copied(seen.value.left)
+}
+
+test a_part_of_the_designated_pair { assert eval left_of([1, 2], [Pair(left: 1, right: 2)], [Pair(left: 3, right: 4)]) == [1, 3] }
+
+# A captured graph that returns a part of its argument. A saved reader keeps
+# the part of the pair it saved.
+fn left(p: Pair) -> i64 => p.left
+
+fn left_prices(side: i64, a: Pair, b: Pair, take: bool) -> tuple<i64, i64> {
+    let seen = capture(left, pick_pair(side, a, b))
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn left_uncaptured(side: i64, a: Pair, b: Pair, take: bool) -> tuple<i64, i64> {
+    let seen = left(pick_pair(side, a, b))
+    return report(remember(take, seen), seen)
+}
+
+test a_returned_part {
+    assert eval left_uncaptured(
+        [1, _, 2, _], [Pair(left: 7, right: 0), _, _, delta<Pair>(left: 9)],
+        [Pair(left: 11, right: 0)], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval left_prices(
+        [1, _, 2, _], [Pair(left: 7, right: 0), _, _, delta<Pair>(left: 9)],
+        [Pair(left: 11, right: 0)], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
+# ERR-8: once stopped for good, a graph that returns an ordinary argument
+# leaves `.value` as it was, whatever that argument does next.
+fn check_limit(price: i64, limit: i64) {
+    state share: i64 = 0
+    when { share = 10 // (limit - price) }
+}
+
+fn watched(price: i64, limit: i64) -> i64 {
+    check_limit(price, limit)
+    return price
+}
+
+fn stopped_prices(price: i64, limit: i64) -> i64 {
+    let seen = capture{restart: false}(watched, price, limit)
+    return seen.value
+}
+
+test a_stopped_graph_keeps_its_last_value { assert eval stopped_prices([7, _, 9, 10], [8, 7, _, _]) == [7] }
+
+# So does a reader that saved it by reference: an ordinary argument is no
+# reference that the call returned.
+fn stopped_saved(price: i64, limit: i64, take: bool) -> i64 {
+    let seen = capture{restart: false}(watched, price, limit)
+    return copied(remember(take, seen.value))
+}
+
+test a_saved_ordinary_argument_keeps_the_last_value { assert eval stopped_saved([7, _, 9, 10], [8, 7, _, _], [true]) == [7] }
+
+# ERR-8: a value restarts the part, and a move of its designation to a price that
+# is not there yet does not.
+fn check_share(n: i64) {
+    state share: i64 = 0
+    when { share = 10 // n }
+}
+
+fn shared(price: i64, n: i64) -> i64 {
+    check_share(n)
+    return price
+}
+
+fn share_error(side: i64, bid: i64, ask: i64, n: i64) -> str {
+    let seen = capture(shared, quote(side, bid, ask), n)
+    return code_of(seen.error)
+}
+
+test a_new_designation_alone_does_not_restart {
+    assert eval share_error([1, 2, _], [7], [_, _, 9], [0]) ==
+        ["numeric.division_by_zero", _, "numeric.division_by_zero"]
+}
+
+# The same in a branch that stays selected.
+fn stopped_inside(on: bool, price: i64, limit: i64) -> i64 =>
+    if on { stopped_prices(price, limit) } else { 0 }
+
+test a_stopped_graph_in_a_branch_keeps_its_last_value { assert eval stopped_inside([true], [7, _, 9, 10], [8, 7, _, _]) == [7] }
+
+# CTRL-2: an argument given straight back is there as the branch opens, whether
+# it ticks in that cycle or was held from before, also through another capture.
+fn passed_inside(on: bool, price: i64) -> i64 {
+    return if on {
+        let seen = capture(same, price)
+        seen.value
+    } else { 0 }
+}
+
+fn passed_inside_nested(on: bool, price: i64) -> i64 {
+    return if on {
+        let seen = capture(inner_same, price)
+        seen.value
+    } else { 0 }
+}
+
+test a_returned_argument_in_a_branch {
+    assert eval passed_inside([true], [7, _, 8]) == [7, _, 8]
+    assert eval passed_inside([false, true, _], [7, _, 8]) == [0, 7, 8]
+    assert eval passed_inside_nested([false, true, _], [7, _, 8]) == [0, 7, 8]
+}
+
+# CTRL-13: a temporal selection in the captured graph. A saved reader keeps the
+# bid, an ordinary one follows the branch, and a change of branch that gives the
+# same connection still ticks.
+fn switched(side: bool, bid: i64, ask: i64) -> i64 => if side { bid } else { ask }
+
+fn switched_prices(side: bool, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(switched, side, bid, ask)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn switched_uncaptured(side: bool, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = switched(side, bid, ask)
+    return report(remember(take, seen), seen)
+}
+
+fn switched_same(side: bool, bid: i64) -> i64 {
+    let seen = capture(switched, side, bid, bid)
+    return seen.value
+}
+
+test a_selection_inside {
+    assert eval switched_uncaptured([true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+    assert eval switched_prices([true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+    assert eval switched_same([true, false, false], [7]) == [7, 7, _]
+}
+
+# CTRL-13: the same of a selection given as an argument that is returned, whole,
+# through another capture, or in part.
+fn passed_same(side: bool, bid: i64) -> i64 {
+    let seen = capture(same, switched(side, bid, bid))
+    return seen.value
+}
+
+fn passed_nested(side: bool, bid: i64) -> i64 {
+    let seen = capture(inner_same, switched(side, bid, bid))
+    return seen.value
+}
+
+fn passed_part(side: bool, p: Pair) -> i64 {
+    let seen = capture(left, if side { p } else { p })
+    return seen.value
+}
+
+fn passed_prices(side: bool, bid: i64, ask: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(same, switched(side, bid, ask))
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn passed_part_prices(side: bool, a: Pair, b: Pair, take: bool) -> tuple<i64, i64> {
+    let seen = capture(left, if side { a } else { b })
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn passed_part_uncaptured(side: bool, a: Pair, b: Pair, take: bool) -> tuple<i64, i64> {
+    let seen = left(if side { a } else { b })
+    return report(remember(take, seen), seen)
+}
+
+test a_saved_part_of_a_selection {
+    assert eval passed_part_uncaptured(
+        [true, _, false, _], [Pair(left: 7, right: 0), _, _, delta<Pair>(left: 9)],
+        [Pair(left: 11, right: 0)], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval passed_part_prices(
+        [true, _, false, _], [Pair(left: 7, right: 0), _, _, delta<Pair>(left: 9)],
+        [Pair(left: 11, right: 0)], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
+test a_selection_as_an_argument {
+    assert eval passed_same([true, false, false], [7]) == [7, 7, _]
+    assert eval passed_nested([true, false, false], [7]) == [7, 7, _]
+    assert eval passed_part([true, false, false], [Pair(left: 7, right: 0)]) == [7, 7, _]
+    assert eval passed_prices([true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, (7, 7), (8, 11), (9, 12)]
+}
+
+# CTRL-13, FN-16: an ordinary and a `ref` reader of one `.value`, inside a
+# branch or another capture. The first gets each sample, also of the same
+# connection, and the second the designation.
+fn either(ref saved: i64, current: i64) -> i64 { when modified(current) { return current } }
+fn either_of(price: i64) -> i64 => either(price, price)
+
+fn mixed_inside(show: bool, side: bool, bid: i64) -> i64 {
+    let seen = capture(switched, side, bid, bid)
+    let x = seen.value
+    return if show { either(x, x) } else { -1 }
+}
+
+fn mixed_fields(show: bool, side: bool, bid: i64) -> i64 {
+    let seen = capture(switched, side, bid, bid)
+    return if show { either(seen.value, seen.value) } else { -1 }
+}
+
+fn mixed_graph(show: bool, side: bool, bid: i64) -> i64 {
+    let seen = capture(switched, side, bid, bid)
+    return if show { either_of(seen.value) } else { -1 }
+}
+
+fn mixed_capture(side: bool, bid: i64) -> i64 {
+    let seen = capture(switched, side, bid, bid)
+    let again = capture(either_of, seen.value)
+    return again.value
+}
+
+fn mixed_apart(show: bool, side: bool, bid: i64, take: bool) -> i64 {
+    let seen = capture(switched, side, bid, bid)
+    return if show { copied(seen.value) } else { remember(take, seen.value) }
+}
+
+test mixed_readers_get_each_sample {
+    assert eval mixed_inside([true], [true, false], [7]) == [7, 7]
+    assert eval mixed_fields([true], [true, false], [7]) == [7, 7]
+    assert eval mixed_graph([true], [true, false], [7]) == [7, 7]
+    assert eval mixed_capture([true, false], [7]) == [7, 7]
+    assert eval mixed_apart([true], [true, false], [7], [true]) == [7, 7]
+}
+
+fn joined(saved: i64, current: i64) -> i64 { when { return 100 * saved + current } }
+fn joined_of(take: bool, price: i64) -> i64 => joined(remember(take, price), price)
+
+fn joined_inside(show: bool, side: bool, bid: i64, ask: i64, take: bool) -> i64 {
+    let seen = capture(switched, side, bid, ask)
+    let x = seen.value
+    return if show { joined(remember(take, x), x) } else { -1 }
+}
+
+fn joined_graph(show: bool, side: bool, bid: i64, ask: i64, take: bool) -> i64 {
+    let seen = capture(switched, side, bid, ask)
+    return if show { joined_of(take, seen.value) } else { -1 }
+}
+
+fn joined_capture(side: bool, bid: i64, ask: i64, take: bool) -> i64 {
+    let seen = capture(switched, side, bid, ask)
+    let again = capture(joined_of, take, seen.value)
+    return again.value
+}
+
+test mixed_readers_keep_the_designation {
+    assert eval joined_inside([true], [true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, 707, 811, 912]
+    assert eval joined_graph([true], [true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, 707, 811, 912]
+    assert eval joined_capture([true, _, false, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _]) == [_, 707, 811, 912]
+}
+
+# EXPR-7: an element at a live index. A saved reader keeps the position.
+fn element(xs: list<i64, 2>, at: i64) -> i64 => xs[at]
+
+fn element_prices(xs: list<i64, 2>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(element, xs, at)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn element_uncaptured(xs: list<i64, 2>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = element(xs, at)
+    return report(remember(take, seen), seen)
+}
+
+test an_element_at_a_live_index {
+    assert eval element_uncaptured(
+        [[7, 11], _, _, delta<list<i64, 2>>(updated: {0: 9})], [0, _, 1, _], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval element_prices(
+        [[7, 11], _, _, delta<list<i64, 2>>(updated: {0: 9})], [0, _, 1, _], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
+# EXPR-7, CTRL-13: the same of a selection of two lists, and of an element read
+# from `.value` outside the capture. A saved reader keeps the first list's.
+fn element_selected(side: bool, a: list<i64, 2>, b: list<i64, 2>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(element, if side { a } else { b }, at)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn element_selected_uncaptured(side: bool, a: list<i64, 2>, b: list<i64, 2>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = element(if side { a } else { b }, at)
+    return report(remember(take, seen), seen)
+}
+
+fn pick_list(side: bool, a: list<i64, 2>, b: list<i64, 2>) -> ref list<i64, 2> {
+    when modified(side) && valid([]) {
+        if side { return a }
+        return b
+    }
+}
+
+fn element_outside(side: bool, a: list<i64, 2>, b: list<i64, 2>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(pick_list, side, a, b)
+    let price = seen.value[at]
+    return report(remember(take, price), price)
+}
+
+test a_saved_element_of_a_selection {
+    assert eval element_selected_uncaptured(
+        [true, _, false, _], [[7, 0], _, _, delta<list<i64, 2>>(updated: {0: 9})], [[11, 0]], [0], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval element_selected(
+        [true, _, false, _], [[7, 0], _, _, delta<list<i64, 2>>(updated: {0: 9})], [[11, 0]], [0], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval element_outside(
+        [true, _, false, _], [[7, 0], _, _, delta<list<i64, 2>>(updated: {0: 9})], [[11, 0]], [0], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
+# GEN-21: and of growing lists, at an index from the end. The saved reader keeps
+# the position it saved as its list grows. The ordinary one moves to the new end.
+fn position(xs: list<i64>, at: i64) -> i64 => xs[at]
+
+fn last_selected(side: bool, a: list<i64>, b: list<i64>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = capture(position, if side { a } else { b }, at)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn last_selected_uncaptured(side: bool, a: list<i64>, b: list<i64>, at: i64, take: bool) -> tuple<i64, i64> {
+    let seen = position(if side { a } else { b }, at)
+    return report(remember(take, seen), seen)
+}
+
+test a_saved_element_of_a_growing_list {
+    assert eval last_selected_uncaptured(
+        side: [true, _, false, _, _, _],
+        a: [[1, 7], _, _, delta<list<i64>>(updated: [1: 9]), delta<list<i64>>(updated: [2: 5]), delta<list<i64>>(updated: [1: 8])],
+        b: [[11], _, _, _, _, delta<list<i64>>(updated: [1: 12])],
+        at: [-1], take: [_, true, _, _, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11), _, (8, 12)]
+    assert eval last_selected(
+        side: [true, _, false, _, _, _],
+        a: [[1, 7], _, _, delta<list<i64>>(updated: [1: 9]), delta<list<i64>>(updated: [2: 5]), delta<list<i64>>(updated: [1: 8])],
+        b: [[11], _, _, _, _, delta<list<i64>>(updated: [1: 12])],
+        at: [-1], take: [_, true, _, _, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11), _, (8, 12)]
+}
+
+# IDX-6: and of an entry at a live key.
+fn entry(book: dict<str, i64>, name: str) -> i64 => book[name]
+
+fn entry_selected(side: bool, a: dict<str, i64>, b: dict<str, i64>, name: str, take: bool) -> tuple<i64, i64> {
+    let seen = capture(entry, if side { a } else { b }, name)
+    return report(remember(take, seen.value), seen.value)
+}
+
+fn entry_selected_uncaptured(side: bool, a: dict<str, i64>, b: dict<str, i64>, name: str, take: bool) -> tuple<i64, i64> {
+    let seen = entry(if side { a } else { b }, name)
+    return report(remember(take, seen), seen)
+}
+
+test a_saved_entry_of_a_selection {
+    assert eval entry_selected_uncaptured(
+        [true, _, false, _], [{"x": 7}, _, _, {"x": 9}], [{"x": 11}], ["x"], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval entry_selected(
+        [true, _, false, _], [{"x": 7}, _, _, {"x": 9}], [{"x": 11}], ["x"], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
+# ERR-8, END-4: a withdrawal in the pass that fails stands as well.
+fn withdraw_then_fail(side: i64, bid: i64) -> ref i64 {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid([]) {
+        if side == 1 { out = bid }
+        if side == 2 { invalidate(out) }
+        share = 10 // (side - 2)
+    }
+}
+
+fn failed_presence(probe: i64, side: i64, bid: i64) -> bool {
+    let seen = capture(withdraw_then_fail, side, bid)
+    return present(probe, seen.value)
+}
+
+test a_withdrawal_before_a_failure { assert eval failed_presence([1, 2], [1, 2], [7]) == [true, false] }
+
+# The second attempt fails too, and is removed. What it designated outside
+# itself is still there.
+fn price_at(probe: i64, price: i64) -> i64 {
+    when modified(probe) && valid([]) {
+        if valid(price) { return price }
+        return -1
+    }
+}
+
+fn retired_price(probe: i64, side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture(quote_then_fail, side, bid, ask)
+    return price_at(probe, seen.value)
+}
+
+test a_removed_attempt_leaves_its_designation { assert eval retired_price([_, _, 1], [2, 2], [7], [11]) == [_, _, 11] }
+
+# What it designated inside itself is gone with it, and `.value` keeps the price.
+fn own_quote(side: i64, bid: i64, ask: i64) -> i64 =>
+    quote_then_fail(side, copied(bid), copied(ask))
+
+fn retired_own_price(probe: i64, side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture(own_quote, side, bid, ask)
+    return price_at(probe, seen.value)
+}
+
+test a_removed_attempt_leaves_its_last_value { assert eval retired_own_price([_, _, 1], [2, 2], [7], [11]) == [_, _, 11] }
+
+# TIME-10: a `ref` parameter that holds no reference, returned, publishes the
+# empty designation, and the reader of the saved price has none from then on.
+fn saved_price(take: bool, side: i64, bid: i64) -> i64 {
+    let seen = capture(remember, take, pick(side, bid))
+    return copied(seen.value)
+}
+
+test an_empty_designation {
+    assert eval saved_price([_, true, _, true, _], [1, _, 2, _, _], [1, _, _, _, 5]) == [_, 1, _, _, _]
+}
+
+# The same designation written again does not wake a follower of it.
+fn noticed(ref price: i64) -> bool { when modified(price) { return valid(price) } }
+
+fn notices(side: i64, bid: i64, ask: i64) -> bool {
+    let seen = capture(quote, side, bid, ask)
+    return noticed(seen.value)
+}
+
+test a_repeated_designation { assert eval notices([1, 1, 2, 2], [7, 8, _, _], [11, _, _, 12]) == [true, _, true, _] }
+
+# ERR-7, CTRL-2 (#2134): a branch reads one or both connections of a capture
+# made outside it. The capture runs on while no branch reads it.
+fn divide(x: i64) -> i64 { when { return 12 // x } }
+fn code_of(e: error) -> str { when { return e.code } }
+
+fn priced(show: bool, x: i64) -> i64 {
+    let a = capture(divide, x)
+    return if show { a.value } else { -1 }
+}
+
+fn fault(show: bool, x: i64) -> str {
+    let a = capture(divide, x)
+    let picked = if show { a.error }
+    return code_of(picked)
+}
+
+fn fault_inside(show: bool, x: i64) -> str {
+    let a = capture(divide, x)
+    return if show { code_of(a.error) } else { "hidden" }
+}
+
+test price_held_on_entry { assert eval priced(show: [false, true, _, false], x: [2, _, 4]) == [-1, 6, 3, -1] }
+
+test error_held_on_entry {
+    assert eval fault(show: [false, true, _, false], x: [0, _, 0]) ==
+        [_, "numeric.division_by_zero", "numeric.division_by_zero"]
+}
+
+test error_read_inside { assert eval fault_inside(show: [false, true], x: [0]) == ["hidden", "numeric.division_by_zero"] }
+
+fn both_of(held: i64, failed: error) -> i64 {
+    when valid(held, failed) { return held }
+}
+
+fn both_fields(show: bool, x: i64) -> i64 {
+    let a = capture(divide, x)
+    return if show { both_of(a.value, a.error) } else { -1 }
+}
+
+fn in_two_branches(show: bool, more: bool, x: i64) -> i64 {
+    let a = capture(divide, x)
+    return if show {
+        if more { a.value } else { -2 }
+    } else { -1 }
+}
+
+test both_fields_of_one_capture { assert eval both_fields(show: [false, _, true], x: [2, 0]) == [-1, _, 6] }
+test a_branch_in_a_branch { assert eval in_two_branches(show: [false, true, _], more: [false, _, true], x: [2]) == [-1, -2, 6] }
+
+# A `ref` reader in the branch takes the designation the call returned.
+fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
+    let seen = capture(quote, side, bid, ask)
+    return if show { remember(take, seen.value) } else { -1 }
+}
+
+test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
+
+# eval-run: compiler, 38 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)

@@ -287,6 +287,19 @@ fn argument_selected(p: f64, q: f64, b: bool, c: bool) {
             p } else { p })
     }
 }
+fn argument_ordinary(p: f64, q: f64, b: bool) {
+    if b { after(p, p) } else { after(q, p) }
+}
+fn argument_apart(p: f64, q: f64, b: bool) {
+    if b { ordinary(q) } else { kept(q) }
+}
+fn ordinary(x: f64) {
+    when valid(x) { }
+}
+fn argument_graph(p: f64, b: bool) {
+    if b { twice(p) }
+}
+fn twice(p: f64) { after(p, p) }
 fn argument_inner(p: f64, q: f64, b: bool, const n: i64) {
     var z = p
     if b {
@@ -342,8 +355,9 @@ fn replaced(p: P, q: P, v: f64, b: bool, const n: i64) {
 "#,
     )]);
     for (name, index, preserved, projected) in [
-        // ERR-12: a refined local is the connection it names.
-        ("refined", 0, &["p"][..], &[][..]),
+        // ERR-12: a refined local is the connection it names. CTRL-13: the test
+        // for null is an ordinary reader of it.
+        ("refined", 0, &["p"][..], &["p"][..]),
         // The other member is read from what is replaced.
         ("placed", 1, &["t"], &["t"]),
         // What the returning arm assigns reaches nothing after it.
@@ -351,6 +365,11 @@ fn replaced(p: P, q: P, v: f64, b: bool, const n: i64) {
         ("argument", 1, &["z"], &[]),
         ("argument_one_arm", 1, &["z"], &[]),
         ("argument_selected", 1, &["z"], &[]),
+        // CTRL-13: an ordinary reader beside a reference one takes the value,
+        // directly, in one of the branches, or in a graph called there.
+        ("argument_ordinary", 0, &["p", "q"], &["p"]),
+        ("argument_apart", 0, &["q"], &["q"]),
+        ("argument_graph", 0, &["p"], &["p"]),
         ("argument_inner", 1, &["z"], &[]),
         ("argument_named", 1, &["q"], &[]),
         ("argument_returned", 1, &["z"], &[]),
