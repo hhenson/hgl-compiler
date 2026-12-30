@@ -6,6 +6,37 @@ use crate::common;
 
 use common::{body, call_generics, module, selected};
 
+/// GEN-2b.3, TYPE-10: the first argument fixes the list size for a
+/// repeated T, including a call read without an expected result type.
+#[test]
+fn an_argument_that_decided_an_unsized_list_rejects_a_fixed_list_in_value_code() {
+    let checked = module(
+        "const fn same<T>(a: T, b: T) -> T => a
+operator choose<T>(a: T, b: T) -> T
+impl const fn choose<T>(a: T, b: T) -> T => a
+const fn direct(xs: list<i64>, ys: list<i64, 1>) -> i64 {
+    let z = same(xs, ys)
+    return z[0]
+}
+const fn selected(xs: list<i64>, ys: list<i64, 1>) -> i64 {
+    let z = choose(xs, ys)
+    return z[0]
+}
+const fn written(xs: list<i64>, ys: list<i64, 1>) -> list<i64> => same<list<i64>>(xs, ys)
+const fn expected(xs: list<i64>, ys: list<i64, 1>) -> list<i64> => same(xs, ys)",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["type/type.mismatch", "operator/operator.no_candidate"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// TYPE-10: "an unsized parameter pattern can accept a fixed size". An
 /// operator's candidate over `list<T>`, written, spelled `unbounded`,
 /// generic, or over fixed elements, takes a fixed-size list: as an

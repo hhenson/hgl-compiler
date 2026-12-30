@@ -230,8 +230,11 @@ impl<'a> Typer<'a> {
         let written_here = places
             .written_pack
             .is_some_and(|(written, _)| declared.type_pack == Some(written));
-        let any_size =
-            declared.any_size || written_here && written_type.as_ref().is_some_and(takes_any_size);
+        // FN-17: a callback's declared inputs supply leading pack types.
+        // Keep their unsized list admission in value and const parameters.
+        let any_size = declared.any_size
+            || (written_here || declared.listed || declared.constant)
+                && written_type.as_ref().is_some_and(takes_any_size);
         let slot = Slot {
             ty,
             any_size,
