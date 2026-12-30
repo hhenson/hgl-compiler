@@ -1,4 +1,4 @@
-# eval-run: compiler, 5 tests: Hgraph registration of a struct whose dictionary leads back to it, which any graph that holds its parent realizes #4561
+# eval-run: compiler, 6 tests: Hgraph registration of a struct whose dictionary or list leads back to it, which any graph that holds its parent realizes #4561
 module given.own_kind
 
 # TYPE-6. A `Group` holds its own kind, and each graph below holds a `Shape`.
@@ -46,7 +46,7 @@ test dictionary_of_the_parent {
     assert eval main_area(shapes: [{"main": dot}, {"main": Group(area: 3.0, parts: {"dot": dot})}]) == [0.75, 3.0]
 }
 
-# TYPE-6. The same by way of a list, whose schema hgraph keeps.
+# TYPE-6. The same by way of a list.
 abstract struct Layer { depth: i64 }
 struct Sheet: Layer { }
 struct Stack: Layer {
@@ -59,4 +59,13 @@ fn depth_of(layer: atomic<Layer>) -> i64 {
 
 test list_of_its_own_kind {
     assert eval depth_of(layer: [Sheet(depth: 1), Stack(depth: 2, layers: [Sheet(depth: 1)])]) == [1, 2]
+}
+
+fn layer_count(stack: atomic<Stack>) -> i64 {
+    when { return len(stack.layers) }
+}
+
+test layers_of_a_stack {
+    let inner = Stack(depth: 1, layers: [Sheet(depth: 0)])
+    assert eval layer_count(stack: [Stack(depth: 0), Stack(depth: 2, layers: [Sheet(depth: 0), inner])]) == [0, 2]
 }

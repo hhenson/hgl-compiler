@@ -99,7 +99,7 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
 /// True where hgraph holds a value of the concrete struct `ty` whole, as the
 /// leaf of an abstract parent, though it is not [`bundled`]: a field of it is an
 /// atomic that no bundle has a schema for, an optional or a collection among
-/// them, `on: atomic<Instrument?>`, or it is a dictionary that leads back to the
+/// them, `on: atomic<Instrument?>`, or it is a collection that leads back to the
 /// struct, `parts: dict<str, atomic<Shape>>` ([`closes_cycle`]). `bundle_traits`
 /// writes the bundle of a struct with a parent all the same, that field as one
 /// opaque value (`hglrt::configured`), so an `atomic<S>` of it is one endpoint
@@ -1289,8 +1289,8 @@ impl Emitter<'_> {
                 // TYPE-18: a concrete leaf can carry ordinary-only fields
                 // through an atomic parent, without a delta of its own.
                 ty if !read.parents.is_empty() && program.holds_type_value(ty) == Ok(true) => None,
-                // TYPE-6: hgraph cannot realize the schema of a dictionary
-                // that leads back to this struct.
+                // TYPE-6: hgraph cannot hold a collection that leads back to
+                // this struct.
                 ty if closes_cycle(program, (self.module, index), &member.name, ty) => None,
                 // TYPE-3: apply the same member mapping to a parent's
                 // optional collection or tuple and its specialization.

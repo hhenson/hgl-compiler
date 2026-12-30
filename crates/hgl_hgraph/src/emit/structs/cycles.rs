@@ -4,13 +4,17 @@
 //! TYPE-6: a struct may hold its own kind as the entries of a dictionary,
 //! `struct Group: Shape { parts: dict<str, atomic<Shape>> = {:} }`. To hold a
 //! `Shape`, hgraph realizes each struct that inherits from it, and in `Group`
-//! meets `Shape` again. There it puts an owner, `Owned<Shape>`. It takes that
-//! owner for the `Shape` of a field, of an optional or of a growing list, whose
-//! schemas stay as declared. The schema of a map, though, it makes again from
-//! the parts it was given: `Map<str, Owned<Shape>>` is not the declared
-//! `Map<str, Shape>`, and the graph fails as it is built
-//! (`ValuePlanFactory::realized_composite_type_for`, hgraph 0.9.41). A set does
-//! the same, and a fixed list takes no owner.
+//! meets `Shape` again. There it puts an owner, `Owned<Shape>`, which no
+//! collection holds soundly (hgraph 0.9.41):
+//!
+//! * The schema of a map or a set it makes again from the parts it was given.
+//!   `Map<str, Owned<Shape>>` is not the declared `Map<str, Shape>`, and the
+//!   graph fails as it is built (`ValuePlanFactory::realized_composite_type_for`).
+//! * A growing list keeps its declared schema, but an element read from it has
+//!   the owner's schema, which `checked_as<Shape>` refuses. An element packed
+//!   while the graph is wired is refused by the owner itself, which then takes
+//!   only a `Shape` and no struct that inherits from it.
+//! * A fixed list takes no owner.
 //!
 //! Such a field is held as one opaque value (`hglrt::configured`), as an
 //! `atomic<Shape?>` field is, so hgraph does not look into it.
@@ -18,7 +22,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::{Argument, Detail, NamedKind, Program, StructType, Type};
-use hgl_lower::types::{ancestors, fields_of, fixed_list_size, inherited};
+use hgl_lower::types::{ancestors, fields_of, inherited};
 
 /// A struct's module and its position among that module's declarations.
 type Decl = (usize, usize);
@@ -27,10 +31,10 @@ type Decl = (usize, usize);
 type Children = HashMap<Decl, Vec<Decl>>;
 
 /// True where the field `name` of `owner`, of type `ty`, leads back to
-/// `owner` through the key, the value or the element of a collection whose
-/// schema hgraph makes from its parts. False for a struct with no parent and
-/// no descendant: any such cycle also passes through a field of a struct that
-/// inherits from an abstract one, and is opened there.
+/// `owner` through the key, the value or the element of a collection. False
+/// for a struct with no parent and no descendant: any such cycle also passes
+/// through a field of a struct that inherits from an abstract one, and is
+/// opened there.
 ///
 /// A field that a parent declares has one answer for the parent and for each
 /// struct below it, because hgraph holds an inherited field in one form.
@@ -120,9 +124,9 @@ fn reached(mut next: Vec<Decl>, step: impl Fn(Decl, &mut Vec<Decl>)) -> HashSet<
 }
 
 /// The structs that stand in `ty` directly as a collection's key, value or
-/// element, where hgraph makes the collection's schema from it. `held` where
-/// `ty` itself stands so. The fields of a concrete struct are followed, as
-/// they are realized within `ty`, each struct once (`seen`). An abstract
+/// element, where hgraph would put an owner. `held` where `ty` itself stands
+/// so. The fields of a concrete struct are followed, as they are realized
+/// within `ty`, each struct once (`seen`). An abstract
 /// one's descendants are not: a collection of theirs is a field of theirs,
 /// and is asked of there.
 fn collect_held(
@@ -152,21 +156,19 @@ fn collect_held(
         Type::Atomic(payload) if named(payload).is_some() => {
             collect_held(program, children, payload, held, seen, found);
         }
-        // hgraph keeps the declared schema of these: an optional, a window
-        // (a growing list, TYPE-11), a growing list and a tuple.
-        Type::Nullable(inner) | Type::RollingWindow { value: inner, .. } => {
-            collect_held(program, children, inner, false, seen, found);
-        }
-        Type::List { element, size } => {
-            let fixed = fixed_list_size(size.as_ref()).is_some();
-            collect_held(program, children, element, fixed, seen, found);
-        }
+        // An owner stands in an optional or a tuple as it does in a field.
+        Type::Nullable(inner) => collect_held(program, children, inner, false, seen, found),
         Type::Tuple(positions) => {
             for position in positions {
                 collect_held(program, children, position, false, seen, found);
             }
         }
-        Type::Set(element) => collect_held(program, children, element, true, seen, found),
+        // hgraph holds a window as a growing list (TYPE-11).
+        Type::Set(element)
+        | Type::List { element, .. }
+        | Type::RollingWindow { value: element, .. } => {
+            collect_held(program, children, element, true, seen, found);
+        }
         Type::Dict { key, value } => {
             collect_held(program, children, key, true, seen, found);
             collect_held(program, children, value, true, seen, found);

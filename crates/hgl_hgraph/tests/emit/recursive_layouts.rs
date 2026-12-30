@@ -139,11 +139,11 @@ fn nullable_layout_checks_storage_instead_of_argument_names() {
     );
 }
 
-/// TYPE-6, TYPE-9: hgraph cannot realize a dictionary that leads back to the
-/// struct that has it, so the bundle holds that field opaque. A dictionary of
-/// the same parent that leads back to nothing keeps its schema, as does a list.
+/// TYPE-6, TYPE-9: hgraph cannot hold a dictionary or a list that leads back to
+/// the struct that has it, so the bundle holds that field opaque. A collection
+/// of the same parent that leads back to nothing keeps its schema.
 #[test]
-fn a_dictionary_of_a_structs_own_kind_is_opaque_in_its_bundle() {
+fn a_collection_of_a_structs_own_kind_is_opaque_in_its_bundle() {
     let header = types(concat!(
         "module m\n",
         "abstract struct Shape { area: f64 }\n",
@@ -152,14 +152,18 @@ fn a_dictionary_of_a_structs_own_kind_is_opaque_in_its_bundle() {
         "struct Stack: Shape { layers: list<atomic<Shape>> = [] }\n",
         "struct Sample { shape: Shape }\n",
         "abstract struct Report { title: str }\n",
-        "struct Page: Report { shapes: dict<str, atomic<Shape>> }\n",
+        "struct Page: Report {\n",
+        "    shapes: dict<str, atomic<Shape>>\n",
+        "    rows: list<atomic<Shape>>\n",
+        "}\n",
         "fn area(sample: atomic<Sample>) -> f64 { when { return sample.shape.area } }\n",
         "fn whole(group: atomic<Group>) -> f64 { when { return group.area } }\n",
     ));
     let shape = "::hgl::m_hgl::m_::Shape_hgl";
     for field in [
         format!("Field<\"parts\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, {shape}>>>"),
-        format!("Field<\"layers\", ::hglrt::list_value<{shape}>>"),
+        format!("Field<\"layers\", ::hglrt::configured<::hglrt::list<{shape}>>>"),
+        format!("Field<\"rows\", ::hglrt::list_value<{shape}>>"),
         format!("Field<\"shape\", {shape}>"),
         format!("Field<\"shapes\", ::hgraph::Map<::hgraph::Str, {shape}>>"),
     ] {
