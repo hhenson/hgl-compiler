@@ -749,18 +749,18 @@ struct Call {
     /// The expression of a call of a dispatch or a mesh, from which each
     /// implementation reads its own const inputs. `Rc` shares it between the
     /// copies of this call.
-    written: Option<Rc<Written>>,
+    call: Option<Rc<Asked>>,
 }
 
 /// A call of a dispatch or a mesh, or its name given as a function.
-struct Written {
+struct Asked {
     callee: Callee,
     arguments: Vec<CallArgument>,
     /// Whether it is a call. A name gives no arguments (FN-17).
     called: bool,
 }
 
-impl Written {
+impl Asked {
     fn of(expr: &Expr) -> Option<Self> {
         let (callee, arguments, called) = match &expr.kind {
             ExprKind::Call {
@@ -794,7 +794,7 @@ impl Call {
             body: true,
             caller: None,
             site: None,
-            written: None,
+            call: None,
         }
     }
 
@@ -823,10 +823,10 @@ impl Call {
             body,
             caller: None,
             site: None,
-            written: if body {
+            call: if body {
                 None
             } else {
-                Written::of(expr).map(Rc::new)
+                Asked::of(expr).map(Rc::new)
             },
         })
     }
@@ -844,7 +844,7 @@ impl Call {
         next.body = true;
         next.site = None;
         next.selector = None;
-        next.written = None;
+        next.call = None;
         next.instance.constants = self.const_inputs(program, target);
         let instance = &mut next.instance;
         if instance.declaration != target.declaration {
@@ -880,8 +880,8 @@ impl Call {
     /// [`dispatch_caller`]).
     fn const_inputs(&self, program: &Program, target: &DispatchTarget) -> ReadInputs {
         let id = target.declaration;
-        let (Some(written), Some(public)) = (
-            self.written.as_ref(),
+        let (Some(asked), Some(public)) = (
+            self.call.as_ref(),
             signature_of(program, self.instance.declaration),
         ) else {
             return ReadInputs::default();
@@ -894,9 +894,9 @@ impl Call {
             requirements: candidate_answers(program, id, given, self.instance.test_candidates),
             ..target.clone()
         };
-        let call = (&written.callee, public);
-        let (callee, arguments) = implementation_call(program, call, &written.arguments, &target);
-        program.read_const_inputs(&callee, written.called.then_some(&arguments[..]), false)
+        let call = (&asked.callee, public);
+        let (callee, arguments) = implementation_call(program, call, &asked.arguments, &target);
+        program.read_const_inputs(&callee, asked.called.then_some(&arguments[..]), false)
     }
 }
 

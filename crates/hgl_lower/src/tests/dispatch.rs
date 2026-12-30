@@ -475,8 +475,10 @@ const fn checked(const pattern: str, spot: f64) -> f64 {
     return spot
 }
 dispatch quote{const first: str = "first {}"}(what: atomic<Instrument>, spot: f64) -> f64BLOCK
-impl fn quote{const first: str}(what: atomic<Half>, spot: f64) -> f64 =>
-    quote(not_null(what.inner), checked(first, spot)) * 0.5
+impl fn quote{const first: str}(what: atomic<Half>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return quote(inner, checked(first, spot)) * 0.5
+}
 fn desk(what: atomic<Half>, spot: f64) -> f64 => quote(what, spot)
 fn other(what: atomic<Half>, spot: f64) -> f64 => quote{first: "other {}"}(what, spot)
 test parts {
@@ -537,8 +539,10 @@ impl fn quote{const first: str}(what: atomic<Derivative>, spot: f64) -> f64 => s
 fn a_store_key_does_not_part_a_round() {
     let source = r#"
 dispatch quote{const first: str = "a"}(what: atomic<Instrument>, spot: f64) -> f64 => BLOCK
-impl fn quote{const first: str}(what: atomic<Note>, spot: f64) -> f64 =>
-    quote(not_null(what.inner), saved(first, spot))
+impl fn quote{const first: str}(what: atomic<Note>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return quote(inner, saved(first, spot))
+}
 fn desk(what: atomic<Note>, spot: f64) -> f64 => quote{first: "b"}(what, spot)
 test parts {
     assert eval desk(what: [Note(id: "a")], spot: [5.0]) == [_]
