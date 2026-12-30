@@ -157,6 +157,7 @@ lowering: partial
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
 - A composed null test that guards a later read of the same nullable connection uses temporal selection. The selected arm supplies the remaining operands or the connective's short-circuit value, including in chains grouped with the same connective (ERR-12, CTRL-2, CTRL-13, #4317).
 - The guard applies to immutable connections. An unconfigured `!` reverses the test. Lowering finds reads throughout an operand, including in projections, constructed values and block statements, and follows a projection's base through block tails and conditional arms. When a separate operand assigns a local, directly or through a `var` parameter, only the operands needing a guard are selected (ERR-12, CTRL-14, FN-15, #4427).
+- A block's `let` can name the tested connection. Passing a `var` by value to an anonymous function keeps the whole continuation in the selected branch, including calls that use other inputs (EXPR-3, FN-14, FN-15, #4482).
 - Left: an operand that both assigns and needs selection is refused (`GUARDED_ASSIGNMENT`). Null-test facts are not combined across mixed connectives.
 
 hgraph: partial

@@ -71,6 +71,15 @@ impl Native {
         self
     }
 
+    /// NUM-11. Compare in the original numeric types, including mixed pairs.
+    pub(crate) fn tolerance_body(&self) -> &'static str {
+        match self.parameters {
+            ["i64", "i64", ..] => "hgl_value_rules::compare::eq_i64",
+            ["f64", "f64", ..] => "hgl_value_rules::compare::eq_f64",
+            _ => "hgl_value_rules::compare::eq_i64_f64",
+        }
+    }
+
     /// Whether `rust` names the crate `hgl_value_rules`.
     pub(crate) fn uses_rules(&self) -> bool {
         self.rust.contains("hgl_value_rules::")
@@ -130,6 +139,16 @@ impl Node<'_> {
         let parameter = constant.map_or("", |constant| constant.name);
         let constant = constant.map_or("()", |constant| constant.from.as_str());
         let wires = self.tuple(|input| input.from.clone());
+        if self
+            .constant
+            .as_ref()
+            .is_some_and(|arg| arg.ty == crate::graphs::STR)
+        {
+            let wire = &self.inputs[0].from;
+            return format!(
+                "{{ let settings_value = {constant}; wiring.value_call::<{node}, _, _>(\"native:{row}:{parameter}\", settings_value.clone(), {wires}, [{wire}.node()], settings_value) }}"
+            );
+        }
         format!("wiring.lifted::<{node}>(({row}, {parameter:?}), {constant}, {wires})")
     }
 
@@ -138,22 +157,40 @@ impl Node<'_> {
     pub(crate) fn text(&self, native: &Native, result: &str, node: &str, place: &str) -> String {
         let (unread, constant, ty) = match &self.constant {
             None => ("()", "()".to_string(), "()"),
+            Some(Given {
+                name,
+                ty: crate::graphs::STR,
+                ..
+            }) => ("_", name.to_string(), crate::graphs::STR),
             Some(Given { name, ty, .. }) => ("_", format!("&{name}"), *ty),
         };
         let names = self.tuple(|input| input.name.to_string());
         let types = self.tuple(|input| input.ty.to_string());
         let views = self.tuple(|input| format!("In<'_, {}>", input.ty));
         // FN-11: it gives nothing until each is valid.
-        let valid = self
-            .inputs
-            .iter()
-            .map(|Given { name, .. }| format!("let Some(&{name}) = {name}.value()"));
+        let valid = self.inputs.iter().map(|Given { name, ty, .. }| {
+            if *ty == crate::graphs::STR {
+                format!("let Some({name}) = {name}.value().cloned()")
+            } else {
+                format!("let Some(&{name}) = {name}.value()")
+            }
+        });
         let valid = valid.collect::<Vec<_>>().join(" && ");
         let (hgl, rust) = (native.name, native.rust);
         let failure = if native.fails {
             "                let result = result.map_err(|fault| crate::failed(fault, Self::DESC.at))?;\n"
         } else {
             ""
+        };
+        let conversion = if native.result == "str" {
+            "                let result = ::hgl_engine::types::Str::from(result);\n"
+        } else {
+            ""
+        };
+        let clone = if ty == crate::graphs::STR {
+            format!("                let {constant} = {constant}.clone();\n")
+        } else {
+            String::new()
         };
         // FN-6: the result is written each time, an equal one too.
         format!(
@@ -181,8 +218,8 @@ impl Node<'_> {
             _: &mut Cx<'_>,
         ) -> Result<(), Fault> {{
             if {valid} {{
-                let result = {rust};
-{failure}                out.write(result);
+{clone}                let result = {rust};
+{failure}{conversion}                out.write(result);
             }}
             Ok(())
         }}
@@ -263,6 +300,13 @@ pub(crate) fn resolve(
     signature: &Signature,
     arguments: &[Argument],
 ) -> Result<(usize, &'static Native), Option<String>> {
+    // OPS-3. Only the concrete core outcome uses this enum equality.
+    if id.get().name == "eq_"
+        && id.get().parameters == ["T", "T"]
+        && matches!(arguments, [Argument::Type(ty)] if crate::graphs::scalar_type(ty) == Some(crate::graphs::CMP))
+    {
+        return Ok((boolean_equality_row() + 1, &BOOL_EQUAL));
+    }
     let mut bodies = candidates(id).peekable();
     if bodies.peek().is_none() {
         return Err(None);

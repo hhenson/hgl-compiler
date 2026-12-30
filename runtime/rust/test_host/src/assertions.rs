@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use hgl_engine::{Failure, Failures, Phase, Time};
+use hgl_engine::{Failure, Failures, Fault, Phase, Time};
 use hgl_value_rules::{temporal::Duration, text::duration_text};
 
 use super::{Recorded, Running};
@@ -16,6 +16,8 @@ pub type TestResult = Result<(), TestFailure>;
 pub enum TestFailure {
     /// An execution failure, possibly followed by a failed stop (ERR-17.6).
     Run(Failures),
+    /// ERR-17.3. A value operation outside a running graph.
+    Value(Fault),
     /// A failed assertion, which no enclosing block can catch.
     Assertion(String),
     /// Unequal traces in an equality assertion (TST-4).
@@ -25,6 +27,9 @@ pub enum TestFailure {
 impl fmt::Display for TestFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Value(fault) => {
+                write!(f, "{}:{}: {}", fault.at.file, fault.at.line, fault.code)
+            }
             Self::Run(failures) => failures.fmt(f),
             Self::Assertion(message) | Self::Difference(message) => f.write_str(message),
         }
@@ -32,6 +37,20 @@ impl fmt::Display for TestFailure {
 }
 
 impl Running<'_> {
+    /// TST-4. An execution failure may escape the assertion into a raises block.
+    pub fn check(
+        &mut self,
+        statement: usize,
+        holds: impl FnOnce() -> Result<bool, Fault>,
+    ) -> TestResult {
+        self.statement = statement;
+        if holds().map_err(TestFailure::Value)? {
+            Ok(())
+        } else {
+            Err(TestFailure::Assertion("the assertion is false".into()))
+        }
+    }
+
     /// TST-10, TST-11, ERR-17.6: run the block once. Only its escaping
     /// execution failure can match, and only after successful cleanup.
     pub fn raises(
@@ -46,6 +65,11 @@ impl Running<'_> {
             Err(error @ (TestFailure::Assertion(_) | TestFailure::Difference(_))) => {
                 return Err(error);
             }
+            Err(TestFailure::Value(fault)) if fault.code == code => return Ok(()),
+            Err(TestFailure::Value(fault)) => format!(
+                "the block raised {}, and `{code}` was expected",
+                TestFailure::Value(fault)
+            ),
             Err(TestFailure::Run(failures)) => {
                 let first = &failures.first;
                 if first.phase == Phase::Stop || failures.stop.is_some() {
