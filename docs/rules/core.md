@@ -98,9 +98,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- The duration ratio implements `.ieee`, `.nan`, `.error` and `.fail`. The
-  shared cases check signed infinities, NaNs, returned errors and escaping
-  failures. Temporal and result emission still wait.
+- Ordinary and lifted numeric division use the selected `.ieee`, `.nan` or
+  `.fail` policy. A zero divisor under `.fail` raises at the operator.
+  Emitting the tagged result of `.error` remains open.
 
 ## NUM-4
 
@@ -113,11 +113,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Written nodes and lifted calls compare two `i64` values or two `f64` values
-  with the default zero tolerances. The target checks the options before
-  selecting or sharing a body and names a nonzero option when declining it.
-  Mixed numeric equality, configured
-  tolerances and `numeric.invalid_tolerance` emission remain open (#3274).
+- Scalar equality compares mixed numeric inputs exactly and applies configured
+  absolute and relative tolerances. Invalid tolerances raise at the operation.
+  Computed graph settings remain limited to supported operands.
 
 ## NUM-5
 
@@ -146,7 +144,7 @@ hgraph: done
 hgl-rust: partial
 
 - Implements the four numeric outcomes, including exact mixed comparison and
-  unordered. The transpiler still needs enum values and generic dispatch.
+  unordered. Scalar comparisons can publish a `CmpResult` or pass it to another function. Composite comparisons remain open.
 
 ## NUM-7
 
@@ -217,10 +215,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Written nodes and lifted scalar equality calls accept omitted tolerances and
-  numeric zero literals, including signed floating zero and fitted integer zero.
-  The target names a nondefault option before body selection or sharing.
-- Left: runtime tolerances, mixed numeric equality and configured inequality.
+- Scalar equality uses the exact comparison for omitted or zero tolerances.
+  Configured comparisons check both settings and include them in call sharing.
+  Some computed settings in graphs still lack lowered operands.
 
 ## NUM-12
 
@@ -238,7 +235,7 @@ hgl-rust: partial
 
 - The duration ratio has bodies for all four policies. Division by a number,
   floor division and modulo of two durations have `.fail` and `.error` bodies.
-  The emitter still needs temporal and result types.
+  The emitter supports the plain numeric and duration results. Tagged results remain open.
 
 ## NUM-13
 
@@ -317,6 +314,9 @@ hgraph: partial
   descendants constructed in value and graph callbacks, specialized
   defaults and `expect` conditions in its selected definitions
   (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, TYPE-5, #2083, #4393, #4467).
+- Compares two `any?` constants that a compile-time argument leaves to the run by the
+  box's own equality. Declines it for each test or application that sees a declared
+  equality for `any` or `any?` (TYPE-8, GEN-8, TST-1, UNIT-14, #4510).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -327,8 +327,9 @@ hgl-rust: partial
 - Temporal cases test order and equality for `date`, `time`, `datetime`,
   `civil_datetime` and `duration`. Civil chronology follows the proposed
   sentence of OPS-2.
-- Left: emission of text, byte, enum and temporal types, dispatch of the shared
-  generic `compare_` candidate, and zoned equality (V3b).
+- The shared generic `compare_` candidate uses concrete scalar types, including
+  text and unzoned temporal values. Byte connections, general enum connections
+  and zoned equality remain open.
 
 ## OPS-3
 
@@ -340,8 +341,8 @@ hgl-rust: partial
 
 - The shared numeric and Boolean cases verify the four outcome values and their
   numbers. The text, byte and temporal cases check the three ordered outcomes
-  through the same Rust type. The emitter still needs the HGL enum representation
-  and generic dispatch.
+  through the same Rust type. Scalar `<=>` uses the concrete argument types
+  and records qualified outcome names. Composite emission remains open.
 
 ## OPS-4
 
@@ -376,9 +377,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Writes lifted `and_`, `or_` and `not_`. The value rules also test `all_`
-  and `any_`; their lifted argument packs and short-circuiting in value code
-  still wait.
+- Value code short-circuits Boolean symbols. Lifted `and_`, `or_`, `not_`,
+  `all_` and `any_` wait for all required connections. Expanded calls support
+  up to twelve connected operands.
 
 ## OPS-6
 
@@ -497,8 +498,7 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  Scalar Boolean equality specializes core’s ordered equality default. Other
-  HGL comparison defaults and generic `compare_` dispatch remain open.
+  Scalar comparisons use core’s ordered defaults and the concrete comparison operation. Composite emission remains open.
 
 ## OPS-13
 
@@ -518,7 +518,7 @@ hgl-rust: partial
 
 - Both duration modulo bodies use the exact floor remainder. The least
   duration modulo `-1us` is `0us`. Shared cases distinguish a returned
-  zero-divisor error from a raised one. Temporal and result emission still wait.
+  zero-divisor error from a raised one. Tagged result emission remains open.
 
 ## OPS-14
 
@@ -1080,7 +1080,7 @@ analyser: partial
 
 hgraph: partial
 
-- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::newly_given`, CTRL-2, #2049). What holds it loses its own with its last valid part (END-7).
+- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal, and one that moves from another source loses what it held there, of any form (`hglrt::detail::before_cycle`, CTRL-2, CTRL-13.2, #2049, #3021). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
 - Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
@@ -1934,6 +1934,11 @@ hgraph: partial
 - A width or a precision has at most ten digits, zeros before it among them, as fmt reads it; one with more rejects with `format.specifier`.
 - Left: the alternate `#` form of an `f64` with neither a letter nor a precision, and width or precision combined with `?`. Where an `f` precision asks for more than 767 digits, counted from the first that is not zero, the text has too few of them, and so with `#` and `g` for a number below 1: fmt 12.1 makes 767 at most.
 
+hgl-rust: partial
+
+- The compiler reads each specifier with `hgl_value_rules` and gives the program a constant. A program parses no pattern. This holds for `i64`, `f64`, `bool`, `str`, `date`, `time`, `datetime` and `duration`.
+- Left: a width or a precision beside `?`, which is reported by name.
+
 ## FMT-5
 
 analyser: partial
@@ -1960,6 +1965,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine writes scalar, nullable, list and tuple text, quoting nested strings and preserving the singleton comma. Its civil datetime literal and concrete struct text are engine output only.
+- `format` in value code writes the default text of the FMT-4 types, and `null` for a `?` of one that is absent. Any other type is reported by name.
 - Generated composite conversions, sets, dictionaries and deltas remain to be implemented.
 
 ## FMT-6
@@ -1972,6 +1978,11 @@ hgraph: partial
 - A call with no arguments, no trigger and neither `sample` nor `require_valid` is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
 - A call with no arguments that gives `sample` or `require_valid` selects Core's start candidate. With a `sample` of 1, the default, the node writes once, as the graph starts, with that cycle's `{engine_time}`. With a larger one it writes nothing (FMT-8).
 - Left: `{engine_time}` in an all-scalar call with neither option nor trigger is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+
+hgl-rust: partial
+
+- A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns are equal (FN-3).
+- Left: Core's graph candidates, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, a `?` connection, and `{engine_time}`.
 
 ## FMT-7
 

@@ -377,14 +377,12 @@ std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::
 
 void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
     const auto now = far.evaluation_time();
+    hglrt::detail::remember_first_value(far);
     switch (crossing.kind) {
     case Kind::withdrawn: withdraw(far, crossing); return;
     case Kind::sample:
     case Kind::arrival: deliver_window(far, crossing); return;
     case Kind::value:
-        if (!far.valid()) {
-            hglrt::detail::remember_vacant(far);
-        }
         static_cast<void>(far.begin_mutation(now).copy_value_from(crossing.value->view()));
         return;
     case Kind::members: {

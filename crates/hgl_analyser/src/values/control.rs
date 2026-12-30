@@ -1209,14 +1209,18 @@ impl<'a> Typer<'a> {
         let (at, block) = (node.at(), node.iteration_body()?);
         let (name, passes) = self.passes_of(domain, sequence, names, &block)?;
         let RangePasses::Known(values) = passes else {
-            // GEN-7j, condition 1: where the passes are each instance's, the
-            // body is checked here with a name whose value is not known.
             let local = self.declare(&name.0, name.1, LocalKind::Iteration, INTEGER.clone(), true);
             self.flow.settle_category(local, ValueCategory::Value);
-            let outer = self.enter_loop(domain, sequence, &[local]);
-            if matches!(passes, RangePasses::InInstance) {
+            let outer = if matches!(passes, RangePasses::InInstance) {
+                // GEN-7j, condition 1: the instance supplies the passes.
+                let outer = self.enter_loop(domain, sequence, &[local]);
                 self.flow.bind_pending_range(local);
-            }
+                outer
+            } else {
+                // CTRL-16: past the limit the name is an ordinary i64.
+                // Checking indexes across the range would ignore runtime guards.
+                self.flow.loop_mark()
+            };
             let reported = self.results.diagnostics.len();
             let body = self.loop_body(Some(&block));
             self.flow.leave_loop(outer);
@@ -1784,6 +1788,8 @@ impl<'a> Typer<'a> {
         };
         let over_connection =
             self.modes.graph() && self.category(&sequence) == ValueCategory::Connection;
+        let publication = expected.and_then(|ty| fit.entry_place(ty));
+        let mut rejected_entry = false;
         let mut entries = Vec::with_capacity(members.len());
         let statements =
             self.field_passes((domain, sequence), names, members, |typer, statements| {
@@ -1792,6 +1798,15 @@ impl<'a> Typer<'a> {
                 let present = typer.flow.present().len();
                 let (value, _) =
                     typer.expression_with_fit(entry, element.as_ref(), ValueUse::Required, fit);
+                // EXPR-17, TYPE-12: each pass can give a different type,
+                // but every pass reads the same written entry. Report it once.
+                if !typer.modes.graph()
+                    && !rejected_entry
+                    && typer.reject_window_entry(&value, publication)
+                {
+                    rejected_entry = true;
+                    element = Some(Type::Unknown);
+                }
                 let ty = element.get_or_insert_with(|| value.ty.clone());
                 let pattern = fit.input_type(&value, ty);
                 let value = typer.with_input_fit_report(fit, |typer| {
@@ -2331,10 +2346,9 @@ impl<'a> Typer<'a> {
                 .emit(changing_sequence_error(sequence));
         }
         if let Some(types) = iteration_types(ty, count) {
-            // TIME-1, TYPE-9, TYPE-11: a hook, and a node's condition, read
-            // the collection's value, whose items are values: an atomic
-            // child's payload, and the list a window holds, as `orders[key]`
-            // reads them. A graph's loop binds the connections.
+            // TIME-9a.3, TYPE-9, TYPE-11: a loop binds the child. In a
+            // hook its read type uses the atomic payload or held list.
+            // TYPE-12 applies where a consumer needs the child whole.
             let reads = self.modes.hook().is_some() || self.node_condition();
             return types
                 .into_iter()

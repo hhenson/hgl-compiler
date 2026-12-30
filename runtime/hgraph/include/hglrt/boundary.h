@@ -217,6 +217,8 @@ hgraph::CompiledSubGraph compile_split_branch(hgraph::Wiring& wiring,
     [[maybe_unused]] const auto values = std::tie(scalars...);
     hgraph::Wiring child = wiring.child_wiring();
     std::vector<const hgraph::TSValueTypeMetaData*> schemas;
+    // No spare room: ASan reports it as overflow once hgraph, not instrumented, appends there.
+    schemas.reserve(ports_before<parameters, std::tuple_size_v<parameters>>());
     const auto parameter = [&]<std::size_t I>() {
         using P = std::remove_cvref_t<std::tuple_element_t<I, parameters>>;
         constexpr std::size_t ports = ports_before<parameters, I>();

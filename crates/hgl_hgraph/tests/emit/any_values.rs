@@ -1349,3 +1349,155 @@ fn a_null_only_block_or_if_is_refused_as_an_any() {
     let emitted = emit_with(&[("m.hgl", &accepted)], &hgl_hgraph::runtime::provides);
     assert_eq!(emitted.reported, Vec::<String>::new());
 }
+
+/// GEN-8, TYPE-8, TYPE-14, EXPR-6 (#4510): a generic call leaves both boxes
+/// to the run, so the instance compares them, by the box's own `==`.
+#[test]
+fn a_compile_time_argument_compares_two_nullable_boxes() {
+    let unit = module(concat!(
+        "module m\n",
+        "const fn missing<T>() -> T? => null\n",
+        "const NUMBER: i64? = missing<i64>()\n",
+        "const TEXT: str? = missing<str>()\n",
+        "const LEFT: any? = NUMBER\n",
+        "const RIGHT: any? = TEXT\n",
+        "const fn flag<const enabled: bool>() -> bool => enabled\n",
+        "test compared {\n",
+        "    assert flag<(LEFT == RIGHT)>()\n",
+        "    assert !flag<(!(LEFT == RIGHT))>()\n",
+        "}\n",
+    ));
+    assert!(unit.contains(" == "), "{unit}");
+}
+
+/// OPS-2, TYPE-8 (#4510): the lift in such an argument boxes its payload,
+/// and is refused where the box would lose an `==` the program declares.
+#[test]
+fn a_compile_time_argument_boxes_no_struct_with_declared_equality() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Grade { rank: i64 }\n",
+                "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true\n",
+                "const fn missing<T>() -> T? => null\n",
+                "const GRADE: Grade? = missing<Grade>()\n",
+                "const TEXT: str? = missing<str>()\n",
+                "const LEFT: any? = GRADE\n",
+                "const RIGHT: any? = TEXT\n",
+                "const fn flag<const enabled: bool>() -> bool => enabled\n",
+                "test compared { assert flag<(LEFT == RIGHT)>() }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let reason = emitted.blocked("compared").expect("the box is refused");
+    assert!(
+        reason.contains("boxing `Grade` into `any` with declared equality for `Grade`"),
+        "{reason}"
+    );
+}
+
+/// Two boxes whose values a generic call leaves to the run, and an instance
+/// that compares them.
+const ARGUMENT_BOXES: &str = "\
+const fn missing<T>() -> T? => null
+const NUMBER: i64? = missing<i64>()
+const TEXT: str? = missing<str>()
+const LEFT: any? = NUMBER
+const RIGHT: any? = TEXT
+const fn flag<const enabled: bool>() -> bool => enabled
+";
+
+/// OPS-2, GEN-5, TYPE-14 (#4510): a declared equality for the box, or for
+/// the nullable box alone, is not replaced by the box's own.
+#[test]
+fn a_compile_time_argument_keeps_a_declared_equality_of_boxes() {
+    for ty in ["any", "any?"] {
+        let source = format!(
+            "module m\n{ARGUMENT_BOXES}\
+             impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n\
+             test compared {{ assert !flag<(LEFT == RIGHT)>() }}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let reason = emitted.blocked("compared").expect("the box is refused");
+        assert!(
+            reason.contains("a comparison of boxes in a compile-time argument"),
+            "{ty}: {reason}"
+        );
+    }
+}
+
+/// TST-1, TYPE-8 (#4510): a test's own equality reaches the comparison
+/// through an ordinary helper. A test that does not call it stays runnable.
+#[test]
+fn a_test_equality_reaches_boxes_compared_in_an_argument() {
+    for ty in ["any", "any?"] {
+        let source = format!(
+            "module m\n{ARGUMENT_BOXES}\
+             const fn same() -> bool => flag<(LEFT == RIGHT)>()\n\
+             test scoped {{\n    \
+             impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n    \
+             assert !same()\n}}\n\
+             test plain {{ assert true }}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert!(
+            emitted.blocked("scoped").is_some_and(
+                |reason| reason.contains("a comparison of boxes in a compile-time argument")
+            ),
+            "{ty}: {:?}",
+            emitted.reported
+        );
+        assert_eq!(emitted.blocked("plain"), None);
+    }
+}
+
+/// UNIT-14, TYPE-8 (#4510): the first or the second application's private
+/// equality blocks that application alone, not the shared instance.
+#[test]
+fn only_the_application_with_custom_equality_refuses_compared_boxes() {
+    let library = format!(
+        "module lib\n{ARGUMENT_BOXES}\
+         export const fn same() -> bool => flag<(LEFT == RIGHT)>()\n"
+    );
+    for (custom, ty) in [("p", "any"), ("p", "any?"), ("q", "any"), ("q", "any?")] {
+        let application = |name: &str| {
+            let equality = if custom == name {
+                format!("impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n")
+            } else {
+                String::new()
+            };
+            format!(
+                "application {name}\nuse lib::{{same}}\n{equality}\
+                 fn compared() -> bool => same()\neval compared()\n"
+            )
+        };
+        let emitted = emit_with(
+            &[
+                ("lib.hgl", &library),
+                ("p.hgl", &application("p")),
+                ("q.hgl", &application("q")),
+            ],
+            &hgl_hgraph::runtime::provides,
+        );
+        for path in ["p", "q"] {
+            let application = emitted
+                .output
+                .applications
+                .iter()
+                .find(|application| application.path == path)
+                .unwrap();
+            assert_eq!(
+                application.blocked.as_ref().is_some_and(|report| report
+                    .message
+                    .contains("a comparison of boxes in a compile-time argument")),
+                path == custom,
+                "{custom} {ty} {path}: {:?}",
+                emitted.reported
+            );
+            assert_eq!(application.blocked.is_some(), path == custom);
+        }
+    }
+}

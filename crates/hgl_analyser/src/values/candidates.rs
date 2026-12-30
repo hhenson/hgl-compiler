@@ -38,7 +38,6 @@ pub(super) use defaults::{
 mod exact;
 use exact::callback_input_from_arguments;
 mod listed;
-use listed::enum_conversion_destination;
 mod literals;
 mod packs;
 mod parent_order;
@@ -137,7 +136,9 @@ pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
-use super::unification::{bare_parameter, infer, infer_whole_packs, result_match, type_pack};
+use super::unification::{
+    bare_parameter, infer, infer_key_parts, infer_whole_packs, result_match, type_pack,
+};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
@@ -3606,6 +3607,9 @@ impl<'a> Typer<'a> {
     /// Fits `value` to `place`, what a graph gives out: its result, or
     /// the output an adaptor assigns (SVC-10).
     pub(super) fn fit_result(&mut self, value: Expr, result: &Type, place: &str) -> Expr {
+        if self.modes.graph() && self.reject_window_publication(&value, result) {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         // A graph may already admit the provisional connection, while
         // a nullable result still decides how it reads the selected call.
         if self.modes.graph() && matches!(result, Type::Nullable(_)) {
@@ -4699,10 +4703,12 @@ fn instance<'s>(
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
+    let program = typer.env.program;
     let mut taken = signature.clone();
     for parameter in &mut taken.parameters {
         if type_pack(parameter, generics).is_none() {
-            parameter.ty = placed(pack_types.project(&parameter.ty, &map).ok()?, &own);
+            let ty = pack_types.project(&parameter.ty, &map).ok()?;
+            parameter.ty = placed(program.normalize_keys(ty), &own);
         }
     }
     // A generic value parameter's type may name another generic
@@ -4756,7 +4762,10 @@ fn instance<'s>(
     taken.result = taken
         .result
         .as_ref()
-        .map(|result| pack_types.project(result, &map).map(|ty| placed(ty, &own)))
+        .map(|result| {
+            let projected = pack_types.project(result, &map);
+            projected.map(|ty| placed(program.normalize_keys(ty), &own))
+        })
         .transpose()
         .ok()?;
     trial.signature = Cow::Owned(taken);
@@ -4952,21 +4961,8 @@ fn candidate_bindings(
             found[index] = Some(Argument::Constant(Constant { text, value }));
         }
     }
-    // OPS-4, OPS-7: `convert<E>` states the enum even when the result's
-    // place says nothing. The policy still selects `E` or `result<E, error>`.
-    if Some(module) == typer.env.program.core()
-        && declaration.name == "convert"
-        && let Some(result) = signature.result.as_ref()
-        && let Some([one, two]) = wanted.among.as_deref()
-        && let Some(destination) = enum_conversion_destination(one, two)
-    {
-        let success = match result {
-            Type::Result { value, error } if **error == Type::Error => value.as_ref(),
-            other => other,
-        };
-        if bare_parameter(success, generics).is_some() {
-            infer(success, destination, generics, &mut found);
-        }
+    if Some(module) == typer.env.program.core() && declaration.name == "convert" {
+        listed::bind_enum_destination(signature, wanted, &mut found);
     }
     // GEN-5: "Match candidates against the requested output before
     // inputs". The `V` of core's `get<V>(store: GlobalState, const key:
@@ -4980,6 +4976,9 @@ fn candidate_bindings(
         .and_then(|(result, place)| {
             infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
         });
+    let program = typer.env.program;
+    let candidate = (signature, declaration);
+    let fixed = listed::fix_key_parts(program, candidate, wanted.said, &mut found);
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
@@ -5131,13 +5130,14 @@ fn candidate_bindings(
                 tuple_inputs.push((&parameter.ty, actual));
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            let fixed = counted_input(&parameter.ty, given, actual);
-            let input = fixed.as_ref().unwrap_or(actual);
+            let counted = counted_input(&parameter.ty, given, actual);
+            let input = counted.as_ref().unwrap_or(actual);
             // FN-3, TYPE-9: an ordinary value wired into a temporal
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
                 .then(|| field_value_type(&parameter.ty));
             let pattern = payload.as_ref().unwrap_or(&parameter.ty);
+            infer_key_parts(program, pattern, input, generics, &fixed, &mut found);
             infer(pattern, input, generics, &mut found);
             if packs.iter().any(|&at| mentions(pattern, &[at])) {
                 pack_inputs.push((pattern.clone(), input.clone()));

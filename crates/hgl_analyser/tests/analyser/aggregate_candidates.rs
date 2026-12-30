@@ -1116,3 +1116,333 @@ fn a_null_entry_leaves_the_choice_to_the_literals_beside_it() {
         &[("label((1, null, 1))", None)],
     );
 }
+
+/// ERR-15, GEN-5h.2: R1 precedes R3 for inferred fields and call arguments.
+#[test]
+fn a_whole_result_beats_keeping_an_integer_in_a_box() {
+    let checked = module(
+        r#"struct Box<T> { value: T }
+const fn make_box<T>(value: T) -> Box<T> => Box(value: value)
+operator combine(r: any, b: any) -> str
+impl const fn combine(r: i64, b: Box<i64>) -> str => "payload"
+impl const fn combine(r: result<i64, error>, b: Box<f64>) -> str => "whole"
+const fn calls(r: result<i64, error>) {
+    let a = combine(r, Box(value: 1))
+    let b = combine(r, make_box(1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["combine(result<i64, error>, Box<f64>)"; 2]
+    );
+}
+
+/// GEN-2b, GEN-5h.4: follow the result back to the written arguments,
+/// including when a generic call reverses their order or names them explicitly.
+#[test]
+fn tied_candidates_compare_literals_in_generic_call_arguments() {
+    let checked = module(
+        r#"struct Bounds<A, B> {
+    opening: A
+    closing: B
+}
+const fn reversed<A, B>(last: B, first: A) -> Bounds<A, B> => Bounds(opening: first, closing: last)
+operator pick(b: any) -> str
+impl const fn pick(b: Bounds<f64, i64>) -> str => "first"
+impl const fn pick(b: Bounds<i64, f64>) -> str => "last"
+impl const fn pick(b: Bounds<f64, f64>) -> str => "both"
+const fn calls() {
+    let a = pick(reversed(2, 1))
+    let b = pick(reversed(first: 1, last: 2))
+    let c = pick(reversed<f64, i64>(2, 1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        [
+            "pick(Bounds<f64, f64>)",
+            "pick(Bounds<f64, f64>)",
+            "pick(Bounds<f64, i64>)"
+        ]
+    );
+}
+
+/// GEN-5h.4: an unwritten generic or omitted parameter cannot supply
+/// a literal to explain a difference between the candidates.
+#[test]
+fn r7_requires_agreement_outside_written_call_arguments() {
+    let source = r#"struct Tag<T, const N: i64> { value: T }
+const fn make_tag<T, const N: i64 = 1>(value: T) -> Tag<T, N> => Tag<T, N>(value: value)
+operator pick(a: any, b: any) -> str
+impl const fn pick(a: Tag<i64, 2>, b: f64) -> str => "first"
+impl const fn pick(a: Tag<f64, 3>, b: f64) -> str => "second"
+const fn tag() -> str => pick(make_tag(1), 2)
+
+struct Box<T> { value: T }
+const fn boxed<T>(value: T, other: T? = null) -> Box<T> => Box(value: value)
+operator choose(a: any, b: any) -> str
+impl const fn choose(a: Box<i64>, b: f64) -> str => "first"
+impl const fn choose(a: Box<f64>, b: f64) -> str => "second"
+const fn omitted() -> str => choose(boxed(1), 2)
+"#;
+    let checked = module(source);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes, ["operator/operator.ambiguous"; 2],
+        "{}",
+        checked.report
+    );
+
+    // GEN-5h.4: matching result-only arguments and fixed defaults leave
+    // only the written literal to compare.
+    let same = source
+        .replace("Tag<f64, 3>", "Tag<f64, 2>")
+        .replace("other: T?", "other: i64?");
+    let checked = module(&same);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "tag"), ["pick(Tag<f64, 2>, f64)"]);
+    assert_eq!(selected(&checked, "omitted"), ["choose(Box<f64>, f64)"]);
+}
+
+/// GEN-5h.4: a fixed arithmetic operand contributes no differing literal.
+#[test]
+fn r7_ignores_a_fixed_call_beside_an_arithmetic_literal() {
+    let checked = module(
+        r#"const fn id<T>(x: T) -> T => x
+operator label(t: any) -> str
+impl const fn label(t: tuple<f64, i64>) -> str => "integer"
+impl const fn label(t: tuple<f64, f64>) -> str => "float"
+const fn calls(n: i64) {
+    let a = label((1, n + 1))
+    let b = label((1, id(n) + 1))
+    let c = label((1, id<i64>(n) + 1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let labels: Vec<_> = selected(&checked, "calls")
+        .into_iter()
+        .filter(|name| name.starts_with("label("))
+        .collect();
+    assert_eq!(labels, ["label(tuple<f64, f64>)"; 3]);
+}
+
+/// GEN-5l, GEN-5d, TYPE-16, ERR-2 (#4502): the delta of a nullable result
+/// widens a tag, and its payload is compared under the delta too.
+#[test]
+fn a_nullable_delta_widens_a_tagged_value() {
+    let checked = module(
+        r#"abstract struct Base { count: i64 }
+abstract struct Near : Base {}
+struct Leaf : Near {}
+
+operator passed<T, U>(item: T, other: U) -> str
+impl const fn passed<V>(item: result<i64, V>, other: V) -> str => "exact"
+impl const fn passed(item: delta<result<i64, str>?>, other: str) -> str => "delta"
+
+operator failed<T, U>(item: T, other: U) -> str
+impl const fn failed<V>(item: result<V, i64>, other: V) -> str => "exact"
+impl const fn failed(item: delta<result<str, i64>?>, other: str) -> str => "delta"
+
+operator whole<T>(item: T) -> str
+impl const fn whole(item: result<i64, error>) -> str => "exact"
+impl const fn whole(item: delta<result<i64, error>?>) -> str => "delta"
+
+operator unbound<T>(item: T) -> str
+impl const fn unbound<V>(item: result<V, error>) -> str => "exact"
+impl const fn unbound(item: delta<result<i64, error>?>) -> str => "delta"
+
+operator only<T>(item: T) -> str
+impl const fn only(item: delta<result<i64, error>?>) -> str => "delta"
+
+operator inner<T>(item: T) -> str
+impl const fn inner(item: delta<result<str, i64?>?>) -> str => "nullable"
+impl const fn inner(item: delta<result<str, i64>?>) -> str => "exact"
+
+operator parent<T>(item: T) -> str
+impl const fn parent(item: delta<result<Base, error>?>) -> str => "base"
+impl const fn parent(item: delta<result<Near, error>?>) -> str => "near"
+
+const fn calls(held: result<i64, error>) {
+    let a = passed(ok(1), "a")
+    let b = passed({ ok(1) }, "a")
+    let c = failed(err(1), "a")
+    let d = failed({ err(1) }, "a")
+    let e = whole(ok(1))
+    let f = unbound(held)
+    let g = only(ok(1))
+    let h = inner(err(1))
+    let i = parent(ok(Leaf(count: 1)))
+}
+# ERR-2, GEN-2b: the payload alone binds no parameter of a result, so only
+# the delta takes this tag.
+const fn payload_alone() {
+    let a = unbound(ok(1))
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        [
+            "passed(result<i64, V>, V)",
+            "passed(result<i64, V>, V)",
+            "failed(result<V, i64>, V)",
+            "failed(result<V, i64>, V)",
+            "whole(result<i64, error>)",
+            "unbound(result<V, error>)",
+            "only(delta<result<i64, error>?>)",
+            "inner(delta<result<str, i64>?>)",
+            "parent(delta<result<Near, error>?>)",
+        ]
+    );
+    assert_eq!(
+        selected(&checked, "payload_alone"),
+        ["unbound(delta<result<i64, error>?>)"]
+    );
+}
+
+/// CTRL-10, GEN-5l, GEN-41, ERR-2 (#4502): a block and an `if` pass their
+/// place to a tag, whose payload is compared as that of a direct one is.
+#[test]
+fn tagged_payloads_are_compared_through_value_tails() {
+    let checked = module(
+        r#"enum Side { buy, sell }
+abstract struct Base { count: i64 }
+abstract struct Near : Base {}
+struct Leaf : Near {}
+
+operator failed<T, U>(item: T, other: U) -> str
+impl const fn failed<S>(item: result<S, i64>, other: S) -> str => "exact"
+impl const fn failed(item: result<str, i64?>, other: str) -> str => "nullable"
+
+operator passed<T, U>(item: T, other: U) -> str
+impl const fn passed<S>(item: result<i64, S>, other: S) -> str => "exact"
+impl const fn passed(item: result<i64?, str>, other: str) -> str => "nullable"
+
+operator shade<T>(item: T) -> str
+impl const fn shade(item: result<str, Side?>) -> str => "nullable"
+impl const fn shade(item: result<str, Side>) -> str => "exact"
+
+operator parent<T>(item: T) -> str
+impl const fn parent(item: result<Base, error>) -> str => "base"
+impl const fn parent(item: result<Near, error>) -> str => "near"
+
+const fn failures(c: bool) {
+    let a = failed(err(1), "a")
+    let b = failed({ err(1) }, "a")
+    let d = failed(if c { err(1) } else { err(2) }, "a")
+    let e = failed(if true { err(1) } else { err(2) }, "a")
+    let f = failed({ if c { err(1) } else { ok("b") } }, "a")
+}
+const fn successes(c: bool) {
+    let a = passed(ok(1), "a")
+    let b = passed({ ok(1) }, "a")
+    let d = passed(if c { ok(1) } else { ok(2) }, "a")
+    let e = passed(if c { ok(1) } else { err("b") }, "a")
+}
+const fn members(c: bool) {
+    let a = shade(err(.buy))
+    let b = shade({ err(.buy) })
+    let d = shade(if c { err(.buy) } else { err(.sell) })
+}
+const fn parents(c: bool) {
+    let a = parent({ ok(Leaf(count: 1)) })
+    let b = parent(if c { ok(Leaf(count: 1)) } else { ok(Leaf(count: 2)) })
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "failures"),
+        ["failed(result<S, i64>, S)"; 5]
+    );
+    assert_eq!(
+        selected(&checked, "successes"),
+        ["passed(result<i64, S>, S)"; 4]
+    );
+    assert_eq!(
+        selected(&checked, "members"),
+        ["shade(result<str, Side>)"; 3]
+    );
+    assert_eq!(
+        selected(&checked, "parents"),
+        ["parent(result<Near, error>)"; 2]
+    );
+}
+
+/// GEN-41, GEN-5e, ERR-2 (#4502): a tag in a list, a set or a dictionary
+/// supplies its payload to R6, whichever entry holds it. The nearer parent
+/// wins, and a better match at the other parameter makes the call ambiguous.
+#[test]
+fn tagged_entries_supply_the_nearer_parent() {
+    let leaf = "Leaf(count: 1)";
+    for (tag, other) in [("ok", "err"), ("err", "ok")] {
+        let result = |parent: &str| match tag {
+            "ok" => format!("result<{parent}, str>"),
+            _ => format!("result<str, {parent}>"),
+        };
+        for (before, calls) in [
+            (
+                "list<",
+                [
+                    format!("[{tag}({leaf})]"),
+                    format!("[{other}(\"no\"), {tag}({leaf})]"),
+                ],
+            ),
+            (
+                "set<",
+                [
+                    format!("{{{tag}({leaf}),}}"),
+                    format!("{{{other}(\"no\"), {tag}({leaf})}}"),
+                ],
+            ),
+            (
+                "dict<str, ",
+                [
+                    format!("{{\"a\": {tag}({leaf})}}"),
+                    format!("{{\"a\": {other}(\"no\"), \"b\": {tag}({leaf})}}"),
+                ],
+            ),
+        ] {
+            let base = format!("{before}{}>", result("Base"));
+            let near = format!("{before}{}>", result("Near"));
+            for call in calls {
+                let source = format!(
+                    r#"abstract struct Base {{ count: i64 }}
+abstract struct Near : Base {{}}
+struct Leaf : Near {{}}
+
+operator nearer<A>(items: A) -> str
+impl const fn nearer(items: {base}) -> str => "base"
+impl const fn nearer(items: {near}) -> str => "near"
+
+operator crossed<A, B>(items: A, tag: B) -> str
+impl const fn crossed(items: {base}, tag: i64) -> str => "base"
+impl const fn crossed<U>(items: {near}, tag: U) -> str => "near"
+
+const fn control() -> str => nearer({call})
+"#
+                );
+                let checked = module(&source);
+                assert!(!checked.rejected, "{source}\n{}", checked.report);
+                assert_eq!(
+                    selected(&checked, "control"),
+                    [format!("nearer({near})")],
+                    "{source}"
+                );
+                let source = format!("{source}const fn call() -> str => crossed({call}, 0)\n");
+                let checked = module(&source);
+                assert_eq!(checked.findings.len(), 1, "{source}\n{}", checked.report);
+                assert_eq!(
+                    checked.findings[0].code, "operator/operator.ambiguous",
+                    "{source}"
+                );
+            }
+        }
+    }
+}

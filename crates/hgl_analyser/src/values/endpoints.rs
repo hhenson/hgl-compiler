@@ -990,18 +990,9 @@ impl Type {
     /// TIME-9a.3: these core calls can use the structure of a list or
     /// dictionary without taking an ordinary value from its children.
     pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
-        let Some((module, declaration)) = callee.declaration() else {
-            return false;
-        };
-        if program.core() != Some(module) {
-            return false;
-        }
-        let name = &program.modules[module].declarations[declaration].name;
-        match self {
-            Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
-            Type::List { .. } => name == "len",
-            _ => false,
-        }
+        callee
+            .declaration()
+            .is_some_and(|id| super::held::structure_only(self, program, id))
     }
 
     /// TIME-9a: whether a declared endpoint lacks a whole value because

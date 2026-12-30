@@ -30,6 +30,132 @@ pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) ->
 type PackMember<'a> = dyn Fn(Location, &str, &Constant) -> Option<Type> + 'a;
 type PackMemberPositioned<'a> = dyn Fn(Location, &str, &Constant, bool) -> Option<Type> + 'a;
 
+/// GEN-3: apply `strip_null`, retaining unresolved forms only with `keep`. A
+/// `?` within a part of T is untouched: `strip_null(list<i64?>)` is
+/// `list<i64?>`.
+pub(crate) fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
+    // The common case, a type that names no `strip_null`, is returned
+    // whole. The rebuild below then runs only on a type written in a
+    // `requires`, whose nesting the parser bounds; it calls itself for
+    // parts, so a type grown deep by instances is not walked here.
+    if !ty.any_part(&|part| matches!(part, Type::StripNull(_)), &|_| false) {
+        return Some(ty);
+    }
+    let part = |ty: Type| without_strip_null(ty, keep).map(Box::new);
+    match ty {
+        Type::StripNull(inner) => {
+            let inner = without_strip_null(*inner, keep)?;
+            let resolved = !inner.any_part(
+                &|part| {
+                    matches!(
+                        part,
+                        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                    )
+                },
+                &|_| false,
+            );
+            if resolved {
+                Some(match inner {
+                    Type::Nullable(payload) => *payload,
+                    other => other,
+                })
+            } else {
+                keep.then(|| Type::StripNull(Box::new(inner)))
+            }
+        }
+        Type::Named {
+            widths,
+            name,
+            module,
+            declaration,
+            kind,
+            arguments,
+        } => Some(Type::Named {
+            widths,
+            name,
+            module,
+            declaration,
+            kind,
+            arguments: arguments
+                .into_iter()
+                .map(|argument| match argument {
+                    Argument::Type(ty) => without_strip_null(ty, keep).map(Argument::Type),
+                    argument => Some(argument),
+                })
+                .collect::<Option<Vec<_>>>()?,
+        }),
+        Type::Tuple(elements) => Some(Type::Tuple(
+            elements
+                .into_iter()
+                .map(|ty| without_strip_null(ty, keep))
+                .collect::<Option<Vec<_>>>()?,
+        )),
+        Type::List { element, size } => Some(Type::List {
+            element: part(*element)?,
+            size,
+        }),
+        Type::Keyed(inner, parts) => Some(Type::Keyed(part(*inner)?, parts)),
+        Type::Set(inner) => Some(Type::Set(part(*inner)?)),
+        Type::Expansion { pack, pattern } => Some(Type::Expansion {
+            pack,
+            pattern: part(*pattern)?,
+        }),
+        Type::Endpoint(inner) => Some(Type::Endpoint(part(*inner)?)),
+        // TYPE-9: formed again with what its payload now is, so that
+        // `atomic<strip_null(bool?)>` is a `bool`, as `atomic<bool>` is.
+        Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
+        // TYPE-16a: a resolved scalar is its own delta.
+        Type::Delta(inner) => Some(Type::delta(*part(*inner)?)),
+        Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
+        Type::Dict { key, value } => Some(Type::Dict {
+            key: part(*key)?,
+            value: part(*value)?,
+        }),
+        Type::RollingWindow {
+            value,
+            maximum,
+            minimum,
+        } => Some(Type::RollingWindow {
+            value: part(*value)?,
+            maximum,
+            minimum,
+        }),
+        Type::Result { value, error } => Some(Type::Result {
+            value: part(*value)?,
+            error: part(*error)?,
+        }),
+        Type::Function(function) => Some(Type::Function(Box::new(crate::types::FunctionType {
+            value: function.value,
+            parameters: function
+                .parameters
+                .into_iter()
+                .map(|parameter| {
+                    let ty = match parameter {
+                        crate::types::FunctionParameter::Fixed { name, ty } => {
+                            crate::types::FunctionParameter::Fixed {
+                                name,
+                                ty: without_strip_null(ty, keep)?,
+                            }
+                        }
+                        other => other,
+                    };
+                    Some(ty)
+                })
+                .collect::<Option<Vec<_>>>()?,
+            named_pack: function.named_pack,
+            // GEN-3: an unresolved T in the result supplies no type
+            // for the whole form, as it does in a parameter's type.
+            result: match function.result {
+                Some(result) => Some(without_strip_null(result, keep)?),
+                None => None,
+            },
+            result_admits_none: function.result_admits_none,
+            reference: function.reference,
+        }))),
+        other => Some(other),
+    }
+}
+
 /// Replace generic parameters with their bound arguments throughout a type.
 ///
 /// `pack` gives the types of a type pack, which `...Ts` among a tuple's
@@ -423,9 +549,19 @@ fn expanded(
 /// written for `each`, one of its types: `list<Ts>` for `Ts[1]` is
 /// `list<Ts[1]>`. An expansion written inside the pattern stays one.
 pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type {
+    expand_pattern_in(pattern, (at, false), each)
+}
+
+/// [`expand_pattern`] for a generic argument, which can stand in a key and so
+/// keeps the parts that `each` brings (TYPE-25.7).
+pub(crate) fn expand_argument_pattern(pattern: &Type, at: Location, each: &Type) -> Type {
+    expand_pattern_in(pattern, (at, true), each)
+}
+
+fn expand_pattern_in(pattern: &Type, at: (Location, bool), each: &Type) -> Type {
     expanded(
         pattern,
-        (at, false),
+        at,
         Some(each),
         &[],
         &|_, _, _, _| None,
@@ -777,43 +913,20 @@ fn specialize_query_bindings(
 /// A context-free substitution forwards each named argument intact.
 /// Once its declaration is available, retain only the parts it uses.
 fn normalize_named_keys(program: &Program, ty: &mut Type) {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            arguments,
-            widths,
-            ..
-        } => {
-            program.normalize_key_arguments(*module, *declaration, arguments, widths.as_deref());
-            for argument in arguments {
-                if let Argument::Type(ty) = argument {
-                    normalize_named_keys(program, ty);
-                }
-            }
-        }
-        Type::Tuple(items) => items
-            .iter_mut()
-            .for_each(|ty| normalize_named_keys(program, ty)),
-        Type::Dict { key, value }
-        | Type::Result {
-            value: key,
-            error: value,
-        } => {
-            normalize_named_keys(program, key);
-            normalize_named_keys(program, value);
-        }
-        Type::List { element, .. }
-        | Type::Set(element)
-        | Type::Nullable(element)
-        | Type::Atomic(element)
-        | Type::Delta(element)
-        | Type::Keyed(element, _)
-        | Type::Expansion {
-            pattern: element, ..
-        } => normalize_named_keys(program, element),
-        _ => {}
+    if let Type::Named {
+        module,
+        declaration,
+        arguments,
+        widths,
+        ..
+    } = ty
+    {
+        program.normalize_key_arguments(*module, *declaration, arguments, widths.as_deref());
     }
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(ty) | TypePart::Key(ty) => normalize_named_keys(program, ty),
+        TypePart::Constant(_) => {}
+    });
 }
 
 /// A type or constant with arguments in the place of parameters.
@@ -846,6 +959,13 @@ impl Program {
         }) {
             fold_entries(self, &mut ty);
         }
+        self.normalize_keys(ty)
+    }
+
+    /// TYPE-25.8: a struct whose parameter stands in no key is one with the
+    /// key's parts and without them. Each application in `ty` keeps only the
+    /// parts that its declaration uses.
+    pub(crate) fn normalize_keys(&self, mut ty: Type) -> Type {
         if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             normalize_named_keys(self, &mut ty);
         }

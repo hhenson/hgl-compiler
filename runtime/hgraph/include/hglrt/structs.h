@@ -130,6 +130,27 @@ struct hgraph::native_value_detail::container<std::array<E, N>>
 
 namespace hglrt {
 
+/// GEN-39e.4: a concrete implementation can read a polymorphic source
+/// directly. Read the active bundle before decoding the concrete layout,
+/// as for a parent below. A concrete source is already its own leaf.
+template <hgraph::NativeBundleValue S>
+    requires written_struct<S> && (!abstract_value<S>)
+struct endpoint_read<hgraph::TS<S>> {
+    using delta_type = S;
+
+    template <class E>
+    static S delta(const E& endpoint) {
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base().value().concrete(); }) {
+            return view.base().value().concrete().template checked_as<S>();
+        } else if constexpr (requires { view.value().concrete(); }) {
+            return view.value().concrete().template checked_as<S>();
+        } else {
+            return view.value();
+        }
+    }
+};
+
 /// TYPE-3, TYPE-16: HGraph exposes the leaf on a TS read. Its delta and
 /// whole value are both that leaf, through the ordinary parent interface.
 template <abstract_value A>
@@ -1168,7 +1189,12 @@ struct endpoint_read<hgraph::TS<hgraph::Optional<T>>> {
         if (!held.has_value()) {
             return std::nullopt;
         }
-        return held.value().template checked_as<T>();
+        if constexpr (detail::native_struct<T>) {
+            // GEN-39e.4: widening a selector preserves its underlying bundle.
+            return held.value().concrete().template checked_as<T>();
+        } else {
+            return held.value().template checked_as<T>();
+        }
     }
 
     template <class E>

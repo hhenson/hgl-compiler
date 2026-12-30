@@ -373,6 +373,14 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
 }
 ```
 
+The same price rule works for a single tick and for every tick in a trace
+([FN-6][functions]). The test checks both forms on a price at the threshold.
+
+```hgl
+const fn tick_label(price: i64) -> str =>
+    if price > 100 { "high" } else { "regular" }
+```
+
 A trade carries a size and an indication names a venue. Both carry a price.
 Each tick of `atomic<Mark>` supplies the whole trade or indication, so
 `marked_price` can read the price even as the source changes from one kind

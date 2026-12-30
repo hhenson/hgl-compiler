@@ -32,6 +32,7 @@ void follow_keys(const hgraph::TSOutputView& child, const hgraph::TSInputView& p
 /// list `parts`, whose positions it has. It has them from the first cycle in
 /// which one is valid, and is not valid before.
 void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInputView& parts) {
+    remember_first_value(target);
     const auto size = parts.data_view().indexed_child_count();
     const auto held = target.data_view().indexed_child_count();
     if (held != size) {
@@ -87,6 +88,7 @@ void clear_child(const hgraph::TSOutputView& child) {
 
 /// MAP-6, MAP-10, IDX-7: copy a mapped or assigned list with its positions.
 void publish_positions(const hgraph::TSOutputView& target, const hgraph::TSInputView& children) {
+    remember_first_value(target);
     const auto size = children.data_view().indexed_child_count();
     if (children.valid()) {
         keyed_detail::forward_map_entry(target, children);
@@ -309,6 +311,7 @@ std::optional<i64> write_index(std::optional<i64> index, std::size_t count, Call
 void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputView& list,
                     std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part,
                     Caller site) {
+    remember_first_value(target);
     const auto count = list.data_view().indexed_child_count();
     index = write_index(index, count, site);
     const auto size = index && part.valid() ? std::max(count, static_cast<std::size_t>(*index) + 1) : count;

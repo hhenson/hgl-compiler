@@ -221,6 +221,12 @@ struct RecentPrices { prices: rolling_window<i64, 2> }
 # expect-error(type, "type.not_ordinary")
 native fn whole_recent(recent: atomic<RecentPrices>)
 
+# TYPE-12: a generic value function needs a whole value at its argument.
+const fn count_one<T>(x: T) -> i64 => 1
+# expect-error(type, "type.not_ordinary")
+fn count_recent(r: RecentPrices) -> i64 => count_one(r)
+fn count_prices(r: RecentPrices) -> i64 => count_one(r.prices)
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 
@@ -633,6 +639,19 @@ const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 test a_computed_constant {
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert stepped(3, step: twice_of(RUNGS)) == 7
+}
+
+# EXPR-6, GEN-8, TYPE-14: compare the optional boxes before negating.
+const fn missing_value<T>() -> T? => null
+const LEFT_NUMBER: i64? = missing_value<i64>()
+const RIGHT_TEXT: str? = missing_value<str>()
+const LEFT: any? = LEFT_NUMBER
+const RIGHT: any? = RIGHT_TEXT
+const fn flag<const enabled: bool>() -> bool => enabled
+
+test a_negated_generic_comparison {
+    assert flag<(LEFT == RIGHT)>()
+    assert !flag<(!(LEFT == RIGHT))>()
 }
 
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.

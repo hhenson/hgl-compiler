@@ -149,6 +149,11 @@ fn has_quote(q: Quote?) -> bool => q != null
 fn above(x: i64?) -> bool => x != null && x > 3
 fn absent_or_above(x: i64?) -> bool => x == null || x > 3
 
+fn high_bid(q: Quote?) -> bool => q != null && ({
+    let current = q
+    current.bid > 3
+})
+
 fn ack(x: tuple<>?) -> bool => x != null
 
 # ERR-12, TYPE-14, CTRL-10: the comparison needs only presence.
@@ -161,6 +166,7 @@ test of_a_nullable {
     assert eval has_quote(q: [Quote(bid: 3, ask: 4), null]) == [true, false]
     assert eval above(x: [null, 5, 2]) == [false, true, false]
     assert eval absent_or_above(x: [null, 5, 2]) == [true, true, false]
+    assert eval high_bid([null, Quote(bid: 5, ask: 6)]) == [false, true]
     assert eval ack(x: [(), null, ()]) == [true, false, true]
     assert eval compound_null([true, false]) == [true, true]
 }

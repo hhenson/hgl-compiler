@@ -203,6 +203,12 @@ hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, h
     return wiring.add_unique_node(type, std::move(builder), inputs, std::move(scalars));
 }
 
+CountedAfresh::CountedAfresh() : around_(std::exchange(wiring_graphs, {})) {}
+
+CountedAfresh::~CountedAfresh() {
+    wiring_graphs = std::move(around_);
+}
+
 std::vector<std::string_view> graphs_being_wired() {
     return wiring_graphs;
 }

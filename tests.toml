@@ -59,6 +59,20 @@ time = "40m"
 parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
+# Check each changed fixture program with the packed compiler, without the SDK.
+[[step]]
+name = "check-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed check-fixtures"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+time = "10m"
+parser = "lines"
+needs = ["tool:tar"]
+
 # Check only the changed Rust test sources before they join the landing stack.
 # SDK fixtures stay on the stack. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
@@ -173,26 +187,35 @@ parser = "ctest"
 needs = ["sdk:hgraph-deps", "tool:tar"]
 
 # --- Programs that hgl compiles with the SDK ---
-# Each tester step has a private SDK path, part of hgl's runtime key.
-# Run Core (including unsupported_cases.toml) and Linux doc examples
-# alongside the plain SDK harness with separate working directories, one
-# hgl and one locked cache. The key includes the runtime sources (#3791).
-# Gate uses gate.txt. The separate integration steps run integration.txt serially.
-# Nightly and release also run the full suites, including sanitizers.
-# At one job the step is serial, so its time covers the old SDK (90m),
-# Core (60m) and, on Linux, documentation (60m) allowances together.
-# Run the SDK step on every landing stack via `train` (hgl-ai#6210).
-# In the last 400 test runs as of 29 December, the SDK step ran 277 times
-# for a single change and failed 4 times. The `test` step failed 40 times.
-# On Linux the SDK step costs about 3 processor hours per run, and the gate
-# waits for the same machines. An SDK-only failure stops the stack, then
-# the lander searches for the change that caused it.
-# Charge each job at the heavier documentation estimate (1,280 MiB)
-# until there are measured peaks for concurrent SDK and Core work.
+# The plain gate runs the Core packs (including Linux doc examples) and
+# the SDK harness side by side in separate cargo groups.
+# Each tester step has a private SDK path,
+# part of hgl's runtime key, and prepares its own runtime library (#3791).
+# The SDK harness uses gate.txt. Integration waits for both gate steps and
+# runs integration.txt serially. Nightly and release run the full suites.
+# Neither half waits for `test`: they unpack the archives themselves and use
+# nothing it leaves (#4499). With `test` and both runtime tests beside them,
+# the job budgets add up to 37.25 GiB and the caps to 52 GB on Linux, 56 GB
+# on macOS. Keep the existing job and memory grants for each half.
 [[step]]
-name = "sdk-plain"
+name = "gate-core"
 on = ["main", "train", "workflow-dispatch"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
+platforms = ["linux"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "gate-core"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 18 # #2975
+time = "210m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "gate-sdk"
+on = ["main", "train", "workflow-dispatch"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-sdk"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
@@ -232,7 +255,7 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "90m"
 parser = "cargo"
-needs = ["step:check-lists", "step:sdk-plain", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "step:gate-core", "step:gate-sdk", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-integration-nightly"
@@ -251,7 +274,7 @@ needs = ["step:check-lists", "step:sdk-full", "sdk:hgraph-deps", "tool:g++-15", 
 
 # Keep SDK and Core sanitizers on nightly and release (#3783). On 27 Dec 2026
 # the Linux SDK sanitizer took 22.7 min at the median and reserved 15 GB.
-# Both failures in 35 runs also failed sdk-plain (16.8 min median, #3769).
+# Both failures in 35 runs also failed the plain gate (16.8 min median, #3769).
 # Even runtime/hgraph/{src,include} alone matched 13 of 35 recent v2 builds,
 # before adding emitter lifetimes and references. Revisit PR coverage if those
 # changes become rare or the full runs catch failures the plain gate misses.
@@ -314,9 +337,24 @@ parser = "ctest"
 needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
-name = "macos-sdk-plain"
+name = "macos-gate-core"
 on = ["main", "train", "workflow-dispatch"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
+platforms = ["macos"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "gate-core"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20
+time = "150m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
+
+[[step]]
+name = "macos-gate-sdk"
+on = ["main", "train", "workflow-dispatch"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-sdk"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
@@ -356,7 +394,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "90m"
 parser = "cargo"
-needs = ["step:check-lists", "step:macos-sdk-plain", "sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "step:macos-gate-core", "step:macos-gate-sdk", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-integration-nightly"

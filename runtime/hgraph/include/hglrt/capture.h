@@ -76,12 +76,19 @@ using CaptureKey = hgraph::TS<i64>;
 /// ERR-8: the selector owns the current attempt, separately for each activation.
 hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks);
 
+/// TIME-10, ERR-8.5: a reference reader takes the returned designation.
+/// An ordinary reader can still be observing the previous attempt's endpoint.
+struct CaptureReferencePorts {
+    hgraph::WiringPortRef designation;
+    hgraph::WiringPortRef observed;
+};
+
 /// ERR-8 item 5: store both results outside the switch.
 hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortRef initial,
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
                                      const hgraph::WiringPortRef* moved,
                                      const hgraph::TSValueTypeMetaData* output,
-                                     const hgraph::WiringPortRef* designation);
+                                     const CaptureReferencePorts* references);
 
 /// The initial host, and the switch that owns subsequent attempts.
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor = false);
@@ -118,8 +125,9 @@ struct CaptureWiring {
 };
 
 // ERR-7, FN-16, TIME-10: `.value` is an output of the boundary's own, which
-// takes the samples of a selection (CTRL-13) and keeps the last value after the
-// part has stopped (ERR-8). Where the call may return a designation, and not only
+// takes the samples of a selection (CTRL-13). After failure it follows an
+// outside endpoint through the held reference until a successor supplies a
+// value (ERR-8.5). Where the call may return a designation, and not only
 // that of an ordinary argument, a node beside it publishes that one. A `ref`
 // input given `.value` takes it from there (`designated`), and an ordinary input
 // reads the output.
@@ -213,6 +221,32 @@ struct HeldDesignation {
         } else if (out.valid()) {
             fn_invalidate(out);
         }
+    }
+};
+
+/// ERR-8.5, CTRL-13: a new part can designate an endpoint before it
+/// holds a value. Keep the old observation until the first value arrives,
+/// then follow every change of designation in this attempt (TIME-10).
+template <class S>
+struct ObservedDesignation {
+    static constexpr auto name = "hgl.observed_designation";
+
+    static void start(hgraph::State<hgraph::Bool> waiting) { waiting.set(false); }
+
+    static void eval(hgraph::In<"key", CaptureKey, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"target", hgraph::REF<S>, hgraph::InputValidity::Unchecked> target,
+                     hgraph::In<"successor", S, hgraph::InputValidity::Unchecked> successor,
+                     hgraph::State<hgraph::Bool> waiting, hgraph::Out<hgraph::REF<S>> out) {
+        if (key.modified()) {
+            waiting.set(true);
+        }
+        if (waiting.get()) {
+            if (!successor.valid()) {
+                return;
+            }
+            waiting.set(false);
+        }
+        follow_designation(target, out);
     }
 };
 
@@ -523,33 +557,41 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
     hgraph::SwitchBranchGraph inactive{{}, std::move(ended.graph)};
     auto branch = hgraph::compiled::switch_(wiring, key.erased(), live.inputs, std::move(branches),
                                             std::move(inactive));
-    std::optional<hgraph::WiringPortRef> designation;
+    std::optional<detail::CaptureReferencePorts> references;
     if constexpr (requires { G::returns_designation; }) {
         using Value = typename detail::field_of<0, typename Result::schema>::schema;
         // ERR-4: the hosts publish the canonical error of the SDK.
         using HostError = hgraph::TS<hgraph::CanonicalError>;
         if (Branches::gives_reference(wiring, args...)) {
-            designation =
-                hgraph::wire<detail::HeldDesignation<Value>>(
-                    wiring, key, detail::captured_field<HostError>(Result{wiring, initial}, 1),
-                    detail::captured_field<HostError>(Result{wiring, branch}, 1))
-                    .erased();
+            const auto designation = hgraph::wire<detail::HeldDesignation<Value>>(
+                wiring, key, detail::captured_field<HostError>(Result{wiring, initial}, 1),
+                detail::captured_field<HostError>(Result{wiring, branch}, 1));
+            const auto observed = hgraph::wire<detail::ObservedDesignation<Value>>(
+                wiring, key, designation, detail::captured_field<Value>(Result{wiring, branch}, 0));
+            references.emplace(detail::CaptureReferencePorts{designation.erased(), observed.erased()});
         }
     }
-    const auto* designates = designation ? &*designation : nullptr;
+    const auto* routes = references ? &*references : nullptr;
     using Published = typename decltype(Branches::published_schema())::type;
     const auto* output = hgraph::schema_descriptor<Published>::ts_meta();
     using Keys = key_ticks::KeyTicks<typename Result::schema>;
     if constexpr (Keys::any) {
-        const auto moved = key_ticks::all_key_ticks(wiring, {
-            Keys::of(wiring, Result{wiring, initial}), Keys::of(wiring, Result{wiring, branch})}).erased();
+        std::vector<hgraph::Port<void>> changes{
+            Keys::of(wiring, Result{wiring, initial}), Keys::of(wiring, Result{wiring, branch})};
+        // SET-1, MAP-10: a silent key can change after both hosts stop.
+        if (routes) {
+            using Value = typename detail::field_of<0, typename Result::schema>::schema;
+            const hgraph::Port<hgraph::REF<Value>> observed{wiring, routes->observed};
+            changes.push_back(key_ticks::KeyTicks<Value>::of(wiring, observed.template as<Value>()));
+        }
+        const auto moved = key_ticks::all_key_ticks(wiring, changes).erased();
         return hgraph::Port<Published>{
             wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, &moved, output,
-                                          designates)};
+                                          routes)};
     } else {
         return hgraph::Port<Published>{
             wiring, detail::capture_result(wiring, std::move(initial), std::move(branch), key, nullptr, output,
-                                          designates)};
+                                          routes)};
     }
 }
 

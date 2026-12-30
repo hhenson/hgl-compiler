@@ -31,11 +31,14 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
 use super::slots::{Slot, Takes, takes_any_size};
-use super::unification::{infer, infer_whole_packs, revisit_tuple_inputs, type_pack};
+use super::unification::{
+    already_found, infer, infer_key_parts, infer_whole_packs, revisit_tuple_inputs, type_pack,
+};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{Callee, Expr, ExprKind, Form, LocalId, TypePackArgument, ValueCategory};
-use crate::program::{Declaration, OperatorRef, REQUEST_TIMEOUT, Role};
+use crate::program::{Declaration, OperatorRef, Program, REQUEST_TIMEOUT, Role};
+use crate::substitution::Specialization;
 use crate::types::{
     Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack,
     Parameter, Signature, Type,
@@ -98,8 +101,8 @@ impl<'a> Typer<'a> {
             });
         let bindings = self.reference_bindings(node, name, signature)?;
         let ReferenceArguments {
-            generics,
-            type_packs,
+            mut generics,
+            mut type_packs,
             defaulted,
         } = self.reference_arguments(
             (node, name),
@@ -111,6 +114,12 @@ impl<'a> Typer<'a> {
                 inputs.anonymous_entries,
             ),
         )?;
+        // TYPE-25.8, SVC-3a: a service given as a function is the instance
+        // that a call of it is.
+        let target = (module, declaration);
+        if crate::services::parameter_kind(program, target).is_some() {
+            program.normalize_service_arguments(target, &mut generics, &mut type_packs);
+        }
         let taken = self.specialized_signature(node.at(), signature, (&generics, &type_packs))?;
         // MESH-1.5, SVC-3a: an option can have the type of a callback
         // generic. Fit it after projecting the signature, including packs.
@@ -230,10 +239,11 @@ impl<'a> Typer<'a> {
             .iter_mut()
             .map(|parameter| &mut parameter.ty);
         for ty in inputs.chain(&mut taken.result) {
-            *ty = packs
+            let projected = packs
                 .project(ty, &map)
                 .inspect_err(|fault| self.pack_member_fault(at, fault))
                 .ok()?;
+            *ty = self.env.program.normalize_keys(projected);
         }
         Some(taken)
     }
@@ -1055,7 +1065,8 @@ impl<'a> Typer<'a> {
         let mut found = bindings.explicit.fixed.clone();
         let value = declared.kind.role() == Some(Role::Value);
         let read = lifted_template(self.env.program, template, value);
-        infer_from_template(signature, &read, given.unwrap_or_default(), &mut found);
+        let supplied = given.unwrap_or_default();
+        infer_from_template(self.env.program, signature, &read, supplied, &mut found);
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
             .iter()
@@ -1634,6 +1645,7 @@ struct ReferenceArguments {
 /// What the receiving `template` and the operands `given` say of the generic
 /// arguments of a function given by reference (FN-17d).
 fn infer_from_template(
+    program: &Program,
     signature: &Signature,
     template: &FunctionType,
     given: &[Given],
@@ -1642,6 +1654,7 @@ fn infer_from_template(
     // GEN-3, GEN-10: a later input can settle a pack that an earlier
     // tuple could not split, so the equations are read to a fixed
     // point. A split nothing decides stays open.
+    let fixed = already_found(&signature.generics, found);
     let mut equations = reference_equations(signature, template);
     equations.extend(given.iter().filter_map(|given| {
         let index = given.key.input_parameter(signature)?;
@@ -1652,6 +1665,10 @@ fn infer_from_template(
     // split. What no equation gives whole keeps its width below.
     revisit_tuple_inputs(&equations, &signature.generics, found, infer_whole_packs);
     infer_equations(&equations, &signature.generics, found);
+    // GEN-2b.8: a key gives the parts that a plain input left open.
+    for (pattern, actual) in &equations {
+        infer_key_parts(program, pattern, actual, &signature.generics, &fixed, found);
+    }
 }
 
 /// FN-17c, condition 2: whether `place`, what is asked of the function's

@@ -345,14 +345,21 @@ impl Emitter<'_> {
             (Type::Nullable(payload), _) | (_, Type::Nullable(payload)) => (**payload).clone(),
             _ => return None,
         };
-        let by_parts = match self.nullable_structural_equality(
-            (&left_ty, &right_ty),
-            &payload,
-            (test_candidates, left.at),
-        ) {
-            Written::Same => None,
-            Written::Lambda(lambda) => Some(lambda),
-            Written::Refused => return Some("0".to_string()),
+        let by_parts = if Self::compares_argument_boxes(left, right) {
+            if !self.check_argument_boxes(left.at) {
+                return Some("0".to_string());
+            }
+            None
+        } else {
+            match self.nullable_structural_equality(
+                (&left_ty, &right_ty),
+                &payload,
+                (test_candidates, left.at),
+            ) {
+                Written::Same => None,
+                Written::Lambda(lambda) => Some(lambda),
+                Written::Refused => return Some("0".to_string()),
+            }
         };
         let negation = if equal { "" } else { "!" };
         // Either side running statements may change what the other reads,
