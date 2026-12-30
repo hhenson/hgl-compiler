@@ -1,6 +1,8 @@
 //! Prints diagnostics and outcomes shared by CLI and target commands.
 
 use crate::case_results::write_results;
+use crate::outln;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::OnceLock;
@@ -8,6 +10,7 @@ use std::sync::OnceLock;
 use hgl_diagnostics::{Diagnostic, Diagnostics, render};
 use hgl_runner::{CaseKind, Problem, Report};
 use hgl_source::SourceMap;
+use serde::{Deserialize, Serialize};
 
 use crate::case_outcome::{CaseOutcome, Status};
 use crate::progress;
@@ -60,6 +63,45 @@ pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
     }
 }
 
+/// A successful check's warnings, rendered with source locations for reuse
+/// when the build can skip analysis (TIME-3, ERR-1).
+#[derive(Default, Deserialize, Serialize)]
+pub struct Warnings {
+    count: usize,
+    text: String,
+}
+
+impl Warnings {
+    /// Captures warnings in source order while the checked source is available.
+    pub fn new(sources: &SourceMap, diagnostics: &Diagnostics) -> Self {
+        let mut diagnostics = diagnostics.clone();
+        debug_assert!(!diagnostics.has_errors());
+        diagnostics.sort_by_location();
+        Self {
+            count: diagnostics.len(),
+            text: render::to_string(sources, &diagnostics),
+        }
+    }
+
+    /// Reports captured warnings to stderr and adds them to the summary.
+    pub fn show(&self) -> Result<(), ExitCode> {
+        if self.count == 0 {
+            return Ok(());
+        }
+        progress::diagnostics(self.count);
+        io::stderr()
+            .lock()
+            .write_all(self.text.as_bytes())
+            .map_err(|error| {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "hgl: cannot write diagnostics: {error}"
+                );
+                ExitCode::from(EXIT_FAILED)
+            })
+    }
+}
+
 /// Prints runner selection and preparation problems.
 pub fn write_problems(sources: &SourceMap, problems: &[Problem]) {
     progress::end();
@@ -82,7 +124,7 @@ pub fn write_problems(sources: &SourceMap, problems: &[Problem]) {
 /// Prints problems that prevented running a test selection.
 pub fn print_problems(sources: &SourceMap, problems: &[Problem]) -> ExitCode {
     write_problems(sources, problems);
-    println!("no case was run");
+    outln!("no case was run");
     ExitCode::from(EXIT_REJECTED)
 }
 
@@ -95,7 +137,7 @@ pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool
         return ExitCode::from(EXIT_FAILED);
     }
     if summary {
-        println!("no case was run");
+        outln!("no case was run");
     }
     ExitCode::from(EXIT_REJECTED)
 }
@@ -164,10 +206,10 @@ pub fn print_report(sources: &SourceMap, report: &Report, json: Option<&Path>) -
 /// zero counts consumed by callers that run a file or directory.
 pub fn print_empty_test_selection(path_selected: bool, json: Option<&Path>) -> ExitCode {
     progress::end();
-    println!("no case was selected: this run shows nothing");
+    outln!("no case was selected: this run shows nothing");
     if path_selected {
-        println!("rejection cases: 0 passed, 0 failed");
-        println!("executable cases: 0 passed, 0 failed, 0 not run");
+        outln!("rejection cases: 0 passed, 0 failed");
+        outln!("executable cases: 0 passed, 0 failed, 0 not run");
     }
     write_results(json, std::iter::empty(), &[], ExitCode::SUCCESS)
 }
@@ -179,7 +221,7 @@ pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
     if cases.is_empty() {
         return print_empty_test_selection(false, None);
     }
-    show_outcomes(cases, |line| println!("{line}"))
+    show_outcomes(cases, |line| outln!("{line}"))
 }
 
 /// Renders the case rows and totals, one line at a time.

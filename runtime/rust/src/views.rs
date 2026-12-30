@@ -348,8 +348,9 @@ pub struct Out<'c, T> {
     /// it.
     pub(crate) finish: Option<fn(&mut T)>,
     /// What a reference named before the evaluation, once it was given a name in
-    /// it. Of any other value nothing is kept.
-    pub(crate) named: Option<To>,
+    /// it. Of any other value nothing is kept, nor of a key with an allocation:
+    /// an output needs no `drop`.
+    pub(crate) named: Option<To<i64>>,
 }
 
 /// The output of a node while its body runs. It ends the evaluation on every way
