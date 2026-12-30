@@ -161,7 +161,7 @@ impl Writer<'_> {
                 return self.missing(part.at, "this part of a value");
             };
             let repr = match shape {
-                Shape::Leaf(ty) => Some(Repr::Scalar(*ty)),
+                Shape::Leaf(ty) => Some(Repr::Scalar(ty)),
                 _ => None,
             };
             let from = self.fitted(part, repr, depth);
