@@ -402,9 +402,23 @@ struct ReadNullableProbe {
     }
 };
 
+/// A node can distinguish a published null from an invalid input (RED-2).
+struct AppendOptional {
+    static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"digit", Nullable> digit,
+                     hgraph::Out<TS<i64>> out) {
+        out.set(acc.value() * 10 + hglrt::nullable_value(digit).value_or(5));
+    }
+};
+
+struct FoldOptional {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<Nullable> member) {
+        return hgraph::wire<AppendOptional>(wiring, acc, member);
+    }
+};
+
 std::vector<std::tuple<i64, bool>> selection_ticks;
 
-/// Records every publication of `MemberPresent` to verify the change check.
+/// Records every Boolean publication, including repeated values.
 struct RecordBoolGlobal {
     static constexpr auto name = "test::record_bool_global";
 
@@ -727,6 +741,94 @@ TEST_CASE("RED-2, TYPE-15: a published null satisfies HGL valid while invalidati
                         {start + 1us, 203},
                         {start + 2us, -2},
                         {start + 3us, -1}});
+}
+
+TEST_CASE("RED-2, RED-5: growth, withdrawal and return publish every nullable position") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        auto items = list_from(wiring, {changed({.updated = {{1, 3}}}), changed({.updated = {{0, 2}}}),
+                                        changed({.removed = {1}}), changed({.removed = {0}}),
+                                        changed({.updated = {{1, 4}}}), whole({8}), whole({})});
+        auto seed = seed_from(wiring, Dense<i64>{1});
+        auto folded = hglrt::nullable_list_reduce<FoldOptional, Nullable, false>(wiring, items, seed);
+        record_probed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5, 6}, folded);
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start, 153}, {start + 1us, 123}, {start + 2us, 125}, {start + 3us, 155},
+                        {start + 4us, 154}, {start + 5us, 18}, {start + 6us, 1}});
+}
+
+TEST_CASE("RED-2, RED-3: only the empty tree follows zero and the first gap is a null seed") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        auto items = list_from(wiring, {whole({}), changed({.updated = {{1, 3}}}), changed({.updated = {{0, 2}}}),
+                                        changed({.removed = {1}}), changed({.updated = {{1, 4}}}),
+                                        whole({7}), whole({})});
+        auto zero = hgraph::wire<NullableDriver>(wiring, replayed(wiring, Dense<i64>{9, 8}));
+        auto tree = hglrt::nullable_list_reduce<NullableCombiner, Nullable, true>(wiring, items, zero);
+        auto sampled = hgraph::wire<ReadNullableProbe>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5, 6}), tree);
+        hgraph::wire<hglrt_test::Record>(wiring, sampled, hglrt::str{hglrt::testing::run_output});
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start, 9}, {start + 1us, 203}, {start + 2us, 5}, {start + 3us, 1002},
+                        {start + 4us, 6}, {start + 5us, 7}, {start + 6us, 8}});
+}
+
+TEST_CASE("RED-2, RED-6, RED-8: a null tree identity leaves an empty reduction invalid") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        auto items = list_from(wiring, {whole({})});
+        auto zero = hgraph::wire<NullableDriver>(wiring, replayed(wiring, Dense<i64>{-1, 9, -1, 8}));
+        auto tree = hglrt::nullable_list_reduce<NullableCombiner, Nullable, true>(wiring, items, zero);
+        auto sampled = hgraph::wire<ReadNullableProbe>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3}), tree);
+        hgraph::wire<hglrt_test::Record>(wiring, sampled, hglrt::str{hglrt::testing::run_output});
+    };
+    // The probe distinguishes an invalid result (-1) from a published null (-2).
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start, -1}, {start + 1us, 9}, {start + 2us, -1}, {start + 3us, 8}});
+}
+
+/// TIME-10: both lists publish once. Only the designation changes after that.
+static Port<Growing> switched_lists(hgraph::Wiring& wiring, ListStep left, ListStep right) {
+    active_list_steps = {std::move(left), std::move(right)};
+    auto first = hgraph::wire<ReplayList>(wiring, replayed(wiring, Dense<i64>{0}));
+    auto second = hgraph::wire<ReplayList>(wiring, replayed(wiring, Dense<i64>{1}));
+    auto choice = hgraph::wire<hglrt_test::SelectCollection<Growing>>(
+        wiring, replayed(wiring, Dense<i64>{1, 2, 1}), first, second);
+    return choice.as<Growing>();
+}
+
+TEST_CASE("RED-2, RED-5, TIME-10: a shorter sampled list replaces a retained digit with a gap") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        auto items = switched_lists(wiring, whole({2, 3, 4}), changed({.updated = {{1, 9}}}));
+        auto seed = seed_from(wiring, Dense<i64>{1});
+        auto folded = hglrt::nullable_list_reduce<FoldOptional, Nullable, false>(wiring, items, seed);
+        record_probed(wiring, Dense<i64>{0, 1, 2}, folded);
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start, 1234}, {start + 1us, 159}, {start + 2us, 1234}});
+}
+
+TEST_CASE("RED-2, RED-3, TIME-10: a sampled tree replaces a retained tail with a gap") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        auto items = switched_lists(wiring, whole({2, 3}), changed({.updated = {{0, 2}}, .size_modified = 2}));
+        auto zero = hgraph::wire<NullableDriver>(wiring, replayed(wiring, Dense<i64>{9}));
+        auto tree = hglrt::nullable_list_reduce<NullableCombiner, Nullable, true>(wiring, items, zero);
+        auto sampled = hgraph::wire<ReadNullableProbe>(wiring, replayed(wiring, Dense<i64>{0, 1, 2}), tree);
+        hgraph::wire<hglrt_test::Record>(wiring, sampled, hglrt::str{hglrt::testing::run_output});
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start, 5}, {start + 1us, 1002}, {start + 2us, 5}});
+}
+
+TEST_CASE("RED-3, TIME-10: switching between two leading gaps publishes the new head") {
+    selection_ticks.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        auto items = switched_lists(wiring, changed({.updated = {{1, 3}}}), changed({.updated = {{1, 9}}}));
+        auto zero = hgraph::wire<NullableDriver>(wiring, replayed(wiring, Dense<i64>{9}));
+        using Head = hglrt::ordered_reduce_detail::TreeHead<TS<i64>, Nullable>;
+        auto head = hgraph::wire<Head>(wiring, items, zero);
+        auto gap = hgraph::wire<hglrt::CompareNull<Nullable, true>>(wiring, head);
+        hgraph::wire<RecordBoolGlobal>(wiring, gap);
+    });
+    CHECK(selection_ticks == std::vector<std::tuple<i64, bool>>{{0, true}, {1, true}, {2, true}});
 }
 
 TEST_CASE("RED-2: MemberPresent emits only when selection changes") {

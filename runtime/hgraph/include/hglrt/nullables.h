@@ -141,7 +141,8 @@ template <class E, class V>
 void publish_nullable(const E& out, const V& value, std::source_location where = std::source_location::current()) {
     using S = schema_of<E>;
     using Payload = typename schema_value_t<S>::value_type;
-    if constexpr (detail::is_nullable_delta<V>::value) {
+    // TYPE-16b: a nullable delta can itself be the ordinary payload.
+    if constexpr (detail::is_nullable_delta<V>::value && !std::is_same_v<V, Payload>) {
         publisher<S>::change(out, value, where);
     } else if constexpr (!std::is_same_v<delta_t<Payload>, Payload> && std::is_same_v<V, delta_t<Payload>>) {
         // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is expected":

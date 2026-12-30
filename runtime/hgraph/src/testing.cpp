@@ -27,6 +27,7 @@
 namespace hglrt::testing {
 
 std::atomic<std::uint_least32_t> detail::running_line{0};
+thread_local detail::DeadlineStatement* detail::deadline_statement = nullptr;
 
 // ---- Assertions --------------------------------------------------------------
 
@@ -38,6 +39,11 @@ void check(bool holds) {
 
 void statement(std::source_location where) noexcept {
     detail::running_line = where.line();
+    if (auto* marker = detail::deadline_statement) {
+        if (std::chrono::steady_clock::now() < marker->deadline) {
+            marker->line.store(where.line());
+        }
+    }
 }
 
 std::optional<std::string> detail::escaping_code(const std::exception_ptr& failure) {

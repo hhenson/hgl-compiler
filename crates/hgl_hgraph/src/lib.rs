@@ -545,18 +545,26 @@ fn transpile_with(
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
+    let equality = hgl_analyser::EqualityLookup::new(program);
     // FN-3, UNIT-1: number specializations in emission order across all
     // modules. File IDs and byte offsets stay out of the generated units.
-    let mut lifts = std::collections::HashMap::new();
+    let mut lift_numbers = std::collections::HashMap::new();
     let written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
-            let reports = if Some(index) == core {
+            let module_diagnostics = if Some(index) == core {
                 &mut unwritten_in_core
             } else {
                 &mut *diagnostics
             };
             emit::module(
-                lowered, index, provides, &natives, positions, &mut lifts, reports,
+                lowered,
+                index,
+                provides,
+                &natives,
+                &equality,
+                positions,
+                &mut lift_numbers,
+                module_diagnostics,
             )
         })
         .collect();

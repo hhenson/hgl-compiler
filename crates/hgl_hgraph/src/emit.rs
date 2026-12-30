@@ -39,7 +39,7 @@
 //! lane adds its family as a module here and one entry in
 //! `forms::FAMILIES`.
 
-use hgl_analyser::{DeclarationKind, Program};
+use hgl_analyser::{DeclarationKind, EqualityLookup, Program, TestCandidateScope};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::body::Graphs;
 use hgl_lower::code::Pending;
@@ -183,11 +183,13 @@ pub(crate) struct Piece {
 /// `lowered` gives the instances of generic declarations the program asks
 /// for, each written in its declaration's module, the readers of its
 /// nodes, and the plan of each eval's run.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn module(
     lowered: &hgl_lower::Lowered,
     index: usize,
     provides: &dyn Fn(&str) -> bool,
     natives: &provider::Natives,
+    equality: &EqualityLookup<'_>,
     positions: crate::Positions<'_>,
     lifts: &mut std::collections::HashMap<String, usize>,
     diagnostics: &mut Diagnostics,
@@ -204,6 +206,7 @@ pub(crate) fn module(
         abstract_structs: composites::abstract_structs(program),
         provides,
         natives,
+        equality,
         position: positions.source,
         debugger: positions.debugger,
         lifts,
@@ -218,6 +221,7 @@ pub(crate) fn module(
         sites: None,
         called: Vec::new(),
         test: None,
+        candidate_scope: None,
         diagnostics,
         piece: Piece::default(),
         pending: Pending::default(),
@@ -231,18 +235,25 @@ pub(crate) fn module(
     let declared = &program.modules[index];
     let declarations = (0..declared.declarations.len())
         .map(|declaration| {
+            emitter.candidate_scope = TestCandidateScope::of(
+                program,
+                declared,
+                declared.declarations[declaration].test_only,
+            );
             emitter.declaration(declaration);
             emitter.close()
         })
         .collect();
     let tests = (0..declared.tests.len())
         .map(|test| {
+            emitter.candidate_scope = TestCandidateScope::of(program, declared, true);
             emitter.test(test);
             emitter.test = None;
             emitter.close()
         })
         .collect();
     // UNIT-14: "It holds what a module holds, and one run statement".
+    emitter.candidate_scope = TestCandidateScope::of(program, declared, false);
     let application = declared.application.then(|| {
         emitter.application();
         emitter.close()
@@ -279,6 +290,8 @@ struct Emitter<'a> {
     provides: &'a dyn Fn(&str) -> bool,
     /// The program's own native functions and their providers.
     natives: &'a provider::Natives,
+    /// Isolated lookup for equality of values put in an erased box.
+    equality: &'a EqualityLookup<'a>,
     /// The source position to show, where the driver gives one: the
     /// generated code then sets the HGL file and line of each statement
     /// with `#line` ([`Emitter::line_directive`]).
@@ -312,6 +325,8 @@ struct Emitter<'a> {
     called: Vec<String>,
     /// The position of the test being written, while one is.
     test: Option<usize>,
+    /// Candidate view in which the current declaration, instance or test was read.
+    candidate_scope: Option<TestCandidateScope>,
     /// Where what is not written yet is reported.
     diagnostics: &'a mut Diagnostics,
     /// The piece being written.
