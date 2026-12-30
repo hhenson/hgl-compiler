@@ -1387,7 +1387,7 @@ fn child(d: list<Recent>) -> Recent { when all_valid(d[0]) { let v = d[0]
         checked.summary(),
         [
             "m.hgl:5:17 type/type.not_ordinary TYPE-12",
-            "m.hgl:6:18 type/type.not_ordinary TYPE-12",
+            "m.hgl:6:19 type/type.not_ordinary TYPE-12",
             "m.hgl:11:15 type/type.not_ordinary TYPE-12",
             "m.hgl:12:15 type/type.not_ordinary TYPE-12",
         ],
