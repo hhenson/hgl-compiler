@@ -471,6 +471,7 @@ void forward_silent_keys(const hgraph::TSOutputView& target, const hgraph::TSInp
 }
 
 void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    detail::remember_first_value(target);
     const auto* schema = source.schema();
     if (is_dictionary(schema) && is_dictionary(schema->element_ts())) {
         // SET-1: hgraph's sample leaves out the keys of a row without a value.
@@ -515,6 +516,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
     if (!source.valid()) {
         return;
     }
+    detail::remember_first_value(target);
     const auto* schema = source.schema();
     const auto now = target.evaluation_time();
     if (schema->kind == hgraph::TSTypeKind::TSW) {
@@ -596,6 +598,7 @@ bool a_part_moved(const hgraph::TSInputView& source) {
 }
 
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    detail::remember_first_value(target);
     if (!source.valid() && is_dictionary(source.schema())) {
         silence(target, source);
     } else if (!source.valid()) {

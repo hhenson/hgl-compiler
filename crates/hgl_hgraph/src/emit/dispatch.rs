@@ -1,13 +1,20 @@
 //! GEN-39 (GEN-39e). The hgraph writer for a lowered dispatch call. The outer
 //! wiring function takes the public arguments once, in their usual order.
 //! Each child calls its own implementation in that implementation's order.
+//!
+//! A call that leads into a round, and each call on it, takes its children from
+//! one table of layouts (GEN-39g.6, `hglrt::Round`). Each of these calls gives a
+//! layout the same connections: the selector as the declared `atomic<S>`, and one
+//! source for each input.
 
 use hgl_analyser::Type;
 use hgl_lower::selection::Graph;
 use hgl_lower::services::BodyId;
-use hgl_lower::wire::{Call, Dispatched, Plan};
+use hgl_lower::wire::{Arm, Call, Dispatched, LAYOUTS, Plan};
 
-use super::{Emitter, configuration, names, nodes::ResultForm, reasons};
+use super::lists::fixed_list;
+use super::windows::holds_window;
+use super::{Emitter, configuration, names, nodes, nodes::ResultForm, reasons};
 
 /// The outer wiring parameters and the corresponding child boundary.
 /// HGraph takes all connections first, followed by scalar captures.
@@ -17,7 +24,23 @@ struct Inputs {
     given: Vec<String>,
     sources: Vec<String>,
     values: Vec<String>,
+    /// The selector's connection as the call has it, by its parameter's name.
+    what: String,
+    /// The schemas of the selector at the call and in a child.
     selector_schema: String,
+    child_selector: String,
+}
+
+/// How a call of a dispatch has its implementations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// GEN-39e.5: the one implementation, wired in place.
+    Plain,
+    /// GEN-39e: a `switch_` over children of its own.
+    Switch,
+    /// GEN-39g: a `switch_` over the layouts of a round, which the call opens
+    /// where it `enters` the round.
+    Round { enters: bool },
 }
 
 impl Emitter<'_> {
@@ -60,15 +83,23 @@ impl Emitter<'_> {
         else {
             return Some(self.missing_reason(call.operation, &reasons::DISPATCH_UNUSED));
         };
-        if plan.rounds.contains(&view) || plan.enters.contains(&view) {
-            return Some(self.missing_reason(call.operation, &reasons::DISPATCH_ROUND));
-        }
         let at = call.operation;
         let name = format!("{}{}", self.entry_name("dispatch", at), self.temporary());
         let Some(first) = plan.arms.first() else {
             return Some(self.missing_reason(at, &reasons::DISPATCH_EMPTY));
         };
-        let plain = plan.plain(view).is_some();
+        let one = plan.plain(view).is_some();
+        let form_of = if plan.enters.contains(&view) {
+            Form::Round { enters: true }
+        } else if plan.rounds.contains(&view) {
+            Form::Round { enters: false }
+        } else if one {
+            Form::Plain
+        } else {
+            Form::Switch
+        };
+        let plain = form_of == Form::Plain;
+        let round = matches!(form_of, Form::Round { .. });
         let mut bodies = Vec::new();
         for arm in &plan.arms {
             let id = arm.callee.declaration()?;
@@ -80,6 +111,9 @@ impl Emitter<'_> {
         } else {
             self.dispatch_holds(bodies)
         };
+        if round && let Some(refused) = self.round_refused(call, dispatch, first, holds.any()) {
+            return Some(refused);
+        }
         let selector = dispatch.selector;
         let Inputs {
             parameters,
@@ -87,8 +121,10 @@ impl Emitter<'_> {
             given,
             sources,
             values,
+            what,
             selector_schema,
-        } = self.dispatch_inputs(call, dispatch, first, plain)?;
+            child_selector,
+        } = self.dispatch_inputs(call, dispatch, first, form_of)?;
         let mut definitions = String::new();
         let mut body = String::new();
         let result = call
@@ -119,14 +155,29 @@ impl Emitter<'_> {
             ("void".into(), schema)
         };
         if !plain {
-            definitions = self.dispatch_key(call, dispatch, plan, &selector_schema)?;
             let count = sources.len();
             let inputs = sources.join(", ");
-            let what = &values[selector];
+            let key = if one {
+                // GEN-39e.5: nothing is chosen, and the graph starts with the
+                // graph around, before the selector has a value.
+                "::hglrt::constant<::hgraph::Int>(wiring_, ::hgraph::Int{0})".to_string()
+            } else {
+                definitions = self.dispatch_key(call, dispatch, plan, &selector_schema)?;
+                format!("::hgraph::wire<choice_>(wiring_, {what})")
+            };
+            let children = match form_of {
+                Form::Round { enters: true } => {
+                    format!("const auto round_ = ::hglrt::Round::into({LAYOUTS});")
+                }
+                Form::Round { enters: false } => {
+                    "const auto round_ = ::hglrt::Round::on();".to_string()
+                }
+                _ => "const auto shaped_ = ::hglrt::branch_inputs(inputs_);".to_string(),
+            };
             body = format!(
-                "        const auto key_ = ::hgraph::wire<choice_>(wiring_, {what});
+                "        const auto key_ = {key};
         const ::std::array<::hgraph::WiringPortRef, {count}> inputs_{{{inputs}}};
-        const auto shaped_ = ::hglrt::branch_inputs(inputs_);
+        {children}
         ::std::vector<::hgraph::SwitchBranchGraph> branches_;
 "
             );
@@ -148,7 +199,7 @@ impl Emitter<'_> {
                 let value = &values[index];
                 args[input.parameter + 1] = if index == selector {
                     let taken = self.temporal_schema(&input.ty, at)?;
-                    if taken == selector_schema {
+                    if taken == child_selector {
                         value.clone()
                     } else {
                         format!("::hglrt::dispatch_input<{taken}>(wiring_, {value})")
@@ -198,7 +249,11 @@ impl Emitter<'_> {
                 "{}:{}:{number}",
                 self.program.modules[self.module].path, name
             ));
-            let output = if let Some(ty) = result {
+            let output = if round && result.is_some() {
+                // GEN-39g.6: a layout is chosen where it was not wired, so its
+                // result is always of a node of its own.
+                format!("::hglrt::selected_child_result(wiring_, {invoke})")
+            } else if let Some(ty) = result {
                 self.selection_result("wiring_", invoke, Some(ty))
             } else {
                 invoke
@@ -218,15 +273,29 @@ impl Emitter<'_> {
             } else {
                 branch
             };
-            // GEN-39e.7, FN-3: compose each reachable child once during wiring.
             let configs: String = given.iter().map(|value| format!(", {value}")).collect();
+            if round {
+                // GEN-39g.6: the arm is told by its instance, which has the
+                // generic arguments and the functions, and by its values.
+                let arm = names::string(&format!("{} {target}", dispatch.name));
+                let place = self.source_location(at);
+                body.push_str(&format!("        branches_.push_back(round_.branch<{branch}>({number}, {arm}, {place}{configs}));\n"));
+                continue;
+            }
+            // GEN-39e.7, FN-3: compose each reachable child once during wiring.
             let compiled =
                 format!("::hglrt::compile_branch<{branch}>(wiring_, shaped_.shapes{configs})");
             body.push_str(&format!("        branches_.push_back(::hgraph::SwitchBranchGraph{{::hgraph::Value{{::hgraph::Int{{{number}}}}}, {compiled}}});\n"));
         }
         if !plain {
+            let sources = if round {
+                body.push_str("        round_.lay_out(wiring_);\n");
+                "inputs_"
+            } else {
+                "shaped_.sources"
+            };
             let switch = format!(
-                "::hglrt::switch_<{schema}>(wiring_, key_, shaped_.sources, ::std::move(branches_))"
+                "::hglrt::switch_<{schema}>(wiring_, key_, {sources}, ::std::move(branches_))"
             );
             let port = format!("::hgraph::Port<void>{{wiring_, {switch}}}.as<{schema}>()");
             if result.is_some() {
@@ -237,9 +306,13 @@ impl Emitter<'_> {
                 if sink {
                     body.push_str("        ::hglrt::keep(wiring_, selected_);\n");
                 }
-                body.push_str(
-                    "        return ::hglrt::selected_result(wiring_, key_, selected_);\n",
-                );
+                // CTRL-13: a sample says that another graph was selected, which
+                // a call of one implementation never does.
+                body.push_str(if one {
+                    "        return selected_;\n"
+                } else {
+                    "        return ::hglrt::selected_result(wiring_, key_, selected_);\n"
+                });
             } else if holds.any() {
                 body.push_str(&format!("        {};\n", holds.sink(&port, &schema)));
             } else {
@@ -254,14 +327,49 @@ impl Emitter<'_> {
         Some(format!("{name}::wire_"))
     }
 
+    /// What a layout of a round cannot take or give yet, reported. A service
+    /// client needs an endpoint of the graph around (#4513). A `signal` over
+    /// separate connections has no one source. Values that hold an `any` or an
+    /// abstract struct cannot be told apart by identity. A window's samples do
+    /// not cross the node that gives a layout's result.
+    fn round_refused(
+        &mut self,
+        call: &Call,
+        dispatch: &Dispatched,
+        first: &Arm,
+        holds: bool,
+    ) -> Option<String> {
+        let at = call.operation;
+        if holds {
+            return Some(self.missing_reason(at, &reasons::DISPATCH_ROUND_SERVICE));
+        }
+        let program = self.program;
+        let taken = call.inputs.iter().zip(&first.inputs);
+        let refused = taken
+            .filter_map(|(input, taken)| match &input.constant {
+                Some((ty, _)) => nodes::holds_unknown(program, ty).then_some(ty),
+                None => matches!(taken.ty.omission_removed(), Type::Signal).then_some(&taken.ty),
+            })
+            .chain(
+                dispatch
+                    .result
+                    .as_ref()
+                    .filter(|ty| holds_window(program, ty)),
+            )
+            .next()?;
+        Some(self.missing_reason(at, reasons::with(&reasons::DISPATCH_ROUND_TYPE, &[refused])))
+    }
+
     /// GEN-39b, GEN-39e.4: all arms agree on the non-selector inputs.
     fn dispatch_inputs(
         &mut self,
         call: &Call,
         dispatch: &Dispatched,
-        first: &hgl_lower::wire::Arm,
-        plain: bool,
+        first: &Arm,
+        form: Form,
     ) -> Option<Inputs> {
+        let plain = form == Form::Plain;
+        let round = matches!(form, Form::Round { .. });
         let at = call.operation;
         let mut parameters = vec!["::hgraph::Wiring& wiring_".to_string()];
         let mut child = vec![parameters[0].clone()];
@@ -272,6 +380,11 @@ impl Emitter<'_> {
         let selector = dispatch.selector;
         let selector_schema =
             self.temporal_schema(&Type::Atomic(Box::new(dispatch.given.clone())), at)?;
+        let child_selector = if round {
+            self.temporal_schema(&Type::Atomic(Box::new(dispatch.declared.clone())), at)?
+        } else {
+            selector_schema.clone()
+        };
         for (index, input) in call.inputs.iter().enumerate() {
             let arg = names::temporary("input", index);
             if let Some((ty, location)) = &input.constant {
@@ -291,11 +404,33 @@ impl Emitter<'_> {
                 } else {
                     self.temporal_schema(&first.inputs[index].ty, at)?
                 };
-                let port = format!("::hgraph::Port<{schema}> {arg}");
-                parameters.push(port.clone());
-                child.push(port);
-                sources.push(format!("{arg}.erased()"));
-                values.push(arg);
+                parameters.push(format!("::hgraph::Port<{schema}> {arg}"));
+                let taken = first.inputs[index].ty.omission_removed();
+                if index == selector {
+                    child.push(format!("::hgraph::Port<{child_selector}> {arg}"));
+                    // GEN-39g.6, TYPE-3: calls that give another struct share a
+                    // layout, which takes the declared one.
+                    sources.push(if child_selector == selector_schema {
+                        format!("{arg}.erased()")
+                    } else {
+                        format!(
+                            "::hglrt::dispatch_input<{child_selector}>(wiring_, {arg}).erased()"
+                        )
+                    });
+                    values.push(arg);
+                } else if round && (self.structural_parent(taken) || fixed_list(taken)) {
+                    // EXPR-9, EXPR-15: whether separate connections make it
+                    // differs by call, so a layout reads its parts through one.
+                    child.push(format!("::hgraph::Port<{schema}> {arg}"));
+                    sources.push(format!("::hglrt::designated(wiring_, {arg}).erased()"));
+                    values.push(format!(
+                        "::hglrt::whole_input<{schema}>(wiring_, {arg}, true)"
+                    ));
+                } else {
+                    child.push(format!("::hgraph::Port<{schema}> {arg}"));
+                    sources.push(format!("{arg}.erased()"));
+                    values.push(arg);
+                }
             }
         }
         child.extend(scalars);
@@ -305,7 +440,9 @@ impl Emitter<'_> {
             given,
             sources,
             values,
+            what: names::temporary("input", selector),
             selector_schema,
+            child_selector,
         })
     }
 

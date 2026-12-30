@@ -6,10 +6,10 @@ use std::cell::{Cell, RefCell};
 use hgl_diagnostics::Location;
 
 pub(crate) use crate::declared::type_pack_bounds;
-use crate::declared::{expand_pattern, substitute_storage_members, weight};
+use crate::declared::{substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
-use crate::substitution::{TypePart, for_each_part, place_pack_keys};
+use crate::substitution::{TypePart, expand_argument_pattern, for_each_part, place_pack_keys};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
     Type,
@@ -99,7 +99,7 @@ impl<'p> PackTypes<'p> {
                             given
                                 .types
                                 .iter()
-                                .map(|each| expand_pattern(pattern, source, each)),
+                                .map(|each| expand_argument_pattern(pattern, source, each)),
                         ),
                         _ => types.extend(given.types.iter().cloned()),
                     }

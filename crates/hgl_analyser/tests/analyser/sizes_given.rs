@@ -1200,7 +1200,10 @@ fn ladder(levels: usize, generics: &str, rest: &str) -> String {
 /// work of its own, however many paths of inheritance change it.
 #[test]
 fn a_size_is_held_once_for_paths_that_differ_in_other_arguments() {
-    const LEVELS: usize = 16;
+    // The paths apply about a thousand parents: more than are followed for a
+    // field left unknown, and fewer than the instances that the check of
+    // `requires` follows (GEN-13).
+    const LEVELS: usize = 8;
     let ladder = ladder(LEVELS, "const M: i64", "M");
     let checked = module(&format!(
         "abstract struct Root<const M: i64> {{ items: list<i64, M> }}\n\
