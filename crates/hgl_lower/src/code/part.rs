@@ -30,7 +30,7 @@ pub enum Step {
     /// A field of a struct or a position of a tuple, by its place in the type.
     Member(usize),
     /// An element of a list. An index below zero counts from the end (EXPR-7).
-    Position(Value),
+    Position(Box<Value>),
 }
 
 /// The parts of a value that is put together.
@@ -75,7 +75,7 @@ impl Values<'_> {
                 endpoints::Read::Field(member) => Step::Member(member),
                 endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
                 endpoints::Read::Position(index) if !key_before_parent(step.base, index) => {
-                    Step::Position(self.apart(index))
+                    Step::Position(Box::new(self.apart(index)))
                 }
                 endpoints::Read::Position(_) | endpoints::Read::Key(_) => return None,
             })
