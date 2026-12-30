@@ -62,6 +62,8 @@ needs = ["step:check-lists", "tool:tar", "tool:git"]
 # Check only the changed Rust test sources before they join the landing stack.
 # SDK fixtures stay on the stack. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
+# Before-and-after Ready times for one edited Rust test file await
+# activation of the recipe that supplies the comparison base.
 [[step]]
 name = "test-changed"
 on = ["pull-request"]

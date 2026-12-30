@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
@@ -18,6 +18,25 @@ use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
 const LIMIT: Duration = Duration::from_secs(180);
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+enum Plan {
+    NoBase,
+    Compared(Vec<(usize, String)>),
+}
+
+impl Plan {
+    fn write(&self, tree: &Path) -> Result<()> {
+        fs::write(tree.join(PLAN), serde_json::to_vec(self)?)?;
+        Ok(())
+    }
+
+    fn read(tree: &Path) -> Result<Self> {
+        let bytes = fs::read(tree.join(PLAN))
+            .map_err(|error| format!("cannot read changed-test plan: {error}"))?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
 
 #[derive(Deserialize)]
 struct Case {
@@ -46,7 +65,6 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
 fn changed_paths() -> Result<Option<Vec<u8>>> {
     let base = env::var_os("HGL_AI_BASE_SHA");
     let Some(base) = base.filter(|base| !base.is_empty() && base != "none") else {
-        println!("No comparison base supplied for changed-test selection");
         return Ok(None);
     };
     let base = crate::output(Command::new("git").args(["merge-base", "HEAD"]).arg(base))?;
@@ -103,11 +121,20 @@ fn discover(
 }
 
 /// Pack the changed paths and corresponding cases while Git and the
-/// unrelocated harnesses are available. Local packs can omit the plan.
+/// unrelocated harnesses are available.
 pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> {
+    pack_cases_for_diff(tree, source, pack, changed_paths()?)
+}
+
+fn pack_cases_for_diff(
+    tree: &Path,
+    source: &Path,
+    pack: &Pack,
+    diff: Option<Vec<u8>>,
+) -> Result<()> {
     let start = Instant::now();
-    let Some(diff) = changed_paths()? else {
-        return Ok(());
+    let Some(diff) = diff else {
+        return Plan::NoBase.write(tree);
     };
     let files = rust_files(&diff, source);
     let mut plan = Vec::new();
@@ -131,21 +158,22 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
         start.elapsed()
     );
     fs::write(tree.join(CHANGED_PATHS), diff)?;
-    fs::write(tree.join(PLAN), serde_json::to_vec(&plan)?)?;
-    Ok(())
+    Plan::Compared(plan).write(tree)
 }
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
-    let plan = root.join("tree").join(PLAN);
-    if !plan.is_file() {
-        return Err("test pack has no changed-test plan: PR comparison base unavailable".into());
-    }
-    let plan: Vec<(usize, String)> = serde_json::from_slice(&fs::read(plan)?)?;
-    if plan.is_empty() {
-        println!("No changed Rust tests");
-        return Ok(0);
-    }
+    let plan = match Plan::read(&root.join("tree"))? {
+        Plan::NoBase => {
+            println!("no base given: the change's own tests were not run");
+            return Ok(0);
+        }
+        Plan::Compared(cases) if cases.is_empty() => {
+            println!("No changed Rust tests");
+            return Ok(0);
+        }
+        Plan::Compared(cases) => cases,
+    };
     let start = Instant::now();
     let deadline = start + LIMIT;
     let tree = relocate(root, pack)?;
@@ -205,5 +233,68 @@ fn selects_only_compiled_non_ignored_cases_from_changed_files() -> Result<()> {
         &source,
         &krate,
     ));
+    let plan = Plan::Compared(
+        cases
+            .into_iter()
+            .filter(|case| from_changed_file(case, &files, &source, &krate))
+            .map(|case| (0, case.name))
+            .collect(),
+    );
+    fs::create_dir_all(source.join("target/debug"))?;
+    plan.write(&source)?;
+    assert_eq!(
+        Plan::read(&source)?,
+        Plan::Compared(vec![(0, "alias::case".into())])
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack_without_harnesses() -> Pack {
+        Pack {
+            place: String::new(),
+            binaries: Vec::new(),
+            programs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_build_without_a_base_writes_a_skip_plan() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().join("tree");
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let pack = pack_without_harnesses();
+        pack_cases_for_diff(&tree, root.path(), &pack, None)?;
+        assert_eq!(Plan::read(&tree)?, Plan::NoBase);
+        assert_eq!(run(root.path(), &pack)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_comparison_without_edited_tests_writes_an_empty_case_list() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().join("tree");
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let pack = pack_without_harnesses();
+        pack_cases_for_diff(&tree, root.path(), &pack, Some(b"README.md\0".to_vec()))?;
+        assert_eq!(Plan::read(&tree)?, Plan::Compared(Vec::new()));
+        assert_eq!(run(root.path(), &pack)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_compared_pack_with_a_missing_or_unreadable_plan_fails() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().join("tree");
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let pack = pack_without_harnesses();
+        fs::write(tree.join(CHANGED_PATHS), b"crates/sample/tests/selected.rs\0")?;
+        assert!(run(root.path(), &pack).is_err());
+        fs::write(tree.join(PLAN), b"invalid JSON")?;
+        assert!(run(root.path(), &pack).is_err());
+        Ok(())
+    }
 }
