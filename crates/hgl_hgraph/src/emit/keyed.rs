@@ -444,8 +444,8 @@ impl Family for Keyed {
                 scope.read = true;
                 scope.acted = true;
                 // TIME-9: an optional field or position that is not valid is null.
-                let entry = matches!(&value.kind, ExprKind::Index { base, .. } if matches!(base.ty, Type::Dict { .. }));
-                let native = if !entry && optional_child(emitter, scope, value) {
+                // The library keeps the check of an entry (`Child::entry`).
+                let native = if optional_child(emitter, scope, value) {
                     "checked_whole<::hglrt::read_as::admitted_value>"
                 } else {
                     "checked_whole"
