@@ -115,7 +115,7 @@ bool changed(const View& view) {
     if (schema->kind != hgraph::TSTypeKind::TSB && schema->kind != hgraph::TSTypeKind::TSL) {
         return true;
     }
-    const auto data = view.data_view();
+    const auto& data = view.data_view();
     const auto count = data.indexed_child_count();
     const auto now = view.evaluation_time();
     if (count == 0 || (schema->is_unbounded_tsl() && data.as_list().previous_size(now) != count)) {
@@ -132,7 +132,7 @@ bool changed(const View& view) {
                                 : nullptr;
     for (std::size_t index = 0; index < count; ++index) {
         const auto child = view.indexed_child_at(index);
-        const auto part = child.data_view();
+        const auto& part = child.data_view();
         if (holds_value(part)) {
             if (child.modified() && changed(child)) {
                 return true;
