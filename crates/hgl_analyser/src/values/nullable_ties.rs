@@ -1984,14 +1984,21 @@ impl Typer<'_> {
         let operator =
             &program.modules[trial.operator.module].declarations[trial.operator.declaration];
         let (widening, converting) = trial.fit;
-        if !self.fits_call(
+        match self.fits_call(
             (module, candidate, trial.declared, &at_read.taken),
             (operator, trial.public),
             &at_read.type_packs,
             (&given, trial.bound, &wanted),
             (widening, converting, true),
         ) {
-            return false;
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(_) => {
+                self.results
+                    .diagnostics
+                    .emit(crate::key_types::storage_limit(operator.at));
+                return false;
+            }
         }
         let read = CandidateTrial {
             generics: &at_read.generics,

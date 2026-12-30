@@ -2554,11 +2554,11 @@ impl<'a> Typer<'a> {
         type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
         (widening, converting, requirement_probe): (bool, bool, bool),
-    ) -> bool {
+    ) -> Result<bool, crate::type_values::TypeStorageLimit> {
         if core_dictionary_fallback(self.env.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
         {
-            return false;
+            return Ok(false);
         }
         let result_fits =
             self.candidate_result_admits(wanted, signature.result.as_ref(), requirement_probe);
@@ -2569,7 +2569,7 @@ impl<'a> Typer<'a> {
             (None, _) => true,
         };
         if !result_fits || !among {
-            return false;
+            return Ok(false);
         }
         let value_candidate = candidate.kind.role() == Some(Role::Value);
         if requirement_probe
@@ -2581,9 +2581,9 @@ impl<'a> Typer<'a> {
                     Place::Pack(..) => parameter_type(signature, type_packs, place),
                     _ => None,
                 }),
-            )
+            )?
         {
-            return false;
+            return Ok(false);
         }
         // Match each supplied argument, including every entry a pack captures.
         for (given, &place) in given.iter().zip(bound) {
@@ -2592,7 +2592,7 @@ impl<'a> Typer<'a> {
             }
             let ty = argument_place_type(signature, type_packs, place);
             let Some(ty) = ty else {
-                return false;
+                return Ok(false);
             };
             if !self.candidate_argument_admits(
                 given,
@@ -2604,10 +2604,10 @@ impl<'a> Typer<'a> {
                     .parameter()
                     .is_some_and(|index| signature.parameters[index].constant),
             ) {
-                return false;
+                return Ok(false);
             }
         }
-        signature
+        Ok(signature
             .parameters
             .iter()
             .enumerate()
@@ -2628,7 +2628,7 @@ impl<'a> Typer<'a> {
                     .callback
                     .as_ref()
                     .and_then(|callback| callback.reflected),
-            )
+            ))
     }
 
     /// True when the candidate `signature`, of an operator whose public
@@ -2650,14 +2650,24 @@ impl<'a> Typer<'a> {
         let signature = taken.signature.as_ref();
         let generics = taken.generics.as_slice();
         let type_packs = taken.type_packs.as_slice();
-        if !self.fits_call(
+        match self.fits_call(
             (module, candidate, written, signature),
             (operator, public),
             type_packs,
             (given, bound, wanted),
             (widening, converting, requirement_probe),
         ) {
-            return Admits::Misfit;
+            Ok(true) => {}
+            Ok(false) => return Admits::Misfit,
+            Err(_) => {
+                return Admits::Unknown(Some(Unjudged {
+                    candidate: (module, declaration),
+                    unvalued: None,
+                    member_report: Some(std::rc::Rc::new(crate::key_types::storage_limit(
+                        operator.at,
+                    ))),
+                }));
+            }
         }
         // ERR-9: after A1–A5, a failed dependent option belongs to
         // this candidate even where it declares no guard.

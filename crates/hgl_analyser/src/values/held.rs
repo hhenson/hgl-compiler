@@ -68,15 +68,20 @@ pub(super) fn candidate_holds_connection<'a>(
     program: &Program,
     signature: &'a Signature,
     pack_entries: impl Iterator<Item = &'a Type>,
-) -> bool {
-    signature
+) -> Result<bool, TypeStorageLimit> {
+    let types = signature
         .result
         .iter()
         .chain(signature.parameters.iter().map(|parameter| &parameter.ty))
         // GEN-10: a heterogeneous pack keeps its entries separately.
         .chain(pack_entries)
-        .filter(|ty| !matches!(ty, Type::Endpoint(_)))
-        .any(|ty| non_ordinary(program, ty))
+        .filter(|ty| !matches!(ty, Type::Endpoint(_)));
+    for ty in types {
+        if non_ordinary(program, ty)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// GEN-1a, TYPE-12: true where a window or an `atomic` stands outside a
@@ -97,8 +102,11 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
 }
 
 /// TYPE-12: a connection can also be hidden in a declared field.
-fn non_ordinary(program: &Program, ty: &Type) -> bool {
-    connection_in_ordinary(program, ty) || !matches!(struct_with_a_window(program, ty), Ok(None))
+fn non_ordinary(program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
+    if connection_in_ordinary(program, ty) {
+        return Ok(true);
+    }
+    Ok(struct_with_a_window(program, ty)?.is_some())
 }
 
 /// GEN-1a.3: pass over an alternative that becomes no result type. The
@@ -111,17 +119,21 @@ pub(super) fn listed_output(
 ) -> Result<Option<Type>, TypeStorageLimit> {
     let ty = project(written);
     let limited = Cell::new(false);
+    let non_ordinary_here = |ty: &Type| {
+        non_ordinary(program, ty).unwrap_or_else(|_| {
+            limited.set(true);
+            true
+        })
+    };
     let invalid = |part: &Type| match part {
-        Type::Result { value, error } => {
-            non_ordinary(program, value) || non_ordinary(program, error)
-        }
+        Type::Result { value, error } => non_ordinary_here(value) || non_ordinary_here(error),
         Type::Nullable(inner) | Type::Atomic(inner) | Type::RollingWindow { value: inner, .. } => {
-            non_ordinary(program, inner)
+            non_ordinary_here(inner)
         }
         // TYPE-1, TYPE-14: a dictionary's value may be temporal, its key
         // must be an ordinary, non-nullable, stable value.
         Type::Set(key) | Type::Dict { key, .. } => {
-            non_ordinary(program, key)
+            non_ordinary_here(key)
                 || matches!(key.as_ref(), Type::Nullable(_))
                 || program.holds_unstable_float(key).unwrap_or_else(|_| {
                     limited.set(true);
