@@ -4,7 +4,7 @@
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::Predicate;
-use crate::body::{BodyStore, Slot, Term, Use, walk};
+use crate::body::{BodyStore, OwnerId, Slot, Term, Use, walk};
 use crate::constant::{self, ConstantSubstitution, Constants, Scope, Typed};
 use crate::declare::NativeCompletions;
 use crate::declared::{same_type, substitute_within};
@@ -737,6 +737,19 @@ fn constraint<'a>(
         return (!held).then_some(Constraint::False);
     }
 
+    let written = constraint_tokens(program, owner, used, nominal, position);
+    Some(Constraint::Written(shape, written))
+}
+
+/// UNIT-10: preserve lexical bindings when comparing deferred constraints.
+fn constraint_tokens(
+    program: &Program,
+    owner: OwnerId,
+    used: Use,
+    nominal: Option<Use>,
+    position: impl Fn(Location) -> Option<usize>,
+) -> Vec<ConstraintToken> {
+    let body = program.body_tree.owner(owner);
     let nominal = nominal.and_then(|used| walk::name(body, used));
     let mut references: std::collections::HashMap<_, _> = walk::references(body, used)
         .filter_map(|used| {
@@ -770,15 +783,14 @@ fn constraint<'a>(
             Some((token.span.start, binding))
         })
         .collect();
-    let written = walk::subtree_tokens(body, used)
+    walk::subtree_tokens(body, used)
         .into_iter()
         .map(|token| {
             references
                 .remove(&token.span.start)
                 .unwrap_or_else(|| ConstraintToken::Text(token.text.to_string()))
         })
-        .collect();
-    Some(Constraint::Written(shape, written))
+        .collect()
 }
 
 /// Unknown types and unresolved reflected packs cannot prove a mismatch.
