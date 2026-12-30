@@ -890,7 +890,7 @@ impl Program {
     }
 
     /// The type of `member` of the struct that `binding` applies.
-    fn member_type(&self, binding: &MemberBinding<'_>, member: &Member) -> Type {
+    pub(crate) fn member_type(&self, binding: &MemberBinding<'_>, member: &Member) -> Type {
         let inherited = if holds_unknown(&member.ty) {
             self.inherited_type(binding, member, DEPTH)
         } else {
@@ -926,7 +926,7 @@ impl Program {
     /// unknown, as where a pack is passed on over a fixed parameter of the
     /// parent ([`Structs::in_place`]). The parent is applied again with the
     /// arguments of `binding`. `None` where they do not tell it either.
-    fn inherited_type(
+    pub(crate) fn inherited_type(
         &self,
         binding: &MemberBinding<'_>,
         member: &Member,
@@ -1099,7 +1099,7 @@ impl Program {
     }
 
     /// GEN-10d: how many of `binding`'s arguments its struct's one pack takes.
-    fn positions_left(&self, binding: &MemberBinding<'_>) -> PackPositions {
+    pub(crate) fn positions_left(&self, binding: &MemberBinding<'_>) -> PackPositions {
         let all: Vec<Type> = (binding.arguments.iter())
             .map(|argument| match argument {
                 Argument::Type(ty) => ty.clone(),
