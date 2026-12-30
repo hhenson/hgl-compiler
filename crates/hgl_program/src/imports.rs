@@ -4,6 +4,7 @@
 //! reads another module's scope.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use petgraph::algo::kosaraju_scc;
@@ -18,13 +19,14 @@ pub fn resolve(program: &mut Program, diagnostics: &mut Diagnostics) {
     resolve_except(program, diagnostics, None);
 }
 
-/// Rebuild the import graph for the whole program. An installed core
-/// scope has no imports and already binds its own operators (GEN-4).
+/// Rebuild the import graph for the whole program, and give it to the
+/// passes after this one. An installed core scope has no imports and
+/// already binds its own operators (GEN-4).
 pub fn resolve_except(
     program: &mut Program,
     diagnostics: &mut Diagnostics,
     resolved: Option<usize>,
-) {
+) -> DiGraph<(), ()> {
     find_modules(program, diagnostics);
     for index in 0..program.modules.len() {
         if Some(index) == resolved {
@@ -37,7 +39,9 @@ pub fn resolve_except(
         crate::declare::bind_test_declarations(program, index, diagnostics);
         bind_implementations(program, index, diagnostics);
     }
-    check_cycles(program, diagnostics);
+    let graph = import_graph(program);
+    check_cycles(program, &graph, diagnostics);
+    graph
 }
 
 /// UNIT-2: finds the module each import names. One that no file declares
@@ -491,23 +495,30 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
 }
 
 /// The imports of `program`: a node for each module and an edge for each
-/// module another imports. `petgraph` numbers nodes in the order they are
-/// added, so node `n` is module `n`.
-pub(crate) fn import_graph(program: &Program) -> DiGraph<(), ()> {
+/// module another imports, in the order first written. `petgraph` numbers
+/// nodes in the order they are added, so node `n` is module `n`.
+fn import_graph(program: &Program) -> DiGraph<(), ()> {
     let mut graph: DiGraph<(), ()> = DiGraph::new();
     for _ in &program.modules {
         graph.add_node(());
     }
     for (index, module) in program.modules.iter().enumerate() {
-        for import in module.files.iter().flat_map(|file| &file.imports) {
-            if let Some(target) = import.module {
-                // `update_edge` adds the edge once however often the
-                // module is imported.
-                graph.update_edge(NodeIndex::new(index), NodeIndex::new(target), ());
-            }
+        // One edge however often the module is imported.
+        let imports = module.files.iter().flat_map(|file| &file.imports);
+        for target in first_seen(imports.filter_map(|import| import.module)) {
+            graph.add_edge(NodeIndex::new(index), NodeIndex::new(target), ());
         }
     }
     graph
+}
+
+/// Each of `items` once, where it is first met. For the edges of a graph:
+/// `update_edge` would look through the earlier edges of a node for each.
+pub fn first_seen<T: Copy + Eq + Hash>(
+    items: impl IntoIterator<Item = T>,
+) -> impl Iterator<Item = T> {
+    let mut met = HashSet::new();
+    items.into_iter().filter(move |&item| met.insert(item))
 }
 
 /// UNIT-3: "Import cycles are rejected."
@@ -515,12 +526,11 @@ pub(crate) fn import_graph(program: &Program) -> DiGraph<(), ()> {
 /// Each group of modules that import one another is reported once, at
 /// an import that the order of the files cannot change: the first import
 /// into the group in the group's first module by path.
-fn check_cycles(program: &Program, diagnostics: &mut Diagnostics) {
-    let graph = import_graph(program);
+fn check_cycles(program: &Program, graph: &DiGraph<(), ()>, diagnostics: &mut Diagnostics) {
     // A strongly connected component is a largest set of nodes that all
     // reach one another: here, modules in a cycle of imports. A module
     // in no cycle is a component of its own, unless it imports itself.
-    for component in kosaraju_scc(&graph) {
+    for component in kosaraju_scc(graph) {
         let mut members: Vec<usize> = component.iter().map(|node| node.index()).collect();
         members.sort_unstable();
         let first = members[0];
@@ -563,5 +573,85 @@ fn check_cycles(program: &Program, diagnostics: &mut Diagnostics) {
             message,
             "UNIT-3",
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::hash::{Hash, Hasher};
+
+    use hgl_diagnostics::Diagnostics;
+    use hgl_source::{SourceMap, Span};
+    use petgraph::visit::EdgeRef;
+
+    use super::{find_modules, first_seen, import_graph};
+    use crate::body::{build, test_inputs::parsed};
+
+    /// An item that counts the comparisons made with it.
+    #[derive(Clone, Copy)]
+    struct Counted<'a>(usize, &'a Cell<usize>);
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.1.set(self.1.get() + 1);
+            self.0 == other.0
+        }
+    }
+    impl Eq for Counted<'_> {}
+    impl Hash for Counted<'_> {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    /// Items are told apart by few comparisons, and keep their first order.
+    #[test]
+    fn many_items_are_compared_with_few_others() {
+        const ITEMS: usize = 1000;
+        let examined = Cell::new(0);
+        // Each item twice: from the last to the first, and back.
+        let items = (0..ITEMS).rev().chain(0..ITEMS);
+        let found: Vec<usize> = first_seen(items.map(|item| Counted(item, &examined)))
+            .map(|item| item.0)
+            .collect();
+        assert!(found.into_iter().eq((0..ITEMS).rev()));
+        // A search would make about a million comparisons.
+        assert!(examined.get() <= 8 * ITEMS, "{}", examined.get());
+    }
+
+    /// UNIT-2, UNIT-3: a module that is imported often is one edge, and the
+    /// edges are in the order first written.
+    #[test]
+    fn an_import_graph_has_one_edge_for_each_module_in_written_order() {
+        let mut sources = SourceMap::new();
+        let files = [
+            (
+                "a.hgl",
+                "module a\nuse d as last\nuse b as next\nuse d::{one, two}\nuse c as other\nuse b::{three}\n",
+            ),
+            ("b.hgl", "module b\nuse d as last\n"),
+            ("c.hgl", "module c\n"),
+            ("d.hgl", "module d\n"),
+        ]
+        .map(|(name, text)| parsed(&mut sources, name, text));
+        let mut diagnostics = Diagnostics::new();
+        let store = build(&files);
+        // One list for each file, as the pipeline gives them (TST-13).
+        let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
+        let mut program = crate::assemble::assemble(&store, &[], &mut diagnostics);
+        for module in &mut program.modules {
+            crate::declare::declare(module, &store, &omitted, &mut diagnostics);
+        }
+        find_modules(&mut program, &mut diagnostics);
+        let paths: Vec<&str> = program.modules.iter().map(|unit| &*unit.path).collect();
+        assert_eq!(paths, ["a", "b", "c", "d"]);
+        let graph = import_graph(&program);
+        assert_eq!(graph.node_count(), 4);
+        // `edge_references` gives them in the order they were added.
+        let edges: Vec<_> = graph
+            .edge_references()
+            .map(|edge| (edge.source().index(), edge.target().index()))
+            .collect();
+        assert_eq!(edges, [(0, 3), (0, 1), (0, 2), (1, 3)]);
     }
 }

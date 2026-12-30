@@ -709,7 +709,9 @@ impl Checker {
 
     fn reduction(&mut self, space: &mut Space, reduction: &Reduction) {
         self.parent(space, &reduction.list);
-        self.parent(space, &reduction.seed);
+        if let Some(seed) = &reduction.seed {
+            self.parent(space, seed);
+        }
         for binding in &reduction.captures {
             self.binding(space, binding);
         }

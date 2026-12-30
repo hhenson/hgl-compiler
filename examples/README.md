@@ -40,6 +40,9 @@ check that the code shown is the code in its sources
   requirements, a generic struct and node, a `const` generic list size
   with `requires`, and a compile-time rejection.
 
+- [Order side replay](order-side-replay/): replay a buy or sell signal
+  with a contextual enum argument and a module alias.
+
 ## Control flow and state
 
 - [Order lifecycle](order-lifecycle/): an order's status from its events,

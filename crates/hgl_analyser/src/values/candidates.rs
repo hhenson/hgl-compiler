@@ -9,7 +9,8 @@ use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::constant::ConstantSubstitution;
 use crate::declared::{
-    agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
+    MemberTypes, agree, bind_result, names_parameter, substitute_with_members, substitute_within,
+    weight,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
@@ -57,6 +58,31 @@ use sequence_readings::CandidateGroup;
 pub(super) use sequence_readings::contains_sequence;
 pub(super) use unselected::{DictionaryFallback, UNSETTLED, unreadable, written_tuple};
 use unselected::{core_dictionary_fallback, dictionary_fallback_type};
+
+/// GEN-5h.2 and GEN-5l.2: the field places a candidate supplies to a constructor.
+fn constructor_field_places(
+    program: &Program,
+    constructor: (usize, usize),
+    expected: &Type,
+) -> Option<Vec<Type>> {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        widths,
+        ..
+    } = not_null(Some(expected))?
+    else {
+        return None;
+    };
+    if (*module, *declaration) != constructor {
+        return None;
+    }
+    let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+        return None;
+    };
+    program.specialized_members(read, arguments, widths.as_deref())
+}
 
 /// The selected candidates, unsettled evidence and any callback diagnostics.
 type Selection<'a> = ((Vec<Chosen<'a>>, bool), Failure);
@@ -112,9 +138,7 @@ use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
     Site, Term,
-    terms::{
-        Aggregate, CollectionMode, CoreName, Head, Literal, Operand, Primitive, TypeConstructor,
-    },
+    terms::{Aggregate, CollectionMode, CoreName, Head, Literal, Operand},
 };
 use crate::constant::Fault;
 use crate::signals::is_signal;
@@ -2673,54 +2697,6 @@ impl<'a> Typer<'a> {
             )
     }
 
-    /// GEN-5i, GEN-5j. An option or quantified guard can reject an
-    /// otherwise fitting literal reading.
-    fn has_value_guard(
-        &self,
-        signature: &Signature,
-        condition: &SourceUse,
-        has_packs: bool,
-    ) -> bool {
-        let option_guard = signature.generics.iter().any(|generic| {
-            matches!(generic.kind, GenericKind::Value(_))
-                && condition
-                    .generic_reads(self.env.program)
-                    .any(|at| at == generic.at)
-        });
-        let pack_operand = |node: SourceUse| match node.term() {
-            Term::Iterate {
-                collect: CollectionMode::All | CollectionMode::Any,
-                ..
-            }
-            | Term::Apply {
-                head: Head::Primitive(Primitive::Type(TypeConstructor::PackMember)),
-                ..
-            } => true,
-            // A bare member in a constraint can also be an index.
-            Term::Apply {
-                head: Head::Identity(CoreName::GetItem),
-                ..
-            } => self
-                .env
-                .program
-                .written_of(node.owner, node.used)
-                .is_some_and(|read| matches!(read.ty, Type::PackMember { .. })),
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } => super::requirements::pack_view(node)
-                .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys")),
-            _ => false,
-        };
-        // GEN-10: the `field_types(S)` view is read of the candidate's
-        // generic arguments, a pack or none.
-        let quantified = (has_packs && condition.operations().any(pack_operand))
-            || condition
-                .operations()
-                .any(|node| super::requirements::over_fields(&node));
-        option_guard || quantified
-    }
-
     /// True when the candidate `signature`, of an operator whose public
     /// signature is `public`, admits a call that gives it `given` and of
     /// which `wanted` is expected (GEN-5). With `widening`, an integer
@@ -2774,7 +2750,7 @@ impl<'a> Typer<'a> {
             return if counted { Admits::Yes } else { Admits::No };
         }
         self.solver.testing_candidate(options.frame, id);
-        let guarded = self.has_value_guard(signature, &condition, !type_packs.is_empty());
+        let guarded = self.has_value_guard(written, &condition, !type_packs.is_empty());
         let facts = self.guard_facts(
             (candidate, signature, (module, declaration)),
             (operator, public),
@@ -2820,7 +2796,7 @@ impl<'a> Typer<'a> {
                 let bindings = (generics, type_packs);
                 if !widening
                     && literals::has_literals(given)
-                    && self.types_told((module, declaration), written, bindings, &[])
+                    && self.types_told((module, declaration), written, bindings, &facts.laws)
                         == literals::TypeCondition::Fails
                 {
                     Admits::No
@@ -3085,8 +3061,9 @@ impl<'a> Typer<'a> {
         };
         let node = source.view();
         self.fits_literal(source, ty, widening, |read| {
-            !super::braces::contains_braced_literal(node)
-                || super::braces::keeps_struct_fields(node, &given.value, read)
+            (widening || !literals::widens_constructor_fields(&given.value, read))
+                && (!super::braces::contains_braced_literal(node)
+                    || super::braces::keeps_struct_fields(node, &given.value, read))
         })
     }
 
