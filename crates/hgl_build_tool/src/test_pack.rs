@@ -48,8 +48,12 @@ pub(crate) enum PackCommand {
     CheckFixtures,
     /// Run each changed SDK fixture through the harness of the SDK gate.
     SdkFixtures {
-        /// Unpack this SDK archive and start again with it, if a fixture changed.
-        #[arg(long)]
+        /// The archive of `pack-tests`. It and the SDK's are unpacked only
+        /// if there is a fixture to run.
+        #[arg(long, requires = "sdk")]
+        programs: Option<PathBuf>,
+        /// The SDK's archive.
+        #[arg(long, requires = "programs")]
         sdk: Option<PathBuf>,
         /// Run the changed fixtures that the landing gate's lists leave out.
         /// Every one has to run.
@@ -247,7 +251,12 @@ fn docs(
 }
 
 /// Build and archive the source, harnesses and programs invoked by those harnesses.
-pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
+/// `sdk_fixtures` names a second, small archive for `packed sdk-fixtures`.
+pub(crate) fn create(
+    archive: &Path,
+    sdk_fixtures: Option<&Path>,
+    cargo_options: &[OsString],
+) -> Result<()> {
     let source = env::current_dir()?;
     let archive = std::path::absolute(archive)?;
     let stage = tempfile::tempdir_in(archive.parent().ok_or("archive has no parent")?)?;
@@ -288,6 +297,9 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         ))
     });
     changed::pack_cases(&tree, &source, &pack)?;
+    if let Some(archive) = sdk_fixtures {
+        sdk_fixtures::pack(stage.path(), archive)?;
+    }
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
@@ -623,16 +635,18 @@ fn sdk_harness(pack: &Pack) -> Result<&Program> {
 pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
-    let pack = read_pack(&root.join("tree"))?;
-    if matches!(mode, PackCommand::Changed) {
-        return changed::run(root, &pack);
-    }
+    // The small archive has no list of programs to read.
     if let PackCommand::SdkFixtures {
+        programs: Some(programs),
         sdk: Some(sdk),
         landing,
     } = &mode
     {
-        return sdk_fixtures::start(root, sdk, *landing);
+        return sdk_fixtures::start(root, programs, sdk, *landing);
+    }
+    let pack = read_pack(&root.join("tree"))?;
+    if matches!(mode, PackCommand::Changed) {
+        return changed::run(root, &pack);
     }
     let tree = relocate(root)?;
     let lists_passed = matches!(

@@ -7,6 +7,7 @@
 #
 # What tests.toml unpacks, each made once and used by several of its steps:
 #   test-programs       Cargo's test programs, hgl, hgl_build_tool and the tracked sources
+#                       (sdk-fixtures.tar: only what tells whether a changed SDK fixture has to run)
 #   test-full-programs  the same with the feature `nightly`
 #   hgraph-sdk          the hgraph SDK of HGRAPH_TAG and `with-sdk`, which runs a command with it
 #   *runtime-*          libhglrt with its tests, for ctest
@@ -175,9 +176,9 @@ export CARGO_PROFILE_DEV_OPT_LEVEL=1
 export CARGO_PROFILE_DEV_STRIP=symbols
 set --
 if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
-cargo "$@" run --locked -p hgl_build_tool -- pack-tests "$HGL_AI_BUILD_DIR/test-programs.tar.gz" -- "$@"
+cargo "$@" run --locked -p hgl_build_tool -- pack-tests --sdk-fixtures "$HGL_AI_BUILD_DIR/sdk-fixtures.tar" "$HGL_AI_BUILD_DIR/test-programs.tar.gz" -- "$@"
 '''
-artifacts = ["$HGL_AI_BUILD_DIR/test-programs.tar.gz"]
+artifacts = ["$HGL_AI_BUILD_DIR/test-programs.tar.gz", "$HGL_AI_BUILD_DIR/sdk-fixtures.tar"]
 cargo_group = "test-programs"
 parallel_safe = true
 memory_per_job_mib = 448

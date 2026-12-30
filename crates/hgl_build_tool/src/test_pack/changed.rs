@@ -290,7 +290,9 @@ pub(super) fn discovery_output(
         return Ok(None);
     }
     let mut log = Report::capture(command)?;
-    let child = command.process_group(0).spawn()?;
+    // The build's own listing is not watched, and `spawn` gives a group only
+    // to a watched command. `wait_until` needs one in both.
+    let child = children::spawn(command.process_group(0))?;
     let Some(status) = children::wait_until(child, deadline)? else {
         return Ok(None);
     };
@@ -474,6 +476,14 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
         Plan::NoBase => Ok(None),
         Plan::Compared { .. } => Ok(Some(fs::read(tree.join(CHANGED_PATHS))?)),
     }
+}
+
+/// The files that [`fixture_paths`] reads.
+pub(super) fn comparison_files(tree: &Path) -> Vec<&'static str> {
+    [PLAN, CHANGED_PATHS]
+        .into_iter()
+        .filter(|file| tree.join(file).exists())
+        .collect()
 }
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
