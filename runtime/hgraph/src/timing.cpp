@@ -114,6 +114,34 @@ bool changed(const View& view) {
         }
     }
     const auto* schema = view.schema();
+    if (schema->kind == hgraph::TSTypeKind::TSD) {
+        // TIME-7, END-5: a value can come or go while its key stays.
+        // Check the value delta, then only the entries written this cycle.
+        const auto data = view.data_view().as_dict();
+        const auto now = view.evaluation_time();
+        if (data.structural_delta_current(now)) {
+            const auto added = data.added_keys();
+            const auto removed = data.removed_keys();
+            if (added.begin() != added.end() || removed.begin() != removed.end()) {
+                return true;
+            }
+        }
+        // A dictionary can publish on its own, including its first empty value.
+        if (!data.modified(now) || data.next_modified_slot() == hgraph::TS_DATA_NO_CHILD_ID) {
+            return true;
+        }
+        const auto entries = view.as_dict();
+        for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = data.next_modified_slot(slot)) {
+            if (data.slot_live(slot)) {
+                const auto child = entries.at(data.key_at_slot(slot));
+                if (holds_value(child.data_view()) && changed(child)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     if (schema->kind != hgraph::TSTypeKind::TSB && schema->kind != hgraph::TSTypeKind::TSL) {
         return true;
     }
@@ -125,7 +153,8 @@ bool changed(const View& view) {
     }
     if (schema->kind == hgraph::TSTypeKind::TSL) {
         const auto kind = schema->element_ts()->kind;
-        if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+        if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL &&
+            kind != hgraph::TSTypeKind::TSD) {
             return true;
         }
     }

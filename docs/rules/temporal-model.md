@@ -122,8 +122,8 @@ hgraph: partial
   The check still applies when one part keeps a struct, tuple or fixed list
   valid while another vacant part changes size (END-7, #2917). The wake
   check and `modified` follow nested parts for a publication or loss,
-  including inside a growing list of structs, tuples or lists.
-  A resize of a vacant list alone supplies neither (TIME-7, END-5, #4407).
+  including inside dictionary entries and lists of dictionaries.
+  A resize of a vacant list alone supplies neither (TIME-7, END-5, #4407, #4469).
   A list that drops a position and restores its empty value in one
   evaluation wakes its readers even when the position itself stays quiet.
   A write followed by a clear in one evaluation loses a value only if

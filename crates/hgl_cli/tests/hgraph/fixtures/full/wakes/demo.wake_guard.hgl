@@ -834,3 +834,74 @@ test fixed_list_vacant_resize {
         delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(removed: {0,})}),
     ]) == [true, _, true, true]
 }
+
+# TIME-7, END-2, END-5 (#4469): ask keeps the entry valid while bid
+# grows without a value. The independent step lets us inspect both flags.
+fn feed_book(step: i64) -> dict<str, Sides> {
+    when valid(step) {
+        if step == 1 {
+            return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))})
+        }
+        return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
+    }
+}
+fn observe(step: i64, book: dict<str, Sides>) -> tuple<bool, bool> {
+    when modified(step) { return (modified(book), modified(book["a"])) }
+}
+fn watched(step: i64) -> tuple<bool, bool> => observe(step, feed_book(step))
+test quiet_resize_inside_dict_entry {
+    assert eval watched([1, 2]) == [(true, true), (false, false)]
+}
+
+# TIME-3: even a false result here would mean the handler ran.
+fn book_wake(book: dict<str, Sides>) -> bool { when { return modified(book) } }
+fn fed_wake(step: i64) -> bool => book_wake(feed_book(step))
+test quiet_resize_does_not_wake_dict_reader {
+    assert eval fed_wake([1, 2, 1]) == [true, _, true]
+}
+fn books_wake(books: list<dict<str, Sides>>) -> bool { when { return modified(books) } }
+fn nested_books_wake(books: dict<i64, dict<str, Sides>>) -> bool { when { return modified(books) } }
+test quiet_resize_through_enclosing_collections {
+    let first = delta<dict<str, Sides>>(updated: {"a": delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))})
+    let quiet = delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
+    let gone = delta<dict<str, Sides>>(removed: {"a",})
+    assert eval books_wake([
+        delta<list<dict<str, Sides>>>(updated: {0: first}),
+        delta<list<dict<str, Sides>>>(updated: {0: quiet}),
+        delta<list<dict<str, Sides>>>(updated: {0: gone}),
+    ]) == [true, _, true]
+    assert eval nested_books_wake([
+        delta<dict<i64, dict<str, Sides>>>(updated: {0: first}),
+        delta<dict<i64, dict<str, Sides>>>(updated: {0: quiet}),
+        delta<dict<i64, dict<str, Sides>>>(updated: {0: gone}),
+    ]) == [true, _, true]
+}
+
+# TIME-7, END-5: an empty publication, a second entry's equal write
+# beside the resize, and a field loss with the key retained all tick.
+test dict_publications_beside_vacant_lists {
+    let ask = delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))
+    let grow = delta<Sides>(bid: delta<list<i64>>(size_modified: 2))
+    let lose = delta<Sides>(bid: delta<list<i64>>(removed: {0,}))
+    assert eval book_wake([
+        delta<dict<str, Sides>>(),
+        delta<dict<str, Sides>>(updated: {"a": ask, "b": ask}),
+        delta<dict<str, Sides>>(updated: {"a": grow, "b": ask}),
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(updated: {0: 7}))}),
+        delta<dict<str, Sides>>(updated: {"a": lose}),
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 3))}),
+    ]) == [true, true, true, true, true, _]
+}
+
+# TIME-7, END-7: only the resize of the list holding a value publishes.
+fn tuple_book_wake(book: dict<i64, tuple<list<i64>, list<i64>>>) -> bool {
+    when { return modified(book) }
+}
+test tuple_in_dict_vacant_resize {
+    let sized = delta<list<i64>>(size_modified: 2)
+    assert eval tuple_book_wake([
+        delta<dict<i64, tuple<list<i64>, list<i64>>>>(updated: {1: (null, delta<list<i64>>(updated: {0: 9}))}),
+        delta<dict<i64, tuple<list<i64>, list<i64>>>>(updated: {1: (sized, null)}),
+        delta<dict<i64, tuple<list<i64>, list<i64>>>>(updated: {1: (null, sized)}),
+    ]) == [true, _, true]
+}
