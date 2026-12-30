@@ -81,6 +81,27 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     (sources, program)
 }
 
+/// What `work` gives on a thread with the stack that `hgl` analyses and lowers
+/// on under the default limits (`hgl_analyser::stack_size`). It is for a test
+/// of deep source: a test's own thread has 2 MiB, which an unoptimised build
+/// can use up well within those limits (#4500).
+///
+/// The counts of [`crate::work`] are kept for each thread, so `work` does both
+/// what is counted and the reading of the count.
+fn on_sized_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    // `thread::scope` lets the thread borrow what `work` reads.
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(hgl_analyser::stack_size(Limits::default()))
+            .spawn_scoped(scope, work)
+            .expect("a thread starts");
+        // A failed assertion carries on here, as if there had been no thread.
+        worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// The instances `program` asks for, as the analyser's
 /// monomorphisation pass makes them under `limits` (GEN-2, FN-17), named
 /// for a target. The pass reports nothing for a fixture that checks.

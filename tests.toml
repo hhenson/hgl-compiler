@@ -96,7 +96,8 @@ needs = ["tool:tar"]
 # Run the cases of each changed SDK fixture before it joins the landing stack
 # (#4478), through the gate's own harness and with the gate's settings.
 # `check-changed-fixtures` comes first: a fixture that does not check is not run.
-# The launcher unpacks the SDK only where there is a fixture to run.
+# The launcher unpacks the SDK only where the change leaves a file for the step,
+# which can be a companion with no case.
 # After ten minutes it stops the fixture that runs, starts no other and names
 # each as "not run here". The rest of `time` is for unpacking.
 # Where the host sets HGL_NATIVE_LIBRARIES, hgl takes the kept runtime library

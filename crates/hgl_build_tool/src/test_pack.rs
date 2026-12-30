@@ -48,8 +48,8 @@ pub(crate) enum PackCommand {
     CheckFixtures,
     /// Run each changed SDK fixture through the harness of the SDK gate.
     SdkFixtures {
-        /// Unpack this SDK archive and start again with it, if there is a
-        /// fixture to run.
+        /// Unpack this SDK archive and start again with it, if the change
+        /// leaves a file for this step.
         #[arg(long)]
         sdk: Option<PathBuf>,
         /// Run the changed fixtures that the landing gate's lists leave out.

@@ -3443,6 +3443,28 @@ impl Expr {
     }
 }
 
+/// EXPR-9: without a known dictionary place the first reading
+/// represents key-value entries as a sequence of pairs.
+pub fn dictionary_entries(value: &Expr) -> impl Iterator<Item = (&Expr, &Expr)> {
+    let (pairs, tuples) = match &value.kind {
+        ExprKind::Pairs(entries) => (entries.as_slice(), &[][..]),
+        ExprKind::Sequence(entries) => (&[][..], entries.as_slice()),
+        _ => (&[][..], &[][..]),
+    };
+    pairs
+        .iter()
+        .map(|(key, value)| (key, value))
+        .chain(tuples.iter().filter_map(|entry| {
+            let ExprKind::Tuple(pair) = &entry.kind else {
+                return None;
+            };
+            let [key, value] = pair.as_slice() else {
+                return None;
+            };
+            Some((key, value))
+        }))
+}
+
 impl ExprKind {
     /// The values a block or an `if` may come to (CTRL-10): a block's
     /// value, which it may not have, and each branch of an `if`, its

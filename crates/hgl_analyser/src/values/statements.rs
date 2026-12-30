@@ -793,43 +793,26 @@ impl<'a> Typer<'a> {
     /// (`type.not_ordinary`): `var held = recent` in a hook". Reported once:
     /// the local's type is then not known. A `state` and a `cache` stand
     /// outside the hooks, and hold values too (TIME-5, TIME-6).
-    fn ordinary_local(&mut self, ty: Type, kind: LocalKind, at: Location) -> Type {
+    fn ordinary_local(
+        &mut self,
+        ty: Type,
+        kind: LocalKind,
+        at: Location,
+        initial: Option<&Expr>,
+    ) -> Type {
         let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
         // SOURCE-1: ordinary locals in a source hold values too.
         if !kept && self.modes.hook().is_none() && !self.modes.generating() {
             return ty;
         }
-        let structure = match struct_with_a_window(self.env.program, &ty) {
-            Ok(Some(structure)) => structure,
-            Ok(None) => return ty,
-            Err(_) => {
-                self.results
-                    .diagnostics
-                    .emit(crate::key_types::storage_limit(at));
-                return Type::Unknown;
-            }
-        };
-        let what = if structure == ty {
-            format!("`{ty}` has")
-        } else {
-            format!("`{ty}` holds `{structure}`, which has")
-        };
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::TYPE_NOT_ORDINARY,
-                at,
-                format!(
-                    "{what} a window in a field, so it is not an ordinary value type, and \
-                     this local holds a value"
-                ),
-                "TYPE-12",
-            )
-            .with_note(
-                "read a field by its own type, or pass the input on with `return` or `out =`",
-            ),
-        );
-        Type::Unknown
+        // TYPE-12: a written abstract type may hide the initializer's
+        // concrete fields. Report at the read if the annotation was legal.
+        if self.reject_window_read(&ty, at)
+            || initial.is_some_and(|value| self.reject_window_value(value))
+        {
+            return Type::Unknown;
+        }
+        ty
     }
 
     /// TIME-8, ERR-7: retain the capability or capture behind a binding.
@@ -955,7 +938,7 @@ impl<'a> Typer<'a> {
                 .and_then(|written| node.child(written))
                 .map(|written| written.at());
             let at = written.or_else(|| value.as_ref().map(|value| value.at));
-            self.ordinary_local(ty, kind, at.unwrap_or(node.at()))
+            self.ordinary_local(ty, kind, at.unwrap_or(node.at()), value.as_ref())
         };
         let at = Location::new(self.env.file, name.span);
         if kind == LocalKind::Var && binder.annotation.is_none() {
@@ -1028,6 +1011,16 @@ impl<'a> Typer<'a> {
             }
             None => value,
         }
+    }
+
+    /// TYPE-12, TIME-9a: a hook assignment reads its right hand side
+    /// whole. TIME-7 publications take their own path.
+    fn fit_assignment(&mut self, value: Expr, ty: &Type, place: &str) -> Expr {
+        if self.reads_children() && *ty != Type::Unknown && self.reject_window_value(&value) {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
+        self.reject_abstract_read(&value);
+        self.fit_storage(value, ty, place)
     }
 
     /// TST-3, EXPR-3: only storage in ordinary data is an escape. A
@@ -1279,8 +1272,7 @@ impl<'a> Typer<'a> {
                     _ => &target,
                 };
                 let value = self.expression(&value, Some(expected));
-                self.reject_abstract_read(&value);
-                self.fit_storage(value, &target, "the type of the `var`")
+                self.fit_assignment(value, &target, "the type of the `var`")
             }
             Some(operator) => {
                 let atomic_out = is_out && matches!(target, Type::Atomic(_));
@@ -1669,15 +1661,25 @@ impl<'a> Typer<'a> {
             }
             // TIME-7: a place in `out` passes on an input of its type.
             None if is_out => {
-                let value = self.expression(value, Some(&target.ty));
-                let whole = ordinary_place(self.env.program, &target.ty);
-                let value = self.relayed(value, &whole);
-                self.fit(value, &target.ty, "the type of the place")
+                let value = self.read_source_with_fit(
+                    value,
+                    Some(&target.ty),
+                    super::expressions::ExpressionFit::Publication,
+                );
+                // TYPE-9: the place can already have the payload type
+                // of an atomic child. Consult its declared endpoint.
+                let declared = self.child_type(&target);
+                if self.reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty)) {
+                    value
+                } else {
+                    let whole = ordinary_place(self.env.program, &target.ty);
+                    let value = self.relayed(value, &whole);
+                    self.fit(value, &target.ty, "the type of the place")
+                }
             }
             None => {
                 let value = self.expression(value, Some(&target.ty));
-                self.reject_abstract_read(&value);
-                self.fit_storage(value, &target.ty, "the type of the place")
+                self.fit_assignment(value, &target.ty, "the type of the place")
             }
             Some(operator) => {
                 // `place += value` assigns what `place + value` is: the

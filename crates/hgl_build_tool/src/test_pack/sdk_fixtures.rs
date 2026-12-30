@@ -155,7 +155,8 @@ fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
     Ok(fixtures)
 }
 
-/// Unpack the SDK and start again with it, only where there is a fixture to run.
+/// Unpack the SDK and start again with it, only where [`selected`] names a
+/// file. Whether that file has a case is found out later.
 pub(super) fn start(root: &Path, sdk: &Path, landing: bool) -> Result<u8> {
     if selected(&root.join("tree"), landing)?.is_empty() {
         return Ok(0);
