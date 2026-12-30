@@ -743,6 +743,41 @@ test t { assert eval entry(what: [Share(id: "a")]) == [_, ok(0)] }
     });
 }
 
+/// GEN-40, TYPE-25.7: the parts of a key are of the mesh as declared. The table
+/// that lowering reads is that of the plain key, in its block, in a candidate
+/// and for a key whose type chooses nothing.
+#[test]
+fn a_key_with_parts_lowers_as_the_plain_one() {
+    let made = |instrument: &str, bond: &str| {
+        let text = format!(
+            r#"module m
+abstract struct Instrument {{ id: str }}
+struct Share : Instrument {{}}
+struct Option : Instrument {{}}
+struct Bond {{ id: str }}
+mesh price(what: atomic<Instrument>{instrument}) -> result<i64, error> => ok(0)
+impl fn price(what: atomic<Option>) -> result<i64, error> => ok(1)
+mesh quote<T>(what: atomic<Bond>{bond}) -> result<T, error> {{ return quote<T>(what) }}
+impl fn quote(what: atomic<Bond>) -> result<i64, error> => ok(1)
+fn entry(what: atomic<Instrument>) -> result<i64, error> => price(what)
+fn count(what: atomic<Bond>) -> result<i64, error> => quote<i64>(what)
+fn text(what: atomic<Bond>) -> result<str, error> => quote<str>(what)
+test t {{
+    assert eval entry(what: [Share(id: "a")]) == [_, ok(0)]
+    assert eval count(what: [Bond(id: "a")]) == [_, ok(1)]
+    assert eval text(what: [Bond(id: "a")]) == [_, ok("a")]
+}}
+"#
+        );
+        let mut found = String::new();
+        lowered(&text, |lowered| found = printed(lowered));
+        found
+    };
+    let plain = made("", "");
+    assert!(plain.contains("m::price"), "{plain}");
+    assert_eq!(made(" with key {type, .id}", " with key {.id}"), plain);
+}
+
 /// MESH-8, condition 1: a candidate of the mesh joins what it asks, and an ask
 /// in a graph that it calls counts as its own.
 #[test]

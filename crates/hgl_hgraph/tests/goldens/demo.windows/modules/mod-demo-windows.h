@@ -8,6 +8,7 @@ namespace hgl::demo_hgl::windows_hgl::m_
 
 // total(readings: list<i64>) -> i64 (`const fn`), module demo.windows, line 10
 ::hgraph::Int total_hgl(const ::hglrt::list<::hgraph::Int>& readings_hgl);
+::hgraph::Int total_hgl(const ::hglrt::window_samples<::hgraph::Int>& readings_hgl);
 
 // value_or_code(outcome: result<i64, error>) -> str (`const fn`), module demo.windows, line 17
 ::hgraph::Str value_or_code_hgl(const ::hglrt::result<::hgraph::Int>& outcome_hgl);

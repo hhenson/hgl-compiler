@@ -752,7 +752,7 @@ impl Family for Structs {
                 let Form::Struct(written) = form(emitter, ty)? else {
                     return None;
                 };
-                (written, self.schema(emitter, ty)?)
+                (written, emitter.temporal_schema_of(ty)?)
             }
             Type::Atomic(_) => {
                 let Form::Atomic(written) = form(emitter, ty)? else {

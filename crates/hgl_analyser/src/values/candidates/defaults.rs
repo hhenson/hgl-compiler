@@ -2,10 +2,11 @@
 //! a candidate (GEN-2d, GEN-6g), and the call one of them rejects.
 
 use super::*;
-use crate::body::terms::{Operand, Predicate};
-use crate::constant::ConstantSubstitution;
+use crate::body::Term;
+use crate::body::terms::{Head, Operand, Predicate, Primitive, TermId};
+use crate::constant::{ConstantSubstitution, NoDefault};
 use crate::substitution::Specialization;
-use crate::values::inference::{failing_default, generic_value_place};
+use crate::values::inference::generic_value_place;
 use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
 use crate::values::requirements::{PredicateReads, contains_location, tests_its_body};
 
@@ -202,6 +203,21 @@ pub(in crate::values) struct ReadDefault {
     /// Whether it fails whatever those are, read in the type the call
     /// resolves: `9223372036854775807 + 1` is an `f64`, and no `i64`.
     fails: bool,
+    /// Whether it comes to no value where it is read (LEX-12), and that is
+    /// because it reads a zoned datetime with no offset.
+    left_out: bool,
+    /// Whether that is so whatever a call gives, and is reported where the
+    /// default is declared (GEN-2d, item 8).
+    declared: bool,
+}
+
+/// A piece of a default or a condition with no `&&` or `||` of its own.
+struct EvaluatedPart {
+    source: SourceUse,
+    /// The connectives below it, which are pieces of their own.
+    short_of: Vec<TermId>,
+    /// Whether it is read.
+    read: Read,
 }
 
 /// A default a call takes, and what is known of it there.
@@ -212,20 +228,22 @@ pub(in crate::values) struct JudgedDefault {
     text: String,
     /// Whether it comes to a known value for the call.
     settled: bool,
-    /// Whether it fails when it is evaluated for the call.
-    fails: bool,
+    /// Why it gives the call no compile-time constant, where it gives none.
+    fault: Option<NoDefault>,
     /// Whether an instance of the enclosing declaration may fail it.
     left: bool,
     /// The parameters it names, and whether it reads each.
     reads: Vec<(String, Read)>,
 }
 
-/// A default a call takes that fails when it is evaluated for that call.
+/// A default a call takes that gives that call no compile-time constant.
 pub(in crate::values) struct FailedDefault {
     /// The parameter left to it.
     name: String,
     /// The default as it is written.
     text: String,
+    /// Why it gives none.
+    why: NoDefault,
     /// The operator's name, and where the candidate that takes the
     /// default is declared.
     candidate: (String, Location),
@@ -419,24 +437,34 @@ impl Typer<'_> {
                 self.typed_value(default.view(), Some(ty))
                     .and_then(|read| crate::constant::fit(read, Some(ty), program))
             };
+            let calls = || {
+                default.operations().any(|node| {
+                    matches!(
+                        node.term(),
+                        Term::Apply {
+                            head: Head::Callable(_),
+                            ..
+                        }
+                    )
+                })
+            };
             match fits(resolved) {
                 Ok(_) if default.has_value_operator() => (!self
                     .default_expression_fits(trial, written, &default, resolved, true))
                 .then_some(false),
                 Ok(_) => None,
+                // LEX-12, GEN-2d.7: one that reads a zoned datetime with no
+                // offset has the call rejected for it where its value is
+                // required, whatever a `requires` reads.
+                Err(Fault::NotConstant)
+                    if (self.constants).reads_left_out(program, (default.owner, default.used)) =>
+                {
+                    (!self.default_expression_fits(trial, written, &default, resolved, false))
+                        .then_some(false)
+                }
                 // GEN-13: a call that cannot be folded still has a type.
                 // Check the complete expression in its defining module.
-                Err(Fault::NotConstant)
-                    if default.operations().any(|node| {
-                        matches!(
-                            node.term(),
-                            Term::Apply {
-                                head: Head::Callable(_),
-                                ..
-                            }
-                        )
-                    }) =>
-                {
+                Err(Fault::NotConstant) if calls() => {
                     if candidate.requirement(program).is_some_and(|condition| {
                         condition
                             .generic_reads(program)
@@ -679,6 +707,19 @@ impl Typer<'_> {
         declared: &Type,
         (own, found): (&[Location], &[Option<Argument>]),
     ) -> ReadDefault {
+        self.read_default_given(default, declared, (own, found), &bindings(own, found))
+    }
+
+    /// [`Typer::read_default`] of a default whose expression names the
+    /// parameters that `given` has: the operator's, where a candidate with
+    /// parameters at `own` inherits it (GEN-6g).
+    fn read_default_given(
+        &self,
+        default: &SourceUse,
+        declared: &Type,
+        (own, found): (&[Location], &[Option<Argument>]),
+        given: &[(Location, &Argument)],
+    ) -> ReadDefault {
         let program = self.env.program;
         let dependent = names_parameter(declared);
         let place = generic_value_place(declared, own, found);
@@ -688,23 +729,76 @@ impl Typer<'_> {
             whole(&place).then_some(&place)
         };
         // One that is not of that type is reported as such, not here.
-        let read = |expected: Option<&Type>| {
-            let read = self.typed_value(default.view(), expected).ok()?;
+        let mut unvalued = false;
+        let mut read = |expected: Option<&Type>| {
+            let read = match self.typed_value(default.view(), expected) {
+                Ok(read) => read,
+                Err(fault) => {
+                    unvalued = fault == Fault::NotConstant;
+                    return None;
+                }
+            };
             // Where the type is the declaration's, it is reported there.
             let fails = dependent && expected.is_some() && read.evaluation_failed();
             let value = crate::constant::fit(read, expected, program).ok()?;
+            unvalued = !crate::constant::worked_out(&value);
             Some((value, fails))
         };
-        let (value, fails) = read(expected)
+        let (mut value, fails) = read(expected)
             .or_else(|| read(None).filter(|_| dependent))
             .unwrap_or((ConstantValue::Unknown, false));
+        let by_call = dependent || default.generic_reads(program).next().is_some();
+        let left_out = unvalued && self.reads_left_out(default, &value, given);
+        // LEX-12, ERR-9: one that no call decides is reported where it is
+        // declared, and says nothing more here.
+        let declared = left_out && !by_call;
+        if declared {
+            value = ConstantValue::Unknown;
+        }
         ReadDefault {
             constant: Constant {
                 text: constant_text(default),
                 value,
             },
             fails,
+            left_out: left_out && by_call,
+            declared,
         }
+    }
+
+    /// LEX-12: whether `default`, which comes to `value`, gives a call that
+    /// gives the parameters it names what `given` has no constant, because
+    /// it reads a zoned datetime with no offset. Its source is asked, for
+    /// the value of a literal that has none does not say why.
+    fn reads_left_out(
+        &self,
+        default: &SourceUse,
+        value: &ConstantValue,
+        given: &[(Location, &Argument)],
+    ) -> bool {
+        let program = self.env.program;
+        let known = !matches!(value, ConstantValue::Unknown)
+            && crate::constant::worked_out(&program.specialize_constant(value, given));
+        // TYPE-18: `type(e)` does not evaluate `e`.
+        let evaluates = |node: &SourceUse| {
+            !matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::TypeQuery),
+                    ..
+                }
+            )
+        };
+        !known
+            && (self.evaluated_parts(default, given, &evaluates).iter()).any(|part| {
+                // EXPR-6: a side that may yet be skipped says nothing.
+                part.read == Read::Yes
+                    && self.constants.reads_left_out_short_of(
+                        program,
+                        (part.source.owner, part.source.used),
+                        &part.short_of,
+                    )
+            })
     }
 
     /// The constant [`Typer::candidate_default`] comes to, of the
@@ -727,24 +821,34 @@ impl Typer<'_> {
         };
         let default = self.candidate_default(implementation, generic)?;
         let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
-        let mut read = self.read_default(&default, ty, (&own, found));
         if generic_default(self.env.program, candidate, generic).is_some() {
-            return Some(read);
+            return Some(self.read_default(&default, ty, (&own, found)));
         }
         // The operator's names its own parameters: the candidate's of the
         // same names stand for them.
         let theirs: Vec<_> = public.generics.iter().map(|theirs| theirs.at).collect();
-        let own_name = |at: Location| {
+        let own_index = |at: Location| {
             let index = theirs.iter().position(|theirs| *theirs == at)?;
             let name = &public.generics[index].name;
-            signature.generics.iter().find(|own| own.name == *name)
+            signature.generics.iter().position(|own| own.name == *name)
         };
-        let public_only = theirs
-            .iter()
-            .any(|&at| own_name(at).is_none() && read.constant.value.names_one_of(&[at]));
+        // Its source is asked: the value of one that reads a literal with no
+        // offset may name none of them (LEX-12).
+        let public_only = (default.generic_reads(self.env.program))
+            .any(|at| theirs.contains(&at) && own_index(at).is_none());
         let asked = if public_only { asked() } else { Vec::new() };
+        let stand: Vec<_> = (theirs.iter().enumerate())
+            .filter_map(|(index, &at)| {
+                let stands = match own_index(at) {
+                    Some(own) => found[own].as_ref(),
+                    None => asked.get(index),
+                };
+                Some((at, stands?))
+            })
+            .collect();
+        let mut read = self.read_default_given(&default, ty, (&own, found), &stand);
         let given = |at: Location| {
-            if let Some(own) = own_name(at) {
+            if let Some(own) = own_index(at).map(|own| &signature.generics[own]) {
                 return Some(ConstantValue::Parameter {
                     name: own.name.clone(),
                     at: own.at,
@@ -827,7 +931,7 @@ impl Typer<'_> {
                      read: ReadDefault,
                      default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            let fails = read.fails(&own, found);
+            let fault = read.fault(&own, found);
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
@@ -856,11 +960,11 @@ impl Typer<'_> {
             JudgedDefault {
                 name: generic.name.clone(),
                 text: read.constant.text,
-                settled: !fails
+                settled: fault.is_none()
                     && !matches!(value, ConstantValue::Unknown)
                     && crate::constant::worked_out(&value),
-                fails,
-                left: !fails && self.may_fail_in_an_instance(&value),
+                fault,
+                left: fault.is_none() && self.may_fail_in_an_instance(&value),
                 reads,
             }
         };
@@ -896,7 +1000,7 @@ impl Typer<'_> {
                     name: generic.name.clone(),
                     text: given.text.clone(),
                     settled: true,
-                    fails: false,
+                    fault: None,
                     left: self.may_fail_in_an_instance(&given.value),
                     reads: Vec::new(),
                 });
@@ -1036,7 +1140,7 @@ impl Typer<'_> {
                     Some(false) => {}
                     None => conditions.push((body, Read::InSomeInstance)),
                 }
-            } else if value || matches!(node.term(), crate::body::Term::Ref(_)) {
+            } else if value || matches!(node.term(), Term::Ref(_)) {
                 read.extend(self.read_by_value(node, &given));
             }
             descends
@@ -1060,18 +1164,53 @@ impl Typer<'_> {
     ) -> Vec<(Location, Read)> {
         let program = self.env.program;
         let mut read = Vec::new();
+        for part in self.evaluated_parts(part, given, &|_| true) {
+            part.source.visit(|node| {
+                let within = !part.short_of.contains(&node.used.term);
+                if within && matches!(node.term(), Term::Ref(_)) {
+                    read.extend(node.generic_reads(program).map(|at| (at, part.read)));
+                }
+                within
+            });
+        }
+        read
+    }
+
+    /// EXPR-6: `part` divided at each `&&` and `||` in it, however deep, with
+    /// whether working `part` out reads each piece, with what is `given` for
+    /// the generic parameters. A side that a known left operand skips is left
+    /// out. Nothing is looked for below a node that `enters` refuses.
+    fn evaluated_parts(
+        &self,
+        part: &SourceUse,
+        given: &[(Location, &Argument)],
+        enters: &dyn Fn(&SourceUse) -> bool,
+    ) -> Vec<EvaluatedPart> {
+        let program = self.env.program;
+        let mut short_of = Vec::new();
         let mut connectives = Vec::new();
         part.visit(|node| {
+            if !enters(node) {
+                return false;
+            }
             let connective = node.value_connective();
             let descends = connective.is_none();
-            connectives.extend(connective);
-            if matches!(node.term(), crate::body::Term::Ref(_)) {
-                read.extend(node.generic_reads(program).map(|at| (at, Read::Yes)));
+            if let Some(connective) = connective {
+                short_of.push(node.used.term);
+                connectives.push(connective);
             }
             descends
         });
+        let mut parts = Vec::new();
+        if !short_of.contains(&part.used.term) {
+            parts.push(EvaluatedPart {
+                source: part.clone(),
+                short_of,
+                read: Read::Yes,
+            });
+        }
         for (skips, left, right) in connectives {
-            read.extend(self.read_by_value(&left, given));
+            parts.extend(self.evaluated_parts(&left, given, enters));
             let left = (self.source_constant(&left, None))
                 .map(|left| program.specialize_constant(&left, given));
             let most = match left {
@@ -1079,10 +1218,13 @@ impl Typer<'_> {
                 Ok(ConstantValue::Bool(_)) => Read::Yes,
                 _ => Read::InSomeInstance,
             };
-            let right = self.read_by_value(&right, given);
-            read.extend(right.into_iter().map(|(at, read)| (at, read.min(most))));
+            let right = self.evaluated_parts(&right, given, enters);
+            parts.extend(right.into_iter().map(|part| EvaluatedPart {
+                read: part.read.min(most),
+                ..part
+            }));
         }
-        read
+        parts
     }
 
     /// Whether an instance of the enclosing declaration may fail `value`,
@@ -1119,6 +1261,13 @@ impl Typer<'_> {
         }
         admitted.required_failure(pending)
     }
+}
+
+/// What a call has `found` for the parameters declared at `own`.
+fn bindings<'f>(own: &[Location], found: &'f [Option<Argument>]) -> Vec<(Location, &'f Argument)> {
+    (own.iter().copied().zip(found))
+        .filter_map(|(at, found)| Some((at, found.as_ref()?)))
+        .collect()
 }
 
 /// Whether a type the call is fitted against names the candidate's generic
@@ -1195,11 +1344,14 @@ impl TakenDefault {
             taken.left_required |=
                 default.left && required || default.in_doubt() && read == Read::InSomeInstance;
             // One admission reads rejects the call whichever is selected.
-            if default.fails && (taken.failed.is_none() || required && !taken.required) {
+            if let Some(why) = default.fault
+                && (taken.failed.is_none() || required && !taken.required)
+            {
                 taken.required = required;
                 taken.failed = Some(FailedDefault {
                     name: default.name,
                     text: default.text,
+                    why,
                     candidate: (candidate.0.to_string(), candidate.1),
                 });
             }
@@ -1214,17 +1366,49 @@ impl TakenDefault {
 }
 
 impl JudgedDefault {
-    /// Whether it fails, or may in an instance of the enclosing declaration.
+    /// Whether it gives no compile-time constant, or may give none in an
+    /// instance of the enclosing declaration.
     pub(in crate::values) fn in_doubt(&self) -> bool {
-        self.fails || self.left
+        self.fault.is_some() || self.left
     }
 }
 
 impl ReadDefault {
-    /// GEN-2d: whether it fails for a call that has `found` for the
-    /// parameters at `own` it may name.
+    /// GEN-2d, item 7: whether it gives no compile-time constant to a call
+    /// that has `found` for the parameters at `own` it may name.
     pub(in crate::values) fn fails(&self, own: &[Location], found: &[Option<Argument>]) -> bool {
-        self.fails || default_fails(&self.constant, own, found)
+        self.fault(own, found).is_some()
+    }
+
+    /// Why [`ReadDefault::fails`], where it does.
+    pub(in crate::values) fn fault(
+        &self,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> Option<NoDefault> {
+        if self.fails {
+            return Some(NoDefault::Fails);
+        }
+        self.fault_of_constant(own, found)
+    }
+
+    /// [`ReadDefault::fault`] of the constant alone, short of a failure that
+    /// only the type the call resolves makes.
+    pub(in crate::values) fn fault_of_constant(
+        &self,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> Option<NoDefault> {
+        if default_fails(&self.constant, own, found) {
+            return Some(NoDefault::Fails);
+        }
+        self.left_out.then_some(NoDefault::LeftOut)
+    }
+
+    /// GEN-2d, item 8: whether it is no compile-time constant whatever a
+    /// call gives, which is reported where it is declared.
+    pub(in crate::values) fn rejected_where_declared(&self) -> bool {
+        self.declared
     }
 }
 
@@ -1234,7 +1418,7 @@ impl FailedDefault {
     /// report names it.
     pub(in crate::values) fn report(&self, at: Location) -> Diagnostic {
         let (operator, candidate) = &self.candidate;
-        failing_default(&self.name, &self.text, at).with_related(
+        (self.why.report((&self.name, &self.text), "call", at)).with_related(
             *candidate,
             format!("this candidate of `{operator}` takes the default"),
         )

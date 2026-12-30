@@ -26,7 +26,7 @@
 use hgl_analyser::hir::{Body, Expectations};
 use hgl_analyser::{Detail, Signature, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Block, Function, Propagation, Reads};
+use hgl_lower::code::{Block, Function, Reads};
 use hgl_lower::optimise::constant_with_bytes;
 
 use super::Emitter;
@@ -39,6 +39,57 @@ use crate::runtime;
 
 /// One level of indentation in the generated code.
 pub(super) const INDENT: &str = "    ";
+
+/// FN-12: keep parameter spellings separate so calls can borrow any
+/// combination of lists without generating every possible overload.
+pub(super) struct Head {
+    result_and_name: String,
+    parameters: Vec<String>,
+    borrowed: Vec<Option<String>>,
+}
+
+impl Head {
+    /// The prototype and the corresponding definition's first line.
+    pub(super) fn render(&self, slots: &[usize]) -> (String, String) {
+        let mut parameters = self.parameters.clone();
+        for &slot in slots {
+            parameters[slot] = self.borrowed[slot].clone().expect("a list parameter");
+        }
+        let defined: Vec<_> = parameters
+            .iter()
+            .map(|parameter| format!("[[maybe_unused]] {parameter}"))
+            .collect();
+        let name = &self.result_and_name;
+        (
+            format!("{name}({})", parameters.join(", ")),
+            format!("{name}({})", defined.join(", ")),
+        )
+    }
+}
+
+/// The same function body with a call-specific choice of list parameters.
+pub(super) struct WindowOverload {
+    namespace: Option<String>,
+    head: Head,
+    directive: Option<String>,
+    body: String,
+}
+
+impl WindowOverload {
+    /// Declare and define one requested combination of borrowed arguments.
+    pub(super) fn render(&self, slots: &[usize]) -> (String, String) {
+        let (prototype, head) = self.head.render(slots);
+        let mut definition = format!("{head}\n");
+        if let Some(directive) = &self.directive {
+            definition = super::stamped(directive, &definition);
+        }
+        definition.push_str(&self.body);
+        (
+            within(self.namespace.as_deref(), &format!("{prototype};\n")),
+            within(self.namespace.as_deref(), &definition),
+        )
+    }
+}
 
 impl Emitter<'_> {
     /// Writes value function or value candidate `index` of the module
@@ -117,14 +168,15 @@ impl Emitter<'_> {
             self.refuse(declaration.at, &reasons::VALUE_FUNCTION_BODY);
             return;
         };
-        let Some((prototype, head)) =
-            self.head(&name, signature, body, &local_names, declaration.at)
-        else {
+        let at = declaration.at;
+        let Some(parts) = self.head(&name, signature, body, &local_names, at) else {
             return;
         };
+        let (prototype, head) = parts.render(&[]);
         // Depending on how the native parameters are passed, a debugger
         // may enter on the signature or on the opening brace.
         let mut text = self.debug_stamp(declaration.at, format!("{head}\n"));
+        let body_start = text.len();
         text.push_str(&self.debug_stamp(declaration.at, "{\n".to_string()));
         // FN-20: "A value function's lines are checked at each call,
         // before its body". An instance's have its arguments in place.
@@ -137,14 +189,13 @@ impl Emitter<'_> {
             );
             (expectations, names)
         });
+        let scope = Scope::with_names(program, body, local_names).for_function(lowered);
         if self
             .guarded_value_body(
-                body,
-                &local_names,
+                scope,
                 signature.result.as_ref(),
                 declaration.at,
                 &lowered.body,
-                lowered.propagates,
                 guarded
                     .as_ref()
                     .map(|(expectations, names)| (*expectations, names, lowered)),
@@ -160,6 +211,15 @@ impl Emitter<'_> {
         let comment = format!("// {described}, {place}\n");
         self.piece.declaration = within(namespace.as_deref(), &format!("{comment}{prototype};\n"));
         self.piece.text = within(namespace.as_deref(), &format!("{comment}{text}"));
+
+        if lowered.list_calls.iter().any(Option::is_some) {
+            self.piece.window_overload = Some(Box::new(WindowOverload {
+                namespace,
+                head: parts,
+                directive: self.debug_position(at),
+                body: text[body_start..].to_string(),
+            }));
+        }
     }
 
     /// Writes the statements of the body of a function written in place,
@@ -174,39 +234,26 @@ impl Emitter<'_> {
         text: &mut String,
     ) -> Option<()> {
         let typed = self.value_block(&body.statements, &body.locals);
-        let propagates = Propagation::of(&body.statements);
-        self.guarded_value_body(
-            body,
-            local_names,
-            result,
-            at,
-            &typed,
-            propagates,
-            None,
-            text,
-        )
+        let scope = Scope::with_names(self.program, body, local_names.clone());
+        self.guarded_value_body(scope, result, at, &typed, None, text)
     }
 
-    /// Writes `block`, the statements of `body`, with the guards of the
+    /// Writes `block`, the statements of the body, with the guards of the
     /// function's `expect` lines, `guarded`, with the names of their locals,
     /// before them (FN-20). A condition that raises a contextual failure, a
     /// `result<T, error>` given where its T is expected, returns it as the
     /// function's own (ERR-5), as the body's do: the guards are inside the
-    /// same catch, which `propagates` asks for.
-    #[allow(clippy::too_many_arguments)]
+    /// same catch, which the scope's propagation plan asks for.
     fn guarded_value_body(
         &mut self,
-        body: &Body,
-        local_names: &names::LocalNames,
+        mut scope: Scope,
         result: Option<&Type>,
         at: Location,
         block: &Block,
-        propagates: Propagation,
         guarded: Option<(&Expectations, &names::LocalNames, &Function)>,
         text: &mut String,
     ) -> Option<()> {
-        let mut scope =
-            Scope::with_names(self.program, body, local_names.clone()).propagating(propagates);
+        let propagates = scope.propagation();
         scope.result = result.cloned();
         let guard = |emitter: &mut Self, depth: usize, text: &mut String| {
             if let Some((expectations, names, function)) = guarded {
@@ -273,13 +320,13 @@ impl Emitter<'_> {
         body: &Body,
         local_names: &names::LocalNames,
         at: Location,
-    ) -> Option<(String, String)> {
+    ) -> Option<Head> {
         let result = match &signature.result {
             Some(ty) => self.written_type(ty, at)?,
             None => "void".to_string(),
         };
         let mut parameters = Vec::new();
-        let mut defined = Vec::new();
+        let mut borrowed = Vec::new();
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let taken = match &parameter.ty {
                 // FN-14, ERR-14: hidden captures hold the endpoint;
@@ -299,14 +346,26 @@ impl Emitter<'_> {
             } else {
                 names::identifier(&parameter.name)
             };
-            let parameter = format!("{taken} {param_name}");
-            defined.push(format!("[[maybe_unused]] {parameter}"));
-            parameters.push(parameter);
+            let samples = match &parameter.ty {
+                Type::List {
+                    element,
+                    size: None,
+                } if !parameter.var => {
+                    let element = self.named_type(element)?;
+                    let library = runtime::NAMESPACE;
+                    let view = format!("::{library}::window_samples<{element}>");
+                    Some(format!("const {view}& {param_name}"))
+                }
+                _ => None,
+            };
+            borrowed.push(samples);
+            parameters.push(format!("{taken} {param_name}"));
         }
-        Some((
-            format!("{result} {name}({})", parameters.join(", ")),
-            format!("{result} {name}({})", defined.join(", ")),
-        ))
+        Some(Head {
+            result_and_name: format!("{result} {name}"),
+            parameters,
+            borrowed,
+        })
     }
 
     /// Writes constant `index` of the module (UNIT-13): a function that
