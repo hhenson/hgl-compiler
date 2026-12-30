@@ -4,11 +4,14 @@
 //! Where it sits: a helper of the name pass (`resolve`), which says what a
 //! struct writes and names its parents by. It knows no names and no types.
 //!
-//! A struct's *line* is itself and the structs above it, nearest first,
+//! A struct's *line* is itself and the structs above it, each base with
+//! what is above it before the next base (depth first, in base order),
 //! without those that write no field. Lines share their ends: a struct
 //! under one parent adds itself in front of that parent's line, and one
-//! that writes no field has that very line. So a chain of structs is
-//! followed once, however many structs stand under it.
+//! that writes no field has that very line. Under several parents, the end
+//! of the last line is shared as far as no line before it has a struct of
+//! it. So a chain of structs is followed once, however many structs stand
+//! under it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -58,7 +61,12 @@ impl StructLines {
 
     /// The structs from the link `start` on.
     fn from(&self, start: Option<usize>) -> impl Iterator<Item = StructId> {
-        std::iter::successors(start, |&at| self.links[at].above).map(|at| self.links[at].structure)
+        self.places(start).map(|at| self.links[at].structure)
+    }
+
+    /// The places of the links from `start` on.
+    fn places(&self, start: Option<usize>) -> impl Iterator<Item = usize> {
+        std::iter::successors(start, |&at| self.links[at].above)
     }
 
     /// Works out the line of `structure` and of each struct above it that
@@ -106,8 +114,9 @@ impl StructLines {
     }
 
     /// The lines that start at `starts`, one after the other, each struct
-    /// where it is met first. It is the first line itself where the others
-    /// add nothing to it.
+    /// where it is met first. The end of the last line that adds a struct is
+    /// shared, from after the last struct in it that was met before. It is the
+    /// first line itself where the others add nothing to it.
     fn joined(&mut self, starts: &[usize]) -> Option<usize> {
         let &first = starts.first()?;
         let mut others: Vec<usize> = starts.iter().copied().filter(|&at| at != first).collect();
@@ -116,20 +125,29 @@ impl StructLines {
             return Some(first);
         }
         let mut order: Vec<StructId> = self.from(Some(first)).collect();
-        let own = order.len();
+        // `order[kept..]` is the line that starts at the link `start`.
+        let (mut kept, mut start) = (0, Some(first));
         let mut met: HashSet<StructId> = order.iter().copied().collect();
         for other in others {
-            order.extend(
-                self.from(Some(other))
-                    .filter(|&structure| met.insert(structure)),
-            );
-        }
-        if order.len() == own {
-            return Some(first);
+            let before = order.len();
+            // Where the structs at the end that are all new begin: their
+            // place in `order`, and their first link.
+            let mut run: Option<(usize, usize)> = None;
+            for at in self.places(Some(other)) {
+                let structure = self.links[at].structure;
+                if met.insert(structure) {
+                    run = run.or(Some((order.len(), at)));
+                    order.push(structure);
+                } else {
+                    run = None;
+                }
+            }
+            if order.len() > before {
+                (kept, start) = run.map_or((order.len(), None), |(from, at)| (from, Some(at)));
+            }
         }
         // From the far end, as a link names the one after it.
-        let mut start = None;
-        for structure in order.into_iter().rev() {
+        for &structure in order[..kept].iter().rev() {
             start = Some(self.link(structure, start));
         }
         start
@@ -208,6 +226,52 @@ mod tests {
         assert_eq!(line(&mut lines, &structs, 4), [3, 1, 0, 2]);
         assert_eq!(lines.links.len(), links);
         assert!(line(&mut lines, &structs, 5).is_empty());
+    }
+
+    /// UNIT-7: where each struct of a chain has a base of its own before the
+    /// chain, the line it joins is shared, and not copied for each of them.
+    #[test]
+    fn a_join_shares_the_line_it_does_not_change() {
+        const JOINS: usize = 300;
+        // 0 is `B0`; `Ai` is `2 * i - 1`, and `Bi : Ai, B(i-1)` is `2 * i`.
+        let leaf = 2 * JOINS + 1;
+        let mut lines = StructLines::default();
+        lines.follow((0, leaf), |(_, at)| match at {
+            0 => written(true, &[]),
+            at if at == leaf => written(true, &[leaf - 1]),
+            at if at % 2 == 1 => written(true, &[]),
+            at => written(false, &[at - 1, at - 2]),
+        });
+        let line: Vec<usize> = lines.line((0, leaf)).map(|(_, at)| at).collect();
+        let mut expected = vec![leaf];
+        expected.extend((1..=JOINS).rev().map(|join| 2 * join - 1));
+        expected.push(0);
+        assert_eq!(line, expected);
+        // A link for each field, and one more for each join.
+        let links = lines.links.len();
+        assert!(links <= 2 * JOINS + 2, "{links} links");
+    }
+
+    /// A line that holds a struct met before is shared from after it, and not
+    /// at all where that struct is its last.
+    #[test]
+    fn a_join_shares_only_what_follows_a_struct_met_before() {
+        let structs: [(bool, &[usize]); 8] = [
+            (true, &[]),
+            (true, &[0]),
+            (true, &[1]),
+            (true, &[2]),
+            (true, &[]),
+            (true, &[2, 4]),
+            // 2, 1 and 0 are in both lines, and only 4 follows them.
+            (false, &[3, 5]),
+            // 4, the last of the third line, is the first line.
+            (false, &[4, 3, 5]),
+        ];
+        let mut lines = StructLines::default();
+        assert_eq!(line(&mut lines, &structs, 5), [5, 2, 1, 0, 4]);
+        assert_eq!(line(&mut lines, &structs, 6), [3, 2, 1, 0, 5, 4]);
+        assert_eq!(line(&mut lines, &structs, 7), [4, 3, 2, 1, 0, 5]);
     }
 
     /// TYPE-6 rejects a cycle: it ends, and each struct in it or under it has

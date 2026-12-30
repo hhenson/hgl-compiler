@@ -350,7 +350,7 @@ fn bundle_field(
         }
         // ERR-2, ERR-4: an error and a result are atomics of hgraph's, as
         // they are alone (`lifting`). Core's `response` holds one (CSVC-7).
-        Type::Error | Type::Result { .. } => cpp_type(program, ty),
+        Type::Delta(_) | Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
         // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
         // an optional error or result (ERR-15) the atomic it is.
@@ -358,6 +358,7 @@ fn bundle_field(
             if matches!(
                 **inner,
                 Type::Scalar(_)
+                    | Type::Delta(_)
                     | Type::Error
                     | Type::Result { .. }
                     | Type::Named {

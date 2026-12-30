@@ -29,6 +29,10 @@ fn book_heading(book: str) -> result<str, error> => heading(book)
 /** A numbered batch has no candidate, so the block gives its heading. */
 fn batch_heading(number: i64) -> result<str, error> => heading(number)
 
+# MESH-8. An adaptor asks the mesh from outside the group.
+feed cover_title() -> result<str, error>
+adaptor cover serves cover_title { cover_title = book_heading("Trades") }
+
 /** An amount of money in one currency, in minor units. */
 export struct Money {
     currency: str
@@ -292,9 +296,21 @@ operator batch_kind<T>(values: T) -> str
 impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
 impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 
+/** The opening and closing readings of a batch. */
+struct ReadingBounds<A, B> {
+    opening: A
+    closing: B
+}
+
+operator closing_reading<T>(bounds: T) -> f64
+impl const fn closing_reading(bounds: ReadingBounds<f64, i64>) -> f64 => 0.0
+impl const fn closing_reading(bounds: ReadingBounds<f64, f64>) -> f64 => bounds.closing
+
 test a_pair_of_readings_has_its_own_candidate {
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
+    # GEN-5h. The second candidate widens the differing literal in closing.
+    assert closing_reading(ReadingBounds(opening: 2, closing: 5)) == 5.0
 }
 
 /** A price as one venue quotes it. */

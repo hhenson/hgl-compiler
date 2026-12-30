@@ -101,6 +101,73 @@ test a_stored_change {
     assert names.value.added == {"a",}
 }
 
+# TYPE-16b, TYPE-16d: pass a delta whole and construct an empty one in a generic function.
+fn membership_change(members: set<str>) -> delta<set<str>> {
+    when modified(members) { return delta_value(members) }
+}
+const fn added_members(change: delta<set<str>>) -> set<str> => change.added
+fn new_members(members: set<str>) -> set<str> => added_members(membership_change(members))
+const fn empty_change<T>() -> delta<T> => delta<T>()
+
+test delta_connections {
+    let empty: set<str> = []
+    assert added_members(empty_change<set<str>>()) == empty
+    assert eval new_members(members: [["ann"], ["ann", "bob"]]) == [["ann"], ["bob"]]
+}
+
+# TYPE-16b: reading the delta of a distinct delta returns the whole value.
+fn list_changes(change: delta<list<i64>>) -> delta<list<i64>> {
+    when modified(change) { return delta_value(change) }
+}
+fn quote_changes(change: delta<Quote>) -> delta<Quote> {
+    when modified(change) { return delta_value(change) }
+}
+fn number_changes(change: delta<i64?>) -> delta<i64?> {
+    when modified(change) { return delta_value(change) }
+}
+fn atomic_list_changes(change: delta<atomic<list<i64>?>>) -> delta<atomic<list<i64>?>> {
+    when modified(change) { return delta_value(change) }
+}
+
+struct MembershipUpdate { change: delta<set<str>> }
+
+fn embedded_membership_change(update: MembershipUpdate) -> delta<set<str>> {
+    when modified(update.change) { return delta_value(update.change) }
+}
+
+fn optional_number_change(present: bool) -> delta<i64?>? {
+    when modified(present) {
+        if present { return delta<i64?>(value: 7) }
+        return null
+    }
+}
+
+test whole_delta_forms {
+    assert eval list_changes(change: [
+        delta<list<i64>>(updated: [0: 3], size_modified: 1),
+        delta<list<i64>>(removed: [0]),
+    ]) == [
+        delta<list<i64>>(updated: [0: 3], size_modified: 1),
+        delta<list<i64>>(removed: [0]),
+    ]
+    assert eval quote_changes(change: [delta<Quote>(bid: 3), delta<Quote>(removed: ["bid"])]) ==
+        [delta<Quote>(bid: 3), delta<Quote>(removed: ["bid"])]
+    assert eval number_changes(change: [delta<i64?>(value: 3), delta<i64?>()]) ==
+        [delta<i64?>(value: 3), delta<i64?>()]
+    assert eval atomic_list_changes(change: [
+        delta<atomic<list<i64>?>>(value: [3, 4]),
+        delta<atomic<list<i64>?>>(),
+    ]) == [
+        delta<atomic<list<i64>?>>(value: [3, 4]),
+        delta<atomic<list<i64>?>>(),
+    ]
+    assert eval embedded_membership_change(update: [
+        MembershipUpdate(change: delta<set<str>>(added: ["ann"])),
+        MembershipUpdate(change: delta<set<str>>(removed: ["ann"])),
+    ]) == [delta<set<str>>(added: ["ann"]), delta<set<str>>(removed: ["ann"])]
+    assert eval optional_number_change(present: [true, false]) == [delta<i64?>(value: 7), null]
+}
+
 fn started(quote: Quote) -> bool {
     when valid([]) { return valid(quote) }
 }

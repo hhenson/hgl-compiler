@@ -1,4 +1,4 @@
-//! Writes core's growing ordered reduction (RED-5) in the hgraph target.
+//! Writes core's growing list folds (RED-2, RED-3, RED-5) in the hgraph target.
 //! The selected HGL callable becomes the graph of one guarded fold step.
 
 use hgl_analyser::Type;
@@ -29,7 +29,7 @@ impl Emitter<'_> {
             reduction,
         );
         let (steps, combiner) = reduction.child.call();
-        let accumulator = &reduction.seed.binding.ty;
+        let accumulator = reduction.gives.ty(&scope.body.locals);
         let Some(accumulator_schema) = self.temporal_schema(accumulator, combiner.at) else {
             return "0".to_string();
         };
@@ -90,7 +90,10 @@ impl Emitter<'_> {
             call
         };
         // EXPR-2: keep the source order even when the two inputs are named.
-        let mut inputs = [("items", &reduction.list), ("zero", &reduction.seed)];
+        let mut inputs = vec![("items", &reduction.list)];
+        if let Some(seed) = &reduction.seed {
+            inputs.push(("zero", seed));
+        }
         inputs.sort_by_key(|(_, argument)| argument.position);
         for (bound, argument) in inputs {
             let input = printer.supply(self, scope, &argument.binding.from);
@@ -127,7 +130,7 @@ impl Emitter<'_> {
             )
         };
         let definition = format!(
-            "// RED-5: the callback for one valid member of the ordered fold.\n\
+            "// RED-2: the callback for one member of the fold.\n\
              struct {name}\n{{\n\
              {capture_definition}{INDENT}static ::hgraph::Port<{accumulator_schema}> compose(\n\
              {INDENT}{INDENT}::hgraph::Wiring& {WIRING}, ::hgraph::Port<{accumulator_schema}> accumulator_,\n\
@@ -141,8 +144,19 @@ impl Emitter<'_> {
 
         let runtime = crate::runtime::NAMESPACE;
         let holds = self.holds(reduction.at, &[hgl_lower::services::ChildKind::Reduce]);
+        let zero = if reduction.seed.is_some() {
+            format!("{name}zero_")
+        } else {
+            format!("::{runtime}::never<{accumulator_schema}>({WIRING})")
+        };
+        let function = if reduction.gaps_as_null {
+            let tree = reduction.tree;
+            format!("nullable_list_reduce<{name}, {member_schema}, {tree}>")
+        } else {
+            format!("ordered_list_reduce<{name}>")
+        };
         let reduced = holds.named(format!(
-            "::{runtime}::ordered_list_reduce<{name}>({WIRING}, {name}items_, {name}zero_{capture_argument})"
+            "::{runtime}::{function}({WIRING}, {name}items_, {zero}{capture_argument})"
         ));
         // FN-3: keep a reduction whose child holds a sink with one passive
         // no-output reader in the enclosing graph.
