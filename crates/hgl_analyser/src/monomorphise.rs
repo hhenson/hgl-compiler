@@ -1188,7 +1188,7 @@ pub struct CallableLimits {
 }
 
 /// Which limit prevented the target from writing an instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallableLimit {
     /// The request would copy too many nodes to specialize its body.
     Size,
