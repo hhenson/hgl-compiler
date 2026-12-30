@@ -519,8 +519,32 @@ enum Constraint<'a> {
 }
 
 struct ValueConstraint {
-    tested: ConstantValue,
+    // None means no value of the subject type can equal this box.
+    tested: Option<ConstantValue>,
     offered: Offer,
+}
+
+impl ValueConstraint {
+    fn same_test(
+        &self,
+        other: &Self,
+        rename: impl Fn(Location) -> Option<ConstantValue>,
+    ) -> Option<bool> {
+        let (value, other) = match (&self.tested, &other.tested) {
+            (None, None) => return Some(true),
+            (Some(value), None) | (None, Some(value)) => return value.key().map(|_| false),
+            (Some(value), Some(other)) => (value, other.substituted(&rename)),
+        };
+        if value.same(&other) == Some(true) {
+            return Some(true);
+        }
+        value.key()?;
+        other.key()?;
+        match constant::combined(BinaryOperator::Equal, value, &other) {
+            ConstantValue::Bool(same) => Some(same),
+            _ => None,
+        }
+    }
 }
 
 enum Offer {
@@ -578,20 +602,7 @@ impl Constraint<'_> {
                     return Some(false);
                 }
                 // GEN-8 identifies symbolic bindings by generic position.
-                let value = &value.tested;
-                let other = other.tested.substituted(&rename);
-                let test_matches = if value.key().is_some() && other.key().is_some() {
-                    if value.same(&other) == Some(true) {
-                        Some(true)
-                    } else {
-                        match constant::combined(BinaryOperator::Equal, value, &other) {
-                            ConstantValue::Bool(same) => Some(same),
-                            _ => None,
-                        }
-                    }
-                } else {
-                    (value.same(&other) == Some(true)).then_some(true)
-                };
+                let test_matches = value.same_test(other, rename);
                 match (test_matches, offers_match) {
                     (Some(false), _) => Some(false),
                     (Some(true), Some(true)) => Some(true),
@@ -799,7 +810,19 @@ fn value_constraint(
     } else {
         Offer::Unavailable
     };
+    // TYPE-8: comparison with a box boxes the numeric subject at its
+    // declared type. Only a matching tag can test the payload numerically.
     let tested = read.tested_against(expected)?;
+    let tested = match tested {
+        ConstantValue::Boxed(tag, value, false)
+            if matches!(expected, Type::Scalar(Scalar::I64 | Scalar::F64))
+                && tag.identity().is_some()
+                && value.key().is_some() =>
+        {
+            (tag.as_ref() == expected).then_some(*value)
+        }
+        value => Some(value),
+    };
     Some(ValueConstraint { tested, offered })
 }
 

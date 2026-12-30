@@ -1514,6 +1514,10 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "native const fn optional<const N: any?>() -> i64 requires N != 1\n",
                 "native const fn numeric<const N: f64>() -> i64 requires N != 1\n",
                 "native const fn same_box<const N: any>() -> i64 requires N != I\n",
+                "native const fn mixed<const N: i64>() -> i64 requires N != I\n",
+                "native const fn mixed_match<const N: i64>() -> i64 requires N != I\n",
+                "native const fn mixed_float<const N: f64>() -> i64 requires N != 1\n",
+                "native const fn wrong_tag<const N: i64>() -> i64 requires N != F\n",
             ),
         ),
         (
@@ -1534,6 +1538,10 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "native const fn optional<const N: any?>() -> i64 requires 1.0 != N {}\n",
                 "native const fn numeric<const N: f64>() -> i64 requires N != 1.0 {}\n",
                 "native const fn same_box<const N: any>() -> i64 requires N != 1 {}\n",
+                "native const fn mixed<const N: i64>() -> i64 requires N != 2 {}\n",
+                "native const fn mixed_match<const N: i64>() -> i64 requires N != 1 {}\n",
+                "native const fn mixed_float<const N: f64>() -> i64 requires F != N {}\n",
+                "native const fn wrong_tag<const N: i64>() -> i64 requires N != 1.0 {}\n",
             ),
         ),
     ]);
@@ -1548,6 +1556,8 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
             "provider.hgl:9:17 name/native.signature NATIVE-2",
             "provider.hgl:10:17 name/native.signature NATIVE-2",
             "provider.hgl:11:17 name/native.signature NATIVE-2",
+            "provider.hgl:14:17 name/native.signature NATIVE-2",
+            "provider.hgl:17:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report
