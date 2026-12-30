@@ -142,25 +142,25 @@ fn a_size_worked_out_from_an_unmarked_parameter_is_one_size() {
 fn a_struct_application_that_gives_a_window_a_size_it_cannot_have_is_rejected() {
     let checked = module(concat!(
         "struct Ticks<const N: i64> { w: rolling_window<f64, N> }\n",
-        "const fn ticks(w: Ticks<0>) -> i64 => 0\n",
+        "fn ticks(w: Ticks<0>) -> i64 => 0\n",
         "struct Aged<const D: duration> { w: rolling_window<f64, D> }\n",
-        "const fn aged(w: Aged<0s>) -> i64 => 0\n",
+        "fn aged(w: Aged<0s>) -> i64 => 0\n",
         "struct Bounded<const N: i64, const M: i64> { w: rolling_window<f64, N, M> }\n",
-        "const fn bounded(w: Bounded<3, 5>) -> i64 => 0\n",
+        "fn bounded(w: Bounded<3, 5>) -> i64 => 0\n",
         "struct Kinded<N> { w: rolling_window<f64, N> }\n",
-        "const fn kinded(w: Kinded<\"x\">) -> i64 => 0\n",
+        "fn kinded(w: Kinded<\"x\">) -> i64 => 0\n",
         "struct Floor<const M: duration> { w: rolling_window<f64, 5m, M> }\n",
-        "const fn floor(w: Floor<-1s>) -> i64 => 0\n",
-        "const fn admitted(a: Ticks<1>, b: Aged<5m>, c: Bounded<5, 3>, d: Floor<0s>, e: Kinded<2s>) -> i64 => 0\n",
+        "fn floor(w: Floor<-1s>) -> i64 => 0\n",
+        "fn admitted(a: Ticks<1>, b: Aged<5m>, c: Bounded<5, 3>, d: Floor<0s>, e: Kinded<2s>) -> i64 => 0\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:19 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:5:18 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:7:21 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:9:20 type/rolling_window.size_kind TYPE-11",
-            "m.hgl:11:19 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:3:13 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:5:12 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:7:15 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:9:14 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:11:13 type/rolling_window.size_bounds TYPE-11",
         ]
     );
     let messages = messages(&checked);
@@ -845,6 +845,10 @@ fn a_size_can_test_for_a_pack_key() {
         "    when { return 1 }\n}\n",
         "const fn row_for<...Ps>(xs: ...Ps) -> list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
         "const fn concrete() -> list<i64, 2>? => row_for(1)\n",
+        "const BOXED_WIDTHS: dict<any, i64> = {true: 2, false: 4}\n",
+        "const fn boxed_row<...Ps>(xs: ...Ps) -> list<i64, BOXED_WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
+        "const fn present() -> list<i64, 2>? => boxed_row(1)\n",
+        "const fn absent() -> list<i64, 4>? => boxed_row()\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }

@@ -95,16 +95,17 @@ fn a_child_that_holds_a_client_is_named() {
         "fn drop(x: i64) {{ when {{ }} }}\nfn read(x: bool) -> i64 {{\n    if x {{ drop(market::ticks()) }}\n    return 1\n}}\n{bind}"
     ));
     assert!(text.contains("::hglrt::services::holding_sink<"), "{text}");
-    // One composed while the run is under way says what it may hold (FN-9).
+    // One with ordinary work of its own is wired as any other (FN-3).
     let text = written(&format!(
         "fn read(x: bool, const by: i64 = 2) -> i64 {{\n    if x {{ return if 6 / by > 2 {{ market::ticks() }} else {{ 1 }} }}\n    return 1\n}}\n{bind}"
     ));
     in_order(
         &text,
         &[
-            "::hglrt::services::deferred_composer([",
-            "; }, {\"market::ticks\"})",
+            "branches_.push_back(",
+            "::hglrt::compile_branch<",
             "::hglrt::services::holding(wiring_, ",
+            "{\"market::ticks\"})",
         ],
     );
     // A child with none is as it was.
@@ -228,7 +229,8 @@ test settled {
 
 /// What the target writes of an adaptor with `body`, in which the wiring-time
 /// value `on` chooses what the output reads of the subscribed keys (SVC-23).
-fn chosen_count(body: &str) -> String {
+/// `functions` are those that only this body calls.
+fn chosen_count(functions: &str, body: &str) -> String {
     written(&format!(
         "subscribe held(key: i64) -> i64
 feed observed_count() -> i64
@@ -241,7 +243,7 @@ const fn deep(n: i64) -> bool {{
     while i < n {{ i += 1 }}
     return i > 2
 }}
-adaptor maybe{{on: bool}} serves held, observed_count {{
+{functions}adaptor maybe{{on: bool}} serves held, observed_count {{
 {body}
 }}
 test selected {{
@@ -257,6 +259,7 @@ test selected {{
 #[test]
 fn wiring_tracks_captures_used_by_an_ordinary_choice() {
     let text = chosen_count(
+        "",
         "    let n = size(held.keys)
     held = table()
     observed_count = if enabled() { if on { n } else { one() } } else { one() }",
@@ -274,11 +277,44 @@ fn wiring_tracks_captures_used_by_an_ordinary_choice() {
     );
 }
 
+/// FN-3, CTRL-5, SVC-23: reads count from the rehearsal of a branch on, as
+/// one that returns is not wired again. The sources are filtered after the
+/// branches that go on are wired with what follows.
+#[test]
+fn wiring_tracks_captures_of_rehearsed_branches() {
+    let text = chosen_count(
+        "fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
+    if open {
+        if on { return n }
+    } else { let checked = 12 // by }
+    return if 6 // by > 2 { other } else { n }
+}
+",
+        "    let n = size(held.keys)
+    held = table()
+    observed_count = early(enabled(), n, one(), on, 2)",
+    );
+    assert_eq!(text.matches("continued_.rehearse(").count(), 2, "{text}");
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            "SelectionReads reads_",
+            "continued_.rehearse(",
+            "continued_.branch(0, ",
+            "continued_.branch(1, ",
+            "reads_.input(",
+            "shaped_.sources[",
+        ],
+    );
+}
+
 /// ERR-7, SVC-23: a branch takes the connection it reads of a capture, and
 /// records that read as it does the read of any other input.
 #[test]
 fn wiring_tracks_a_captured_result_used_by_an_ordinary_choice() {
     let text = chosen_count(
+        "",
         "    let seen = capture(size, held.keys)
     held = table()
     observed_count = if enabled() { if on { seen.value } else { one() } } else { one() }",
@@ -611,6 +647,40 @@ fn plain() -> i64 => market::ticks()
         &text,
         &["\"market::wire\", true);", "\"market::wire\", false);"],
     );
+}
+
+/// CTRL-1, FN-3, SVC-40: a branch whose own work can fail is wired before the
+/// run as any other is. The host holds the channel whichever branch calls it.
+#[test]
+fn the_host_holds_the_channel_of_a_branch_that_can_fail() {
+    for (first, second) in [("market::wire(x)", "x"), ("x", "market::wire(x)")] {
+        let text = written(&format!(
+            "{CHANNELS}adaptor mixed{{on: bool, by: i64 = 2}} serves market::heard {{
+    let x = market::ticks()
+    market::heard = if opened() {{
+        if on {{ {first} }} else {{ 1 }}
+    }} else {{
+        if 6 / by > 2 {{ {second} }} else {{ 1 }}
+    }}
+}}
+test t {{
+    bind market::steady{{level: 1}}
+    bind mixed{{on: false}}
+    bind echo
+    bind opens
+    assert eval read() == []
+}}"
+        ));
+        in_order(
+            &text,
+            &[
+                "::hglrt::compile_branch<branch_00_>",
+                "::hglrt::compile_branch<branch_01_>",
+                "::hglrt::services::holding(wiring_, ",
+                "{wire_called_hgl});",
+            ],
+        );
+    }
 }
 
 /// SVC-12: one graph may call two instances of a channel, in branches that

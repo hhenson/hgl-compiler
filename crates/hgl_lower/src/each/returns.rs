@@ -13,20 +13,105 @@ use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::positions;
-use crate::graphs::{always_returns, temporal_return};
+use crate::graphs::{always_returns, held_argument, returning_temporal_if, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
+use crate::work::{Work, note_all};
+
+/// FN-3, CTRL-5: gives each returning `if` that is an argument, and has to be
+/// held ([`held_argument`]), a `let` of its own before its statement. A graph
+/// with none stays borrowed.
+fn hold_arguments<'a>(program: &Program, body: &'a Body) -> Cow<'a, Body> {
+    let mut held = Cow::Borrowed(body);
+    // Looks first, as few graphs have one and each body is asked about.
+    let mut candidate = false;
+    walk_statement_nodes(&body.statements, &mut |node| {
+        if let Node::Expression(Expr {
+            kind: ExprKind::Call { arguments, .. },
+            ..
+        }) = node
+        {
+            candidate |= arguments
+                .iter()
+                .any(|argument| returning_temporal_if(&argument.value));
+        }
+    });
+    if !candidate {
+        return held;
+    }
+    let mut changed = false;
+    let mut whole = body.clone();
+    let Body {
+        locals, statements, ..
+    } = &mut whole;
+    each_run(statements, &mut |run, tail| {
+        let mut out = Vec::new();
+        let mut hold = |mut statement: Stmt, out: &mut Vec<Stmt>| {
+            while let Some([value, rest]) =
+                held_argument(program, &statement, &mut |local| fresh(locals, local))
+            {
+                changed = true;
+                out.push(value);
+                statement = rest;
+            }
+            statement
+        };
+        for statement in std::mem::take(run) {
+            let statement = hold(statement, &mut out);
+            out.push(statement);
+        }
+        if let Some(tail) = tail {
+            let Stmt::Expr(value) = hold(Stmt::Expr(tail.clone()), &mut out) else {
+                unreachable!("a held argument leaves its statement as it was")
+            };
+            *tail = value;
+        }
+        *run = out;
+    });
+    if changed {
+        held = Cow::Owned(whole);
+    }
+    held
+}
+
+/// Calls `visit` with each run of statements of a graph, an outer one before
+/// those in it, and with the value of the block that it is of.
+fn each_run(statements: &mut Vec<Stmt>, visit: &mut dyn FnMut(&mut Vec<Stmt>, Option<&mut Expr>)) {
+    visit(statements, None);
+    walk_statement_nodes_mut(statements, &mut |node| match node {
+        NodeMut::Expression(Expr {
+            kind: ExprKind::Block { statements, value },
+            ..
+        }) => visit(statements, value.as_deref_mut()),
+        NodeMut::Statement(
+            Stmt::For {
+                body: statements, ..
+            }
+            | Stmt::While {
+                body: statements, ..
+            },
+        ) => visit(statements, None),
+        NodeMut::Statement(Stmt::Switch { cases, default, .. }) => cases
+            .iter_mut()
+            .map(|case| &mut case.body)
+            .chain(default.iter_mut())
+            .for_each(|body| visit(body, None)),
+        _ => {}
+    });
+}
 
 /// CTRL-5: put each enumerable pass in source order before the loop's tail.
 /// Selection lowering can then take everything following a return into the
 /// arm that continues. A graph without such loops stays borrowed. The target
 /// supplies a budget for the passes its nested selection writer can print,
-/// a pass counting once for each continuation that writes it (#1503).
+/// a pass counting once for each continuation that writes it (#1503). The
+/// arguments that return are held first, so that a pass has a copy of each `let`.
 pub(crate) fn expand_returning_loops<'a>(
     program: &Program,
     body: &'a Body,
     pass_budget: usize,
 ) -> Result<Cow<'a, Body>, Unwritten> {
+    let body = hold_arguments(program, body);
     let mut needed = false;
     walk_statement_nodes(&body.statements, &mut |node| {
         if let Node::Statement(Stmt::For { body, .. }) = node {
@@ -34,9 +119,9 @@ pub(crate) fn expand_returning_loops<'a>(
         }
     });
     if !needed {
-        return Ok(Cow::Borrowed(body));
+        return Ok(body);
     }
-    let mut body = body.clone();
+    let mut body = body.into_owned();
     let mut expansion = Expansion {
         program,
         locals: &mut body.locals,
@@ -218,27 +303,7 @@ impl Written<'_> {
 
 impl Expansion<'_> {
     fn run(&mut self, statements: &mut Vec<Stmt>) {
-        self.expand_adjacent(statements);
-        walk_statement_nodes_mut(statements, &mut |node| match node {
-            NodeMut::Expression(Expr {
-                kind: ExprKind::Block { statements, .. },
-                ..
-            })
-            | NodeMut::Statement(
-                Stmt::For {
-                    body: statements, ..
-                }
-                | Stmt::While {
-                    body: statements, ..
-                },
-            ) => self.expand_adjacent(statements),
-            NodeMut::Statement(Stmt::Switch { cases, default, .. }) => cases
-                .iter_mut()
-                .map(|case| &mut case.body)
-                .chain(default.iter_mut())
-                .for_each(|body| self.expand_adjacent(body)),
-            _ => {}
-        });
+        each_run(statements, &mut |run, _| self.expand_adjacent(run));
     }
 
     fn expand_adjacent(&mut self, statements: &mut Vec<Stmt>) {
@@ -328,6 +393,11 @@ impl Expansion<'_> {
             return false;
         };
         self.remaining = remaining;
+        // CTRL-15: a loop of no pass composes nothing.
+        if count == 0 {
+            self.loops.push(at);
+            return true;
+        }
         let mut declared = vec![item];
         walk_statement_nodes(body, &mut |node| match node {
             Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
@@ -342,6 +412,7 @@ impl Expansion<'_> {
         });
         let expanded = self.loops.len();
         self.loops.push(at);
+        note_all(Work::RemappedLocal, self.locals.len());
         let mut slots: Vec<_> = (0..self.locals.len()).collect();
         for value in values {
             for &id in &declared {
@@ -386,15 +457,20 @@ impl Expansion<'_> {
         read
     }
 
-    fn fresh(&mut self, mut local: Local) -> LocalId {
-        let id = self.locals.len();
-        local.name = format!("pass_{id}");
-        while self.locals.iter().any(|other| other.name == local.name) {
-            local.name.push('_');
-        }
-        self.locals.push(local);
-        id
+    fn fresh(&mut self, local: Local) -> LocalId {
+        fresh(self.locals, local)
     }
+}
+
+/// Adds `local` to `locals` under a name that none has.
+fn fresh(locals: &mut Vec<Local>, mut local: Local) -> LocalId {
+    let id = locals.len();
+    local.name = format!("pass_{id}");
+    while locals.iter().any(|other| other.name == local.name) {
+        local.name.push('_');
+    }
+    locals.push(local);
+    id
 }
 
 fn integer(value: i64, at: Location) -> Expr {

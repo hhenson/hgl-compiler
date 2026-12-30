@@ -573,15 +573,18 @@ impl Reader<'_> {
         };
         // The arguments are read whatever the name is, so that what is
         // wrong inside them is reported.
-        // Where an ordinary value type is required, the arguments of a
-        // generic type are held to it too: a `Box<atomic<Quote>>` is no
-        // more an ordinary value than a `list<atomic<Quote>>` is.
+        // TYPE-12: a struct's generic argument counts where its fields
+        // use it. In particular, a use only inside delta is ordinary.
+        let struct_target = target.is_some_and(|(module, declaration)| {
+            self.program.modules[module].declarations[declaration].kind == DeclarationKind::Struct
+        });
         let mut tries = Tries::default();
         let arguments = list.as_ref().map_or(Vec::new(), |list| {
             self.arguments(
                 list,
                 Position {
                     value: position.value,
+                    struct_argument: position.struct_argument || struct_target,
                     ..Position::ARGUMENT
                 },
                 target,
@@ -1501,12 +1504,11 @@ impl Reader<'_> {
                     }
                 }
             } else {
+                // A type slot also admits a pack (GEN-10).
                 let position = match want {
-                    // Where a type goes, a type pack may be passed on.
-                    // What the place around the type asks of an
-                    // ordinary value is asked of its arguments too.
                     Kind::Type | Kind::Pack => Position {
                         value: position.value,
+                        struct_argument: position.struct_argument,
                         ..Position::PACK
                     },
                     Kind::Value | Kind::Unknown => position,
@@ -2258,7 +2260,7 @@ impl Reader<'_> {
                 let scope = Scope {
                     program: self.program,
                     file,
-                    parameter: &|_| None,
+                    parameter: &|at| types.get(own.iter().position(|own| *own == at)?)?.clone(),
                     arguments: &[],
                     type_packs: &[],
                     constants: &self.constants,

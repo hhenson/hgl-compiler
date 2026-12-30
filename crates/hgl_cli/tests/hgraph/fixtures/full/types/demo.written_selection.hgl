@@ -1,4 +1,4 @@
-# eval-run: compiler, 19 tests: which candidate or definition this compiler emits for what a call writes
+# eval-run: compiler, 20 tests: which candidate or definition this compiler emits for what a call writes
 module demo.written_selection
 
 # GEN-7e, FN-17: each instance selects the candidate of an operator given by
@@ -247,4 +247,18 @@ test boxed_dictionary_in_an_instance {
     assert direct_box() == real
     assert boxed<f64>() == real
     assert boxed<i64>() == integer
+}
+
+# GEN-7e, GEN-8, EXPR-5: the written type reaches through the tuple (#4468).
+operator store_tuple<U>(xs: ...tuple<i64, dict<str, U>>) -> any
+impl const fn store_tuple(xs: ...any) -> any => xs[0]
+const fn direct_tuple() -> any => store_tuple<f64>((1, {"a": 7}))
+const fn boxed_tuple<T>() -> any requires T in {f64, i64} => store_tuple<T>((1, {"a": 7}))
+
+test boxed_tuple_dictionary_in_instance {
+    let real: tuple<i64, dict<str, f64>> = (1, {"a": 7.0})
+    let integer: tuple<i64, dict<str, i64>> = (1, {"a": 7})
+    assert direct_tuple() == real
+    assert boxed_tuple<f64>() == real
+    assert boxed_tuple<i64>() == integer
 }

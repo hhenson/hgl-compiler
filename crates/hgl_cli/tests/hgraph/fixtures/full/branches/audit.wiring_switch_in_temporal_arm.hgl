@@ -16,12 +16,13 @@ fn with_default(open: bool, const choice: i64) -> i64 {
     return 0
 }
 
-# CTRL-2, FN-9: composing this call installs the arm's callback.
+# FN-3, CTRL-7: the function given to `map` is wired once, with its arms.
 fn mapped(items: list<bool>, const choice: i64) -> list<i64> => map(partial, items, choice)
 
-# CTRL-2, CTRL-6, FN-9, ERR-5: only the selected arm can raise the miss.
+# FN-3, CTRL-6, RUN-4: an ordinary switch is evaluated in wiring, in every arm.
 test unselected_miss {
-    assert eval partial(open: [false], choice: 2) == [0]
+    assert raises("switch.unmatched") { eval partial(open: [false], choice: 2) }
+    assert raises("switch.unmatched") { eval mapped(items: [[]], choice: 2) }
 }
 
 test selected_arm {
@@ -33,7 +34,7 @@ test selected_default {
     assert eval with_default(open: [false, true, false], choice: 2) == [0, 20, 0]
 }
 
-test deferred_work_inside_mapping_child {
+test a_switch_inside_a_mapping_child {
     assert eval mapped(items: [[true]], choice: 1) == [[10]]
 }
-# eval-run: compiler, 4 tests: Selection-time switch failures and enclosing mapping composition #1501
+# eval-run: compiler, 4 tests: Switch failures in wiring, in an arm and in a mapping child #1501, #2429

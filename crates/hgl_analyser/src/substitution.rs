@@ -549,7 +549,7 @@ fn constant_text(value: &ConstantValue) -> usize {
     match value {
         ConstantValue::Str(text)
         | ConstantValue::Parameter { name: text, .. }
-        | ConstantValue::Field(_, text) => text_weight(text),
+        | ConstantValue::Field(_, text, _) => text_weight(text),
         ConstantValue::Temporal(temporal) => temporal.zone.as_deref().map_or(0, text_weight),
         ConstantValue::Member(member) => {
             let of = member.of.as_ref().map_or(0, enum_text);
@@ -668,6 +668,9 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
     let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
+        ConstantValue::Boxed(ty, value, _) => {
+            sum(&mut [weight_with(ty, sizes), constant_weight(value)].into_iter())
+        }
         ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
@@ -678,11 +681,12 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         | ConstantValue::Dict(parts, _) => sum(&mut parts.iter().map(constant_weight)),
         ConstantValue::Constructed { from: part, .. }
         | ConstantValue::PackKeyMembership { key: part, .. }
-        | ConstantValue::Field(part, _)
+        | ConstantValue::Field(part, _, _)
         | ConstantValue::Octets { read: part, .. }
+        | ConstantValue::BoxRead(_, part)
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
         ConstantValue::Binary(_, first, second)
-        | ConstantValue::Entry(first, second)
+        | ConstantValue::Entry(first, second, _)
         | ConstantValue::RangeLength(first, second) => {
             sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
         }
@@ -716,16 +720,18 @@ pub(crate) fn placed_with(
         Argument::Type(ty) => Argument::Type(project(ty)),
         Argument::NoResult => Argument::NoResult,
         Argument::Constant(constant) => match &constant.value {
-            ConstantValue::Type(ty) => Argument::Constant(Constant {
-                text: constant.text.clone(),
-                value: ConstantValue::Type(Box::new(project(ty))),
-            }),
             ConstantValue::Parameter { at, .. } => given(*at)
                 .map(|given| Argument::Constant(given.clone()))
                 .unwrap_or_else(|| argument.clone()),
             value => Argument::Constant(Constant {
                 text: constant.text.clone(),
-                value: value.substituted(&|at| given(at).map(|given| given.value.clone())),
+                value: value.substituted_with_types(
+                    &|at| given(at).map(|given| given.value.clone()),
+                    &|descriptor| match descriptor {
+                        ConstantValue::Type(ty) => ConstantValue::Type(Box::new(project(ty))),
+                        _ => descriptor.clone(),
+                    },
+                ),
             }),
         },
     }
@@ -863,16 +869,29 @@ impl Program {
         value: &ConstantValue,
         map: &[(Location, &Argument)],
     ) -> ConstantValue {
-        let placed = value.substituted_with_types(
+        let placed = self.project_constant(value, map, &|descriptor| {
+            self.specialize_query(descriptor, map)
+        });
+        crate::constant::fold_instance_operation(placed, self)
+    }
+
+    /// GEN-5k, TYPE-18: put the arguments in both the value and its
+    /// payload types, using the caller's resolver for type queries.
+    pub(crate) fn project_constant(
+        &self,
+        value: &ConstantValue,
+        map: &[(Location, &Argument)],
+        descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
+    ) -> ConstantValue {
+        value.substituted_with_types(
             &|at| {
                 map.iter().find_map(|(own, given)| match given {
                     Argument::Constant(given) if *own == at => Some(given.value.clone()),
                     _ => None,
                 })
             },
-            &|descriptor| self.specialize_query(descriptor, map),
-        );
-        crate::constant::fold_instance_operation(placed, self)
+            descriptor,
+        )
     }
 
     /// Specialize a type-valued generic argument in its lexical environment.
@@ -1330,17 +1349,19 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
             return 1;
         }
         match value {
-            ConstantValue::Unary(_, part)
-            | ConstantValue::Field(part, _)
+            ConstantValue::BoxRead(_, part)
+            | ConstantValue::Unary(_, part)
+            | ConstantValue::Field(part, _, _)
             | ConstantValue::PackKeyMembership { key: part, .. }
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
             ConstantValue::Binary(_, first, second)
-            | ConstantValue::Entry(first, second)
+            | ConstantValue::Entry(first, second, _)
             | ConstantValue::RangeLength(first, second) => 2 + length(first) + length(second),
             ConstantValue::List(parts)
             | ConstantValue::Tuple(parts)
             | ConstantValue::Set(parts, _)
             | ConstantValue::Dict(parts, _) => 1 + parts.iter().map(length).sum::<usize>(),
+            ConstantValue::Boxed(ty, value, _) => 2 + length_within(ty) + length(value),
             ConstantValue::Type(ty) => 2 + length_within(ty),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 let of = |(_, argument): &(Location, Argument)| match argument {
@@ -1517,6 +1538,8 @@ fn with_simplest_parts(
     }
     let boxed = |operand: Cow<'_, ConstantValue>| Box::new(operand.into_owned());
     Ok(match value {
+        ConstantValue::BoxRead(required, value) => simplest_within(value, rules, room)?
+            .map(|value| crate::constant::box_read(*required, value)),
         ConstantValue::Unary(operator, operand) => {
             let (operand, true) = simplest_operand(operand, rules, room)? else {
                 return Ok(None);
@@ -1539,13 +1562,13 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Entry(of, key, projection) => {
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
             };
-            let folded = ConstantValue::entry_of(&of, &key);
+            let folded = ConstantValue::entry_of(&of, &key, projection.clone());
             Some(if failed(&folded) {
-                ConstantValue::Entry(boxed(of), boxed(key))
+                ConstantValue::Entry(boxed(of), boxed(key), projection.clone())
             } else {
                 folded
             })
@@ -1567,9 +1590,9 @@ fn with_simplest_parts(
                 key: Box::new(key),
             })
         }
-        ConstantValue::Field(of, name) => {
+        ConstantValue::Field(of, name, projection) => {
             let of = simplest_within(of, rules, room)?;
-            of.map(|of| ConstantValue::Field(Box::new(of), name.clone()))
+            of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), projection.clone()))
         }
         ConstantValue::Constructed { of, members, from } => {
             let Some(from) = simplest_within(from, rules, room)? else {
@@ -1595,6 +1618,17 @@ fn with_simplest_parts(
         ConstantValue::Tuple(values) => {
             let values = simplest_each(values, rules, room)?;
             values.map(ConstantValue::Tuple)
+        }
+        ConstantValue::Boxed(ty, value, lifted) => {
+            let new_ty = placed_type(ty, rules, room)?;
+            let new_value = simplest_within(value, rules, room)?;
+            (new_ty.is_some() || new_value.is_some()).then(|| {
+                crate::constant::box_value(
+                    new_ty.map(Box::new).unwrap_or_else(|| ty.clone()),
+                    new_value.unwrap_or_else(|| (**value).clone()),
+                    *lifted,
+                )
+            })
         }
         // EXPR-9: one that would repeat a member or a key stays as written.
         ConstantValue::Set(values, written) => simplest_each(values, rules, room)?
@@ -2209,7 +2243,7 @@ mod tests {
             // `xs[i + 0] == 1`, `xs[i + 1] == 1`, ...
             let read = |by| {
                 let key = sum(i.clone(), ConstantValue::Int(by));
-                ConstantValue::Entry(Box::new(xs.clone()), Box::new(key))
+                ConstantValue::Entry(Box::new(xs.clone()), Box::new(key), Default::default())
             };
             let mut equal: Vec<_> = (0..names).map(|by| (read(by), one.clone())).collect();
             // Other names of it: `y0 == xs`, `y1 == xs`, ...
@@ -2258,7 +2292,11 @@ mod tests {
     fn a_selected_part_costs_what_it_comes_to_in_either_order() {
         let (xs, k) = (parameter("xs", 0), parameter("k", 2));
         let zero = ConstantValue::Int(0);
-        let entry = ConstantValue::Entry(Box::new(xs.clone()), Box::new(zero.clone()));
+        let entry = ConstantValue::Entry(
+            Box::new(xs.clone()),
+            Box::new(zero.clone()),
+            Default::default(),
+        );
         let listed = |count| ConstantValue::List(vec![ConstantValue::Int(1); count]);
         let heavy = tag(xs.clone());
         let selected = member(&k, vec![heavy.clone(), heavy.clone()]);
@@ -2295,7 +2333,11 @@ mod tests {
         let unknown = parameter("i", 1);
         let known = ConstantValue::List(vec![ConstantValue::Int(1); 4_000]);
         let entry = |of: &ConstantValue| {
-            ConstantValue::Entry(Box::new(of.clone()), Box::new(unknown.clone()))
+            ConstantValue::Entry(
+                Box::new(of.clone()),
+                Box::new(unknown.clone()),
+                Default::default(),
+            )
         };
         let zero = ConstantValue::Int(0);
         let equal = vec![(xs.clone(), known.clone()), (k.clone(), zero.clone())];
@@ -2318,7 +2360,7 @@ mod tests {
             assert_eq!(equated.placed_in(&copies(&written, 3)), None);
         }
         // A known key keeps nothing of the list, however often it stands.
-        let first = ConstantValue::Entry(Box::new(xs), Box::new(zero));
+        let first = ConstantValue::Entry(Box::new(xs), Box::new(zero), Default::default());
         let selected = member(&first, vec![Type::Error, whole.clone()]);
         let written = Type::Tuple(vec![selected; 4_000]);
         let placed = Type::Tuple(vec![whole; 4_000]);

@@ -747,11 +747,22 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, failed);
         }
         // EXPR-34.9: even a successful cast must have an ordinary payload.
-        if cast
-            && (is_signal(&of)
-                || connection_in_ordinary(program, &of)
-                || struct_with_a_window(program, &of).is_some())
-        {
+        let invalid_cast = if !cast {
+            false
+        } else if is_signal(&of) || connection_in_ordinary(program, &of) {
+            true
+        } else {
+            match struct_with_a_window(program, &of) {
+                Ok(window) => window.is_some(),
+                Err(_) => {
+                    self.results
+                        .diagnostics
+                        .emit(crate::key_types::storage_limit(asked.at()));
+                    return (ExprKind::Unread, failed);
+                }
+            }
+        };
+        if invalid_cast {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_NOT_ORDINARY,
@@ -1787,7 +1798,8 @@ impl<'a> Typer<'a> {
         if check_key {
             self.check_inferred_key(&ty, node);
         }
-        self.pairs(&items, Some(&ty), fit, expected.is_none())
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
+        self.pairs(&items, Some(&ty), fit, unexpected)
     }
 
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can

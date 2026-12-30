@@ -12,6 +12,7 @@
 //! here, statement by statement, each with what is bound where it stands.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
 use hgl_diagnostics::Location;
@@ -23,6 +24,7 @@ use crate::reasons;
 use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
 use crate::wire::{Builder, Operand, Unwritten};
+use crate::work::{Work, note};
 
 /// `if n > 0 { .. } else { .. }`, `switch n { .. }` over an ordinary value
 /// (CTRL-1, CTRL-11, CTRL-15).
@@ -73,6 +75,11 @@ pub struct Block {
     pub from: Option<Operand>,
     /// The connection it gives.
     pub gives: Option<Output>,
+    /// Set where the block is one of several copies of what follows a
+    /// selection, to the mark of that selection
+    /// ([`Selection::shared`](crate::selection::Selection::shared)). Its
+    /// ordinary work is the same in each and is done once (FN-3, CTRL-5).
+    pub shared: Option<Location>,
 }
 
 /// `statement`, an `if`, a `switch` or a block over ordinary values, as the
@@ -150,6 +157,7 @@ pub(crate) fn statement(
             body: statement::run(site, &alternative_statements(Some(block)), in_value).0,
             from: None,
             gives: None,
+            shared: crate::selection::shared_block(statement),
         })),
         _ => None,
     }
@@ -272,6 +280,7 @@ impl Builder<'_, '_> {
                     body,
                     from: Some(from),
                     gives: Some(gives),
+                    shared: None,
                 })
             },
             value,
@@ -348,10 +357,13 @@ impl Arm {
 pub fn outliving(statement: &Stmt, statements: &[Stmt], hoisted: &[LocalId]) -> Vec<LocalId> {
     let mut bound = Vec::new();
     case_bindings(std::slice::from_ref(statement), false, &mut bound);
-    bound.retain(|local| {
-        !hoisted.contains(local)
-            && mentions(statements, *local) > mentions(std::slice::from_ref(statement), *local)
-    });
+    bound.retain(|local| !hoisted.contains(local));
+    if bound.is_empty() {
+        return bound;
+    }
+    let all = mentions(statements, &bound);
+    let inside = mentions(std::slice::from_ref(statement), &bound);
+    bound.retain(|local| all[local] > inside[local]);
     bound
 }
 
@@ -417,24 +429,25 @@ pub fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) 
         .collect()
 }
 
-/// How many times `statements` name `local`, at any depth: each read of
-/// it, including each anonymous capture (FN-14), and each assignment to it.
-fn mentions(statements: &[Stmt], local: LocalId) -> usize {
-    let mut found = 0;
+/// How many times `statements` name each of `locals`, at any depth: each
+/// read of it, including each anonymous capture (FN-14), and each assignment
+/// to it.
+fn mentions(statements: &[Stmt], locals: &[LocalId]) -> HashMap<LocalId, usize> {
+    let mut found: HashMap<LocalId, usize> = locals.iter().map(|&local| (local, 0)).collect();
+    let mut name = |local: &LocalId| {
+        if let Some(count) = found.get_mut(local) {
+            *count += 1;
+        }
+    };
     walk_statement_nodes(statements, &mut |node| match node {
         Node::Expression(Expr {
             kind: ExprKind::Local(read) | ExprKind::Narrowed(read),
             ..
         })
-        | Node::Statement(Stmt::Assign { local: read, .. })
-            if *read == local =>
-        {
-            found += 1;
-        }
-        Node::Expression(expression) if anonymous_captures(expression).contains(&local) => {
-            found += 1;
-        }
-        _ => {}
+        | Node::Statement(Stmt::Assign { local: read, .. }) => name(read),
+        Node::Expression(expression) => anonymous_captures(expression).iter().for_each(&mut name),
+        Node::Statement(Stmt::Declare { .. }) => note(Work::MentionedDeclaration),
+        Node::Statement(_) => {}
     });
     found
 }

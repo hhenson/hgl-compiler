@@ -6,7 +6,7 @@ use hgl_analyser::hir::{Body, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::check::{self, Rule, Scope, Violation};
-use crate::choice::Choice;
+use crate::choice::{Block, Choice};
 use crate::instances::{CallableLimits, Instances};
 use crate::selection::{Output, Selection, Site, Step};
 use crate::statement::{Evaluate, Ordinary, Statement};
@@ -353,7 +353,8 @@ fn a_branch_that_gives_other_than_its_selection_fails() {
     );
 }
 
-/// EXPR-17: a pass is statements, in the last of which its entry is taken.
+/// EXPR-17: a pass is statements, in the last of which its entry is taken. One
+/// that is a step alone gives no temp for it, and the one before is not read.
 #[test]
 fn a_pass_that_gives_no_entry_fails() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
@@ -372,11 +373,18 @@ fn a_pass_that_gives_no_entry_fails() {
     each.pass.push(after);
     assert_eq!(
         run_broken(&run, scope),
-        [located(
-            &format!("run/step 0/pass/{last}/statement"),
-            0,
-            Rule::Unread(0)
-        )]
+        [
+            located(
+                &format!("run/step 0/pass/{last}/statement"),
+                0,
+                Rule::Unread(0)
+            ),
+            located(
+                &format!("run/step 0/pass/{}/statement", last + 1),
+                0,
+                Rule::NoTemp(0)
+            ),
+        ]
     );
     let Step::Each(each) = &mut run.steps[0] else {
         panic!("the comprehension's passes");
@@ -1210,6 +1218,42 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
     });
 }
 
+/// TYPE-8, GEN-8, ERR-12. A placed constant can box an f64 directly.
+/// An existing box needs no conversion and an optional box needs a read.
+#[test]
+fn hook_value_checks_boxed_generic_constants() {
+    use crate::code::ValueKind as K;
+    use hgl_analyser::{Scalar, Type};
+
+    let mut node = checked_node(
+        "module m
+fn pick<const n: any>(x: f64) -> bool {
+    when {
+        let held = n
+        return held == x
+    }
+}
+fn use_pick(x: f64) -> bool => pick<1.0>(x)
+",
+        "pick",
+    );
+    let value = hook_value(&mut node, 0);
+    let K::Convert(payload) = &value.kind else {
+        panic!("expected a boxed constant");
+    };
+    let any = Type::Scalar(Scalar::Any);
+    assert_eq!(value.ty, any);
+    assert_eq!(payload.ty, Type::Scalar(Scalar::F64));
+    for ty in [any.clone(), Type::nullable(any)] {
+        breaks(&node, 0, "invalid widening", |value| {
+            let K::Convert(payload) = &mut value.kind else {
+                panic!()
+            };
+            payload.ty = ty;
+        });
+    }
+}
+
 /// GEN-8, ERR-12. A null instance supplies either a test or a typed null.
 #[test]
 fn hook_value_recognises_a_placed_null() {
@@ -1515,4 +1559,43 @@ fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<
     for node in nodes.iter() {
         assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
     }
+}
+
+/// #1042 rule 3, CTRL-10: a block that ends in a statement that is one step
+/// alone takes nothing the block has not, as any other does.
+#[test]
+fn a_whole_statement_does_not_hide_what_its_block_gives() {
+    use hgl_analyser::{Scalar, Type};
+
+    let program = program(&[("m.hgl", SOURCE)]);
+    let module = program.module_index("m").expect("module m");
+    let at = program.modules[module].declarations[0].at;
+    let run = |from: Operand| Run {
+        steps: vec![Step::Block(Block {
+            at,
+            body: vec![Statement {
+                at,
+                steps: vec![Step::Reserve(0)],
+                ends: false,
+                discarded_call: false,
+            }],
+            from: Some(from),
+            gives: Some(Output::Value {
+                name: Temp(0),
+                ty: Type::Scalar(Scalar::I64),
+            }),
+            shared: None,
+        })],
+        result: Operand::Temp { name: Temp(0) },
+    };
+    let scope = Scope {
+        locals: 1,
+        inputs: 0,
+    };
+    assert_eq!(
+        run_broken(&run(Operand::Input { index: 0 }), scope),
+        [located("run/step 0/body/0/statement", 0, Rule::NoInput(0))]
+    );
+    let control = run_broken(&run(Operand::Local { local: 0 }), scope);
+    assert!(control.is_empty(), "{control:?}");
 }

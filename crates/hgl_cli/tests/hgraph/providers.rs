@@ -236,6 +236,47 @@ fn twice_project(name: &str) -> PathBuf {
     root
 }
 
+/// UNIT-13, FN-3, CTRL-5 (#2429): both branches go on to what follows, and the
+/// first copy of it alone makes the constant. The provider's call after that read
+/// gives each copy its own result, and not the one that made the constant.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_constant_first_read_after_a_selection_keeps_its_calls_apart_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/cold-constant");
+    write(&root, "hgl.toml", "source = ['src']\n");
+    write(
+        &root,
+        "src/cold.hgl",
+        r#"module demo.cold
+native const fn echo(flag: bool) -> bool
+const SEED: bool = echo(true)
+fn flag(x: i64, const seen: bool) -> bool { when { return seen } }
+fn chosen(b: bool, c: bool, x: i64) -> bool {
+    if b { if c { return true } }
+    let first = SEED
+    let second = echo(false)
+    return flag(x, first && second)
+}
+test cold {
+    assert eval chosen(b: [true, false], c: [false], x: [1, 2]) == [false, false]
+}
+"#,
+    );
+    prepared(&root);
+    write(
+        &root,
+        "native/hgraph/demo/cold.cpp",
+        "#include \"cold.hpp\"\nnamespace hgl_native::demo_hgl::cold_hgl::n_\n{\n\
+         ::hgraph::Bool echo_hgl(::hgraph::Bool flag) { return flag; }\n}\n",
+    );
+    let (passed, said) = tested(&root);
+    assert!(passed, "{said}");
+    assert!(said.contains("1 passed, 0 failed, 0 not run"), "{said}");
+}
+
 /// #3689: a provider compile error leaves the previous executable on
 /// disk. Running it again would recreate the result file and pass.
 #[test]
@@ -374,7 +415,15 @@ fn a_projects_own_provider_is_built_reused_and_built_again() {
     let test = || {
         test_result(
             &project,
-            &["test", "--target", "hgraph", "--keep", &workspace],
+            &[
+                "test",
+                "--target",
+                "hgraph",
+                "--keep",
+                &workspace,
+                "--optimise",
+                "normal",
+            ],
         )
     };
     let build = |reused: bool| {

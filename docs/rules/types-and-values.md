@@ -249,6 +249,21 @@ analyser: partial
   a value function computes keeps its contained type through parameters,
   `let`s and results. A choice of boxes with different contained types that
   waits for an instance has no known comparison (GEN-8).
+  An arm that always fails contributes no contained type. Only an instance
+  that selects it reports the failure (CTRL-10, GEN-7l, ERR-9).
+  List and tuple entries retain their boxes across projection. Dictionary
+  lookups keep the fitted key, including its boxed type (EXPR-7).
+  Generic constant arguments include the contained type in instance
+  identity and reconstruct that type when read (GEN-5k, GEN-8).
+  Lifting a present box to `any?` and reading it back preserves its
+  instance identity, including when the box holds a nullable value.
+  A call's field or entry keeps its declared nullability and box type
+  through list and tuple conversions. Only a lift from a nullable source can yield
+  an absent box (TYPE-14).
+  Deferred comparisons keep each operand's required or optional read,
+  including a call's fields and entries. Forwarding an absent optional
+  box through a required parameter still raises `value.null` when read,
+  even after forwarding to another optional parameter (ERR-12).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting
@@ -608,7 +623,8 @@ analyser: partial
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
-- Left: such a struct as a value function's parameter or result (#2066), and one read as a value elsewhere in a hook, an entry of a literal or a loop's item among them
+- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument. An explicit atomic type argument counts where its parameter is used outside a delta (#2066).
+- Left: checking every read of such a struct as a whole value, including lifted calls, literal entries and loop items.
 
 lowering: partial
 
@@ -673,7 +689,7 @@ hgraph: partial
 - Generic value arguments written as payload literals, null, or named payload
   constants have the concrete nullable representation inside the instance (GEN-8).
 - A live map child can widen an input or a local node field from `T` to
-  `T?` on entry. Its output has the declared nullable schema (FN-9, MAP-10).
+  `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
   one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
