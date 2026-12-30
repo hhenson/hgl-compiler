@@ -19,6 +19,7 @@
 use crate::constant::ConstantSubstitution;
 use crate::substitution::Specialization;
 use easy_ext::ext;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::body::terms::{Aggregate, CoreName, Head, Primitive};
@@ -582,22 +583,32 @@ pub(crate) fn splits_pack(
     arguments: &[Argument],
     is_pack: &dyn Fn(Location) -> bool,
 ) -> bool {
-    let pack = read
-        .generics
-        .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    arguments.iter().enumerate().any(|(position, argument)| {
-        let outside = pack.is_none_or(|pack| {
-            let after = read.generics.len() - pack - 1;
-            position < pack || position + after >= arguments.len()
-        });
-        outside
-            && match argument {
-                Argument::Type(Type::Expansion { .. }) => true,
-                Argument::Type(Type::Parameter { at, .. }) => is_pack(*at),
-                _ => false,
-            }
+    outside_pack(read, arguments).any(|argument| match argument {
+        Argument::Type(Type::Expansion { .. }) => true,
+        Argument::Type(Type::Parameter { at, .. }) => is_pack(*at),
+        _ => false,
     })
+}
+
+/// Those of `arguments` that a parameter of `read` other than its pack takes,
+/// where each of them stands for one.
+fn outside_pack<'a>(
+    read: &StructType,
+    arguments: &'a [Argument],
+) -> impl Iterator<Item = &'a Argument> + use<'a> {
+    let count = read.generics.len();
+    let pack =
+        (read.generics.iter()).position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+    arguments
+        .iter()
+        .enumerate()
+        .filter(move |(position, _)| {
+            pack.is_none_or(|pack| {
+                let after = count - pack - 1;
+                *position < pack || *position + after >= arguments.len()
+            })
+        })
+        .map(|(_, argument)| argument)
 }
 
 /// True where `ty`, or a part of it, is not known.
@@ -720,6 +731,15 @@ impl<'a> MemberBinding<'a> {
         self.split(program) && !(tests_a_pack_key(ty) && self.tells(program, ty))
     }
 
+    /// True where each parameter takes the argument that stands at its place: a
+    /// spread among those of the parameters that are no pack holds one type.
+    fn in_step(&self, program: &Program) -> bool {
+        !self.flat
+            || outside_pack(self.read, self.arguments)
+                .filter_map(|argument| spread_pack(program, argument))
+                .all(|pack| type_pack_bounds(program, pack) == Some((1, Some(1))))
+    }
+
     /// GEN-10d: [`Self::singles`] of a [`Self::split`] application, each with
     /// the argument it takes past the spreads of an exact width ([`Settled`]).
     /// One that a spread fills keeps the spread, and one that is not told is
@@ -806,39 +826,117 @@ pub(crate) fn field_types<'a>(
     (members.map(|each| &each.ty)).chain(versions.map(|each| &each.ty))
 }
 
-/// The parents of the struct `read` that leave the field `name` unknown in it,
-/// or have it unknown themselves, in order. `place` gives a parent that
-/// `read` writes as [`DeferredField::applied`] and [`DeferredField::declared`].
+/// A parent that leaves a field unknown in the struct below it, or has it
+/// unknown itself ([`deferring`]).
+struct Deferring<'a> {
+    id: Id,
+    /// The parent as the struct below writes it.
+    application: &'a Type,
+    parent: &'a StructType,
+    /// The types it has for the field that the struct below does not tell and
+    /// that hold a size to judge.
+    types: Vec<&'a Type>,
+}
+
+/// The parents above the struct `read` that leave its field `name` unknown, by
+/// the struct below them, `None` for `read` itself. Only those that hold a
+/// size to judge, or have a parent above them that does, are given. Each
+/// struct is looked at once, as it is declared.
 fn deferring<'a>(
     program: &'a Program,
     read: &'a StructType,
     name: &'a str,
-    place: &dyn Fn(&Type) -> [Type; 2],
-) -> Vec<(Id, DeferredField<'a>)> {
-    let step = |application: &'a Type| {
-        let (id, parent) = struct_of(program, application)?;
-        // As [`Structs::in_place`] tells it.
-        let binding = binding_in(parent, application);
-        let open =
-            |ty: &Type| (binding.as_ref()).is_none_or(|binding| binding.leaves_open(program, ty));
-        let types: Vec<&Type> = field_types(parent, name)
-            .filter(|ty| !holds_unknown(ty) && mentions_any(ty) && open(ty))
-            .collect();
-        if types.is_empty() && !field_types(parent, name).any(holds_unknown) {
-            return None;
-        }
-        let [applied, declared] = place(application);
-        Some((
-            id,
-            DeferredField {
-                applied,
-                declared,
+) -> HashMap<Option<Id>, Vec<Deferring<'a>>> {
+    let mut found: HashMap<Option<Id>, Vec<Deferring<'a>>> = HashMap::new();
+    // The structs below each parent that has the field unknown.
+    let mut below: HashMap<Id, Vec<Option<Id>>> = HashMap::new();
+    // The structs with a parent that holds a size to judge.
+    let mut ready: Vec<Option<Id>> = Vec::new();
+    let mut to_do = vec![(None, read)];
+    while let Some((child, read)) = to_do.pop() {
+        let mut above = Vec::new();
+        for application in &read.parents {
+            let Some((id, parent)) = struct_of(program, application) else {
+                continue;
+            };
+            // As [`Structs::in_place`] tells it.
+            let binding = binding_in(parent, application);
+            let open = |ty: &Type| {
+                (binding.as_ref()).is_none_or(|binding| binding.leaves_open(program, ty))
+            };
+            let types: Vec<&Type> = field_types(parent, name)
+                .filter(|ty| !holds_unknown(ty) && open(ty) && reaches_size(program, ty))
+                .collect();
+            if !types.is_empty() {
+                ready.push(child);
+            }
+            if field_types(parent, name).any(holds_unknown) {
+                let children = below.entry(id).or_default();
+                if children.is_empty() {
+                    to_do.push((Some(id), parent));
+                }
+                children.push(child);
+            }
+            above.push(Deferring {
+                id,
+                application,
                 parent,
                 types,
+            });
+        }
+        found.insert(child, above);
+    }
+    let mut leads: HashSet<Option<Id>> = HashSet::new();
+    while let Some(child) = ready.pop() {
+        if leads.insert(child)
+            && let Some(children) = child.and_then(|id| below.get(&id))
+        {
+            ready.extend(children);
+        }
+    }
+    for above in found.values_mut() {
+        above.retain(|each| !each.types.is_empty() || leads.contains(&Some(each.id)));
+    }
+    found
+}
+
+/// True where `ty` has a list or a window whose size a generic parameter gives,
+/// itself or in the fields of a struct that it applies to one. Each struct
+/// is looked at once, whatever it is applied to.
+fn reaches_size<'a>(program: &'a Program, ty: &'a Type) -> bool {
+    let given = |size: &Constant| size.value.names_where(&|_| true);
+    let mut passed: HashSet<Id> = HashSet::new();
+    let mut to_do = vec![ty];
+    while let Some(ty) = to_do.pop() {
+        let applied = RefCell::new(Vec::new());
+        let sized = ty.any_part(
+            &|part| match part {
+                Type::List {
+                    size: Some(size), ..
+                } => given(size),
+                Type::RollingWindow {
+                    maximum, minimum, ..
+                } => given(maximum) || minimum.as_ref().is_some_and(given),
+                Type::Named { .. } if mentions_any(part) => {
+                    applied.borrow_mut().extend(struct_of(program, part));
+                    false
+                }
+                _ => false,
             },
-        ))
-    };
-    read.parents.iter().filter_map(step).collect()
+            &|_| false,
+        );
+        if sized {
+            return true;
+        }
+        for (id, read) in applied.into_inner() {
+            if passed.insert(id) {
+                to_do.extend(read.members.iter().map(|member| &member.ty));
+                to_do.extend(read.versions.iter().map(|version| &version.ty));
+                to_do.extend(&read.parents);
+            }
+        }
+    }
+    false
 }
 
 /// The first parent of the struct `read` that has its `member` itself, and not
@@ -1178,7 +1276,7 @@ impl Program {
         member: &Member,
     ) -> Option<Type> {
         let (application, mut id, mut parent, mut held) = first_with(self, binding.read, member)?;
-        let mut applied = self.specialize_member(binding, application);
+        let mut applied = self.parent_applied(binding, application);
         // A struct that inherits from itself has been reported (TYPE-6).
         let mut passed: HashSet<Id> = HashSet::new();
         while passed.insert(id) {
@@ -1189,7 +1287,7 @@ impl Program {
                         .then(|| self.specialize_member(&given, &held.ty));
                 }
                 let above = first_with(self, parent, held)?;
-                (self.specialize_member(&given, above.0), above)
+                (self.parent_applied(&given, above.0), above)
             };
             applied = next;
             (_, id, parent, held) = above;
@@ -1197,13 +1295,36 @@ impl Program {
         None
     }
 
+    /// The parent `application` that the struct `binding` applies writes, with
+    /// its arguments in place. Not known where it names a parameter and what
+    /// that takes is open, as with a pack of two types passed on over a fixed
+    /// parameter and the struct's own pack (GEN-10d).
+    pub(crate) fn parent_applied(&self, binding: &MemberBinding<'_>, application: &Type) -> Type {
+        if binding.in_step(self) || !binding.leaves_open(self, application) {
+            return self.specialize_member(binding, application);
+        }
+        let settled = Settled::of(self, binding.read, binding.arguments);
+        let (mut told, mut open) = (Vec::new(), Vec::new());
+        for (generic, given) in binding.read.generics.iter().zip(settled.fixed) {
+            match given {
+                Some(given) => told.push((generic.at, given)),
+                None => open.push(generic.at),
+            }
+        }
+        if mentions(application, &open) {
+            return Type::Unknown;
+        }
+        self.resolve_instance_type(substitute_within(application, &told))
+    }
+
     /// TYPE-4, GEN-10d: the types that the parents of the struct `binding`
     /// applies have for its field `name` where a pack passed on leaves it
     /// unknown below them ([`Structs::in_place`]), on each path of inheritance.
     /// What a path tells is in [`StructType::versions`] and is not looked for.
     /// Equal applications are followed once, and one that is the same with
-    /// these arguments as it is declared has nothing to add. `None` past
-    /// [`PATHS`] applications.
+    /// these arguments as it is declared has nothing to add. A path without a
+    /// size to judge is not followed ([`deferring`]). `None` past [`PATHS`]
+    /// applications.
     pub(crate) fn deferred_fields<'a>(
         &'a self,
         binding: &'a MemberBinding<'_>,
@@ -1213,14 +1334,24 @@ impl Program {
         if binding.read.generics.is_empty() || !field_types(binding.read, name).any(holds_unknown) {
             return Some(visited);
         }
-        let place = |parent: &Type| [self.specialize_member(binding, parent), parent.clone()];
+        let parents = deferring(self, binding.read, name);
+        let above = |child: Option<Id>| parents.get(&child).into_iter().flatten().rev();
+        let placed = |each: &Deferring<'a>, applied: Type, declared: Type| {
+            let field = DeferredField {
+                applied,
+                declared,
+                parent: each.parent,
+                types: each.types.clone(),
+            };
+            (each.id, Some(field))
+        };
         // A step without a field leaves the struct. The list is kept here, as
         // that of [`parents_above`].
-        let mut to_do: Vec<(Id, Option<DeferredField<'a>>)> =
-            (deferring(self, binding.read, name, &place)
-                .into_iter()
-                .rev())
-            .map(|(id, step)| (id, Some(step)))
+        let mut to_do: Vec<(Id, Option<DeferredField<'a>>)> = above(None)
+            .map(|each| {
+                let applied = self.parent_applied(binding, each.application);
+                placed(each, applied, each.application.clone())
+            })
             .collect();
         // The structs on the way to this one. One met again inherits from
         // itself, which has been reported (TYPE-6).
@@ -1245,13 +1376,12 @@ impl Program {
                 below.insert(id);
                 to_do.push((id, None));
                 let declared = step.declared();
-                let place = |parent: &Type| {
+                to_do.extend(above(Some(id)).map(|each| {
+                    let parent = each.application;
                     let declared = (declared.as_ref())
-                        .map_or(Type::Unknown, |given| self.specialize_member(given, parent));
-                    [self.specialize_member(&applied, parent), declared]
-                };
-                let above = deferring(self, step.parent, name, &place);
-                to_do.extend((above.into_iter().rev()).map(|(id, step)| (id, Some(step))));
+                        .map_or(Type::Unknown, |given| self.parent_applied(given, parent));
+                    placed(each, self.parent_applied(&applied, parent), declared)
+                }));
             }
             visited.push(step);
         }

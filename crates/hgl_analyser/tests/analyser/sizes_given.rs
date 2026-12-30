@@ -1251,6 +1251,50 @@ fn too_many_paths_to_a_deferred_size_are_reported() {
     );
 }
 
+/// GEN-10d, GEN-13, TYPE-4: a field left unknown on as many paths is no work for
+/// the check of sizes where none of them comes to a size.
+#[test]
+fn many_paths_to_a_deferred_field_without_a_size_are_accepted() {
+    const LEVELS: usize = 8;
+    let ladder = ladder(LEVELS, "...Us{1}", "...Us");
+    for items in ["A", "Held<A>"] {
+        let checked = module(&format!(
+            "struct Held<T> {{ value: T }}\n\
+             abstract struct First<A, ...Ps> {{ items: {items} }}\n\
+             abstract struct A0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+             abstract struct B0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+             {ladder}\
+             struct Top<...Us{{1}}> : A{LEVELS}<0, ...Us>, B{LEVELS}<1, ...Us> {{ n: i64 = 0 }}\n\
+             fn read(x: Top<i64>) {{}}\n"
+        ));
+        assert_eq!(checked.summary(), [""; 0], "{items}: {}", checked.report);
+    }
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: a pack of two types passed on over a fixed
+/// parameter and the struct's own pack gives each one, so what the pack
+/// passes on to a parent waits until the types are given.
+#[test]
+fn a_deferred_size_waits_for_a_pack_that_fills_two_places() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: -1}\n",
+        "abstract struct First<A, ...Ps> { items: list<A, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "abstract struct Middle<B, ...Ms{1}> : First<...Ms, i64> { b: B }\n",
+        "abstract struct Empty<B, ...Ms{1}> : First<...Ms> { b: B }\n",
+        "fn good<...Us{2}>(x: Middle<...Us>) {}\n",
+        "fn given(x: Middle<i64, str>) {}\n",
+        "fn open<...Us{2}>(x: Empty<...Us>) {}\n",
+        "fn bad(x: Empty<i64, str>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:11 type/list.size TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-10d, GEN-17c, TYPE-10: a constant behind a pack of an exact width is the
 /// parameter's that stands there, so a size that asks for it is told.
 #[test]
