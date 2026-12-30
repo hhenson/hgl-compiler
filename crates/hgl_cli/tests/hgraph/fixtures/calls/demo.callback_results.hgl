@@ -9,7 +9,8 @@ const fn boxed_lots(decode: const fn(i64) -> i64?, fills: i64) -> any => decode(
 const fn matches_lots(decode: const fn(i64) -> i64?, fills: i64) -> bool => decode(fills) == -5
 
 test nullable_callback_uses {
-    let expected: any = -5
+    let promised: i64? = -5
+    let expected: any = promised
     assert boxed_lots(signed_lots, 5) == expected
     assert matches_lots(signed_lots, 5)
 }

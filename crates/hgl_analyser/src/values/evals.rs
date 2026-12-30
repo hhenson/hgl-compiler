@@ -10,8 +10,6 @@ use crate::body::{
     terms::{Head, Operand, Primitive},
     walk,
 };
-use crate::values::control::StatementSource;
-use crate::values::node::NodeSource;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
