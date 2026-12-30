@@ -137,10 +137,7 @@ fn every_checked_document_has_an_ignored_test() {
         if !cfg!(unix) && UNIX_SDK_TESTS.contains(&test) {
             continue;
         }
-        assert!(
-            inventory.contains(test),
-            "missing ignored SDK test {test}"
-        );
+        assert!(inventory.contains(test), "missing ignored SDK test {test}");
     }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
@@ -150,6 +147,9 @@ fn every_checked_document_has_an_ignored_test() {
             sdk_tests.insert(test);
         }
         let missing: Vec<_> = inventory.difference(&sdk_tests).collect();
-        assert!(missing.is_empty(), "unlisted ignored SDK tests: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "unlisted ignored SDK tests: {missing:?}"
+        );
     }
 }
