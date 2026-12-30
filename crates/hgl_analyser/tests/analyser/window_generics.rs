@@ -184,15 +184,21 @@ fn a_generic_result_cannot_hide_a_window_in_a_struct() {
 /// to the field itself or to the parent application that introduced it.
 #[test]
 fn a_generic_result_does_not_expand_a_rejected_recursive_field() {
-    for declaration in [
-        concat!(
-            "struct Link<const N: i64> { tail: Link<N + 1>? = null }\n",
-            "struct Tag<const K: Type> { value: i64 }\n",
-            "const fn probe(x: Tag<type(empty<Link<0>>())>) -> bool => true\n",
+    for (declaration, early_query) in [
+        (
+            concat!(
+                "struct Link<const N: i64> { tail: Link<N + 1>? = null }\n",
+                "struct Tag<const K: Type> { value: i64 }\n",
+                "const fn probe(x: Tag<type(empty<Link<0>>())>) -> bool => true\n",
+            ),
+            true,
         ),
-        concat!(
-            "abstract struct Base<T> { tail: T? = null }\n",
-            "struct Link<const N: i64>: Base<Link<N + 1>> { }\n",
+        (
+            concat!(
+                "abstract struct Base<T> { tail: T? = null }\n",
+                "struct Link<const N: i64>: Base<Link<N + 1>> { }\n",
+            ),
+            false,
         ),
     ] {
         let checked = module(&format!(
@@ -202,9 +208,19 @@ fn a_generic_result_does_not_expand_a_rejected_recursive_field() {
                 "const fn count() -> i64 => len(empty<Link<0>>())\n",
             )
         ));
+        let summary = checked.summary();
+        if early_query {
+            assert!(
+                summary.iter().any(|finding| {
+                    finding.starts_with("m.hgl:4:")
+                        && finding.ends_with("type/generic.instance_limit GEN-13")
+                }),
+                "{}",
+                checked.report
+            );
+        }
         assert!(
-            checked
-                .summary()
+            summary
                 .iter()
                 .any(|finding| finding.ends_with("type/field.recursive TYPE-6")),
             "{}",

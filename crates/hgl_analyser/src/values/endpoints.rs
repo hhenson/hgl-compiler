@@ -980,9 +980,10 @@ impl Type {
     }
 
     /// TYPE-12: a struct whose fields contain a window cannot be read
-    /// as an ordinary value even when its concrete type is known.
+    /// as an ordinary value even when its concrete type is known. A walk
+    /// that runs out of instances also keeps the connection structural.
     pub fn has_window_field(&self, program: &crate::Program) -> bool {
-        super::held::struct_with_a_window(program, self).is_some()
+        !matches!(super::held::struct_with_a_window(program, self), Ok(None))
     }
 
     /// TIME-9: `all_valid` takes a window or a type with children. An unknown

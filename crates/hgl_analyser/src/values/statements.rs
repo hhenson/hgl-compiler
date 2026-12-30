@@ -751,8 +751,15 @@ impl<'a> Typer<'a> {
         if !kept && self.modes.hook().is_none() && !self.modes.generating() {
             return ty;
         }
-        let Some(structure) = struct_with_a_window(self.env.program, &ty) else {
-            return ty;
+        let structure = match struct_with_a_window(self.env.program, &ty) {
+            Ok(Some(structure)) => structure,
+            Ok(None) => return ty,
+            Err(_) => {
+                self.results
+                    .diagnostics
+                    .emit(crate::key_types::storage_limit(at));
+                return Type::Unknown;
+            }
         };
         let what = if structure == ty {
             format!("`{ty}` has")
@@ -894,7 +901,7 @@ impl<'a> Typer<'a> {
             .as_ref()
             .filter(|_| binds_child && child.is_none())
             .and_then(|value| self.whole_input_origin(value))
-            .filter(|_| struct_with_a_window(self.env.program, &ty).is_some());
+            .filter(|_| !matches!(struct_with_a_window(self.env.program, &ty), Ok(None)));
         let ty = if child.is_some() || whole.is_some() {
             ty
         } else {

@@ -98,7 +98,7 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
 
 /// TYPE-12: a connection can also be hidden in a declared field.
 fn non_ordinary(program: &Program, ty: &Type) -> bool {
-    connection_in_ordinary(program, ty) || struct_with_a_window(program, ty).is_some()
+    connection_in_ordinary(program, ty) || !matches!(struct_with_a_window(program, ty), Ok(None))
 }
 
 /// GEN-1a.3: pass over an alternative that becomes no result type. The
@@ -349,7 +349,10 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
 /// `ty` is taken as the value held first, so a window given as a struct's
 /// argument is its list: `Box<rolling_window<i64, 2>>` is a
 /// `Box<list<i64>>`, and is one.
-pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type> {
+pub(super) fn struct_with_a_window(
+    program: &Program,
+    ty: &Type,
+) -> Result<Option<Type>, TypeStorageLimit> {
     // TYPE-12: this walk skips delta fields. Even if delta<T> needs the
     // original argument, a sibling field of type T holds the list.
     let held = Reading {
@@ -357,7 +360,7 @@ pub(super) fn struct_with_a_window(program: &Program, ty: &Type) -> Option<Type>
         purpose: Purpose::OrdinaryFields,
     }
     .value(ty);
-    written_struct_with_a_window(program, &held).ok().flatten()
+    written_struct_with_a_window(program, &held)
 }
 
 /// TYPE-12: finds a window in a struct's instantiated fields before
