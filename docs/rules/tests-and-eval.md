@@ -249,6 +249,7 @@ hgl-rust: partial
 runner: done
 
 - `# expect-error` annotations read from line comments; one before a declaration's documentation comment applies to the declaration's first line when only spaces, tabs or comments precede the comment on its line (hgl_spec#350, hgl_spec#445); the owner of each case, including lines between a cut-short final item and the end of the file, and a whole file whose `module` or `application` line is annotated (hgl_spec#446)
+- With the category `constraint`, the code may be any accepted code of the module (ERR-16, FN-20); one that is neither that nor catalogued is invalid metadata, found once the surviving source is analysed
 
 diagnostics: done
 

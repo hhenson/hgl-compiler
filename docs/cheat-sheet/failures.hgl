@@ -183,12 +183,17 @@ const fn doubled(value: i64) -> i64 {
 const fn per_lot(cost: i64, lots: i64) -> i64
     expect lots > 0 raises "lots.negative"
     => cost // lots
+const fn split(cost: i64, lots: i64) -> i64 => per_lot(cost, lots)
+
+# FN-20: constants that make a line false reject the call where it is compiled.
+# expect-error(constraint, "lots.negative")
+const fn no_lots() -> i64 => per_lot(10, -5)
 
 test raised {
     assert is_err(checked(-1, 0))
     assert raises("lots.negative") { doubled(-1) }
     assert per_lot(10, 5) == 2
-    assert raises("lots.negative") { let bad = per_lot(10, -5) }
+    assert raises("lots.negative") { let bad = split(10, -5) }
 }
 
 # ERR-10, FN-3: give a node's unread result a sink when its effects are wanted.
