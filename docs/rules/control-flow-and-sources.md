@@ -13,7 +13,7 @@ analyser: done
 lowering: partial
 
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
-- `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower).
+- `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower). So does one that an ordinary reader takes in any branch: its value has the sample of a selection, which its designation has not (CTRL-13, #2111).
 - One branch analysis covers captures, locals, wiring-time arms and every output
   expression (CTRL-1, CTRL-4, CTRL-13, CTRL-14). For both locals and temporaries,
   a projection of a call result requires the value port of each input the call
@@ -239,6 +239,7 @@ analyser: partial
 
 lowering: partial
 
+- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
 - A `switch` over a connection is lowered to a selection with a branch for each case and
   for `default` (`hgl_lower::selection`). Where the resolved labels cover the `bool` or
   enum selector, a missing `default` cannot fail (`graphs::switch_cases_cover`).
@@ -394,6 +395,11 @@ analyser: partial
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 
+lowering: partial
+
+- Value functions keep the test and body of `While` and the bindings, sequence and body of `For` (#4426). `Over` records both range bounds or the collection. `Bind::Copy` requests a snapshot (CTRL-17). Tested in the `functions` golden and `tests/golden.rs`.
+- Left: loops in hooks stay typed.
+
 hgraph: partial
 
 - Loops over ordinary lists, sets and dictionaries in value code and hooks.
@@ -522,6 +528,8 @@ analyser: partial
   spread entry also reads the current pass's types (TYPE-18, GEN-17, FN-19, #3493).
 - A pack-key condition with a resolved module constant or generic value parameter checks only the selected branch. A generic pack supplies its keys in the making instance. Ordinary `const` and runtime parameters cannot supply the key (FN-1, GEN-17).
 - The name of a graph range is a constant in each pass only where both bounds are compile-time constants (GEN-8c). With a local or a `const` parameter in a bound it is an ordinary value, and cannot select a pack entry or its branch (#2605).
+- In a pass of such a range, in a statement and in a loop form, the name is a tuple's index, a generic value argument of a function, after its name or by name, or of a struct, whose `requires` is held in each pass (GEN-7c), a `switch` label, a pack key and the operand of a constant condition, and an `if` on it checks only the branch it selects (#1277). A body that needs this is read once for each pass. Any other stays one loop, whose constant list indexes are judged for each pass (`list.index`). A range bounded by the name of an outer pass has its passes there too. Where a bound names a generic value parameter, the passes are each instance's, and a fault in one reports at the call that makes the instance (GEN-7i, GEN-7j). Unit: `values/range_passes`. Tests: `range_passes`.
+- Left: past 4096 passes in nested ranges the name is read as an ordinary value, and a body that rejects for it also reports `range.passes`, a local code. An operator that the program adds (GEN-4a) is not worked out: in a condition both branches are checked, and in a bound the range stays one loop, whose list form is `list.size`. The name is no size of a written list, `list<f64, i>`, nor a generic argument of an operator (#3961).
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
@@ -587,7 +595,7 @@ analyser: planned
 lowering: partial
 
 - The copy rule marks a loop that changes the place it iterates, so that it runs over a copy: a value function's `for` whose body changes the place, and a value loop form (EXPR-17) whose entry does, in an application's entry arguments too (UNIT-14) (`hgl_lower::copies`).
-- Left: the forms the `hgraph` entry lists.
+- Left: a composed loop form with no pass count known at compile time (EXPR-17, `COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
 
 hgraph: partial
 
@@ -597,6 +605,7 @@ hgraph: partial
   form visits a dictionary place where it is, and holds a copy of a list or set
   (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
+- Left: the forms the `lowering` entry reports.
 
 ## SOURCE-1
 

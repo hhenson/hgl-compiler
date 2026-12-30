@@ -9,9 +9,9 @@
 //! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>`; `rolling_window<Side, 2>` of an enum, `rolling_window<Quote, 2>` of a struct TYPE-9 holds as a bundle | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
 //! | `rolling_window<f64?, 3>` of a nullable enum or scalar other than `timezone?` and `zoned_time?`; `rolling_window<set<i64>, 3>` of a collection or a tuple | `::hgraph::TSW<::std::optional<::hgraph::Float>, 3, 3>`; `::hgraph::TSW<::hglrt::set<::hgraph::Int>, 3, 3>`: each value held whole, as an `atomic<V>` holds it (`wholes`). A null is a value that arrives (TYPE-11) |
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
-//! | A source's `yield` to a window (TIME-7) | `::hglrt::window_push(view, value);`: the V arrives |
-//! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::window_value(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::window_value_checked(view)` |
-//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::window_value(view), 0)`: the ordinary `list<V>` the read gives, indexed as any ordinary list's is; the lists' family declines it, and the ordinary element read asks this family's read of the base |
+//! | A source's `yield` to a window (TIME-7) | `::hglrt::publish(view, value);`: the V arrives |
+//! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::checked_whole(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::checked_whole<::hglrt::read_as::result>(view)` |
+//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::checked_whole(view), 0)`: the ordinary `list<V>` the read gives, indexed as any ordinary list's is; the lists' family declines it, and the ordinary element read asks this family's read of the base |
 //! | `invalidate(out)` (END-4) | discard its pending arrival and retained samples, then withdraw the window |
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
@@ -451,6 +451,18 @@ fn holding(emitter: &Emitter, view: &str) -> bool {
     emitter.kind() == Some(Kind::Hook(Hook::When)) && view == OUT
 }
 
+/// END-5, TYPE-11: a window result takes one arrival at the end of
+/// evaluation. A pending write replaces the previous one.
+pub(super) fn pending_arrival(
+    emitter: &Emitter,
+    ty: &Type,
+    view: &str,
+    value: &str,
+) -> Option<String> {
+    (holding(emitter, view) && matches!(ty, Type::RollingWindow { .. }))
+        .then(|| format!("{ARRIVAL}.hold({value});"))
+}
+
 /// True where `local` is the current node's staged window result.
 fn own_window(emitter: &Emitter, locals: &[hgl_analyser::hir::Local], local: usize) -> bool {
     emitter.role(local) == Role::Out
@@ -562,35 +574,6 @@ impl Family for Windows {
                 format!("::hgraph::TSWDuration<{element}, {most}, {least}>")
             }
         })
-    }
-
-    // TYPE-11: "A window's value, read in a hook or given to a lifted
-    // helper (FN-12), is a `list<V>` of the values held, oldest first. A
-    // read of it before the window is `all_valid` fails with
-    // `value.unset_read`".
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        window(emitter, ty)?;
-        Some(format!("{}({view})", library("window_value")))
-    }
-
-    // TIME-7: "A result of `rolling_window<V, Max, Min>` takes a V, which
-    // arrives, and nothing else (TYPE-11)".
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        window(emitter, ty)?;
-        // END-5: "Further writes to the already modified endpoint in the
-        // same evaluation update its publication"; TYPE-11: "A window
-        // takes at most one value a cycle". A node's `when` holds the
-        // value, which arrives once its evaluation ends.
-        if holding(emitter, view) {
-            return Some(format!("{ARRIVAL}.hold({value});"));
-        }
-        Some(format!("{}({view}, {value});", library("window_push")))
     }
 
     // END-5, TYPE-11: the handlers of a node whose result is a window run
@@ -799,7 +782,10 @@ impl Family for Windows {
                 };
                 scope.read = true;
                 scope.acted = true;
-                Some(format!("{}({view})", library("window_value_checked")))
+                Some(format!(
+                    "{}({view})",
+                    library("checked_whole<::hglrt::read_as::result>")
+                ))
             }
             // END-9: "`removed_value(x)` ... is read only where its place
             // expects a `result<V, error>`, and gives `ok` of that value,

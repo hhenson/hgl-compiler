@@ -13,6 +13,8 @@ pub enum Bind {
     Own,
     /// Name an existing value that stays unchanged.
     Refer,
+    /// CTRL-12. Iterate a snapshot of a collection the body can change.
+    Copy,
 }
 
 /// Facts about local reads needed to bind a let. Reader variants can
@@ -34,6 +36,11 @@ pub trait Reads {
                 })
                 .collect(),
         }
+    }
+
+    /// FN-7. A call for effect, including an if arm's tail.
+    fn effect(&self, _: &Expr) -> Option<super::StatementKind> {
+        None
     }
 
     /// TIME-1. An input read gives a new value.

@@ -1431,6 +1431,23 @@ fn a_broken_function_fails_at_the_changed_fact() {
     breaks(priced, "a function leaves a hook", |f| {
         f.body.statements[0].kind = StatementKind::Leave;
     });
+    // CTRL-12, EXPR-3. Check the write inside the loop as well as its header.
+    let visit = find("visit").expect("a function");
+    breaks(visit, "invalid while condition", |f| {
+        let StatementKind::While { cond, .. } = &mut f.body.statements[1].kind else {
+            panic!("a while loop")
+        };
+        cond.ty = hgl_analyser::Type::Error;
+    });
+    breaks(visit, "invalid assignment", |f| {
+        let StatementKind::While { body, .. } = &mut f.body.statements[1].kind else {
+            panic!("a while loop")
+        };
+        let StatementKind::Set { local, .. } = &mut body.statements[0].kind else {
+            panic!("a local assignment")
+        };
+        *local = usize::MAX;
+    });
     let twice = find("twice").expect("a function");
     breaks(twice, "missing read local", |f| {
         let StatementKind::Give(Some(value)) = &mut f.body.statements[0].kind else {

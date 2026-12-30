@@ -37,7 +37,7 @@ auto seen_of(datetime at, const E& endpoint) {
     using Delta = hglrt::endpoint_delta_t<E>;
     std::optional<typename Form::type> value;
     if (hglrt::fn_valid(endpoint)) {
-        value = hglrt::keyed_value(endpoint);
+        value = hglrt::checked_whole(endpoint);
     }
     std::optional<Delta> delta;
     if (const hglrt::result<Delta> checked = hglrt::fn_delta_value_checked(endpoint); checked.has_value()) {

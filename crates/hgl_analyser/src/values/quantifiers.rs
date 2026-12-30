@@ -66,9 +66,10 @@ pub(super) fn contains_float_zero(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Boxed(_, value, _) => contains_float_zero(value),
         ConstantValue::Float(f) => *f == 0.0,
-        ConstantValue::List(items) | ConstantValue::Tuple(items) => {
-            items.iter().any(contains_float_zero)
-        }
+        ConstantValue::List(items)
+        | ConstantValue::Tuple(items)
+        | ConstantValue::Set(items, _)
+        | ConstantValue::Dict(items, _) => items.iter().any(contains_float_zero),
         _ => false,
     }
 }

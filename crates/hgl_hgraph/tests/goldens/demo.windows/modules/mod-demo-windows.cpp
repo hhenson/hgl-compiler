@@ -72,7 +72,7 @@ struct impl_
         arrival_.run([&] {
             // when, line 34 (TIME-3)
             {
-                arrival_.hold(::hglrt::checked_value(reading_hgl));
+                arrival_.hold(::hglrt::checked_whole(reading_hgl));
                 return;
             }
         });
@@ -104,7 +104,7 @@ struct impl_
         arrival_.run([&] {
             // when, line 39 (TIME-3)
             {
-                arrival_.hold(::hglrt::checked_value(reading_hgl));
+                arrival_.hold(::hglrt::checked_whole(reading_hgl));
                 return;
             }
         });
@@ -136,7 +136,7 @@ struct impl_
         arrival_.run([&] {
             // when, line 44 (TIME-3)
             {
-                arrival_.hold(::hglrt::checked_value(reading_hgl));
+                arrival_.hold(::hglrt::checked_whole(reading_hgl));
                 return;
             }
         });
@@ -164,7 +164,7 @@ struct impl_
         // when, line 48 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl))
         {
-            out_.set(::hglrt::fn_valid(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(readings_hgl));
             return;
         }
     }
@@ -191,7 +191,7 @@ struct impl_
         // when, line 52 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl))
         {
-            out_.set(::hglrt::fn_all_valid(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_all_valid(readings_hgl));
             return;
         }
     }
@@ -273,8 +273,8 @@ struct impl_
     {
         // when, line 67 (TIME-3)
         {
-            [[maybe_unused]] const ::hglrt::result<::hglrt::list<::hgraph::Int>> held_hgl = ::hglrt::window_value_checked(readings_hgl);
-            out_.set(::hgl::demo_hgl::windows_hgl::m_::read_or_code_hgl(held_hgl));
+            [[maybe_unused]] const ::hglrt::result<::hglrt::list<::hgraph::Int>> held_hgl = ::hglrt::checked_whole<::hglrt::read_as::result>(readings_hgl);
+            ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::read_or_code_hgl(held_hgl));
             return;
         }
     }
@@ -332,7 +332,7 @@ struct impl_
             {
                 return;
             }
-            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));
             return;
         }
     };
@@ -372,7 +372,7 @@ struct impl_
         // when, line 89 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hglrt::fn_delta_value(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(readings_hgl));
             return;
         }
     }
@@ -399,7 +399,7 @@ struct impl_
         // when, line 93 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_removed_value_checked(readings_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_removed_value_checked(readings_hgl)));
             return;
         }
     }
@@ -482,7 +482,7 @@ struct impl_
         // when, line 109 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hglrt::fn_all_valid(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_all_valid(readings_hgl));
             return;
         }
     }
@@ -509,7 +509,7 @@ struct impl_
         // when, line 113 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_delta_value_checked(readings_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_delta_value_checked(readings_hgl)));
             return;
         }
     }
@@ -536,7 +536,7 @@ struct impl_
         // when, line 117 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_removed_value_checked(readings_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_removed_value_checked(readings_hgl)));
             return;
         }
     }
@@ -651,7 +651,7 @@ struct impl_
         arrival_.run([&] {
             // when, line 143 (TIME-3)
             {
-                arrival_.hold(::hglrt::checked_value(reading_hgl));
+                arrival_.hold(::hglrt::checked_whole(reading_hgl));
                 return;
             }
         });
@@ -679,7 +679,7 @@ struct impl_
         // when, line 147 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl))
         {
-            out_.set(::hglrt::fn_all_valid(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_all_valid(readings_hgl));
             return;
         }
     }
@@ -706,7 +706,7 @@ struct impl_
         // when, line 151 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hglrt::fn_valid(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(readings_hgl));
             return;
         }
     }
@@ -791,10 +791,10 @@ struct impl_
         {
             if (::hglrt::fn_all_valid(readings_hgl))
             {
-                out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));
+                ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));
                 return;
             }
-            out_.set(::hglrt::neg__i64(1));
+            ::hglrt::publish(out_, ::hglrt::neg__i64(1));
             return;
         }
     }
@@ -853,8 +853,8 @@ struct impl_
         arrival_.run([&] {
             // when, line 191 (TIME-3)
             {
-                arrival_.hold(::hglrt::checked_value(reading_hgl));
-                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_value(reading_hgl), 10));
+                arrival_.hold(::hglrt::checked_whole(reading_hgl));
+                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_whole(reading_hgl), 10));
             }
         });
     }
@@ -885,12 +885,12 @@ struct impl_
         arrival_.run([&] {
             // when, line 200 (TIME-3)
             {
-                arrival_.hold(::hglrt::checked_value(reading_hgl));
+                arrival_.hold(::hglrt::checked_whole(reading_hgl));
             }
             // when, line 201 (TIME-3)
             if (::hglrt::fn_modified(reading_hgl))
             {
-                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_value(reading_hgl), 10));
+                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_whole(reading_hgl), 10));
                 return;
             }
         });
@@ -918,7 +918,7 @@ struct impl_
         // when, line 205 (TIME-3)
         if (::hglrt::fn_all_valid(readings_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::window_value(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(readings_hgl));
             return;
         }
     }
@@ -945,7 +945,7 @@ struct impl_
         // when, line 209 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hglrt::fn_delta_value(readings_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(readings_hgl));
             return;
         }
     }
@@ -972,7 +972,7 @@ struct impl_
         // when, line 213 (TIME-3)
         if (::hglrt::fn_modified(readings_hgl))
         {
-            out_.set(::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_removed_value_checked(readings_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::value_or_code_hgl(::hglrt::fn_removed_value_checked(readings_hgl)));
             return;
         }
     }

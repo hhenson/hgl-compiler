@@ -511,9 +511,10 @@ impl Typer<'_> {
             match value {
                 ConstantValue::Boxed(_, value, _) => zero(value),
                 ConstantValue::Float(value) => *value == 0.0,
-                ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                    values.iter().any(zero)
-                }
+                ConstantValue::List(values)
+                | ConstantValue::Tuple(values)
+                | ConstantValue::Set(values, _)
+                | ConstantValue::Dict(values, _) => values.iter().any(zero),
                 _ => false,
             }
         }

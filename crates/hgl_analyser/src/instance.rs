@@ -1231,22 +1231,8 @@ impl Program {
                     .collect::<Option<Vec<Expr>>>()
                     .map(ExprKind::Sequence)
             }
-            ConstantValue::StringSet(names) => {
-                let Type::Set(element) = ty else {
-                    return None;
-                };
-                Some(ExprKind::Sequence(
-                    names
-                        .iter()
-                        .map(|name| Expr {
-                            kind: ExprKind::Literal(Value::Str(name.clone())),
-                            ty: (**element).clone(),
-                            at,
-                            category: ValueCategory::Unsettled,
-                            widened: false,
-                        })
-                        .collect(),
-                ))
+            ConstantValue::StringSet(_) | ConstantValue::Set(_, _) | ConstantValue::Dict(_, _) => {
+                self.keyed_constant(value, ty, at)
             }
             ConstantValue::Tuple(values) => {
                 let Type::Tuple(elements) = ty else {
@@ -1265,6 +1251,28 @@ impl Program {
             // A literal's value: an integer, a float, a string.
             value => value.literal().map(ExprKind::Literal),
         }
+    }
+
+    /// [`Self::constant`] of a set or a dictionary (EXPR-9): its members, or
+    /// its entries, each as a value of what `of` says of it.
+    pub(crate) fn keyed_constant(
+        &self,
+        value: &ConstantValue,
+        of: &Type,
+        at: Location,
+    ) -> Option<ExprKind> {
+        let part = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
+            Some(Expr {
+                kind: self.constant(value, ty, at)?,
+                ty: ty.clone(),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            })
+        };
+        // Under `any`, each part says its own type.
+        let other = matches!(of, Type::Scalar(Scalar::Any)).then_some(of);
+        value.collection(of, other, &part)
     }
 
     /// The expression, at `at`, that reads a constant held by its name

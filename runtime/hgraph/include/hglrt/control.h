@@ -105,7 +105,7 @@ struct WholeStruct {
 
     static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<hgraph::TS<A>> out) {
         if (detail::admits_whole(fields)) {
-            detail::publish_part(out, A(detail::value_of(fields)), std::source_location::current());
+            hglrt::publish(out, A(detail::value_of(fields)));
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -266,7 +266,7 @@ struct CastStruct {
 
     static void eval(hgraph::In<"value", V> value, hgraph::Out<Form> out) {
         if (detail::readable(value)) {
-            detail::publish_part(out, ::hglrt::as_struct<R>(detail::value_of(value)), std::source_location::current());
+            hglrt::publish(out, ::hglrt::as_struct<R>(detail::value_of(value)));
         }
     }
 };
@@ -602,6 +602,23 @@ template <class G>
     auto boundary = hgraph::boundary_of<G>();
     boundary.preserve_terminal = true;
     return boundary;
+}
+
+namespace detail {
+/// The name of the node that holds what a capture gives (ERR-7, ERR-8).
+inline constexpr const char* capture_result_name = "hgl.capture_result";
+
+/// [`has_own_ticks`] without the type of its port.
+bool has_own_ticks(const hgraph::WiringPortRef& port);
+} // namespace detail
+
+/// CTRL-13, ERR-8: whether `port` may tick, or keep its value, where what it
+/// designates does not: the result of a selection has its samples, and the
+/// `.value` of a capture outlives the part. True where that is not known, as
+/// for a child graph's own input.
+template <class S>
+bool has_own_ticks(const hgraph::Port<S>& port) {
+    return detail::has_own_ticks(port.erased());
 }
 
 // ---- A selector no case has (CTRL-6) --------------------------------------

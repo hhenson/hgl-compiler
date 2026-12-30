@@ -523,6 +523,8 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
+        ConstantValue::Set(values, _) => Some(format!("set[{}]", all(values)?)),
+        ConstantValue::Dict(values, _) => Some(format!("dict[{}]", all(values)?)),
         value => value.key(),
     }
 }

@@ -9,9 +9,10 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
     match value {
         ConstantValue::Boxed(ty, value, _) => known_type(ty) && resolved_default_constant(value),
         ConstantValue::Member(member) => member.of.is_some(),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().all(resolved_default_constant)
-        }
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().all(resolved_default_constant),
         ConstantValue::Parameter { .. }
         | ConstantValue::PackKeyMembership { .. }
         | ConstantValue::Named { .. }
@@ -81,9 +82,10 @@ pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Boxed(ty, value, _) => known_type(ty) && known_constant(value),
         ConstantValue::Type(ty) => known_type(ty),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().all(known_constant)
-        }
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().all(known_constant),
         ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
         ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_)
@@ -109,7 +111,10 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
             unworked(left) || unworked(right)
         }
         ConstantValue::Choice(parts) => parts.iter().any(unworked),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(unworked),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(unworked),
         _ => false,
     }
 }
