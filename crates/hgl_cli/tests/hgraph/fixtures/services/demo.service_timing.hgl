@@ -154,6 +154,11 @@ const fn many(n: i64) -> bool {
     while i < n { i += 1 }
     return i > 2
 }
+const fn steps(n: i64) -> i64 {
+    var i = 0
+    while i < n { i += 1 }
+    return i
+}
 
 adaptor optional{on: bool} serves scaled, doubled {
     scaled = if on { tenfold(scaled.keys) } else { table(10) }
@@ -289,31 +294,38 @@ test both_arms_replace_the_variable {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
-# FN-3, CTRL-5, SVC-23. Wiring evaluates a branch before what follows the
-# `if`. A branch that goes on is wired again with that, and reads the same.
-fn early(open: bool, n: i64, other: i64, const on: bool) -> i64 {
+# FN-3, CTRL-5, SVC-23. The second branch and what follows the `if` can both
+# fail, so wiring evaluates each branch before what follows. A branch that
+# goes on is wired again with that. A capture counts as read if either reads it.
+fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
     if open {
         if on { return n }
-    }
-    return other
+    } else { let checked = 12 // by }
+    return if 6 // by > 2 { other } else { n }
 }
-adaptor returned_count{on: bool} serves scaled, joined, changes {
+adaptor returned_count{on: bool, by: i64 = 2} serves scaled, joined, changes {
     let n = count_of(scaled.keys)
     scaled = table(10)
-    joined = early(enabled(), n, one(), on)
+    joined = early(enabled(), n, one(), on, by)
     changes = n
 }
 
 test a_returning_branch_keeps_its_capture {
-    bind returned_count{on: many(3)}
+    bind returned_count{on: many(3), by: steps(2)}
     bind observer
     assert eval observe(key: [_, 1]) == [_, 0, _, 1]
 }
 
 test a_branch_that_goes_on_skips_its_capture {
-    bind returned_count{on: many(2)}
+    bind returned_count{on: many(2), by: steps(2)}
     bind observer
     assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+# Only what follows the `if` reads the capture, when wired in the branches.
+test a_branch_that_goes_on_reads_a_capture_later {
+    bind returned_count{on: many(2), by: steps(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
 }
 
 # SVC-39. Only the entry can close the path from keys through the
@@ -382,4 +394,4 @@ test an_abstract_input_keeps_the_unused_feed_out_of_the_cycle {
     assert eval round_client(s: [Round(name: "r", radius: 1)], y: [1]) == [10]
 }
 
-# eval-run: compiler, 22 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# eval-run: compiler, 23 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)

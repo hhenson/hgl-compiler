@@ -267,6 +267,55 @@ test selected {
     );
 }
 
+/// FN-3, CTRL-5, SVC-23: reads count from the rehearsal of a branch on, as
+/// one that returns is not wired again. The sources are filtered after the
+/// branches that go on are wired with what follows.
+#[test]
+fn wiring_tracks_captures_of_rehearsed_branches() {
+    let text = written(
+        "subscribe held(key: i64) -> i64
+feed observed_count() -> i64
+fn table() -> dict<i64, i64> { when { } }
+fn size(keys: set<i64>) -> i64 { when { } }
+fn enabled() -> bool { when { return true } }
+fn one() -> i64 { when { return 1 } }
+const fn deep(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
+    if open {
+        if on { return n }
+    } else { let checked = 12 // by }
+    return if 6 // by > 2 { other } else { n }
+}
+adaptor maybe{on: bool, by: i64 = 2} serves held, observed_count {
+    let n = size(held.keys)
+    held = table()
+    observed_count = early(enabled(), n, one(), on, by)
+}
+test selected {
+    bind maybe{on: deep(3)}
+    assert eval observed_count() == [1]
+}
+",
+    );
+    assert_eq!(text.matches("continued_.rehearse(").count(), 2, "{text}");
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            "SelectionReads reads_",
+            "continued_.rehearse(",
+            "continued_.branch(0, ",
+            "continued_.branch(1, ",
+            "reads_.input(",
+            "shaped_.sources[",
+        ],
+    );
+}
+
 /// SVC-39, CTRL-14: even a plan with only feeds can need a wiring
 /// check. Track rebinding in the entry even when another capture needs
 /// the concrete type of a plain abstract struct (TIME-9a.1).
