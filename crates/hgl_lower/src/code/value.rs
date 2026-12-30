@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Format, Lower, Reads, Source};
+use super::{Block, Call, Calls, Element, Format, Lower, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -40,6 +40,8 @@ pub struct Value {
     pub kind: ValueKind,
     /// FMT-2. What a typed call of `format` evaluates and writes.
     pub format: Option<Box<Format>>,
+    /// EXPR-7. What a typed read of an element of a list evaluates.
+    pub element: Option<Box<Element>>,
 }
 
 impl Value {
@@ -153,11 +155,16 @@ impl Value {
             K::Do(block, tail, Flow::Returning(_)) => {
                 block.leaves() || tail.as_deref().is_some_and(Self::leaves)
             }
-            // EXPR-2: a call of `format` evaluates each, as any call does.
-            K::Typed(_) => self.format.as_ref().is_some_and(|format| {
-                let mut arguments = format.arguments.iter();
-                arguments.any(|argument| argument.value.leaves())
-            }),
+            // EXPR-2: a call of `format` evaluates each, as any call does, and
+            // a read of an element both its list and its index.
+            K::Typed(_) => {
+                let format = self.format.as_ref().is_some_and(|format| {
+                    let mut arguments = format.arguments.iter();
+                    arguments.any(|argument| argument.value.leaves())
+                });
+                let element = self.element.as_ref();
+                format || element.is_some_and(|of| of.list.leaves() || of.index.leaves())
+            }
             _ => false,
         }
     }
@@ -348,8 +355,10 @@ impl Values<'_> {
         self.lower(expr).unwrap_or_else(|| {
             // Not in `typed`, which ends a default that calls itself (UNIT-8).
             let format = self.format(expr).map(Box::new);
+            let element = self.element(expr).map(Box::new);
             Value {
                 format,
+                element,
                 ..self.typed(expr)
             }
         })
@@ -398,6 +407,7 @@ impl Values<'_> {
             changes,
             kind,
             format: None,
+            element: None,
         }
     }
 

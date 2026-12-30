@@ -172,7 +172,10 @@ copies a place for a reason of its own, as C++ does an element of a
 
 Constructions, formatted text, places, child paths, endpoint bindings,
 designations, partial writes and loops still have typed forms, as have
-calls in a graph's wiring. Typed containers use
+calls in a graph's wiring. Two typed values have a plan beside them, for a
+target that reads no typed expression: a call of `format`
+(`Value::format`, FMT-2) and an element of a list or of a window's held
+list (`Value::element`, EXPR-7, TYPE-11). Typed containers use
 the same lowering entry for values, bindings and publications. The
 hgraph families still choose the physical view of a local or question.
 

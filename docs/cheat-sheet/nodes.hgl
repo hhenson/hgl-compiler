@@ -175,6 +175,15 @@ test leaves_a_window {
     assert eval left(price: [1, 2, 3]) == [_, _, 1]
 }
 
+fn risen(prices: rolling_window<i64, 2>) -> i64 {
+    when all_valid(prices) { return (prices[-1] - prices[0]) * len(prices) }
+}
+fn rise(price: i64) -> i64 => risen(last_two(price))
+
+test reads_a_window {
+    assert eval rise(price: [1, 2, 5]) == [_, 2, 6]
+}
+
 fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64 {
     when modified(first) && valid(first) {
         if first { return low }

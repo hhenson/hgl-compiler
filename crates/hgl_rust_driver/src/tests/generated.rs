@@ -14,6 +14,7 @@ mod format;
 mod nodes;
 mod shapes;
 mod sinks;
+mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
 fn run_probe(directory: &Path, output: &mut Output, source: &str) {

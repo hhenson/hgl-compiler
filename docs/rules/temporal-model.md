@@ -340,7 +340,8 @@ hgl-rust: partial
 
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
-  Window publication and pass-through emission remain open.
+  A generated node publishes an arrival to its window result (#4507). Reads of that
+  result remain open.
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
