@@ -236,3 +236,16 @@ fn only_exits_before_the_end_are_delivered() {
     .unwrap();
     assert_eq!(seen, [(0, None), (1, None), (3, Some(2))]);
 }
+
+/// FN-3. Equal windows of one connection are one node. Other bounds or
+/// another connection make another.
+#[test]
+fn equal_duration_windows_share_a_node() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 2)]);
+    let y = w.replay(vec![(0, 2)]);
+    let first = w.time_window::<_, 2, 0>(x).node();
+    assert!(first == w.time_window::<_, 2, 0>(x).node());
+    assert!(first != w.time_window::<_, 2, 1>(x).node());
+    assert!(first != w.time_window::<_, 2, 0>(y).node());
+}
