@@ -309,7 +309,7 @@ impl Emitter<'_> {
                 (&argument.binding.from, ty, held, position)
             })
             .chain(captures);
-        let constants = callback.1.constant_inputs();
+        let constants = callback.1.constant_inputs(callback.0);
         for (from, ty, held, position) in sources {
             let Ports { value, reference } = printer.crossing(self, scope, from, &routes, position);
             let value = match from {

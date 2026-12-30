@@ -139,6 +139,13 @@ impl Writer<'_> {
                 self.take(read, "value.null", at)
             }
             K::Ask(operation, inputs) => self.ask(*operation, inputs.as_deref(), at),
+            // GEN-6d, TYPE-14: a candidate supplying the plain scalar.
+            K::Convert(of) if matches!(intrinsic, Some(Repr::Optional(_))) => {
+                format!("Some({})", self.value(of, depth))
+            }
+            K::Convert(_) if matches!(value.ty, Type::Result { .. }) => {
+                self.missing(at, "a result or child payload")
+            }
             // TYPE-8. A boxed nullable has no scalar representation here.
             K::Convert(_) if intrinsic.is_none() => self.missing(at, "a boxed nullable"),
             K::Convert(of) => {

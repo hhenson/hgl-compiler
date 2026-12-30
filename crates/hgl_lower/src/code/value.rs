@@ -61,7 +61,7 @@ pub enum ValueKind {
     Proved(LocalId),
     /// TIME-9, END-7. None names all inputs, Some keeps written order.
     Ask(EndpointOperation, Option<Vec<LocalId>>),
-    /// EXPR-5, NUM-1, TYPE-8. Widen to the type of this value.
+    /// EXPR-5, NUM-1, TYPE-8, TYPE-14, GEN-6d. Widen to the type of this value.
     Convert(Box<Value>),
     /// ERR-15. A failed result gives null.
     OrNull(Box<Value>),
@@ -395,7 +395,27 @@ impl Values<'_> {
         let kind = match &expr.kind {
             ExprKind::Call {
                 callee, arguments, ..
-            } => K::Call(Box::new(self.call(expr, callee, arguments)?)),
+            } => {
+                // GEN-6d, FN-17: only the inner call has the candidate's type.
+                // This also covers the value call inside a lifted node (FN-6).
+                let (actual, steps) = crate::calls::result_steps(self.program, callee, &expr.ty);
+                let call = self.call(expr, callee, arguments)?;
+                let mut value = self.finish(expr, K::Call(Box::new(call)));
+                if !steps.is_empty() {
+                    value.ty = actual.clone();
+                    for ty in steps {
+                        value = Value {
+                            at: expr.at,
+                            ty: ty.clone(),
+                            null_only: false,
+                            fails: value.fails,
+                            changes: value.changes,
+                            kind: K::Convert(Box::new(value)),
+                        };
+                    }
+                }
+                return Some(value);
+            }
             ExprKind::Literal(value) => K::Literal(Constant::Written(value.clone())),
             ExprKind::NullableValue(inner) => K::Literal(match inner.kind.placed_literal()? {
                 Literal::Null => Constant::PlacedNull,

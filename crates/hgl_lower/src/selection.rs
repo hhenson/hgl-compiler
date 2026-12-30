@@ -210,8 +210,9 @@ impl Graph {
         self.holds_sink || self.holds_sink_in.contains(&program)
     }
 
-    /// The one call a child of a map, a reduction or a capture is, and the
-    /// producers before it, whose temps it takes (MAP-1, RED-5, ERR-7).
+    /// The terminal wire of a map, reduction or capture child and the
+    /// producers before it (MAP-1, RED-5, ERR-7). A result conversion
+    /// can follow the child's call (GEN-6d).
     ///
     /// # Panics
     ///
@@ -221,7 +222,7 @@ impl Graph {
             unreachable!("a called child is one statement")
         };
         let Some((Step::Wire(call), producers)) = steps.split_last() else {
-            unreachable!("a called child ends in its call")
+            unreachable!("a called child ends in a wire")
         };
         (producers, call)
     }

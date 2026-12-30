@@ -1451,7 +1451,13 @@ fn expression(
             );
             let boxed = value.ty == Type::Scalar(Scalar::Any)
                 && matches!(&of.ty, Type::Nullable(inner) if **inner != value.ty);
-            if !numeric && !boxed {
+            // GEN-6d, TYPE-14: each step wraps exactly its own payload.
+            let wrapped = match &value.ty {
+                Type::Nullable(inner) => **inner == of.ty,
+                Type::Result { value, error } => **error == Type::Error && **value == of.ty,
+                _ => false,
+            };
+            if !numeric && !boxed && !wrapped {
                 return Err("invalid widening");
             }
             exits |= child(of)?;

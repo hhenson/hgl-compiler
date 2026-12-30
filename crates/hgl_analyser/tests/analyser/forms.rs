@@ -1841,6 +1841,22 @@ const fn named() -> {result} => apply(checked, 1)"
     }
 }
 
+/// GEN-6d, FN-17, FN-19: forwarding reflects the candidate's parameters
+/// while the function type still promises the result of the call.
+#[test]
+fn a_forwarded_operator_callback_keeps_its_success_type() {
+    let checked = module(
+        "operator parse_lots<T>(fills: T) -> result<i64, error>
+impl const fn parse_lots(fills: i64) -> i64 => -fills
+const fn apply_fallible<...Ps, ...As>(
+    decode: const fn(...{Ps}) -> result<i64, error>,
+    args: ...{As for decode},
+) -> result<i64, error> => decode(...args)
+const fn named() -> result<i64, error> => apply_fallible(parse_lots, 5)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-6b, GEN-6d, TYPE-9: an atomic scalar can normalize but a list stays wrapped.
 #[test]
 fn atomic_candidate_shape_depends_on_its_payload() {

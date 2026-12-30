@@ -597,7 +597,7 @@ impl Emitter<'_> {
             let value = printer.operand(self, scope, option)?;
             outer.push(Printer::hold(self, scope, "restart", "bool", value));
         }
-        let constants = call.constant_inputs();
+        let constants = call.constant_inputs(producers);
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.

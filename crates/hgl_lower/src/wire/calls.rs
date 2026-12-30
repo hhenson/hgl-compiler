@@ -443,14 +443,38 @@ impl Builder<'_, '_> {
             graph: self.anonymous(callee),
             dispatch: None,
         };
-        Ok(self.push(
+        // GEN-6d, FN-17: convert the producer inside its graph, including
+        // the child of a map, reduction or capture (MAP-1, RED-5, ERR-7).
+        let (mut input, steps) = crate::calls::result_steps(program, callee, &expr.ty);
+        let mut output = self.push(
             at,
             Wired::Call {
                 call: Box::new(call),
             },
-            &expr.ty,
+            input,
             order.sequenced(),
-        ))
+        );
+        for ty in steps {
+            let of = Ok(output);
+            let what = match ty {
+                Type::Nullable(_) => Wired::View { of, ty: ty.clone() },
+                _ => Wired::Read {
+                    of,
+                    reads: vec![super::Read {
+                        kind: super::ReadKind::Tagged,
+                        input: input.clone(),
+                        input_at: at,
+                        ty: ty.clone(),
+                        at,
+                        test_candidates: None,
+                    }],
+                    other: None,
+                },
+            };
+            output = self.push(at, what, ty, false);
+            input = ty;
+        }
+        Ok(output)
     }
 
     /// FN-17: the graph of an anonymous function, which this call alone calls.

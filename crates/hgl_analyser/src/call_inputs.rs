@@ -6,7 +6,7 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use crate::instance::InstanceDefaults;
+use crate::instance::{InstanceDefaults, InstanceReads};
 use crate::layout_queries::LayoutChecks;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
@@ -32,6 +32,45 @@ pub fn runtime_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize,
         .iter()
         .enumerate()
         .filter(|(_, argument)| !matches!(argument.value.kind, ExprKind::StaticCallable(_)))
+}
+
+/// GEN-6d, FN-17: the physical result of a candidate and the types to
+/// construct, inside out, to deliver the checked call's result. Keep the
+/// call intact for ERR-7 and for callers synthesized by MAP-1 and RED-5.
+/// A direct call already typed with the candidate's result needs no steps.
+pub fn result_steps<'a>(
+    program: &Program,
+    callee: &Callee,
+    promised: &'a Type,
+) -> (&'a Type, Vec<&'a Type>) {
+    let mut steps = Vec::new();
+    if matches!(promised, Type::Nullable(_) | Type::Result { .. })
+        && let Some(actual) = program.candidate_result(callee)
+        && actual != *promised
+    {
+        let mut inner = promised;
+        if let Type::Nullable(payload) = inner {
+            steps.push(inner);
+            inner = payload;
+        }
+        if *inner != actual
+            && let Type::Result { value, error } = inner
+            && **error == Type::Error
+        {
+            steps.push(inner);
+            inner = value;
+            if *inner != actual && let Type::Nullable(payload) = inner {
+                steps.push(inner);
+                inner = payload;
+            }
+        }
+        if *inner == actual {
+            steps.reverse();
+            return (inner, steps);
+        }
+        steps.clear();
+    }
+    (promised, steps)
 }
 
 /// Find the checked static callback of a native core map or reduce (CTRL-7).
