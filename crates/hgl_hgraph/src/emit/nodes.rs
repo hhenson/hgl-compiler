@@ -85,7 +85,7 @@ const START_TIME: &str = "start_time_";
 /// The `::hgraph::DateTime` hook parameter carrying the current cycle's
 /// evaluation time into `start()`, and into `eval()` for
 /// [`REF_START_PENDING`], to be kept in or compared with [`START_TIME`].
-const START_NOW: &str = "start_now_";
+pub(super) const START_NOW: &str = "start_now_";
 /// The `eval()` local, written by [`ref_start_designation`], that holds
 /// whether the node's start cycle has an active `ref` parameter's initial
 /// designation (TIME-3, TIME-10, FN-20). What woke the node (TIME-11), the
@@ -720,13 +720,20 @@ impl Emitter<'_> {
                 .filter(|local| !valid.contains(local))
                 .collect();
         }
+        // END-7: hgraph calls a dictionary valid whose entries have only the
+        // size of a list. `eval` asks it once a wake is sure, as that can
+        // take a walk of the entries.
+        let (vacant, whole): (Vec<usize>, Vec<usize>) = valid.iter().partition(|&&local| {
+            let parameter = &physical.parameters[local];
+            !parameter.reference && holds_sized_entries(program, &parameter.ty)
+        });
         // TIME-4: the node's own validity, asked by hgraph before `eval`, or
         // in it after the losses are seen: one that comes while another input
         // holds the node back is no loss later.
         let (asked, admitted): (&[usize], &[usize]) = if context.loses.is_empty() {
             (&valid, &[])
         } else {
-            (&[], &valid)
+            (&[], &whole)
         };
         // The node's parameters as hgraph's views, in the order of the
         // signature: the order `wire` gives them in; then the inputs it
@@ -981,21 +988,25 @@ impl Emitter<'_> {
         }
         // Ahead of `checks`, which can fail the evaluation.
         let mut written = loss_watches(&context, body);
-        if !admitted.is_empty() {
+        let require = |locals: &[usize]| {
+            if locals.is_empty() {
+                return String::new();
+            }
             let library = runtime::NAMESPACE;
-            let held: Vec<String> = admitted
+            let held: Vec<String> = locals
                 .iter()
                 .map(|&local| {
                     let view = local_names.local(&body.locals, local);
                     format!("::{library}::fn_valid({view})")
                 })
                 .collect();
-            written.push_str(&format!(
+            format!(
                 "{indent}// TIME-4: what every handler requires.\n\
                  {indent}if (!({})) return;\n",
                 held.join(" && ")
-            ));
-        }
+            )
+        };
+        written.push_str(&require(admitted));
         written.push_str(&checks);
         written.push_str(&prologue(body, &local_names, &states));
         if forms.is_some() {
@@ -1083,13 +1094,15 @@ impl Emitter<'_> {
         // A growing list or dictionary can also stay valid through a resize
         // inside a row or entry.
         // Such an input needs a wake test even where it needs no loss record.
+        // So does the validity asked after it, also ahead of a handler that
+        // asks for its wake itself.
         // A node following a designation asked in `designation_prologue`.
-        let needs_wake = runs_unasked
-            && !designated.holds()
+        let runs_quiet = runs_unasked
             && (!context.loses.is_empty()
                 || waking
                     .iter()
                     .any(|&local| needs_wake_check(program, &physical.parameters[local].ty)));
+        let needs_wake = !designated.holds() && (runs_quiet || !vacant.is_empty());
         if !watched.is_empty() || needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
@@ -1103,6 +1116,7 @@ impl Emitter<'_> {
             // The full wake test above already covers observer callbacks.
             written.push_str(&observer_wake_filter(&waking, &also_woken, body, &context));
         }
+        written.push_str(&require(&vacant));
         context.bound_roots = hgl_lower::nodes::bound_roots(body);
         context.kind = Kind::Hook(Hook::When);
         // FN-20: "A line that reads an input is checked each time the
@@ -2316,6 +2330,28 @@ pub(super) fn unique(
     text
 }
 
+/// Whether `ty` is a growing list or has one in it, and so can have a size and
+/// no value (TYPE-16).
+fn holds_growing_list(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none()),
+        &mut Vec::new(),
+    )
+}
+
+/// END-7: whether `ty` is, or has in it, a dictionary whose entries can have a
+/// size and no value. hgraph calls one valid that has only such entries.
+pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::Dict { value, .. } if holds_growing_list(program, value)),
+        &mut Vec::new(),
+    )
+}
+
 /// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
@@ -2335,12 +2371,7 @@ fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
     let Type::Dict { value, .. } = collection else {
         return false;
     };
-    super::nullables::holds_part(
-        program,
-        value,
-        &|part| matches!(part, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none()),
-        &mut Vec::new(),
-    )
+    holds_growing_list(program, value)
 }
 
 /// Whether the guards of `handler` let nothing of it run in an evaluation

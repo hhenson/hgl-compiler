@@ -1,0 +1,49 @@
+target hgraph
+test desk.windows::the_desk_averages_its_own_prices
+eval 27
+cell 2 "5200.0 quiet"
+cell 3 "5700.0 ALARM"
+cell 4 "6840.0 ALARM"
+cell 5 "6720.0 quiet"
+ended
+passed
+test desk.windows::a_window_by_count
+eval 64
+cell 0 "empty"
+cell 1 "filling"
+cell 2 "filling"
+cell 3 "ready"
+ended
+eval 65
+cell 0 100
+cell 1 203
+cell 3 202
+ended
+eval 66
+cell 0 100
+cell 1 230
+cell 2 220
+ended
+passed
+test desk.windows::a_window_by_time
+eval 83
+cell 0 104
+cell 1 204
+cell 3 207
+cell 4 109
+cell 6 0
+ended
+passed
+test desk.windows::a_read_that_fails
+eval 94
+cell 0 4
+cell 1 7
+cell 2 4
+ended
+eval 95
+broke value.index_out_of_range
+eval 96
+broke value.index_out_of_range
+eval 97
+broke value.unset_read
+passed

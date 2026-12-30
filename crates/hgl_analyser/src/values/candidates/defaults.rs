@@ -483,6 +483,18 @@ impl Typer<'_> {
         })
     }
 
+    /// What the call of `trial` gives the operator's generic parameters,
+    /// and which of them took a default.
+    fn trial_public_arguments(
+        &self,
+        trial: &CandidateTrial<'_>,
+        written: Option<&[Option<Argument>]>,
+    ) -> (Vec<Argument>, Vec<usize>) {
+        let wanted = (trial.place, written);
+        let found = self.public_inputs_at_call(trial.public, trial.taken, wanted, trial.given);
+        self.public_arguments(trial.operator, trial.public, &[], found)
+    }
+
     /// GEN-6g: an option absent from the implementation has no slot in
     /// trial.defaulted. Check it only if the public call took its default.
     fn public_default_misfits(
@@ -493,15 +505,7 @@ impl Typer<'_> {
     ) -> bool {
         let program = self.env.program;
         let public = trial.public;
-        let asked = std::cell::LazyCell::new(|| {
-            self.public_arguments(
-                trial.operator,
-                public,
-                trial.taken,
-                (trial.place, written),
-                trial.given,
-            )
-        });
+        let asked = std::cell::LazyCell::new(|| self.trial_public_arguments(trial, written));
         for (index, _, ty, default) in
             public_only_defaults(program, trial.declared, operator, public)
         {
@@ -559,13 +563,7 @@ impl Typer<'_> {
                 trial.generics,
             )
         } else {
-            let (asked, _) = self.public_arguments(
-                trial.operator,
-                trial.public,
-                trial.taken,
-                (trial.place, written),
-                trial.given,
-            );
+            let (asked, _) = self.trial_public_arguments(trial, written);
             public = trial
                 .public
                 .generics

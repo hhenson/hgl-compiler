@@ -814,8 +814,20 @@ impl<'a> Typer<'a> {
         call: FunctionCall<'_, 'a>,
         mut read: ReadCall<'_>,
     ) -> (ExprKind, Type) {
-        let packs = self.call_type_packs(call, &mut read);
+        let mut packs = self.call_type_packs(call, &mut read);
         let waits = self.settle_generic_values(call, &mut read, &packs);
+        // GEN-31: retain sequences resolved by the final requirement pass.
+        for pack in tuple_pack_bindings(
+            &call.signature.generics,
+            &mut read.read.found,
+            &self.env.signature.generics,
+        ) {
+            if packs.by_generic[pack.parameter].is_none() {
+                packs.by_generic[pack.parameter] = Some(pack.clone());
+                packs.known.push(pack);
+            }
+        }
+        packs.known.sort_by_key(|pack| pack.parameter);
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));

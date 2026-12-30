@@ -11,8 +11,8 @@
 //! the layers, answers it.
 
 use crate::constant::{
-    ConstantParts, ConstantSubstitution, Keyed, combined, distinct, negated_or_not, skipping,
-    worked_out,
+    ConstantParts, ConstantSubstitution, Keyed, combined, contains_unknown, distinct,
+    negated_or_not, skipping, worked_out,
 };
 use crate::hir::BinaryOperator;
 use crate::values::InstanceQueries;
@@ -22,7 +22,7 @@ use std::borrow::Cow;
 
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
-use crate::types::{Argument, Constant, ConstantValue, EnumOf, Type};
+use crate::types::{Argument, Constant, ConstantValue, EnumOf, PackPositions, Type};
 
 /// Resolve a bound query by checking it, or by reading its lowered identity.
 pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) -> Option<Type> + 'a;
@@ -213,12 +213,19 @@ fn substitute_in(
             value @ ConstantValue::PackKeyMembership { .. } => value.clone(),
             _ => unreachable!("only a type descriptor or pack predicate calls this projection"),
         };
+        let value = constant.value.substituted_with_types(
+            &|at| given(at).map(|given| given.value.clone()),
+            &descriptor,
+        );
+        // GEN-2: `N + 1` with `N` open is as open as `N`, whose `_` it takes.
+        let open = contains_unknown(&value) && !contains_unknown(&constant.value);
         Constant {
-            text: constant.text.clone(),
-            value: constant.value.substituted_with_types(
-                &|at| given(at).map(|given| given.value.clone()),
-                &descriptor,
-            ),
+            text: if open {
+                "_".into()
+            } else {
+                constant.text.clone()
+            },
+            value,
         }
     };
     let sequence_of = |elements: &[Type]| -> Vec<Type> {
@@ -939,25 +946,13 @@ impl Program {
     }
 
     pub(crate) fn resolve_instance_type(&self, ty: Type) -> Type {
-        fn fold_entries(program: &Program, ty: &mut Type) {
-            for_each_part(ty, &mut |part| match part {
-                TypePart::Type(ty) | TypePart::Key(ty) => fold_entries(program, ty),
-                TypePart::Constant(constant) => {
-                    if let Some(value) =
-                        crate::constant::fold_projected_entries(&constant.value, program)
-                    {
-                        constant.value = value;
-                    }
-                }
-            });
-        }
         let mut ty = self.resolve_query_types(ty, &|at, args| self.instance_query_type(at, args));
         if ty.any_part(&|_| false, &|constant| {
             crate::type_facts::contains_query(&constant.value, &|part| {
                 matches!(part, ConstantValue::Bool(_))
             })
         }) {
-            fold_entries(self, &mut ty);
+            self.fold_entries(&mut ty);
         }
         self.normalize_keys(ty)
     }
@@ -970,6 +965,20 @@ impl Program {
             normalize_named_keys(self, &mut ty);
         }
         ty
+    }
+
+    /// GEN-17, UNIT-13: read each constant's entry in `ty` whose boolean
+    /// key a pack has supplied.
+    pub(crate) fn fold_entries(&self, ty: &mut Type) {
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(ty) | TypePart::Key(ty) => self.fold_entries(ty),
+            TypePart::Constant(constant) => {
+                if let Some(value) = crate::constant::fold_projected_entries(&constant.value, self)
+                {
+                    constant.value = value;
+                }
+            }
+        });
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {
@@ -1704,12 +1713,18 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::PackKeyMembership { pack, key } => {
-            simplest_within(key, rules, room)?.map(|key| ConstantValue::PackKeyMembership {
+        ConstantValue::PackKeyMembership {
+            pack,
+            key,
+            sequence,
+        } => simplest_within(key, rules, room)?.map(|key| match sequence {
+            Some(positions) => ConstantValue::in_positions(*pack, key, (**positions).clone()),
+            None => ConstantValue::PackKeyMembership {
                 pack: *pack,
                 key: Box::new(key),
-            })
-        }
+                sequence: None,
+            },
+        }),
         ConstantValue::Field(of, name, projection) => {
             let of = simplest_within(of, rules, room)?;
             of.map(|of| ConstantValue::Field(Box::new(of), name.clone(), projection.clone()))
@@ -2000,6 +2015,60 @@ pub(crate) enum TypePart<'t> {
     /// A list's size, a window's bound, a generic argument, a pack
     /// member's key.
     Constant(&'t mut Constant),
+}
+
+/// True where a constant in `ty` asks whether a pack has a key (GEN-17c).
+pub(crate) fn tests_a_pack_key(ty: &Type) -> bool {
+    ty.any_part(&|_| false, &|constant| holds_pack_key_test(&constant.value))
+}
+
+fn holds_pack_key_test(value: &ConstantValue) -> bool {
+    crate::type_facts::contains_query(value, &|value| {
+        matches!(value, ConstantValue::PackKeyMembership { .. })
+    })
+}
+
+/// GEN-17c: put what `known` says of a pack, by where it is declared, and a
+/// key in the place of each `key in arg_keys(Ps)` in `ty`. One it says
+/// nothing of stays as it is. `taken` says what a pack that a struct
+/// application passes on stands for (GEN-10d).
+pub(crate) fn place_pack_keys(
+    ty: &mut Type,
+    known: &dyn Fn(Location, &ConstantValue) -> Option<ConstantValue>,
+    taken: &dyn Fn(Location) -> Option<PackPositions>,
+) {
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(inner) | TypePart::Key(inner) => place_pack_keys(inner, known, taken),
+        TypePart::Constant(constant) if holds_pack_key_test(&constant.value) => {
+            // ERR-9: what fails with these keys is kept as written, for
+            // the check of the type to report.
+            constant.value = constant.value.placed(
+                &|_| None,
+                &|value| match value {
+                    ConstantValue::PackKeyMembership {
+                        pack,
+                        key,
+                        sequence,
+                    } => match sequence {
+                        Some(positions) => ConstantValue::in_positions(
+                            *pack,
+                            (**key).clone(),
+                            positions.placed(taken),
+                        ),
+                        None => known(*pack, key).unwrap_or_else(|| value.clone()),
+                    },
+                    ConstantValue::Type(ty) => {
+                        let mut ty = ty.clone();
+                        place_pack_keys(&mut ty, known, taken);
+                        ConstantValue::Type(ty)
+                    }
+                    _ => value.clone(),
+                },
+                true,
+            );
+        }
+        TypePart::Constant(_) => {}
+    });
 }
 
 /// Calls `visit` with each part that stands directly in `ty`. One that is to

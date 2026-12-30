@@ -345,6 +345,12 @@ fn a_candidate_the_call_cannot_select_leaves_the_constant_known() {
         "opening(\"a\")",
         "opening(shop)",
         "opening(Shop(id: 1))",
+        // CTRL-10 (#4150): an `if` has the one type of its branches, and a
+        // block that of its last expression.
+        "opening(if true { \"a\" } else { \"b\" })",
+        "opening((if true { \"a\" } else if false { \"b\" } else { (\"c\") }))",
+        "opening(if true { shop } else { Shop(id: 2) })",
+        "opening({ \"a\" })",
         "made()",
         "shop + shop",
     ] {
@@ -355,6 +361,10 @@ fn a_candidate_the_call_cannot_select_leaves_the_constant_known() {
     for unknown in [
         "opening(1)",
         "opening(Till(id: 1))",
+        "opening(if true { 1 } else { 2 })",
+        "opening(if true { Till(id: 1) } else { Till(id: 2) })",
+        // GEN-5k: with no `else` it is a `str?`, which `T` takes whole.
+        "opening(if true { \"a\" })",
         "Till(id: 1) + Till(id: 2)",
     ] {
         says_to_write_the_offset(

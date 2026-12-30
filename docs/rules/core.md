@@ -248,7 +248,6 @@ hgraph: done
 hgraph: partial
 
 - Supplies `hglrt::sqrt_f64` (`runtime/hgraph/include/hglrt/scalar.h`, tested in `scalar_tests.cpp`) for core's native `sqrt(value: f64) -> f64`.
-- Left: end-to-end execution once core declares `sqrt` (hgl_core#745).
 
 ## OPS-1
 
@@ -974,6 +973,10 @@ hgraph: partial
   children in supported bundle forms.
 - The HGL list publisher preserves the evidence of a held empty value when
   it grows a list, including a field, so a loss can wake the reader (TIME-3, #2982).
+- A dictionary whose entries have only the size of a list is not valid,
+  though hgraph calls it so. A handler or a lifted call that requires it
+  does not run (TIME-4, FN-11, TYPE-16, #4518). A lifted call given such a
+  dictionary runs only for a wake (TIME-3).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
 
 hgl-rust: partial
@@ -1037,7 +1040,12 @@ hgl-rust: partial
   Readers borrow the held list once ready and see departures even alongside
   arrivals. A joining member samples the contents without either change.
   The plan drops an unread window with its exit wake (#3798).
-- Capture, selection through references, composite deltas and emission remain open.
+- Generated nodes read `valid`, `modified` and `all_valid` of a window, and its held
+  values once it is ready. A node's publication is an arrival, one in each
+  evaluation (END-5). A window of a duration is held by the engine's own node
+  beside the one that gives it, which wakes for each exit (#4507).
+- Left: capture, selection through references and composite deltas. Emission of
+  `delta_value` and `removed_value`, and of a node's reads of its own window.
 
 ## END-10
 
@@ -1575,7 +1583,7 @@ lowering: partial
 hgraph: partial
 
 - Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries, and a positional map over one split growing list, each of a function with a result or with none (#3149).
-- Left: several split growing lists (#370).
+- Left: several split growing lists (#370). A map that splits a set, `map(price, wanted)`, has not been run on this target (#4519).
 
 ## MAP-2
 
@@ -2100,7 +2108,9 @@ hgraph: done
 hgl-rust: partial
 
 - The shared cases check `len` of text in Unicode code points and bytes in
-  octets. Emission for these types and collection length still waits.
+  octets. Emission for these types waits.
+- Value code reads the length of a list and of a window (#4507). A lifted `len`, and
+  that of a set or a dictionary, still wait.
 
 ## COLL-2
 
@@ -2163,6 +2173,12 @@ hgraph: planned
 hgraph: planned
 
 - Lifts the candidates of COLL-8 and COLL-9 (hgl_core#751).
+
+## COLL-11
+
+hgraph: planned
+
+- Keep the first value of a key in a set and a dictionary, and compare a key by its declared parts (#3966).
 
 ## LIFT-1
 

@@ -601,6 +601,52 @@ fn a_captured_anonymous_function_takes_its_captures() {
     }
 }
 
+/// GEN-6d, FN-17, ERR-15: the node produces the payload. Its success
+/// tag must precede the contextual read requested by the wrapper.
+#[test]
+fn a_node_callback_reads_the_promised_result_after_tagging() {
+    use crate::wire::ReadKind;
+
+    let source = "module m
+operator parse_entry<T>(x: T) -> result<i64, error>
+impl fn parse_entry(x: i64) -> i64 { when { return -x } }
+fn required_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64 => decode(x)
+fn optional_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64? => decode(x)
+fn plain(x: i64) -> i64 => required_value(x, parse_entry)
+fn nullable(x: i64) -> i64? => optional_value(x, parse_entry)";
+    let program = program(&[("m.hgl", source)]);
+    for name in ["plain", "nullable"] {
+        let at = At::new(&program, name, 0);
+        let instance = crate::tests::returned_instance(&program, &at.instances, at.body);
+        let site = crate::selection::Site {
+            locals: &instance.body.locals,
+            statements: &instance.body.statements,
+            result: instance.signature.result.as_ref(),
+            ..at.site(false, true)
+        };
+        let run = crate::tests::value(&site, returned(&instance.body)).unwrap();
+        let reads: Vec<_> = run
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Wire(Wire {
+                    what: Wired::Read { reads, .. },
+                    ..
+                }) => Some(reads[0].kind),
+                _ => None,
+            })
+            .collect();
+        let [ReadKind::Tagged, read] = reads.as_slice() else {
+            panic!("{name}: expected a success tag followed by a read, got {reads:?}")
+        };
+        if name == "plain" {
+            assert!(matches!(read, ReadKind::Raised(_)));
+        } else {
+            assert_eq!(*read, ReadKind::OrNull);
+        }
+    }
+}
+
 /// ERR-12, ERR-15: a read belongs to the producer, its consumer or a
 /// separate node. A graph inside ERR-7 reads on the child side.
 #[test]

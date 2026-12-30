@@ -9,15 +9,8 @@ use super::*;
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn formatted_text_has_one_record_on_both_targets() {
-    let source = include_str!("../../../tests/goldens/format.hgl");
-    let directory = scratch();
-    let made = record(directory.path(), &[("format.hgl", source)]);
-    let expected = include_str!("../../../tests/goldens/format.txt").replacen(
-        "target hgraph\n",
-        "target hgl-rust\n",
-        1,
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/format.hgl"),
+        include_str!("../../../tests/goldens/format.txt"),
     );
-    assert_eq!(made, expected);
-    // Nor does Cargo or the compiler warn of anything.
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }

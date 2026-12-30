@@ -14,7 +14,8 @@ use crate::body::Slot;
 use crate::body::terms::Predicate;
 use crate::constant::{Constants, Scope};
 use crate::declared::{
-    lone_parameter, mentions, result_types_differ, substitute_within, symbolic_argument,
+    MemberTypes, lone_parameter, mentions, result_types_differ, substitute_within,
+    symbolic_argument,
 };
 use crate::program::{Declaration, OperatorRef, Program};
 use crate::types::{
@@ -411,7 +412,14 @@ fn excluded_shape(
             let other = read(node)?;
             match crate::declared::same_type(&ty, &other) {
                 // TYPE-9, TYPE-16: normalization may change a symbolic outer form.
-                Some(false) if super::requirements::types_may_meet(&ty, &other, &|_| false) => None,
+                // GEN-31: an open pack can hold any number of a tuple's entries.
+                Some(false)
+                    if super::requirements::types_may_meet(&ty, &other, &|at| {
+                        program.is_type_pack(at)
+                    }) =>
+                {
+                    None
+                }
                 answer => answer,
             }
         };
