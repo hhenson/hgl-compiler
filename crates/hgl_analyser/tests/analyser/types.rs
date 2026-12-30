@@ -1951,6 +1951,68 @@ fn client(x: atomic<Option>) -> f64 => marks(x)
     assert_eq!(rejected, ["x"; 4], "{}", checked.report);
 }
 
+/// The keys that the warnings of `source` suggest.
+fn suggested_keys(source: &str) -> Vec<String> {
+    let checked = module(source);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert!(!checked.rejected, "{}", checked.report);
+    let lead = "name the parts that the key goes by: `";
+    checked
+        .report
+        .lines()
+        .filter_map(|line| line.split_once(lead))
+        .map(|(_, key)| key.trim_end_matches('`').to_string())
+        .collect()
+}
+
+/// TYPE-1 and TYPE-25.10: where no path leads on from the written parts, the
+/// suggestion leaves them out and names other fields of the struct.
+#[test]
+fn a_part_with_no_path_onward_gives_way_to_other_fields() {
+    let suggested = suggested_keys(
+        r#"abstract struct Instrument { id: str }
+struct Option : Instrument { strike: f64 }
+struct Leg { id: str
+ past: list<Instrument> }
+struct Past { past: list<Instrument> }
+const fn plain(held: set<Leg with key {.past}>) {}
+const fn typed(held: set<Leg with key {type, .past}>) {}
+const fn none(held: set<Past with key {.past}>) {}
+"#,
+    );
+    assert_eq!(
+        suggested,
+        ["Leg with key {.id}", "Leg with key {type, .id}"]
+    );
+}
+
+/// TYPE-1: with two fields of one struct at each level, the paths double with
+/// each. The suggestion names a few, and finds them without walking them all,
+/// also where no path ends in a part.
+#[test]
+fn a_suggestion_is_small_where_paths_double_at_each_level() {
+    let levels = |abstract_field: &str, first: &str| {
+        let mut source = format!(
+            "abstract struct Instrument {{ {abstract_field} }}\n\
+             struct Option : Instrument {{ strike: f64 }}\n\
+             struct L0 {{ a: Instrument\n b: Instrument }}\n"
+        );
+        for level in 1..40 {
+            let below = level - 1;
+            source += &format!("struct L{level} {{ a: L{below}\n b: L{below} }}\n");
+        }
+        source + &format!("struct Top {{ {first}a: L39 }}\nconst fn held(x: set<Top>) {{}}\n")
+    };
+    let [deep] = &suggested_keys(&levels("id: str", ""))[..] else {
+        panic!("one suggestion")
+    };
+    assert_eq!(deep.matches(".id").count(), 8, "{deep}");
+    let none = suggested_keys(&levels("", ""));
+    assert_eq!(none, [] as [&str; 0]);
+    let near = suggested_keys(&levels("", "name: str\n "));
+    assert_eq!(near, ["Top with key {.name}"]);
+}
+
 /// TYPE-1 and TYPE-25.3: a key that names stable parts neither rejects nor
 /// warns, whatever the struct holds beside them.
 #[test]

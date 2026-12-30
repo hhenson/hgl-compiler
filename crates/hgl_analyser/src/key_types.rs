@@ -476,7 +476,6 @@ fn with_stable_parts(program: &Program, key: &Type) -> Option<Type> {
     if is_stable_part(program, key) {
         return Some(key.clone());
     }
-    let mut paths = Vec::new();
     Some(match key {
         Type::Nullable(inner) => Type::Nullable(boxed(inner)?),
         Type::Tuple(items) => Type::Tuple(items.iter().map(part).collect::<Option<_>>()?),
@@ -494,64 +493,132 @@ fn with_stable_parts(program: &Program, key: &Type) -> Option<Type> {
             error: boxed(error)?,
         },
         Type::Keyed(base, written) => {
+            let (mut paths, mut open) = (Vec::new(), Vec::new());
             for path in written {
                 match selected_part(program, base, path) {
-                    Ok(Some(leaf)) => {
-                        stable_paths(program, &leaf, path, &mut Vec::new(), &mut paths);
+                    Ok(Some(leaf)) if !is_stable_part(program, &leaf) => {
+                        open.push((path.clone(), leaf));
                     }
                     _ => paths.push(path.clone()),
                 }
             }
+            paths.extend(stable_paths(program, open));
             if !paths.iter().any(|path| path.starts_with('.')) {
-                return None;
+                // No written field leads to a part: the struct's others can.
+                paths.extend(stable_paths(
+                    program,
+                    vec![(String::new(), (**base).clone())],
+                ));
             }
-            Type::Keyed(base.clone(), paths)
+            keyed_by(base, paths)?
         }
-        Type::Named { .. } => {
-            stable_paths(program, key, "", &mut Vec::new(), &mut paths);
-            if paths.is_empty() {
-                return None;
-            }
-            Type::Keyed(Box::new(key.clone()), paths)
-        }
+        Type::Named { .. } => keyed_by(
+            key,
+            stable_paths(program, vec![(String::new(), key.clone())]),
+        )?,
         _ => return None,
     })
 }
 
-/// Adds the paths from `path`, a place of type `ty`, that a key can go by.
-/// A path leads through structs alone (TYPE-25.10), and through each once.
-fn stable_paths(
-    program: &Program,
-    ty: &Type,
-    path: &str,
-    through: &mut Vec<(usize, usize)>,
-    paths: &mut Vec<String>,
-) {
-    if !path.is_empty() && *ty != Type::Unknown && is_stable_part(program, ty) {
-        paths.push(path.to_string());
-        return;
+/// `base` with the parts `paths`, where one of them is a field.
+fn keyed_by(base: &Type, paths: Vec<String>) -> Option<Type> {
+    paths
+        .iter()
+        .any(|path| path.starts_with('.'))
+        .then(|| Type::Keyed(Box::new(base.clone()), paths))
+}
+
+/// The most fields that a search for the parts of one key names.
+const SUGGESTED_PARTS: usize = 8;
+
+/// A field that a search for key parts has reached.
+struct ReachedField {
+    path: String,
+    /// The place of each step among its struct's fields.
+    order: Vec<usize>,
+    /// The structs that the path leads through.
+    through: Vec<(usize, usize)>,
+    ty: Type,
+}
+
+/// Paths below the places `open`, each a path and its type, that a key can go
+/// by: the shortest ones, in the order of the fields. A path leads through
+/// structs alone (TYPE-25.10), and through each once.
+///
+/// Two fields can share a struct at each of many levels, so there can be
+/// exponentially many paths. One struct type is opened as often as there are
+/// parts to name: if it has any below it, that is enough to find them.
+fn stable_paths(program: &Program, open: Vec<(String, Type)>) -> Vec<String> {
+    let mut pending: VecDeque<_> = open
+        .into_iter()
+        .enumerate()
+        .map(|(index, (path, ty))| ReachedField {
+            path,
+            order: vec![index],
+            through: Vec::new(),
+            ty,
+        })
+        .collect();
+    let mut opened: HashMap<String, usize> = HashMap::new();
+    let mut stable: HashMap<String, bool> = HashMap::new();
+    let mut found = Vec::new();
+    while let Some(at) = pending.pop_front() {
+        let ty = match &at.ty {
+            Type::Nullable(inner) => inner,
+            other => other,
+        };
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            continue;
+        };
+        let id = (*module, *declaration);
+        if at.through.contains(&id) {
+            continue;
+        }
+        let times = opened.entry(type_key(ty)).or_default();
+        if *times == SUGGESTED_PARTS {
+            continue;
+        }
+        *times += 1;
+        for (index, (name, field)) in named_fields(program, ty).into_iter().enumerate() {
+            let path = format!("{}.{name}", at.path);
+            let mut order = at.order.clone();
+            order.push(index);
+            let is_stable = *stable
+                .entry(type_key(&field))
+                .or_insert_with(|| field != Type::Unknown && is_stable_part(program, &field));
+            if is_stable {
+                found.push((order, path));
+                if found.len() == SUGGESTED_PARTS {
+                    return in_field_order(found);
+                }
+                continue;
+            }
+            let mut through = at.through.clone();
+            through.push(id);
+            pending.push_back(ReachedField {
+                path,
+                order,
+                through,
+                ty: field,
+            });
+        }
     }
-    let ty = match ty {
-        Type::Nullable(inner) => inner,
-        other => other,
-    };
-    let Type::Named {
-        module,
-        declaration,
-        kind: NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return;
-    };
-    if through.contains(&(*module, *declaration)) {
-        return;
-    }
-    through.push((*module, *declaration));
-    for (name, field) in named_fields(program, ty) {
-        stable_paths(program, &field, &format!("{path}.{name}"), through, paths);
-    }
-    through.pop();
+    in_field_order(found)
+}
+
+fn in_field_order(mut found: Vec<(Vec<usize>, String)>) -> Vec<String> {
+    found.sort();
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
+fn type_key(ty: &Type) -> String {
+    ty.identity().unwrap_or_else(|| format!("{ty:?}"))
 }
 
 /// True where a key can go by a whole `ty`: it holds no `f64` and no abstract
