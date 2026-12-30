@@ -87,6 +87,13 @@ bool identical(const T& a, const T& b) {
         return (std::isnan(a) && std::isnan(b)) || (a == b && std::signbit(a) == std::signbit(b));
     } else if constexpr (std::same_as<T, error>) {
         if (a.code != b.code || a.message != b.message || bool(a.context) != bool(b.context)) return false;
+        const auto same_site = [](const std::source_location& x, const std::source_location& y) {
+            return x.line() == y.line() && x.column() == y.column() &&
+                   std::string_view{x.file_name()} == y.file_name();
+        };
+        if (!same_site(a.place.where, b.place.where) || !same_site(a.place.expectation, b.place.expectation)) {
+            return false;
+        }
         return !a.context || (a.context->node == b.context->node && a.context->phase == b.context->phase &&
                               a.context->evaluation_time == b.context->evaluation_time);
     } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
@@ -139,6 +146,9 @@ bool identical(const T& a, const T& b) {
             return x.first == y.first && identical(x.second, y.second);
         });
     } else if constexpr (requires { fields<T>::members; }) {
+        if constexpr (requires { a.removed_; }) {
+            if (a.removed_ != b.removed_) return false;
+        }
         return std::apply([&](auto... member) { return (identical(a.*member, b.*member) && ...); },
                           fields<T>::members);
     } else if constexpr (requires { a.held_->identical_(*b.held_); }) {
@@ -582,6 +592,10 @@ std::size_t identity_hash(const T& value) {
         return combined(std::hash<T>{}(value), std::signbit(value));
     } else if constexpr (std::same_as<T, error>) {
         auto seed = combined(identity_hash(value.code), identity_hash(value.message));
+        for (const auto& site : {value.place.where, value.place.expectation}) {
+            seed = combined(seed, std::hash<std::string_view>{}(site.file_name()));
+            seed = combined(combined(seed, site.line()), site.column());
+        }
         if (value.context) {
             seed = combined(seed, identity_hash(value.context->node));
             seed = combined(seed, identity_hash(value.context->phase));
@@ -627,6 +641,7 @@ std::size_t identity_hash(const T& value) {
         return seed;
     } else if constexpr (requires { fields<T>::members; }) {
         std::size_t seed = 0;
+        if constexpr (requires { value.removed_; }) seed = combined(seed, identity_hash(value.removed_));
         std::apply([&](auto... field) { ((seed = combined(seed, identity_hash(value.*field))), ...); },
                    fields<T>::members);
         return seed;

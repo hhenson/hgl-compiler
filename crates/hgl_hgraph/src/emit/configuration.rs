@@ -7,7 +7,7 @@
 //! node's configuration as `hgraph::Scalar<"name", T>`, and needs a scalar
 //! of its type registry for T, with `std::hash` and `==` for atomic
 //! storage. It has one for its own
-//! scalars, `error` (`hgraph::CanonicalError`), and any struct hgraph holds
+//! scalars and any struct hgraph holds
 //! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`) that
 //! holds no `result`, which has no `std::hash` (`bundle`); the
 //! runtime library registers an enum, an unsized list of a value it names,
@@ -36,6 +36,11 @@
 //! sharing compares typed arguments in libhglrt before SDK conversion,
 //! including error context, signed zero and NaNs at every depth.
 //!
+//! A configuration containing an `error` uses `::hglrt::identified<T>`
+//! for SDK transport unless it also contains an `any` or an abstract struct.
+//! Call lookup compares the full error context and place in either case
+//! (FN-3, ERR-4, ERR-17).
+//!
 //! This is the boundary for configuration only. What the run's store holds
 //! natively is decided by the runtime library (`store_as_container`,
 //! `capabilities.h`): it takes a `timezone` part and, recursively, an
@@ -45,6 +50,7 @@
 //! | --- | --- | --- | --- |
 //! | as it is | `T` | `value` | `name.value()` |
 //! | wrapped | `::hglrt::configured<T>` | `::hglrt::configured<T>{value}` | `name.value().held` |
+//! | with an `error` | `::hglrt::identified<T>` | `::hglrt::identified<T>{value}` | `name.value().held` |
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Program, Scalar, Type};
 use hgl_lower::types::fixed_list_size;
@@ -53,7 +59,7 @@ use crate::runtime;
 
 /// True where hgraph holds a value of `ty` as configuration as the value
 /// itself, a scalar or native value of its own or a scalar the runtime
-/// library registers: a scalar, `error`, an enum, a struct hgraph holds as a
+/// library registers: a scalar, an enum, a struct hgraph holds as a
 /// nominal bundle and can hash (`bundle`, hgraph#1834), a native tuple or fixed
 /// list (`native`) and a nullable of one, an unsized list of a value the
 /// library names (`named`), and a nullable of one that `std::hash` also
@@ -62,7 +68,6 @@ use crate::runtime;
 pub(super) fn direct(program: &Program, ty: &Type) -> bool {
     match ty {
         Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
-        Type::Error => true,
         Type::Named { .. } => is_enum(program, ty) || bundle(program, ty),
         Type::List { element, size } if fixed_list_size(size.as_ref()).is_none() => {
             named(program, element)
@@ -102,6 +107,7 @@ fn part(program: &Program, ty: &Type) -> bool {
     tests::visited();
     match ty {
         Type::Scalar(Scalar::Any | Scalar::Timezone | Scalar::ZonedTime) => false,
+        Type::Error => true,
         Type::Atomic(payload) => part(program, payload),
         // `direct` asks `native` of a tuple or fixed list itself: asking
         // again would walk a rejected part twice at every level.
@@ -184,33 +190,42 @@ fn is_enum(program: &Program, ty: &Type) -> bool {
         if program.modules[*module].declarations[*declaration].kind == DeclarationKind::Enum)
 }
 
+/// The library's type that wraps a configuration of `ty`, or `None` where it
+/// is held as it is (`direct`).
+fn wrapper(program: &Program, ty: &Type) -> Option<&'static str> {
+    if super::nodes::identified_configuration(program, ty) {
+        Some("identified")
+    } else if direct(program, ty) {
+        None
+    } else {
+        Some("configured")
+    }
+}
+
 /// The type an `hgraph::Scalar` holds a configuration of `ty` as, whose
 /// C++ type is `written`.
 pub(super) fn held(program: &Program, ty: &Type, written: &str) -> String {
-    if direct(program, ty) {
-        written.to_string()
-    } else {
-        format!("::{}::configured<{written}>", runtime::NAMESPACE)
+    match wrapper(program, ty) {
+        None => written.to_string(),
+        Some(wrapper) => format!("::{}::{wrapper}<{written}>", runtime::NAMESPACE),
     }
 }
 
 /// `value`, a value of `ty` whose C++ type is `written`, as the node is
 /// given it where it is wired.
 pub(super) fn given(program: &Program, ty: &Type, written: &str, value: &str) -> String {
-    if direct(program, ty) {
-        value.to_string()
-    } else {
-        format!("::{}::configured<{written}>{{{value}}}", runtime::NAMESPACE)
+    match wrapper(program, ty) {
+        None => value.to_string(),
+        Some(_) => format!("{}{{{value}}}", held(program, ty, written)),
     }
 }
 
 /// The value of the configuration `name`, of `ty`, as a hook reads it
 /// from its `hgraph::Scalar`.
 pub(super) fn read(program: &Program, ty: &Type, name: &str) -> String {
-    if direct(program, ty) {
-        format!("{name}.value()")
-    } else {
-        format!("{name}.value().held")
+    match wrapper(program, ty) {
+        None => format!("{name}.value()"),
+        Some(_) => format!("{name}.value().held"),
     }
 }
 
@@ -276,6 +291,33 @@ mod tests {
             assert_eq!(VISITS_LEFT.get(), 0);
         }
         VISITS_LEFT.set(usize::MAX);
+    }
+
+    /// FN-3, ERR-4: the SDK wrapper depends on whether the type is erased.
+    #[test]
+    fn error_configuration_wrappers() {
+        let program = Program::default();
+        let list = |element| Type::List {
+            element: Box::new(element),
+            size: None,
+        };
+        for ty in [
+            Type::Error,
+            Type::Nullable(Box::new(Type::Error)),
+            tuple(Type::Error),
+            fixed(tuple(Type::Nullable(Box::new(Type::Error)))),
+            list(Type::Error),
+            Type::Tuple(vec![Type::Error, Type::Scalar(Scalar::F64)]),
+        ] {
+            assert_eq!(super::held(&program, &ty, "T"), "::hglrt::identified<T>");
+        }
+        let hidden = Type::Tuple(vec![Type::Error, Type::Scalar(Scalar::Any)]);
+        assert_eq!(
+            super::held(&program, &hidden, "T"),
+            "::hglrt::configured<T>"
+        );
+        let plain = fixed(tuple(Type::Scalar(Scalar::I64)));
+        assert_eq!(super::held(&program, &plain, "T"), "T");
     }
 
     /// FN-1: a set in an unsized list or a nullable is a scalar the library

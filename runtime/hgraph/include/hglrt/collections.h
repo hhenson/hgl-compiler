@@ -32,6 +32,7 @@
 #include <hglrt/values.h>
 
 #include <algorithm>
+#include <cmath>
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -762,6 +763,29 @@ struct value_form<T> {
         }
     }
 };
+
+/// FN-3, ERR-4: SDK configurations and the call table agree on identity,
+/// including error provenance, signed zeros and NaNs inside collections.
+template <class T>
+bool same_identity(const T& lhs, const T& rhs) {
+    return detail::identical(lhs, rhs);
+}
+
+/// The comparison of `identified`: by `same_identity`.
+struct by_identity {
+    static constexpr std::string_view prefix = "hgl.identified.";
+
+    template <class T>
+    static bool same(const T& lhs, const T& rhs) {
+        return ::hglrt::same_identity(lhs, rhs);
+    }
+};
+
+/// `configured` of a value that holds an `error` at any depth (FN-1): hgraph
+/// shares a node between two calls only where their configurations are the
+/// same by `same_identity`. The value's own `==` stays HGL's (ERR-4).
+template <class T>
+using identified = configured<T, by_identity>;
 
 } // namespace hglrt
 

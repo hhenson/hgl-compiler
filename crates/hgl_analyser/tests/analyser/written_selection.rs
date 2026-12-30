@@ -126,7 +126,10 @@ const fn good() -> bool => pick(false)"
         "{operator}impl const fn pick{{fallback: bool}}(value: bool) -> bool => fallback
 const fn bad() -> bool => pick(false)"
     ));
-    assert_eq!(checked.summary(), ["m.hgl:2:32 type/type.mismatch EXPR-5"]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:27 operator/operator.no_candidate GEN-5"]
+    );
 }
 
 /// GEN-8c, GEN-8d: a value written after the operator's name is the
@@ -689,7 +692,7 @@ const fn rejected(q: bool) -> i64 => real<i64>(7)",
     );
 }
 
-/// FN-8, GEN-8: forwarded elements also fit the written public pack type.
+/// FN-8, GEN-2b, GEN-8: forwarded elements must fit the written public pack type.
 #[test]
 fn a_forwarded_float_fits_no_public_integer_pack() {
     let checked = module(
@@ -701,8 +704,131 @@ const fn rejected() -> i64 => relay(2.0)",
     let summary = checked.summary();
     let mismatched = summary
         .iter()
-        .any(|line| line.contains("type/type.mismatch"));
+        .any(|line| line.contains("operator/operator.no_candidate"));
     assert!(mismatched, "{summary:?}");
+}
+
+/// GEN-2b.5, GEN-5: a typed input that disagrees with a written
+/// generic rules out the operator's candidates.
+#[test]
+fn an_input_that_disagrees_with_a_written_generic_rules_out_the_operator() {
+    let checked = module(
+        "operator g<T>(a: T, b: T) -> T
+impl const fn g<T>(a: T, b: T) -> T => a
+const fn accepts_literals() -> f64 => g<f64>(1, 2)
+const fn invalid(n: i64) -> f64 => g<f64>(n, 2)",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// ERR-9, GEN-2b: an error inside a block operand belongs to the block.
+#[test]
+fn a_written_generic_keeps_an_error_in_an_operand_block() {
+    let checked = module(
+        "operator take_value<T>(x: T) -> T
+impl const fn take_value<T>(x: T) -> T => x
+const fn rejected() -> f64 => take_value<f64>({
+    let item: i64 = \"wrong\"
+    2
+})",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:21 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// ERR-9: a contextual type can reject a nested call's input without
+/// making that diagnostic an input fit error of the enclosing operator.
+#[test]
+fn a_written_generic_keeps_an_error_in_a_contextual_inner_call() {
+    let checked = module(
+        "operator take_value<T>(x: T) -> T
+impl const fn take_value<T>(x: T) -> T => x
+const fn keep_input<T>(x: T) -> T => x
+const fn rejected(n: i64) -> tuple<f64, bool> => take_value<tuple<f64, bool>>((keep_input(n), true))",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(finding.primary, "n", "{}", checked.report);
+}
+
+/// GEN-2b, TYPE-10: a list count fixed by a written operator input
+/// pattern is checked as part of fitting that input.
+#[test]
+fn a_written_operator_input_rejects_a_nested_list_of_the_wrong_size() {
+    let checked = module(
+        "operator two_items<T>(x: tuple<list<T, 2>, bool>) -> i64
+impl const fn two_items<T>(x: tuple<list<T, 2>, bool>) -> i64 => 1
+const fn fits() -> i64 => two_items<i64>(([1, 2], true))
+const fn rejects() -> i64 => two_items<i64>(([1], true))",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(
+        finding.code, "operator/operator.no_candidate",
+        "{}",
+        checked.report
+    );
+    assert_eq!(finding.primary, "two_items", "{}", checked.report);
+}
+
+/// GEN-2b.5, GEN-8: a written input type checks collection entries
+/// uniformly in both literal spellings, including inside tuples.
+#[test]
+fn written_operator_input_checks_braced_and_bracketed_collections() {
+    let checked = module(
+        "operator take_dict<T>(x: dict<str, list<T>>) -> i64
+impl const fn take_dict<T>(x: dict<str, list<T>>) -> i64 => 1
+operator take_set<T>(x: set<T>) -> i64
+impl const fn take_set<T>(x: set<T>) -> i64 => 1
+operator take_tuple_dict<T>(x: tuple<dict<str, list<T>>, bool>) -> i64
+impl const fn take_tuple_dict<T>(x: tuple<dict<str, list<T>>, bool>) -> i64 => 1
+operator take_tuple_set<T>(x: tuple<set<T>, bool>) -> i64
+impl const fn take_tuple_set<T>(x: tuple<set<T>, bool>) -> i64 => 1
+const fn dict_braces(row: list<str, 2>) -> i64 => take_dict<i64>({\"row\": row})
+const fn dict_brackets(row: list<str, 2>) -> i64 => take_dict<i64>([\"row\": row])
+const fn set_braces(row: str) -> i64 => take_set<i64>({row})
+const fn set_brackets(row: str) -> i64 => take_set<i64>([row])
+const fn tuple_dict_braces(row: list<str, 2>) -> i64 => take_tuple_dict<i64>(({\"row\": row}, true))
+const fn tuple_dict_brackets(row: list<str, 2>) -> i64 => take_tuple_dict<i64>(([\"row\": row], true))
+const fn tuple_set_braces(row: str) -> i64 => take_tuple_set<i64>(({row}, true))
+const fn tuple_set_brackets(row: str) -> i64 => take_tuple_set<i64>(([row], true))",
+    );
+    let diagnostics: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| (finding.primary.as_str(), finding.code.as_str()))
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [
+            ("take_dict", "operator/operator.no_candidate"),
+            ("take_dict", "operator/operator.no_candidate"),
+            ("take_set", "operator/operator.no_candidate"),
+            ("take_set", "operator/operator.no_candidate"),
+            ("take_tuple_dict", "operator/operator.no_candidate"),
+            ("take_tuple_dict", "operator/operator.no_candidate"),
+            ("take_tuple_set", "operator/operator.no_candidate"),
+            ("take_tuple_set", "operator/operator.no_candidate"),
+        ],
+        "{}",
+        checked.report,
+    );
 }
 
 /// GEN-5k, GEN-8, EXPR-5: a nullable parameter formed from a written

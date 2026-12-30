@@ -333,7 +333,14 @@ impl Emitter<'_> {
             return self.missing_reason(*at, reason);
         }
         scope.acted = true;
-        let hold = call.hold(copied.contains(&true));
+        // ERR-17.3: finish even a single fallible argument before entering
+        // the callee's location. Preserve lowering's copy and ordering rules.
+        let hold = match call.hold(copied.contains(&true)) {
+            Hold::No if self.position.is_some() && call.arguments.iter().any(|arg| arg.fails()) => {
+                Hold::InTurn
+            }
+            hold => hold,
+        };
         // FN-18: each argument stands in its parameter's slot, those of the
         // braces included, whatever the order they are written in.
         let joined = |given: Vec<String>| {
@@ -350,7 +357,7 @@ impl Emitter<'_> {
         };
         if hold == Hold::No {
             let given = written.into_iter().map(|given| given.text).collect();
-            return format!("{called}({})", joined(given));
+            return self.located_call(call.site, format!("{called}({})", joined(given)));
         }
         // C++ evaluates a call's arguments in no order it promises, so each
         // is a statement of its own, before the call; a lambda called where
@@ -395,7 +402,7 @@ impl Emitter<'_> {
             given.push(name);
         }
         steps.push_str(&places);
-        let written = format!("{called}({})", joined(given));
+        let written = self.located_call(call.site, format!("{called}({})", joined(given)));
         if writebacks.is_empty() {
             return format!("[&] {{ {steps}return {written}; }}()");
         }

@@ -745,12 +745,14 @@ void two_writes_of_a_set_are_one_change_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::set<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -794,12 +796,14 @@ void a_set_relayed_whole_publishes_its_change_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::set<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -825,12 +829,14 @@ void a_set_relayed_whole_publishes_its_change_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::set<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -860,12 +866,14 @@ void a_set_of_texts_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::set<::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -929,12 +937,14 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -960,12 +970,14 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1001,12 +1013,14 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::set<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::set<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1050,12 +1064,14 @@ void a_dictionary_relayed_whole_publishes_each_entry_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1081,12 +1097,14 @@ void a_dictionary_relayed_whole_publishes_each_entry_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1116,12 +1134,14 @@ void a_dictionary_of_sets_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::keyed_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::dict<::hgraph::Str, ::hglrt::set<::hgraph::Int>>>(now_, ::std::move(whole_));
             }

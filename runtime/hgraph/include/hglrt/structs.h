@@ -1356,9 +1356,11 @@ struct AtomicElement {
     static constexpr auto name = "hgl.atomic_element";
 
     static void eval(hgraph::In<"whole", hgraph::TS<L>> whole, hgraph::Scalar<"index", hgraph::Int> index,
-                     hgraph::Out<Element> out) {
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<Element> out) {
         const L value = checked_value(whole);
-        detail::publish_part(out, item(value, index.value()), std::source_location::current());
+        // ERR-17.3: a growing list's bounds are known only when it ticks.
+        const auto where = site.value().where;
+        detail::publish_part(out, item(value, index.value(), where), where);
     }
 };
 
@@ -1371,7 +1373,7 @@ hgraph::Port<Element> atomic_element(hgraph::Wiring& wiring, const hgraph::Port<
     if constexpr (detail::is_fixed_list<L>::value) {
         static_cast<void>(detail::list_position(index, std::tuple_size_v<L>, where));
     }
-    return ::hglrt::shared_node<AtomicElement<L, Element>>(wiring, whole, index);
+    return ::hglrt::shared_node<AtomicElement<L, Element>>(wiring, whole, index, Caller{where});
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and

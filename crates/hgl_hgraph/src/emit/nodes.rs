@@ -271,7 +271,7 @@ impl ResultForm {
 #[derive(Clone)]
 pub(super) struct ResultForms {
     schema: String,
-    success: Option<Type>,
+    pub(super) success: Option<Type>,
     nullable: Option<Type>,
 }
 
@@ -879,11 +879,16 @@ impl Emitter<'_> {
             return;
         };
         text.push_str(&prepare);
-        let configs: Vec<String> = node
+        let mut configs: Vec<String> = node
             .settings
             .iter()
             .map(|&local| parameters[local].clone())
             .collect();
+        let core_site = placed.core_site(self);
+        if (placed.caller || forms.is_some()) && self.position.is_some() {
+            configs.push(Placed::CALLER.to_string());
+            parameters.push(Placed::CALLER.to_string());
+        }
         let state_parameter = format!("::hgraph::State<state_type_> {STATE}");
         // `start`: the state's first values, then the hook's statements
         // (TIME-5: "Start follows initialization").
@@ -966,7 +971,7 @@ impl Emitter<'_> {
             });
             let closing = self.debug_end(at, at.span.end, format!("{INDENT}}}\n"));
             text.push_str(&format!(
-                "\n{INDENT}static void start({})\n{INDENT}{{\n{written}{closing}",
+                "\n{INDENT}static void start({})\n{INDENT}{{\n{core_site}{written}{closing}",
                 maybe_unused(&hook)
             ));
         }
@@ -1214,13 +1219,14 @@ impl Emitter<'_> {
         }
         let closing = self.debug_end(placed_at, end, format!("{INDENT}}}\n"));
         text.push_str(&format!(
-            "\n{INDENT}static void eval({})\n{INDENT}{{\n{written}{closing}",
+            "\n{INDENT}static void eval({})\n{INDENT}{{\n{core_site}{written}{closing}",
             maybe_unused(&hook)
         ));
         // `stop` (TIME-5), given the node's parameters, its state, and
         // its output where it reads it (TIME-7: "`out` is read in a `when`
         // and in `stop`").
         if stop.is_some() || tracks_drops {
+            let core_site = if stop.is_some() { core_site } else { "" };
             let statements = stop.map_or(&[][..], |(statements, _)| statements);
             let mut hook = if stop.is_some() {
                 parameters.clone()
@@ -1289,7 +1295,7 @@ impl Emitter<'_> {
                 closing = self.debug_end(at, at.span.end, closing);
             }
             text.push_str(&format!(
-                "\n{INDENT}static void stop({})\n{INDENT}{{\n{written}{closing}",
+                "\n{INDENT}static void stop({})\n{INDENT}{{\n{core_site}{written}{closing}",
                 maybe_unused(&hook)
             ));
         }
@@ -1785,6 +1791,13 @@ impl Emitter<'_> {
                 split_given.push(counted(&split_port));
             }
         }
+        if node && (placed.caller || form.is_some()) && self.position.is_some() {
+            let site = "::hglrt::Caller{::hglrt::CallSite::current}".to_string();
+            given.push(site.clone());
+            if !split_params.is_empty() {
+                split_given.push(site);
+            }
+        }
         if let Some((_, form)) = form {
             let mode = format!("::hgraph::Int{{{}}}", form.mode());
             given.push(mode.clone());
@@ -1886,6 +1899,10 @@ impl Emitter<'_> {
                 continue;
             };
             let value = match form {
+                // ERR-17.3: a success projection reads the result at the call.
+                ResultForm::Value if self.position.is_some() => {
+                    format!("::hglrt::require_called_result({held}, caller_.value().where)")
+                }
                 ResultForm::Value => {
                     self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
                 }
@@ -2014,6 +2031,75 @@ impl Emitter<'_> {
         }
         text.push_str(" }()");
         Some(text)
+    }
+}
+
+/// True where a configuration of `ty` holds an `error`, whose context and
+/// place HGL's `==` leaves out, and no `any` or abstract struct, whose held
+/// type is not known here (FN-3, ERR-4).
+pub(super) fn identified_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    holds_error(program, ty)
+        && !contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+            matches!(leaf, Type::Scalar(hgl_analyser::Scalar::Any))
+        })
+}
+
+/// True where a value of `ty` holds an `error`, or an abstract struct, which may.
+fn holds_error(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+        matches!(leaf, Type::Error)
+    })
+}
+
+/// Check nested configurations, recording each expanded applied named
+/// type in `seen`.
+fn contains_leaf(
+    program: &hgl_analyser::Program,
+    ty: &Type,
+    seen: &mut Vec<Type>,
+    matches_leaf: fn(&Type) -> bool,
+) -> bool {
+    match ty {
+        leaf if matches_leaf(leaf) => true,
+        Type::Tuple(positions) => positions
+            .iter()
+            .any(|part| contains_leaf(program, part, seen, matches_leaf)),
+        Type::List { element, .. }
+        | Type::Set(element)
+        | Type::Nullable(element)
+        | Type::Delta(element)
+        | Type::Atomic(element)
+        | Type::RollingWindow { value: element, .. } => {
+            contains_leaf(program, element, seen, matches_leaf)
+        }
+        Type::Dict { key, value } => {
+            contains_leaf(program, key, seen, matches_leaf)
+                || contains_leaf(program, value, seen, matches_leaf)
+        }
+        Type::Result { value, error } => {
+            contains_leaf(program, value, seen, matches_leaf)
+                || contains_leaf(program, error, seen, matches_leaf)
+        }
+        // TYPE-3, NUM-2: an abstract struct may hold a descendant with a hidden leaf.
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => {
+            if seen.iter().any(|prior| prior == ty) {
+                return false;
+            }
+            seen.push(ty.clone());
+            if hgl_lower::types::inherited(program, *module, *declaration) {
+                return true;
+            }
+            hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
+                fields
+                    .iter()
+                    .any(|(_, field)| contains_leaf(program, field, seen, matches_leaf))
+            })
+        }
+        _ => false,
     }
 }
 
@@ -2409,6 +2495,8 @@ pub(super) struct Placed {
     pub(super) wiring: String,
     /// The name of both: `count`, or `of_i64` for an instance.
     pub(super) name: String,
+    /// ERR-17. A core node or one with guards needs its wiring location.
+    pub(super) caller: bool,
     /// Its declaration's HGL name.
     hgl: String,
     /// The suffix of its instance, where it is one.
@@ -2418,6 +2506,18 @@ pub(super) struct Placed {
 }
 
 impl Placed {
+    pub(super) const CALLER: &'static str =
+        r#"::hgraph::Scalar<"hgl.caller", ::hglrt::Caller> caller_"#;
+
+    /// ERR-17.4: a core callback inherits the call that wired it.
+    pub(super) fn core_site(&self, emitter: &Emitter) -> &'static str {
+        if emitter.position.is_some() && emitter.program.core() == Some(emitter.module) {
+            "        const ::hglrt::CallSite core_site_{caller_.value().where};\n"
+        } else {
+            ""
+        }
+    }
+
     /// Distinguish a physical reader variant without changing the
     /// node identity that a failure reports (ERR-4, ERR-15).
     pub(super) fn add_input_variant(&mut self, number: usize) {
@@ -2444,6 +2544,11 @@ impl Placed {
             structs: format!("{}::{name}", under("n_")),
             wiring: under("w_"),
             name,
+            caller: program.core() == Some(module)
+                || program.modules[module]
+                    .expectations
+                    .get(declaration)
+                    .is_some_and(|lines| !lines.lines.is_empty()),
             hgl: program.modules[module].declarations[declaration]
                 .name
                 .clone(),

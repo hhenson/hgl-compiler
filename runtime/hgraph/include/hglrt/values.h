@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -595,7 +596,8 @@ struct nullable_of<std::optional<T>> {
 
 /// The hash of `value`, part by part: what `std::hash` gives a list and a
 /// configuration (TYPE-8: equal values hash alike), and what a set or a
-/// dictionary gives a key (OPS-2, NUM-5). Floating-point zeros hash alike,
+/// dictionary gives a key (OPS-2, NUM-5). Floating-point zeros hash alike, and
+/// so do NaNs, which match in a configuration (FN-3),
 /// a tuple and an optional are hashed through their parts, as the standard
 /// library hashes neither a tuple nor an optional of every type, and a type
 /// whose `value_form` gives a `hash` is hashed as it says.
@@ -690,7 +692,11 @@ D published_value(const T& value) {
 template <class T>
 std::size_t hash_of(const T& value) {
     if constexpr (std::is_floating_point_v<T>) {
-        // `-0.0 == 0.0` (OPS-2, NUM-5): the two hash alike. A NaN is equal to nothing.
+        // `-0.0 == 0.0` (OPS-2, NUM-5): the two hash alike. A NaN is equal to
+        // nothing, but any two match in a configuration (FN-3).
+        if (value != value) {
+            return std::hash<T>{}(std::numeric_limits<T>::quiet_NaN());
+        }
         return std::hash<T>{}(value == 0 ? T{0} : value);
     } else if constexpr (detail::is_tuple<T>::value) {
         std::size_t seed = std::tuple_size_v<T>;
@@ -919,6 +925,12 @@ std::string member_name() {
 
 } // namespace detail
 
+/// How `configured` compares by default: by the value's own `==`.
+struct by_value {
+    /// What the name of its scalars begins with.
+    static constexpr std::string_view prefix = "hgl.config.";
+};
+
 /// The configuration of a node, a `const` parameter's value (FN-1: "a
 /// `const` parameter takes what is fixed when the graph is built. In
 /// composition that is any ordinary value"), where hgraph has no scalar or
@@ -938,11 +950,21 @@ std::string member_name() {
 /// nodes whose configurations differ are two. The compiler wires opaque
 /// configurations that can hold an `f64` separately because hgraph cannot
 /// inspect their zero signs (NUM-2). A hook reads the value as `held`.
-template <class T>
+/// `Comparison` is `by_value`, or a type with a `prefix` of its own and a
+/// `same(lhs, rhs)` that holds only of values that `hash_of` hashes alike
+/// (`by_identity`, collections.h).
+template <class T, class Comparison = by_value>
 struct configured {
     T held;
 
-    friend bool operator==(const configured&, const configured&) = default;
+    friend bool operator==(const configured&, const configured&)
+        requires std::same_as<Comparison, by_value>
+    = default;
+    friend bool operator==(const configured& lhs, const configured& rhs)
+        requires(!std::same_as<Comparison, by_value>)
+    {
+        return Comparison::same(lhs.held, rhs.held);
+    }
 };
 
 namespace detail {
@@ -1042,21 +1064,23 @@ struct hgraph::scalar_descriptor<E> {
     }
 };
 
-template <class T>
-struct std::hash<hglrt::configured<T>> {
-    std::size_t operator()(const hglrt::configured<T>& value) const { return ::hglrt::hash_of(value.held); }
+template <class T, class Comparison>
+struct std::hash<hglrt::configured<T, Comparison>> {
+    std::size_t operator()(const hglrt::configured<T, Comparison>& value) const {
+        return ::hglrt::hash_of(value.held);
+    }
 };
 
 /// A configuration that hgraph has no scalar of its value's own type for is
 /// registered with hgraph as an atomic, the first time hgraph asks for its
-/// schema, under `hgl.config.` and the C++ type's own name, which tells
+/// schema, under its comparison's prefix and the C++ type's own name, which tells
 /// every type apart: not every value type the compiler writes has an HGL
 /// name the library can give (a struct hgraph does not hold as a bundle).
-template <class T>
-struct hgraph::scalar_descriptor<hglrt::configured<T>> {
+template <class T, class Comparison>
+struct hgraph::scalar_descriptor<hglrt::configured<T, Comparison>> {
     [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
-        return hglrt::detail::named_scalar_meta<hglrt::configured<T>>(
-            [] { return std::string{"hgl.config."} + typeid(T).name(); });
+        return hglrt::detail::named_scalar_meta<hglrt::configured<T, Comparison>>(
+            [] { return std::string{Comparison::prefix} + typeid(T).name(); });
     }
 };

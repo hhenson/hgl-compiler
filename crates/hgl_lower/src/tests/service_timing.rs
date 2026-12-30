@@ -423,6 +423,130 @@ fn check_client(client: &str, helpers: &str, cycle: bool) {
     }
 }
 
+/// GEN-39e.5, SVC-39: a request sent by a generic candidate closes the
+/// connection cycle only if the request reads the feed.
+#[test]
+fn a_request_sent_by_a_dispatch_candidate() {
+    let helpers = r#"
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> { when { return Share(id: "a") } }
+dispatch send<T>(what: atomic<Instrument>, v: T) -> i64
+impl fn send<T>(what: atomic<Share>, v: T) -> i64 => ask(echo_sent()).request
+"#;
+    let client = "    return send(make_share(), y)";
+    check_client(client, helpers, true);
+    let open = helpers.replace("ask(echo_sent()).request", "ask(1).request + echo_sent()");
+    check_client(client, &open, false);
+}
+
+/// GEN-39g.4, SVC-39: the inner selector gates even a constant request
+/// in a concrete arm. Its dependency reaches the send via the layout.
+#[test]
+fn a_concrete_call_on_a_round_gates_the_request() {
+    let template = "
+abstract struct Instrument { id: i64 }
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn note(n: i64) -> atomic<Note> { when valid(n) { return Note(id: n) } }
+dispatch send(what: atomic<Instrument>) -> i64
+impl fn send(what: atomic<Note>) -> i64 {
+    BODY
+}
+";
+    // GEN-39g.1, 7: keep the part concrete before passing it to the dispatch.
+    let candidate = |body: &str| {
+        let body = format!("let inner: atomic<Note> = not_null(what.inner)\n    {body}");
+        template.replace("BODY", &body)
+    };
+    let helpers = candidate("return ask(1).request + send(inner)");
+    let client = "    return send(note(echo_sent()))";
+    check_client(client, &helpers, true);
+    check_client("    return send(note(y)) + echo_sent()", &helpers, false);
+
+    // GEN-39e.5: without the inner call the selector gates no send.
+    let plain = template.replace("BODY", "return ask(1).request");
+    check_client(client, &plain, false);
+
+    // GEN-39g.4: the inner result is gated too.
+    let result = candidate("return send(inner)");
+    let client = "    return ask(send(note(echo_sent()))).request";
+    check_client(client, &result, true);
+
+    // GEN-39e.5: the concrete call entering the round stays plain.
+    // Dropping the inner result leaves only the ERR-10 warning because
+    // the request receives a constant independent of the selector.
+    let ignored = spied(client) + &candidate("send(inner)\n    return 1");
+    let files = [("m.hgl", ignored.as_str())];
+    assert!(failures(&files).is_empty());
+    assert_eq!(
+        reports(&files),
+        [
+            "statement.no_effect ERR-10 `send(inner)`: this call has no effect, and its result is dropped"
+        ]
+    );
+}
+
+/// GEN-39g.6, SVC-39: the callback changes the request input to 1, so
+/// the helper repeats before the candidate does. Wiring continues through
+/// the layout reference and retains the first request's dependence.
+#[test]
+fn a_dispatch_round_can_repeat_a_helper_first() {
+    let helpers = "
+abstract struct Instrument { id: i64 }
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn note(n: i64) -> atomic<Note> { when valid(n) { return Note(id: n) } }
+dispatch send(what: atomic<Instrument>, n: i64) -> i64
+fn runs(step: fn(i64) -> i64, n: i64) -> i64 => step(n)
+impl fn send(what: atomic<Note>, n: i64) -> i64 {
+    let inner: atomic<Note> = not_null(what.inner)
+    return ask(n).request + runs(fn(i: i64) => send(inner, i), 1)
+}
+";
+    let client = "    return send(note(y), echo_sent())";
+    check_client(client, helpers, true);
+    let open = helpers.replace("ask(n).request", "ask(1).request + n");
+    check_client(client, &open, false);
+}
+
+/// GEN-39d, GEN-39e.7, SVC-23: the same graph wires an extra arm only
+/// in the test that declares a concrete derivative. Only that arm reads n.
+#[test]
+fn dispatch_feedback_is_specific_to_the_test() {
+    let source = r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+abstract struct Derivative : Instrument {}
+fn make_share() -> atomic<Share> => Share(id: "a")
+dispatch pick(what: atomic<Instrument>, n: i64) -> i64 => 1
+impl fn pick(what: atomic<Derivative>, n: i64) -> i64 => n
+fn pick_any(what: atomic<Instrument>, n: i64) -> i64 => pick(what, n)
+subscribe s(key: i64) -> i64
+fn count_of(keys: set<i64>) -> i64 { when valid(keys) { return 1 } }
+fn known(n: i64) -> dict<i64, i64> { when valid(n) { return {:} } }
+adaptor x serves s { s = known(pick_any(make_share(), count_of(s.keys))) }
+fn entry(y: i64) -> i64 => s(y)
+test plain {
+    bind x
+    assert eval entry([1]) == [1]
+}
+test more {
+    struct Swap : Derivative {}
+    bind x
+    assert eval entry([1]) == [1]
+}
+"#;
+    let program = super::program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let arrivals: Vec<_> = lowered
+        .services
+        .plans()
+        .map(|(_, _, plan)| plan.graphs[0].serves[0].arrives)
+        .collect();
+    assert_eq!(arrivals, [Some(Delivery::Direct), Some(Delivery::FedBack)]);
+}
+
 /// SVC-39: an unused call before or after the one feeding `ask` must
 /// leave the same connection to `echo_sent` (hgl-compiler#3488).
 #[track_caller]
@@ -1763,11 +1887,8 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
 fn an_unmade_bound_adaptor_keeps_its_input_to_output_flow() {
     let spied_unmade = |bind_spy: &str, body: &str| {
         let adaptors = format!(
-            "const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+            "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 adaptor spy<const K: i64> serves wire_k<K>, echo_sent<K> {{
@@ -1801,11 +1922,8 @@ fn client(y: i64) -> i64 {{
     // SVC-23: feedback on an unmade HGL adaptor is still detected from its
     // declared body.
     let feedback_source = text(
-        "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+        "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 subscribe keyed<const K: i64>(key: i64) -> i64
 adaptor store<const K: i64> serves keyed<K> { keyed = known(count_of(keyed.keys) + K) }
 fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
@@ -1829,11 +1947,8 @@ fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
     // bound adaptor whose declared body is walked.
     let gated = |bind_spy: &str| {
         text(
-            "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+            "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 adaptor spy<const K: i64>{deep: bool = false} serves wire_k<K>, echo_sent<K> {
@@ -1875,11 +1990,8 @@ fn client(y: i64) -> i64 => ask(echo_sent<N + 1>()).request",
     // known in the walk and cache for an unmade bound adaptor (PR #3073).
     let generic_gated = |bind_spy: &str, k: i64| {
         format!(
-            "{SHARED}const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+            "{SHARED}const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
 feed echo_km<const K: i64, const M: i64>() -> i64
 adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {{
@@ -1918,11 +2030,8 @@ test t {{
     // Both K=0 and K=1 of one unmade adaptor in the same run must not collide
     // in the flow cache.
     let both_in_one_run = text(
-        "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+        "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
 feed echo_km<const K: i64, const M: i64>() -> i64
 adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {
@@ -1948,11 +2057,8 @@ fn client(y: i64) -> i64 {
     let feedback_km = |k: i64| {
         text(
             &format!(
-                "const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+                "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 subscribe keyed_km<const K: i64, const M: i64>(key: i64) -> i64
 adaptor store_km<const K: i64, const M: i64> serves keyed_km<K, M> {{
     keyed_km = if K > 0 {{ known(count_of(keyed_km.keys) + M) }} else {{ known(M) }}
@@ -1972,11 +2078,8 @@ fn read_keyed(x: i64) -> i64 => keyed_km<{k}, N + 1>(x)"
 /// `services.wired_timing` (hgl-compiler#3054).
 #[test]
 fn an_unmade_pass_through_graph_keeps_certain_connection_cycles() {
-    let helpers = "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+    let helpers = "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 fn relay<const K: i64>(x: i64) -> i64 => x
 fn outer<const K: i64>(x: i64) -> i64 => relay<K>(x)
 fn first<const K: i64>(a: i64, b: i64) -> i64 => a
@@ -2022,11 +2125,8 @@ fn maybe<const K: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
 
     // Combined unmade bound adaptor + unmade pass-through graph.
     let combined = text(
-        "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+        "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 fn relay<const K: i64>(x: i64) -> i64 => x
@@ -2049,11 +2149,8 @@ fn client(y: i64) -> i64 => ask(relay<N + 1>(echo_sent<N + 1>())).request",
     // EXPR-7, SVC-39: selecting an element of a generic fixed list keeps the
     // selected element's flow alone instead of joining the whole list as
     // certain (PR #3073).
-    let list_helpers = "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+    let list_helpers = "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 fn head<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[0]
 fn tail<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[-1]
 fn pick<const L: i64, const I: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[I]
@@ -2172,11 +2269,8 @@ fn wrap_div_pos<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<(
 /// an unmade graph, including after forwarding its generic arguments.
 #[test]
 fn unmade_graphs_keep_known_branch_conditions() {
-    let helpers = "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+    let helpers = "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 enum Mode { off, on }
 fn pick<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => if ON { x } else { y }
 fn via_or<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => pick<(ON || M > 0), M>(x, y)
