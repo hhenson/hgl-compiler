@@ -144,6 +144,7 @@ fn an_abstract_selector_switches_by_number() {
             .expect("one call");
         let dispatched = call.dispatch.as_deref().expect("a dispatch call");
         assert_eq!(dispatched.name, "runs");
+        assert_eq!(dispatched.result.as_ref().unwrap().to_string(), "i64");
         assert_eq!(dispatched.given.to_string(), "Instrument");
         assert!(matches!(
             call.inputs[dispatched.selector].from,
@@ -612,6 +613,13 @@ test with_one {
             assert_eq!(guarded.holds_sink_for(program), chosen);
             assert_eq!(open.body.holds_sink_for(program), chosen);
             let body = BodyId::Declared(id);
+            assert!(
+                lowered
+                    .graphs
+                    .dispatch_programs(body)
+                    .unwrap()
+                    .contains(&program)
+            );
             assert_eq!(lowered.graphs.holds_sink_in(body, program), chosen);
         }
         assert!(!guarded.holds_sink && !open.body.holds_sink);

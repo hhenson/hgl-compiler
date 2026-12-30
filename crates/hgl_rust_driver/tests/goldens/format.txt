@@ -26,3 +26,8 @@ cell 0 "  7 of {10}"
 cell 2 " 12 of {10}"
 ended
 passed
+test desk.text::a_name_and_not_its_order_fills_a_place
+eval 62
+cell 0 "01-02 02-01 "
+ended
+passed

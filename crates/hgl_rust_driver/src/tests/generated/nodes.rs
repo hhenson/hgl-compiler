@@ -156,6 +156,19 @@ fn condition_returns(x: i64, gate: bool) -> i64 {
         return a
     }
 }
+fn formatted_returns(x: i64, gate: bool) -> i64 {
+    when {
+        let a = if gate {
+            let s = format(\"{}\", {
+                return x
+                0
+            })
+            true
+        } else { x }
+        if valid(x) { return 19 }
+        return a
+    }
+}
 fn publication_returns(x: i64, gate: bool) -> i64 {
     inject out
     when {
@@ -185,6 +198,7 @@ test leaves_the_handler {
     assert eval initializer_returns([41, 42], [true, false]) == [41, 19]
     assert eval initializer_branches_return([41, 42, 43], [true, true, false], [true, false, false]) == [41, 19, 43]
     assert eval condition_returns([41, 42], [true, false]) == [41, 19]
+    assert eval formatted_returns([41, 42], [true, false]) == [41, 19]
     assert eval publication_returns([41, 42], [true, false]) == [41, 19]
     assert eval short_circuit_return([41, 42, 43, 44], [true, false, true, false], [true, true, false, false]) == [41, 19, 29, 44]
 }

@@ -1,6 +1,7 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
 use crate::nodes;
+use hgl_lower::code::FormatPart;
 use hgl_lower::wire::Lifted;
 use std::fmt::Write as _;
 
@@ -85,11 +86,18 @@ impl Writer<'_> {
         body.push_str(&self.piece.expression(text));
         body.push_str(" }");
         // FN-3. Two calls are one node only where the same port fills each place.
+        // The order of the places says so. That of the arguments does not, as a
+        // name may stand anywhere among them (FMT-2).
         let plan = value.format.as_ref()?;
         let filled: Vec<_> = plan
-            .arguments
+            .parts
             .iter()
-            .map(|argument| slots[argument.written].to_string())
+            .filter_map(|part| match part {
+                FormatPart::Field { argument, .. } => {
+                    Some(slots[plan.arguments[*argument].written].to_string())
+                }
+                FormatPart::Text(_) | FormatPart::Clock(_) => None,
+            })
             .collect();
         let key = format!(
             "format:{:?}:{}:{}",

@@ -1116,3 +1116,117 @@ fn a_null_entry_leaves_the_choice_to_the_literals_beside_it() {
         &[("label((1, null, 1))", None)],
     );
 }
+
+/// ERR-15, GEN-5h.2: R1 precedes R3 for inferred fields and call arguments.
+#[test]
+fn a_whole_result_beats_keeping_an_integer_in_a_box() {
+    let checked = module(
+        r#"struct Box<T> { value: T }
+const fn make_box<T>(value: T) -> Box<T> => Box(value: value)
+operator combine(r: any, b: any) -> str
+impl const fn combine(r: i64, b: Box<i64>) -> str => "payload"
+impl const fn combine(r: result<i64, error>, b: Box<f64>) -> str => "whole"
+const fn calls(r: result<i64, error>) {
+    let a = combine(r, Box(value: 1))
+    let b = combine(r, make_box(1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["combine(result<i64, error>, Box<f64>)"; 2]
+    );
+}
+
+/// GEN-2b, GEN-5h.4: follow the result back to the written arguments,
+/// including when a generic call reverses their order or names them explicitly.
+#[test]
+fn tied_candidates_compare_literals_in_generic_call_arguments() {
+    let checked = module(
+        r#"struct Bounds<A, B> {
+    opening: A
+    closing: B
+}
+const fn reversed<A, B>(last: B, first: A) -> Bounds<A, B> => Bounds(opening: first, closing: last)
+operator pick(b: any) -> str
+impl const fn pick(b: Bounds<f64, i64>) -> str => "first"
+impl const fn pick(b: Bounds<i64, f64>) -> str => "last"
+impl const fn pick(b: Bounds<f64, f64>) -> str => "both"
+const fn calls() {
+    let a = pick(reversed(2, 1))
+    let b = pick(reversed(first: 1, last: 2))
+    let c = pick(reversed<f64, i64>(2, 1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        [
+            "pick(Bounds<f64, f64>)",
+            "pick(Bounds<f64, f64>)",
+            "pick(Bounds<f64, i64>)"
+        ]
+    );
+}
+
+/// GEN-5h.4: an unwritten generic or omitted parameter cannot supply
+/// a literal to explain a difference between the candidates.
+#[test]
+fn r7_requires_agreement_outside_written_call_arguments() {
+    let source = r#"struct Tag<T, const N: i64> { value: T }
+const fn make_tag<T, const N: i64 = 1>(value: T) -> Tag<T, N> => Tag<T, N>(value: value)
+operator pick(a: any, b: any) -> str
+impl const fn pick(a: Tag<i64, 2>, b: f64) -> str => "first"
+impl const fn pick(a: Tag<f64, 3>, b: f64) -> str => "second"
+const fn tag() -> str => pick(make_tag(1), 2)
+
+struct Box<T> { value: T }
+const fn boxed<T>(value: T, other: T? = null) -> Box<T> => Box(value: value)
+operator choose(a: any, b: any) -> str
+impl const fn choose(a: Box<i64>, b: f64) -> str => "first"
+impl const fn choose(a: Box<f64>, b: f64) -> str => "second"
+const fn omitted() -> str => choose(boxed(1), 2)
+"#;
+    let checked = module(source);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes, ["operator/operator.ambiguous"; 2],
+        "{}",
+        checked.report
+    );
+
+    // GEN-5h.4: matching result-only arguments and fixed defaults leave
+    // only the written literal to compare.
+    let same = source
+        .replace("Tag<f64, 3>", "Tag<f64, 2>")
+        .replace("other: T?", "other: i64?");
+    let checked = module(&same);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "tag"), ["pick(Tag<f64, 2>, f64)"]);
+    assert_eq!(selected(&checked, "omitted"), ["choose(Box<f64>, f64)"]);
+}
+
+/// GEN-5h.4: a fixed arithmetic operand contributes no differing literal.
+#[test]
+fn r7_ignores_a_fixed_call_beside_an_arithmetic_literal() {
+    let checked = module(
+        r#"const fn id<T>(x: T) -> T => x
+operator label(t: any) -> str
+impl const fn label(t: tuple<f64, i64>) -> str => "integer"
+impl const fn label(t: tuple<f64, f64>) -> str => "float"
+const fn calls(n: i64) {
+    let a = label((1, n + 1))
+    let b = label((1, id(n) + 1))
+    let c = label((1, id<i64>(n) + 1))
+}
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let labels: Vec<_> = selected(&checked, "calls")
+        .into_iter()
+        .filter(|name| name.starts_with("label("))
+        .collect();
+    assert_eq!(labels, ["label(tuple<f64, f64>)"; 3]);
+}

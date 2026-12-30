@@ -153,6 +153,11 @@ impl Value {
             K::Do(block, tail, Flow::Returning(_)) => {
                 block.leaves() || tail.as_deref().is_some_and(Self::leaves)
             }
+            // EXPR-2: a call of `format` evaluates each, as any call does.
+            K::Typed(_) => self.format.as_ref().is_some_and(|format| {
+                let mut arguments = format.arguments.iter();
+                arguments.any(|argument| argument.value.leaves())
+            }),
             _ => false,
         }
     }

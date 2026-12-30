@@ -1033,3 +1033,26 @@ impl const fn same<A, B>(a: A, b: B) -> i64 => 1
         }
     }
 }
+
+/// GEN-5i, GEN-5j: when the public quantifier fails, only a candidate
+/// excluded by its own type condition leaves the boxed literal free to widen.
+#[test]
+fn a_type_condition_can_exclude_the_boxed_integer_reading() {
+    for value in ["Box(value: 1)", "make_box(1)"] {
+        let source = |guard: &str| {
+            format!(
+                "struct Row {{ a: f64 }}\n\
+             struct Box<T> {{ value: T }}\n\
+             const fn make_box<T>(value: T) -> Box<T> => Box(value: value)\n\
+             operator q<T>(x: Box<T>) -> i64 requires each F in field_types(Row) {{ F == T }}\n\
+             impl const fn q<T>(x: Box<T>) -> i64 {guard} => 1\n\
+             impl const fn q(x: Box<f64>) -> i64 => 2\n\
+             const fn u() -> i64 => q({value})\n"
+            )
+        };
+        refused(&source(""), NO_CANDIDATE);
+        let checked = module(&source("requires T != i64"));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        assert_eq!(selected(&checked, "u"), ["q(Box<f64>)"]);
+    }
+}

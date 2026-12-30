@@ -79,3 +79,23 @@ fn both(day: date) -> str => format(\"{:%m}\", day) + format(\"{:%Y}\", day)
         assert_eq!(text.matches(key).count(), 1, "{key}\n{text}");
     }
 }
+
+/// FN-3, FMT-2: nor do two calls share one where the same two connections fill
+/// each other's places.
+#[test]
+fn the_places_tell_two_lifted_calls_apart() {
+    let (text, said) = module(
+        "module m
+fn both(a: date, b: date) -> str =>
+    format(\"{x} {y}\", x: a, y: b) + format(\"{x} {y}\", y: a, x: b)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let keys: Vec<_> = text
+        .split("\"format:")
+        .skip(1)
+        .map(|rest| rest.split_once("\", ").unwrap().0)
+        .collect();
+    assert_eq!(keys.len(), 2, "{text}");
+    assert_ne!(keys[0], keys[1]);
+}

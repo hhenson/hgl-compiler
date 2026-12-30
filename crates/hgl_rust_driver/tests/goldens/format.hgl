@@ -54,4 +54,12 @@ test a_format_in_other_code {
     assert raises("numeric.division_by_zero") { assert both(1, 0) == "" }
 }
 
-# eval-run: compiler, 3 tests: calls of format in each kind of code, by one record for both targets
+# FMT-2, FN-3: the same connections in the other places are another text.
+fn crossed(a: date, b: date) -> str =>
+    format("{x:%d}-{y:%d} ", x: a, y: b) + format("{x:%d}-{y:%d} ", y: a, x: b)
+
+test a_name_and_not_its_order_fills_a_place {
+    assert eval crossed([@2026-05-01], [@2026-05-02]) == ["01-02 02-01 "]
+}
+
+# eval-run: compiler, 4 tests: calls of format in each kind of code, by one record for both targets
