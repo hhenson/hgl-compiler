@@ -968,11 +968,14 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
 /// Opposite Boolean literal branches preserve the guard or its negation.
 /// Keep that value symbolic so an equality can bind from a default
 /// before the caller's Boolean is given (GEN-2d.4, GEN-3c, GEN-7c).
+/// In a concrete pack pass, CTRL-16 also selects a nonliteral branch.
 fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed, Fault> {
-    let [yes, no] = arms else {
-        return Err(Fault::NotConstant);
+    let (yes, otherwise) = match arms {
+        [yes] => (yes, None),
+        [yes, no] if matches!(no.test, Match::Default) => (yes, Some(no.body)),
+        _ => return Err(Fault::NotConstant),
     };
-    let (Match::Boolean(guard), Match::Default) = (&yes.test, &no.test) else {
+    let Match::Boolean(guard) = &yes.test else {
         return Err(Fault::NotConstant);
     };
     let literal = |branch: Use| {
@@ -988,9 +991,10 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
             _ => None,
         }
     };
-    let invert = match (literal(yes.body), literal(no.body)) {
-        (Some(true), Some(false)) => false,
-        (Some(false), Some(true)) => true,
+    let invert = match (literal(yes.body), otherwise.and_then(literal)) {
+        (Some(true), Some(false)) => Some(false),
+        (Some(false), Some(true)) => Some(true),
+        _ if !scope.type_packs.is_empty() => None,
         _ => return Err(Fault::NotConstant),
     };
     let boolean = Type::Scalar(Scalar::Bool);
@@ -1022,6 +1026,28 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
     if guard.ty.as_ref() != Some(&boolean) {
         return Err(Fault::NotConstant);
     }
+    let Some(invert) = invert else {
+        let ConstantValue::Bool(selected) = guard.value else {
+            return Err(Fault::NotConstant);
+        };
+        let branch = if selected {
+            yes.body
+        } else {
+            otherwise.ok_or(Fault::NotConstant)?
+        };
+        let branch = at.to(branch).own();
+        let tail = match branch.term() {
+            Term::Select { subject: None, .. } => branch,
+            Term::Region {
+                steps,
+                tail: Some(tail),
+            } if steps.is_empty() => at.to(*tail),
+            _ => return Err(Fault::NotConstant),
+        };
+        let mut selected = value(tail, Some(&boolean), &scope)?;
+        selected.failed |= guard.failed;
+        return Ok(selected);
+    };
     let value = if invert {
         negated_or_not(UnaryOperator::Not, &guard.value)
     } else {
@@ -1959,6 +1985,7 @@ pub(crate) fn written_type(
                                 return None;
                             }
                             Some(Type::Named {
+                                widths: None,
                                 name: declared.name.clone(),
                                 module: *module,
                                 declaration,
@@ -2055,6 +2082,7 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
 /// The enum declared as `declaration` of `module`, as a type.
 pub(crate) fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
     Type::Named {
+        widths: None,
         name: program.modules[module].declarations[declaration]
             .name
             .clone(),

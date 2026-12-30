@@ -15,8 +15,9 @@
 //     start N            the test is about to run
 //     passed N           it ran to its end
 //     failed N LINE TEXT it raised, or ran past its time limit: LINE is the
-//                        line of the statement of the test that was running
-//                        (`statement`), 0 when unknown
+//                        latest statement line marked by `statement`. On
+//                        timeout, only markers before the deadline count.
+//                        LINE is 0 when no applicable marker is available.
 //     difference N LINE TEXT  a failed trace comparison (TST-4)
 //     unloaded N TEXT    no test of the program has that name
 //

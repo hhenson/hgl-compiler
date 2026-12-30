@@ -52,6 +52,8 @@ pub enum WhyUnmade {
     Limits,
     /// It is past the instances the compiler follows (GEN-13).
     Followed,
+    /// No body is available for a program-specific choice (GEN-39c, GEN-40).
+    Implementation,
 }
 
 impl From<Missing> for WhyUnmade {
@@ -98,7 +100,25 @@ impl Bodies<'_> {
     /// composes at any depth, may call an interface. What `searched` has is
     /// not looked for again, and what is found is added to it.
     pub(super) fn may_call_a_service(self, searched: &mut Searched, declaration: Id) -> bool {
-        if let Some(&known) = searched.0.get(&declaration) {
+        self.search(searched, declaration, false)
+    }
+
+    /// The table has selected precisely this block, even where it is
+    /// the public declaration's own default (MESH-8).
+    pub(super) fn implementation_calls_service(
+        self,
+        searched: &mut Searched,
+        declaration: Id,
+    ) -> bool {
+        self.search(searched, declaration, true)
+    }
+
+    /// Searches from `declaration`, or where it is `selected` from its own
+    /// block alone.
+    fn search(self, searched: &mut Searched, declaration: Id, selected: bool) -> bool {
+        // What is kept of a mesh or a dispatch is of its candidates too.
+        let kept = !(selected && chooses(self.program, declaration));
+        if kept && let Some(&known) = searched.0.get(&declaration) {
             return known;
         }
         let core = self.program.core();
@@ -115,21 +135,38 @@ impl Bodies<'_> {
             in_core: false,
             found: false,
         };
-        search.run(declaration);
-        let Search { seen, found, .. } = search;
-        if found {
-            searched.0.insert(declaration, true);
+        if selected {
+            search.body(declaration);
         } else {
-            // Whatever it met leads to no service either.
-            searched.0.extend(seen.into_iter().map(|met| (met, false)));
-            searched.0.insert(declaration, false);
+            search.declaration(declaration);
+        }
+        search.run();
+        let Search { seen, found, .. } = search;
+        if !found {
+            // Whatever it met leads to no service either. Of a mesh or a
+            // dispatch its own block may be all that was met.
+            let met = seen.into_iter();
+            let met = met.filter(|&met| !chooses(self.program, met));
+            searched.0.extend(met.map(|met| (met, false)));
+        }
+        if kept {
+            searched.0.insert(declaration, found);
         }
         found
     }
 }
 
-/// Of the declarations searched so far, whether each may call an interface.
-/// The declared bodies alone say it, so it holds wherever they are called.
+/// True where each program selects the implementation that a call of
+/// `declaration` runs (GEN-39c, GEN-40).
+fn chooses(program: &Program, (module, declaration): Id) -> bool {
+    program.modules[module].declarations[declaration]
+        .kind
+        .chooses_per_program()
+}
+
+/// Of the declarations searched so far, whether a call of each may call an
+/// interface. The declared bodies alone say it, so it holds wherever they are
+/// called.
 #[derive(Debug, Default)]
 pub(super) struct Searched(BTreeMap<Id, bool>);
 
@@ -154,10 +191,8 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    /// Searches from `declaration` until a service is found, or no body is
-    /// left to read.
-    fn run(&mut self, declaration: Id) {
-        self.declaration(declaration);
+    /// Reads the bodies met until a service is found, or none is left.
+    fn run(&mut self) {
         while !self.found
             && let Some((module, declaration)) = self.waiting.pop()
         {
@@ -171,8 +206,26 @@ impl Search<'_> {
     }
 
     /// Meets a call of `declaration`.
-    fn declaration(&mut self, (module, declaration): Id) {
-        if let Some(&known) = self.searched.0.get(&(module, declaration)) {
+    fn declaration(&mut self, id: Id) {
+        // SVC-11, MESH-8: inside an unmade graph there may be no
+        // concrete arguments to select a table. Include its candidates,
+        // even for a declaration without a default block.
+        if chooses(self.program, id) {
+            if let Some(&known) = self.searched.0.get(&id) {
+                self.found |= known;
+                return;
+            }
+            self.operator(id);
+        }
+        self.body(id);
+    }
+
+    /// Meets the block of a declaration, and of a mesh or a dispatch no more.
+    fn body(&mut self, (module, declaration): Id) {
+        let id = (module, declaration);
+        if !chooses(self.program, id)
+            && let Some(&known) = self.searched.0.get(&id)
+        {
             self.found |= known;
             return;
         }
@@ -196,7 +249,7 @@ impl Search<'_> {
             for (position, one) in unit.declarations.iter().enumerate() {
                 let of = one.kind.candidate().and_then(|(_, of)| of);
                 if of.is_some_and(|of| (of.module, of.declaration) == operator) {
-                    self.declaration((module, position));
+                    self.body((module, position));
                 }
             }
         }

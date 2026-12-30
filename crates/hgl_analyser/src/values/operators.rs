@@ -992,6 +992,7 @@ impl<'a> Typer<'a> {
         self.type_written_sequences(public, &request.explicit, &mut given);
         let sequence = request.explicit.first().and_then(Option::as_ref);
         self.read_sliced_row(request.signature.0, public, sequence, &mut given);
+        self.note_symbolic_places(public, &request.found, &mut given);
         given
     }
 
@@ -2153,22 +2154,14 @@ impl<'a> Typer<'a> {
                         explicit: explicit.cloned(),
                         retried: by_place || by_function,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else if let Some(value) = ready {
                     let (value, explicit) = self.fit_spread_entry(value, explicit);
                     Given {
-                        constant: None,
-                        key,
                         node: Some(node),
-                        value,
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
                         explicit,
-                        retried: false,
-                        spelled: None,
+                        ..Given::witness(key, value)
                     }
                 } else if dependent_callback.is_none()
                     && context.is_some()
@@ -2215,6 +2208,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: by_function,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else if by_function {
                     // Read this callback under the candidate's
@@ -2239,23 +2233,15 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: true,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else if let Some(ty) = explicit {
                     let value = self.read_source(&node, argument_place(ty, &node));
                     let value = self.fit_input(value, ty, "the explicitly typed pack argument");
                     Given {
-                        constant: None,
-                        key,
                         node: Some(node),
-                        value,
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
                         explicit: Some(ty.clone()),
-                        retried: false,
-                        spelled: None,
+                        ..Given::witness(key, value)
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     let mut given = self.give_in(key, node, Some(schema));
@@ -2284,6 +2270,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: false,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else {
                     let hint = written_branch_collection(public, said, &key, &node);
@@ -2563,6 +2550,16 @@ impl<'a> Typer<'a> {
             ),
             None => self.read_source(&node, Some(&Type::Unknown)),
         };
+        // GEN-2e, GEN-5h: a constructor without written generic arguments
+        // can take the type of its fields from a candidate's input.
+        by_place |= hint.is_none()
+            && matches!(
+                value.kind,
+                ExprKind::Construct {
+                    infer_types: true,
+                    ..
+                }
+            );
         // GEN-2, GEN-5: a nested call whose result nothing but its place
         // says, and which reported nothing, is read as the type the
         // candidate's input fixes, as a literal is.
@@ -2596,6 +2593,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: None,
             spelled: None,
+            symbolic_place: None,
             retried,
             node: Some(node.clone()),
         }

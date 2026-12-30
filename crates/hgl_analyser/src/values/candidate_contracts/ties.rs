@@ -10,7 +10,6 @@ use crate::values::SourceUse;
 use crate::values::call_terms::GivenTerms;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
@@ -32,8 +31,9 @@ use crate::values::fit::{open, whole};
 use crate::values::operands::default_at;
 use crate::values::operands::written_null;
 use crate::values::requests::{from_place, public_inputs};
+use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
-use crate::values::{Candidate, Tables, Typer, tables};
+use crate::values::{Candidate, Typer};
 use crate::{TestCandidateScope, codes, warning};
 
 /// Look for a concrete call that leaves multiple candidates equally preferred.
@@ -285,26 +285,9 @@ fn witness_ties<'a>(
 ) {
     let module = &program.modules[operator.module];
     let declaration = &module.declarations[operator.declaration];
-    let (written, calls) = tables(module);
-    let selecting = RefCell::new(Vec::new());
-    let tables = Tables {
-        annotations: &written,
-        applications: &calls,
-        selecting: &selecting,
-    };
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
+    let readers = BareReaders::new(program, module);
     let mut trial_diagnostics = Diagnostics::default();
-    // TST-1: requirements see exactly the test scope of the trial call.
-    let env = crate::values::Env {
-        test_candidates: test_scope,
-        ..crate::values::Env::new(program, module, declaration, &empty, tables)
-    };
-    let mut typer = Typer::from_env(env, tables.selecting, &mut trial_diagnostics);
+    let mut typer = readers.scoped_reader(declaration, test_scope, &mut trial_diagnostics);
     let declared_role = |(module, candidate, _): Candidate<'_>| {
         program.modules[module].declarations[candidate].kind.role()
     };
@@ -1785,6 +1768,7 @@ impl<'a> DomainContext<'a> {
                         if want.is_none_or(|want| want == NamedKind::Enum) =>
                     {
                         push_type(Type::Named {
+                            widths: None,
                             name: declaration.name.clone(),
                             module: module_index,
                             declaration: declaration_index,
@@ -1797,6 +1781,7 @@ impl<'a> DomainContext<'a> {
                             && struct_ty.generics.is_empty() =>
                     {
                         push_type(Type::Named {
+                            widths: None,
                             name: declaration.name.clone(),
                             module: module_index,
                             declaration: declaration_index,

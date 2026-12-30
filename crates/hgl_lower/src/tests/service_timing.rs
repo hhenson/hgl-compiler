@@ -2367,6 +2367,99 @@ fn the_locals_of_a_branch_end_with_it() {
     );
 }
 
+/// SVC-23 item 1, MESH-3. Even a mesh that ignores the key carries
+/// dependence from the argument to the result in the adaptor's body.
+#[test]
+fn an_ask_is_a_step_from_the_key_to_the_result() {
+    fed_back(
+        "mesh quote(id: i64) -> result<i64, error> => ok(1)
+adaptor x serves s1 { s1 = known(read(quote(count_of(s1.keys)))) }",
+        &["s1.keys"],
+    );
+}
+
+/// MESH-3 items 3–4, MESH-8 item 2, TIME-2. The request reaches
+/// echo_sent through wire. It closes a cycle through a live mesh result
+/// but cannot close one through the outside key's feedback.
+#[test]
+fn only_the_live_result_connects_the_host_in_the_current_cycle() {
+    for (key, result, cycle) in [("y", "echo_sent()", true), ("echo_sent()", "id", false)] {
+        let client = format!("    return ask(read(price({key}))).request");
+        let source = spied(&client)
+            + &format!("mesh price(id: i64) -> result<i64, error> => ok({result})\n");
+        let found = reports(&[("m.hgl", &source)]);
+        if cycle {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                found[0].starts_with(CYCLE) && found[0].contains("host of price"),
+                "{found:?}"
+            );
+        } else {
+            assert!(found.is_empty(), "{found:?}");
+        }
+    }
+}
+
+/// MESH-5, MESH-8, SVC-53. A host publishes to an adaptor that sends
+/// on a channel. What that channel's provider reads comes after the host.
+#[test]
+fn a_publication_and_a_read_in_joined_meshes_share_one_rank() {
+    let adaptors = "publish audit(event: i64)
+fn events_of(events: dict<requestor_id, i64>) -> i64 { when valid(events) { return 1 } }
+adaptor journal serves audit { wire(events_of(audit.event)) }
+adaptor spy serves wire, a {
+    wire = 0
+    a = wire.send + 1
+}
+mesh first(id: i64) -> result<i64, error> {
+    audit(id)
+    return second(id)
+}
+mesh second(id: i64) -> result<i64, error> => ok(a())
+fn entry(y: i64) -> i64 => read(first(y))";
+    let source = text(adaptors, "journal, spy", "entry([1])");
+    let found = failures(&[("m.hgl", &source)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with(CYCLE) && found[0].contains("host of first, second"),
+        "{found:?}"
+    );
+}
+
+/// MESH-10, SVC-39. Treating a temporal child as one node prevents
+/// writing this application, but does not prevent its admission.
+#[test]
+fn a_build_only_child_cycle_keeps_the_mesh_warning() {
+    let source = spied(
+        "    if on(y) { return ask(y).request + echo_sent() }
+    return 0",
+    );
+    let (items, _) = source.split_once("test t {").expect("the fixture's test");
+    let app = items.replace("module m", "application app\nuse prices::{price}")
+        + r#"
+fn entry() -> i64 {
+    price("a")
+    return client(one())
+}
+bind spy
+bind caller
+eval entry()
+"#;
+    let prices = "module prices\nexport mesh price(id: str) -> result<i64, error> => ok(1)\n";
+    let files = [("prices.hgl", prices), ("app.hgl", app.as_str())];
+    let checked = failures(&files);
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(checked[0].starts_with("mesh.no_ask MESH-10"), "{checked:?}");
+    let built = reports(&files);
+    assert!(
+        built
+            .iter()
+            .any(|line| line.starts_with("services.child_cycle")),
+        "{built:?}"
+    );
+    assert!(built.contains(&checked[0]), "{built:?}");
+}
+
 /// ERR-8, SVC-39: the request in restart can close a parent connection cycle.
 #[test]
 fn restart_participates_in_connection_cycles() {

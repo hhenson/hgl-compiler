@@ -154,6 +154,8 @@ impl Admission {
                 sends: Vec::new(),
                 entry: Sites::default(),
                 order: Vec::new(),
+                composition: Vec::new(),
+                hosts: Vec::new(),
             },
             failures: Vec::new(),
             failed: false,
@@ -215,6 +217,8 @@ impl Admission {
 /// What the calls below an entry or a graph name of services.
 #[derive(Default)]
 struct Reached {
+    /// A host is needed even if no implementation calls a service.
+    asks: bool,
     /// Each instance whose client is reached, in the order composed, with a
     /// call that names it.
     instances: Vec<(usize, Location)>,
@@ -353,6 +357,9 @@ impl Step<'_, '_, '_> {
             }
             WhyUnmade::Limits => "a function it is given makes it larger than the target writes",
             WhyUnmade::Followed => "it is past the instances that the compiler follows",
+            WhyUnmade::Implementation => {
+                "an implementation of this call has no instance in this program"
+            }
         })
     }
 
@@ -689,10 +696,16 @@ impl Step<'_, '_, '_> {
     /// call or the body of the graph `graph`.
     fn join_from(&mut self, root: &Sites, graph: Option<usize>) {
         let Reached {
+            asks,
             instances: reached,
             unread,
             unmade,
         } = self.reached(root);
+        // The dispatch tables needed the run's view. Now we know
+        // whether the entry actually needs a service plan (SVC-11).
+        if graph.is_none() && self.state.plan.bindings.is_empty() && reached.is_empty() && !asks {
+            self.state.idle = true;
+        }
         for at in unread {
             self.unread(at);
         }
@@ -715,6 +728,7 @@ impl Step<'_, '_, '_> {
         let mut found = Reached::default();
         let mut seen = BTreeSet::new();
         let mut named = BTreeSet::new();
+        let mut searched = Searched::default();
         // Each body with the last call outside core on the way to it.
         let mut waiting = VecDeque::from([(root, None)]);
         while let Some((sites, outside)) = waiting.pop_front() {
@@ -735,12 +749,47 @@ impl Step<'_, '_, '_> {
                     at: place(unmade.at),
                     ..*unmade
                 }));
-            for call in &sites.calls {
-                if seen.insert(call.body)
-                    && let Some(sites) = self.shared.sites.get(&call.body)
+            // MESH-8, SVC-11: follow every implementation laid out in this
+            // run, even when the entry supplies just one concrete key.
+            let mut follow = |body, at| {
+                if seen.insert(body)
+                    && let Some(sites) = self.shared.sites.get(&body)
                     && !sites.reaches_nothing()
                 {
-                    waiting.push_back((sites, Some(place(call.at))));
+                    waiting.push_back((sites, Some(place(at))));
+                }
+            };
+            for call in &sites.calls {
+                follow(call.body, call.at);
+            }
+            let view = (self.run.module, self.run.test);
+            found.asks |= !sites.asks.is_empty();
+            let asks = sites.asks.iter().map(|ask| (ask.at, ask.mesh, &ask.chosen));
+            let dispatches = sites
+                .dispatched
+                .iter()
+                .map(|(at, id, chosen)| (*at, *id, chosen));
+            let bodies = self.shared.bodies;
+            for (at, id, chosen) in asks.chain(dispatches) {
+                let mut missing = |declaration| {
+                    found.unmade.push(Unmade {
+                        at: place(at),
+                        declaration,
+                        why: WhyUnmade::Implementation,
+                    });
+                };
+                let Some(targets) = crate::meshes::choices(program, view, chosen) else {
+                    if bodies.may_call_a_service(&mut searched, id) {
+                        missing(id);
+                    }
+                    continue;
+                };
+                for (declaration, body) in targets {
+                    if let Some(body) = body {
+                        follow(body, at);
+                    } else if bodies.implementation_calls_service(&mut searched, declaration) {
+                        missing(declaration);
+                    }
                 }
             }
         }

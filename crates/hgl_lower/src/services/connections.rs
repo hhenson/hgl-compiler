@@ -40,14 +40,17 @@ enum Vertex {
     Sent(usize),
     /// What they read of it.
     Given(usize),
+    /// A joined group is a single node (MESH-5, MESH-8, TIME-2).
+    Host(usize),
 }
 
 impl Vertex {
     /// Its number among the vertices of a run.
-    fn index(self) -> usize {
+    fn index(self, instances: usize) -> usize {
         match self {
             Vertex::Sent(instance) => instance * 2,
             Vertex::Given(instance) => instance * 2 + 1,
+            Vertex::Host(host) => instances * 2 + host,
         }
     }
 }
@@ -82,6 +85,32 @@ impl Connections<'_, '_> {
                 self.add(&mut steps, Some(graph), summary);
             }
         }
+        // MESH-8: every direct read precedes the host, every direct
+        // send or publication follows it, even across implementations.
+        for (host, group) in self.plan.hosts.iter().enumerate() {
+            for (&instance, &at) in &group.clients {
+                let Some(provider) = self.plan.provider(instance) else {
+                    continue;
+                };
+                let kind = self.kind(instance);
+                if kind != InterfaceKind::Publish && provider.response != Some(Delivery::FedBack) {
+                    steps.push(Step {
+                        from: Vertex::Given(instance),
+                        to: Vertex::Host(host),
+                        certainty: Certainty::Certain,
+                        at,
+                    });
+                }
+                if kind != InterfaceKind::Feed && provider.arrives != Some(Delivery::FedBack) {
+                    steps.push(Step {
+                        from: Vertex::Host(host),
+                        to: Vertex::Sent(instance),
+                        certainty: Certainty::Certain,
+                        at,
+                    });
+                }
+            }
+        }
         steps
     }
 
@@ -103,6 +132,10 @@ impl Connections<'_, '_> {
         // What nothing reaches makes no step, wherever it ends.
         let reached = |flow: &Flow| !flow.is_empty();
         for (&call, flow) in summary.sends.iter().filter(|(_, flow)| reached(flow)) {
+            // MESH-3 item 3: taking or releasing a key never ranks its host.
+            if self.plan.host(self.flows.call(call).interface).is_some() {
+                continue;
+            }
             if let Some(instance) = self.instance(call, graph) {
                 lead(flow, Vertex::Sent(instance), self.flows.call(call).at);
             }
@@ -127,10 +160,13 @@ impl Connections<'_, '_> {
                 (served.arrives != Some(Delivery::FedBack)).then_some(Vertex::Sent(served.instance))
             }
             Source::Given(call) => {
+                // MESH-3: a live result is read immediately. The key and
+                // its release cross a feedback, so there is no reverse edge.
+                if let Some(host) = self.plan.host(self.flows.call(call).interface) {
+                    return Some(Vertex::Host(host));
+                }
                 let instance = self.instance(call, graph)?;
-                let serving = self.plan.serving.get(&instance)?;
-                let mut serves = self.plan.graphs[serving.graph].serves.iter();
-                let served = serves.find(|served| served.instance == instance)?;
+                let served = self.plan.provider(instance)?;
                 (served.response != Some(Delivery::FedBack)).then_some(Vertex::Given(instance))
             }
             Source::Child => None,
@@ -256,9 +292,12 @@ impl Connections<'_, '_> {
     }
 
     fn cycles(&self, steps: &[Step]) -> Vec<Vec<Step>> {
-        let ends = steps
-            .iter()
-            .map(|step| (step.from.index(), step.to.index()));
+        let ends = steps.iter().map(|step| {
+            (
+                step.from.index(self.table.all.len()),
+                step.to.index(self.table.all.len()),
+            )
+        });
         let ends: Vec<(usize, usize)> = ends.collect();
         let found = cycles(&ends, |_| true).into_iter();
         found
@@ -282,6 +321,7 @@ impl Connections<'_, '_> {
                 InterfaceKind::Publish => format!("what is published to {}", of(instance)),
                 _ => format!("the keys of {}", of(instance)),
             },
+            Vertex::Host(host) => self.plan.hosts[host].description(self.program),
             Vertex::Given(instance) => format!("what {} gives", of(instance)),
         }
     }

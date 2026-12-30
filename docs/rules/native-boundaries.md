@@ -20,9 +20,11 @@ analyser: partial
 
 - An implementation completes one declaration of its name and role; duplicates rejected. A signature that matches no native declaration of its name and role is `native.signature`; an implementation with no such declaration is `native.missing_declaration` only where the name is free, and `name.duplicate` where a function of its role, a struct, a constant or an import has it.
 - A native implementation's known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match one declaration of its name and role. For a native candidate, other candidates of that operator are alternatives.
-- A finite membership of a generic type parameter must be present on both the declaration and its implementation part and admit the same types. The parameter matches by position and membership order is irrelevant (GEN-3, GEN-8).
+- Agreed readings (#517). Public parameter names match. Generic parameters match by position (GEN-8). Defaults belong to the declaration and are outside the comparison. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- A single equality or inequality between generic parameters matches in either operand order, including inside parentheses. A finite type membership compares the admitted types without regard to order (GEN-3, GEN-8). Omitting a restriction on either side or changing it reports `native.signature` where no other declaration matches.
+- Equality can bind an unresolved type, so `T == i64` and `T in {i64}` are distinct (GEN-3c). Self-equality adds no restriction for types or values of `i64`, `bool`, `str` and `duration`. For `const N: f64`, `N == N` excludes NaN (GEN-3c.4, UNIT-13). Other value domains await comparison.
 - Repeated candidate signatures with known equivalent constraints report `name.duplicate`. Once a body is confirmed to complete a unique candidate, a second body completing it in the same part reports the same code. Distinct parts may implement the same candidate.
-- Left: general equivalence of written constraints, unresolved type arguments, reflected pack types, and provider selection (#517).
+- Left: compound conditions, constant expressions, dependent type constructions, unresolved type arguments and reflected pack types (#4314). Provider selection remains open (NATIVE-4).
 
 ## NATIVE-3
 
@@ -118,6 +120,9 @@ hgraph: partial
   output that would overwrite a scanned provider input stops generation.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
+- A generic leaf registered by a header contributes the providers of its
+  nested field layouts and applied parent arguments to the executable that
+  uses the registration.
 - Left: user-supplied native candidates, non-HGL temporal bodies,
   and native arguments with no provider representation are reported. Runtime providers
   for further core operations are tracked under those operations.

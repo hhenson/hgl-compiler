@@ -5,6 +5,7 @@
 //! A program with no service prints nothing here. A body whose calls name no
 //! instance that is known is printed with what is not known of them.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use hgl_analyser::Program;
@@ -14,13 +15,15 @@ use super::{at, body_name, declaration_name, numbers};
 use crate::Lowered;
 use crate::instances::Instances;
 use crate::services::{
-    AdaptorGraph, Binding, BodyId, Composed, Delivery, Id, Received, ServicePlan, Services, Sites,
+    AdaptorGraph, Binding, BodyId, Composed, Composition, Delivery, Id, Received, ServicePlan,
+    Services, Sites,
 };
 
 /// Adds the services of `lowered` to `out`.
 pub(super) fn services(out: &mut String, lowered: &Lowered) {
     let services = &lowered.services;
-    let said = |(_, sites): &(BodyId, &Sites)| !says_nothing(sites);
+    let unknown = unknown(services);
+    let said = |(body, sites): &(BodyId, &Sites)| unknown.contains(body) || !says_nothing(sites);
     if services.is_empty() && !services.bodies().any(|body| said(&body)) {
         return;
     }
@@ -28,6 +31,7 @@ pub(super) fn services(out: &mut String, lowered: &Lowered) {
         program: lowered.program,
         instances: &lowered.instances,
         services,
+        unknown: &unknown,
     };
     let _ = writeln!(out, "=== services {}", services.instances().len());
     for number in 0..services.instances().len() {
@@ -49,9 +53,32 @@ pub(super) fn services(out: &mut String, lowered: &Lowered) {
     }
 }
 
-/// True for a body that has nothing to do with a service.
+/// The bodies in which a call that names no known instance stands at any
+/// depth: one of [`Sites::unread`] or [`Sites::unmade`]. What each run
+/// chooses for a mesh or a dispatch is not among what is unknown here.
+fn unknown(services: &Services) -> BTreeSet<BodyId> {
+    let mut callers: BTreeMap<BodyId, Vec<BodyId>> = BTreeMap::new();
+    let mut waiting = Vec::new();
+    for (body, sites) in services.bodies() {
+        for call in &sites.calls {
+            callers.entry(call.body).or_default().push(body);
+        }
+        if !sites.unread.is_empty() || !sites.unmade.is_empty() {
+            waiting.push(body);
+        }
+    }
+    let mut unknown = BTreeSet::new();
+    while let Some(body) = waiting.pop() {
+        if unknown.insert(body) {
+            waiting.extend(callers.get(&body).into_iter().flatten());
+        }
+    }
+    unknown
+}
+
+/// True for a body that has nothing known to do with a service.
 fn says_nothing(sites: &Sites) -> bool {
-    sites.reaches_nothing()
+    sites.reaches.is_empty()
         && sites.channels.is_empty()
         && sites.inputs.is_empty()
         && sites.outputs.is_empty()
@@ -62,6 +89,8 @@ struct Names<'a> {
     program: &'a Program,
     instances: &'a Instances,
     services: &'a Services,
+    /// The bodies that reach a call of no known instance.
+    unknown: &'a BTreeSet<BodyId>,
 }
 
 impl Names<'_> {
@@ -104,7 +133,9 @@ impl Names<'_> {
         }
         for call in &sites.calls {
             let reached = self.services.sites(call.body);
-            if reached.is_some_and(|sites| !sites.reaches_nothing()) {
+            if self.unknown.contains(&call.body)
+                || reached.is_some_and(|sites| !sites.reaches.is_empty())
+            {
                 let _ = writeln!(
                     out,
                     "  composes {}{} {}",
@@ -201,7 +232,14 @@ impl Names<'_> {
         for (number, graph) in plan.graphs.iter().enumerate() {
             self.graph(out, number, graph);
         }
-        let order: Vec<String> = plan.order.iter().map(usize::to_string).collect();
+        let order: Vec<String> = plan
+            .composition
+            .iter()
+            .map(|part| match part {
+                Composition::Adaptor(graph) => graph.to_string(),
+                Composition::Host(host) => format!("host{host}"),
+            })
+            .collect();
         let _ = writeln!(out, "  order {}", order.join(" "));
         for (instance, serving) in &plan.serving {
             let called = if serving.called { "" } else { ", not called" };

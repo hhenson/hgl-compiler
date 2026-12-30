@@ -29,7 +29,9 @@ use super::admission::{Told, failure};
 use super::bodies::{BodyId, Sites, Table};
 use super::connections::{Connections, cycles};
 use super::flow::{Certainty, Children, Flow, Flows, Source, Summary};
-use super::{Delivery, Id, ServicePlan, Services, bind_of, instance_of, options, runs, short};
+use super::{
+    Composition, Delivery, Id, ServicePlan, Services, bind_of, instance_of, options, runs, short,
+};
 use crate::codes;
 use crate::instances::Instances;
 use crate::work::{Work, note};
@@ -41,6 +43,7 @@ pub(super) fn settle(
     services: &mut Services,
     program: &Program,
     instances: &Instances,
+    meshes: &crate::meshes::Meshes,
     diagnostics: &mut Diagnostics,
 ) {
     let mut timing = Timing {
@@ -58,6 +61,9 @@ pub(super) fn settle(
         .map(|run| ((run.module, run.test, run.at), run.call))
         .collect();
     let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
+        if let Some(run) = meshes.run((module, test), plan.at) {
+            plan.hosts.clone_from(&run.groups);
+        }
         note(Work::RunLookup);
         let call = runs.get(&(module, test, plan.at));
         let reports = call.map_or_else(Vec::new, |call| timing.plan(module, call, plan));
@@ -90,12 +96,17 @@ struct Timing<'a, 's> {
     whole: Flows<'a>,
 }
 
-/// One call that an adaptor graph makes of a service: `from` calls
-/// `instance`, which `to` serves, each graph by its place in the plan.
+/// MESH-8: hosts follow the adaptor graphs in the vertex numbering.
+enum Target {
+    Service(usize),
+    Mesh(Id),
+}
+
+/// One call between adaptors or hosts in this run.
 struct GraphStep {
     from: usize,
     to: usize,
-    instance: usize,
+    target: Target,
     at: Location,
     certainty: Certainty,
 }
@@ -127,7 +138,16 @@ impl<'a> Timing<'a, '_> {
         let connections = self.connections(plan, &self.whole);
         let reports = connections.unwritten(&connections.steps(&called, &summaries));
         if reports.is_empty() {
-            plan.order = order(plan.graphs.len(), &calls, |call| self.ranks(call));
+            let count = plan.graphs.len() + plan.hosts.len();
+            for graph in order(count, &calls, |call| self.ranks(call)) {
+                if graph < plan.graphs.len() {
+                    plan.order.push(graph);
+                    plan.composition.push(Composition::Adaptor(graph));
+                } else {
+                    plan.composition
+                        .push(Composition::Host(graph - plan.graphs.len()));
+                }
+            }
         }
         reports
     }
@@ -206,7 +226,10 @@ impl<'a> Timing<'a, '_> {
     /// True for a call that puts the adaptor called before its caller:
     /// one of anything but a `request` (SVC-39 item 4).
     fn ranks(&self, call: &GraphStep) -> bool {
-        self.kind(call.instance) != InterfaceKind::Request
+        match call.target {
+            Target::Service(instance) => self.kind(instance) != InterfaceKind::Request,
+            Target::Mesh(_) => true,
+        }
     }
 
     fn adaptor(&self, plan: &ServicePlan, graph: usize) -> &str {
@@ -221,6 +244,18 @@ impl<'a> Timing<'a, '_> {
         for (from, summary) in summaries.iter().enumerate() {
             for (&call, &certainty) in summary.iter().flat_map(|summary| &summary.calls) {
                 let call = self.flows.call(call);
+                // MESH-8: only outside asks call the host. No edge of
+                // this kind is added between two members.
+                if let Some(host) = plan.host(call.interface) {
+                    found.push(GraphStep {
+                        from,
+                        to: plan.graphs.len() + host,
+                        target: Target::Mesh(call.interface),
+                        at: call.at,
+                        certainty,
+                    });
+                    continue;
+                }
                 let Some(instance) = instance_of(self.program, self.table, call) else {
                     continue;
                 };
@@ -229,9 +264,26 @@ impl<'a> Timing<'a, '_> {
                     found.push(GraphStep {
                         from,
                         to: serving.graph,
-                        instance,
+                        target: Target::Service(instance),
                         at: call.at,
                         certainty,
+                    });
+                }
+            }
+        }
+        for (host, group) in plan.hosts.iter().enumerate() {
+            for (&instance, &at) in &group.clients {
+                if let Some(serving) = plan
+                    .serving
+                    .get(&instance)
+                    .filter(|_| self.is_service(instance))
+                {
+                    found.push(GraphStep {
+                        from: plan.graphs.len() + host,
+                        to: serving.graph,
+                        target: Target::Service(instance),
+                        at,
+                        certainty: Certainty::Certain,
                     });
                 }
             }
@@ -305,18 +357,31 @@ impl<'a> Timing<'a, '_> {
         plan: &ServicePlan,
         cycle: &[&GraphStep],
     ) -> (String, Vec<(Location, String)>) {
-        let name = |call: &GraphStep| short(self.program, &self.table.all[call.instance]);
+        let name = |call: &GraphStep| match call.target {
+            Target::Service(instance) => short(self.program, &self.table.all[instance]),
+            Target::Mesh((module, declaration)) => format!(
+                "mesh `{}`",
+                self.program.modules[module].declarations[declaration].name
+            ),
+        };
         if let [own] = cycle {
             let adaptor = self.adaptor(plan, own.from);
             let text = format!("`{adaptor}` calls {}, which it serves itself", name(own));
             return (text, Vec::new());
         }
+        let graph_name = |graph: usize| {
+            if graph < plan.graphs.len() {
+                format!("`{}`", self.adaptor(plan, graph))
+            } else {
+                plan.hosts[graph - plan.graphs.len()].description(self.program)
+            }
+        };
         let calls = cycle.iter().map(|call| {
             format!(
-                "`{}` calls {}, which `{}` serves",
-                self.adaptor(plan, call.from),
+                "{} calls {}, which {} serves",
+                graph_name(call.from),
                 name(call),
-                self.adaptor(plan, call.to)
+                graph_name(call.to)
             )
         });
         let calls: Vec<String> = calls.collect();
