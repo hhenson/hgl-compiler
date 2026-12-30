@@ -604,9 +604,27 @@ inline constexpr bool can_resize<hgraph::NominalTSB<T, F...>> = (can_resize<type
 template <class... F>
 inline constexpr bool can_resize<hgraph::UnNamedTSB<F...>> = (can_resize<typename F::schema> || ...);
 
+/// Whether `S` is, or has in it, a dictionary whose entries can have a size and
+/// no value.
+template <class S>
+inline constexpr bool sized_entries = false;
+template <class K, class V>
+inline constexpr bool sized_entries<hgraph::TSD<K, V>> = can_resize<V>;
+template <class C, auto N>
+inline constexpr bool sized_entries<hgraph::TSL<C, N>> = sized_entries<C>;
+template <class T, class... F>
+inline constexpr bool sized_entries<hgraph::NominalTSB<T, F...>> = (sized_entries<typename F::schema> || ...);
+template <class... F>
+inline constexpr bool sized_entries<hgraph::UnNamedTSB<F...>> = (sized_entries<typename F::schema> || ...);
+
 /// Whether a write to a valid composite published a change (TIME-7, END-5).
 bool published_change(const hgraph::TSInputView& view);
 bool published_change(const hgraph::TSOutputView& view);
+
+/// TIME-3: false where the cycle took no value from `view`, of a form with
+/// `sized_entries`, and gave it none, so that it is as valid as it was. It asks
+/// only what the cycle wrote.
+bool value_moved(const hgraph::TSInputView& view);
 
 /// END-7: whether `data` holds a value, where a dictionary in it, at any depth,
 /// holds one if it is empty or has an entry with a value. hgraph calls one valid
@@ -623,18 +641,28 @@ bool published_change(const hgraph::TSOutputView& view);
 /// hgraph's own is for a scalar.
 template <class E>
 bool fn_modified(const E& endpoint) {
-    if (!endpoint.modified() || !fn_valid(endpoint)) {
+    if (!endpoint.modified()) {
         return false;
     }
     if constexpr (detail::can_resize<schema_of<E>>) {
-        const auto& view = detail::viewed(endpoint);
-        if constexpr (requires { view.base(); }) {
-            return detail::published_change(view.base());
+        const auto published = [&] {
+            const auto& view = detail::viewed(endpoint);
+            if constexpr (requires { view.base(); }) {
+                return detail::published_change(view.base());
+            } else {
+                return detail::published_change(view);
+            }
+        };
+        if constexpr (detail::sized_entries<schema_of<E>>) {
+            // The change first: it asks what the cycle wrote, and the validity
+            // can ask every entry.
+            return endpoint.valid() && published() && fn_valid(endpoint);
         } else {
-            return detail::published_change(view);
+            return fn_valid(endpoint) && published();
         }
+    } else {
+        return fn_valid(endpoint);
     }
-    return true;
 }
 
 /// `modified` of an endpoint a reader was given the list of this cycle

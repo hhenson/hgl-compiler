@@ -720,13 +720,20 @@ impl Emitter<'_> {
                 .filter(|local| !valid.contains(local))
                 .collect();
         }
+        // END-7: hgraph calls a dictionary valid whose entries have only the
+        // size of a list. `eval` asks it once a wake is sure, as that can
+        // take a walk of the entries.
+        let (vacant, whole): (Vec<usize>, Vec<usize>) = valid.iter().partition(|&&local| {
+            let parameter = &physical.parameters[local];
+            !parameter.reference && holds_sized_entries(program, &parameter.ty)
+        });
         // TIME-4: the node's own validity, asked by hgraph before `eval`, or
         // in it after the losses are seen: one that comes while another input
         // holds the node back is no loss later.
         let (asked, admitted): (&[usize], &[usize]) = if context.loses.is_empty() {
             (&valid, &[])
         } else {
-            (&[], &valid)
+            (&[], &whole)
         };
         // The node's parameters as hgraph's views, in the order of the
         // signature: the order `wire` gives them in; then the inputs it
@@ -981,21 +988,25 @@ impl Emitter<'_> {
         }
         // Ahead of `checks`, which can fail the evaluation.
         let mut written = loss_watches(&context, body);
-        if !admitted.is_empty() {
+        let require = |locals: &[usize]| {
+            if locals.is_empty() {
+                return String::new();
+            }
             let library = runtime::NAMESPACE;
-            let held: Vec<String> = admitted
+            let held: Vec<String> = locals
                 .iter()
                 .map(|&local| {
                     let view = local_names.local(&body.locals, local);
                     format!("::{library}::fn_valid({view})")
                 })
                 .collect();
-            written.push_str(&format!(
+            format!(
                 "{indent}// TIME-4: what every handler requires.\n\
                  {indent}if (!({})) return;\n",
                 held.join(" && ")
-            ));
-        }
+            )
+        };
+        written.push_str(&require(admitted));
         written.push_str(&checks);
         written.push_str(&prologue(body, &local_names, &states));
         if forms.is_some() {
@@ -1103,6 +1114,7 @@ impl Emitter<'_> {
             // The full wake test above already covers observer callbacks.
             written.push_str(&observer_wake_filter(&waking, &also_woken, body, &context));
         }
+        written.push_str(&require(&vacant));
         context.bound_roots = hgl_lower::nodes::bound_roots(body);
         context.kind = Kind::Hook(Hook::When);
         // FN-20: "A line that reads an input is checked each time the
@@ -2311,6 +2323,28 @@ pub(super) fn unique(
     text
 }
 
+/// Whether `ty` is a growing list or has one in it, and so can have a size and
+/// no value (TYPE-16).
+fn holds_growing_list(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none()),
+        &mut Vec::new(),
+    )
+}
+
+/// END-7: whether `ty` is, or has in it, a dictionary whose entries can have a
+/// size and no value. hgraph calls one valid that has only such entries.
+pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::Dict { value, .. } if holds_growing_list(program, value)),
+        &mut Vec::new(),
+    )
+}
+
 /// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
@@ -2330,12 +2364,7 @@ fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
     let Type::Dict { value, .. } = collection else {
         return false;
     };
-    super::nullables::holds_part(
-        program,
-        value,
-        &|part| matches!(part, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none()),
-        &mut Vec::new(),
-    )
+    holds_growing_list(program, value)
 }
 
 /// Whether the guards of `handler` let nothing of it run in an evaluation

@@ -974,6 +974,9 @@ hgraph: partial
   children in supported bundle forms.
 - The HGL list publisher preserves the evidence of a held empty value when
   it grows a list, including a field, so a loss can wake the reader (TIME-3, #2982).
+- A dictionary whose entries have only the size of a list is not valid,
+  though hgraph calls it so. A handler or a lifted call that requires it
+  does not run (TIME-4, FN-11, TYPE-16, #4518).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
 
 hgl-rust: partial

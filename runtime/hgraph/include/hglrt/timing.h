@@ -64,6 +64,8 @@ bool ticked(const E& input) {
 struct InputRecord {
     /// Whether it was valid while active as the evaluation ended.
     bool valid{false};
+    /// Whether it was active then.
+    bool active{false};
     /// The failure count for detecting skipped evaluations.
     std::uint64_t failures{failures_interrupting_evaluation()};
 };
@@ -88,9 +90,12 @@ template <class E>
 class [[nodiscard]] LossWatch {
   public:
     LossWatch(const E& input, InputRecord& record, hgraph::DateTime started)
-        : input_(input), record_(record), lost_(!fn_valid(input) && loses(input, record, started)) {}
+        : input_(input), record_(record), moved_(moves(input, record, started)),
+          lost_(moved_ && !fn_valid(input) && loses(input, record, started)) {}
     ~LossWatch() {
-        record_ = {.valid = fn_is_active(input_) && fn_valid(input_),
+        const bool active = fn_is_active(input_);
+        record_ = {.valid = active && (moved_ ? fn_valid(input_) : record_.valid),
+                   .active = active,
                    .failures = failures_interrupting_evaluation()};
     }
 
@@ -103,6 +108,19 @@ class [[nodiscard]] LossWatch {
     [[nodiscard]] bool lost() const noexcept { return lost_; }
 
   private:
+    /// False where the input is as valid as `record` says: it was active then,
+    /// no cycle was missed since, and this one moved no value of it. Only a form
+    /// whose validity can take a walk of its entries is asked.
+    static bool moves(const E& input, const InputRecord& record, hgraph::DateTime started) {
+        if constexpr (requires { requires detail::sized_entries<schema_of<E>>; }) {
+            const auto& view = input.base();
+            return !record.active || record.failures != failures_interrupting_evaluation() ||
+                   started == view.evaluation_time() || detail::value_moved(view);
+        } else {
+            return true;
+        }
+    }
+
     static bool loses(const E& input, const InputRecord& record, hgraph::DateTime started) {
         const auto& view = input.base();
         if (started == view.evaluation_time()) {
@@ -117,6 +135,7 @@ class [[nodiscard]] LossWatch {
 
     const E& input_;
     InputRecord& record_;
+    bool moved_;
     bool lost_;
 };
 

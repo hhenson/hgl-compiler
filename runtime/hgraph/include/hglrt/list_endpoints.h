@@ -225,33 +225,10 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
-/// Whether `S` is, or has in it, a dictionary whose entries can have a size and
-/// no value.
-template <class S>
-inline constexpr bool sized_entries = false;
-template <class K, class V>
-inline constexpr bool sized_entries<hgraph::TSD<K, V>> = can_resize<V>;
-template <class C, auto N>
-inline constexpr bool sized_entries<hgraph::TSL<C, N>> = sized_entries<C>;
-template <class T, class... F>
-inline constexpr bool sized_entries<hgraph::NominalTSB<T, F...>> = (sized_entries<typename F::schema> || ...);
-template <class... F>
-inline constexpr bool sized_entries<hgraph::UnNamedTSB<F...>> = (sized_entries<typename F::schema> || ...);
-
 /// A position whose delta can take its last value without clearing it: a list
 /// keeps what each such position held before the cycle (`position_values`).
 template <class S>
 concept tracked_position = has_parts<S> || sized_entries<S>;
-
-/// Whether the position `child`, of the form `C`, holds a value (END-7).
-template <class C, class P>
-bool position_valid(const P& child) {
-    if constexpr (sized_entries<C>) {
-        return fn_valid(child) && holds_entry_value(viewed(child).base().data_view());
-    } else {
-        return fn_valid(child);
-    }
-}
 
 /// TIME-7, END-5: the first validity of each composite position touched
 /// this cycle. A dropped slot may no longer be addressable by the reader.
@@ -384,7 +361,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         if (mode != detail::taking::kept) {
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto child = view[index];
-                if (detail::position_valid<C>(child) && detail::position_has_delta<C>(child, mode)) {
+                if (fn_valid(child) && detail::position_has_delta<C>(child, mode)) {
                     change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child, mode));
                 }
             }
@@ -398,10 +375,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         for (const auto& [index, element] : view.modified_items()) {
             static_cast<void>(element);
             const auto child = view[index];
-            // TYPE-11: a window can tick with no arrival. TIME-7: a dictionary
-            // that ticks for its last value is removed, and not updated.
-            if (detail::has_update(child) &&
-                (!detail::sized_entries<C> || detail::position_valid<C>(child))) {
+            // TYPE-11: a window can tick with no arrival.
+            if (detail::has_update(child)) {
                 change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
             }
         }
@@ -428,7 +403,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             const auto* before = detail::position_values(view.base().data_view(), view.evaluation_time());
             if (before) {
                 for (const auto& [index, held] : *before) {
-                    if (held && (index >= view.size() || !detail::position_valid<C>(view[index]))) {
+                    if (held && (index >= view.size() || !fn_valid(view[index]))) {
                         change.removed.insert(static_cast<i64>(index));
                     } else {
                         change.removed.erase(static_cast<i64>(index));
@@ -823,7 +798,7 @@ struct publisher<hgraph::TSL<C, N>> {
             if (static_cast<std::uint64_t>(index) < size) {
                 const auto part = out[static_cast<std::size_t>(index)];
                 // An invalid position keeps what it holds, including a growing list's size (TYPE-16h.6).
-                if (!detail::position_valid<C>(part)) {
+                if (!fn_valid(part)) {
                     continue;
                 }
                 if constexpr (detail::tracked_position<C>) {

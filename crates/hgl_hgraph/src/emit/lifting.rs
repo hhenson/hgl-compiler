@@ -368,14 +368,19 @@ impl Emitter<'_> {
                         // more, of its length or its elements (LIFT-1,
                         // LIFT-9, LIFT-10, LIFT-20, LIFT-21).
                         None => {
+                            // END-7: hgraph calls a dictionary valid that has
+                            // only entries with a size and no value.
+                            if !whole
+                                && (observes_failures
+                                    || super::nodes::holds_sized_entries(program, ty))
+                            {
+                                admission.push_str(&format!(
+                                    "{indent}if (!{valid}({name})) return;\n"
+                                ));
+                            }
                             let policy = if observes_failures {
                                 // ERR-12 and ERR-15: observe failures even
                                 // while another input is still invalid.
-                                if !whole {
-                                    admission.push_str(&format!(
-                                        "{indent}if (!{valid}({name})) return;\n"
-                                    ));
-                                }
                                 ", ::hgraph::InputValidity::Unchecked"
                             } else {
                                 ""

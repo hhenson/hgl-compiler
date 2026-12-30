@@ -431,6 +431,23 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         return change;
     }
 
+    /// END-7: an empty dictionary is valid, and one with an entry that holds a
+    /// value. hgraph calls it valid also where each entry has only a size.
+    template <class E>
+        requires detail::can_resize<V>
+    static bool valid(const E& endpoint) {
+        if (!endpoint.valid()) {
+            return false;
+        }
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base(); }) {
+            return detail::holds_entry_value(view.base().data_view());
+        } else {
+            // The writes of an evaluation (`KeyedEvaluation`), which asks this.
+            return true;
+        }
+    }
+
     /// TIME-7: no key came or went, and each entry that ticks does so for
     /// what left a window in it alone.
     template <class E>
@@ -463,7 +480,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         if constexpr (requires { endpoint.staged_all_valid(); }) {
             return endpoint.staged_all_valid();
         } else {
-            if (!endpoint.valid()) {
+            if (!fn_valid(endpoint)) {
                 return false;
             }
             for (const auto& child : detail::viewed(endpoint).values()) {
@@ -1040,7 +1057,7 @@ class KeyedEvaluation {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// Whether an earlier action in this evaluation established validity.
-    bool valid() const { return wrote_ || output_.valid(); }
+    bool valid() const { return wrote_ || fn_valid(output_); }
 
     /// TIME-9: one-level validity of a staged dictionary evaluation.
     bool staged_all_valid() const
@@ -1137,7 +1154,7 @@ class KeyedEvaluation<O> {
     explicit KeyedEvaluation(const O& output) : output_(output) {}
 
     /// TIME-9: read the result of the writes so far.
-    bool valid() const { return output_.valid(); }
+    bool valid() const { return fn_valid(output_); }
     /// TIME-9: read the current validity of the entries.
     bool staged_all_valid() const { return fn_all_valid(output_); }
 

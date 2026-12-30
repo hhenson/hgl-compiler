@@ -42,6 +42,18 @@ bool has_sized_entries(const hgraph::TSValueTypeMetaData& schema) {
     return schema.kind == hgraph::TSTypeKind::TSD && can_hold_size(*schema.element_ts());
 }
 
+/// Whether `schema` is, or has in it, such a dictionary.
+bool holds_sized_entries(const hgraph::TSValueTypeMetaData& schema) {
+    switch (schema.kind) {
+    case hgraph::TSTypeKind::TSD: return can_hold_size(*schema.element_ts());
+    case hgraph::TSTypeKind::TSL: return holds_sized_entries(*schema.element_ts());
+    case hgraph::TSTypeKind::TSB:
+        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
+                           [](const auto& field) { return holds_sized_entries(*field.type); });
+    default: return false;
+    }
+}
+
 /// Validity by the schema (END-7): hgraph takes a struct or a tuple for valid
 /// once a write reached it, whether or not a part of it holds a value, and so a
 /// list of them. It takes a dictionary for valid whatever its entries hold.
@@ -54,6 +66,13 @@ bool holds_value(const hgraph::TSDataView& data) {
         const auto entries = data.as_dict();
         if (entries.empty()) {
             return true;
+        }
+        // An entry written last is the likely one to hold a value.
+        for (auto slot = entries.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = entries.next_modified_slot(slot)) {
+            if (entries.slot_live(slot) && holds_value(entries.at_slot(slot))) {
+                return true;
+            }
         }
         for (const auto& entry : entries.values()) {
             if (holds_value(entry)) {
@@ -207,6 +226,84 @@ bool lost_part(const View& child) {
     return lost_value(part, lost, now);
 }
 
+template <class View>
+bool changed(const View& view);
+
+/// Whether the dictionary `data`, which held a value before the cycle `now` and
+/// lost none with an entry, holds none now. It was empty, or was cleared, so the
+/// cycle wrote each key that it has. With a key that the cycle did not write it
+/// still holds what it held, and no entry is asked.
+bool lost_to_keys(const hgraph::TSDDataView& data, hgraph::DateTime now) {
+    const bool structural = data.structural_delta_current(now);
+    std::size_t written = 0;
+    if (structural) {
+        for (auto slot = data.next_membership_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = data.next_membership_added_slot(slot)) {
+            written += data.slot_live(slot) ? 1 : 0;
+        }
+    }
+    for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+         slot = data.next_modified_slot(slot)) {
+        written += data.slot_live(slot) && !(structural && data.membership_slot_added(slot)) ? 1 : 0;
+    }
+    return written == data.size() && !holds_value(data.base());
+}
+
+/// Whether `view` was given another source in the cycle.
+template <class View>
+bool given_another(const View& view) {
+    if constexpr (requires { view.delta_is_sampled_rebind(); }) {
+        const auto* link = hgraph::detail::target_link_storage(view.input_data_view());
+        return view.delta_is_sampled_rebind() ||
+               (link != nullptr && link->structural_transition_active() &&
+                link->structural_transition_time() == view.evaluation_time());
+    } else {
+        return false;
+    }
+}
+
+/// TIME-3, TIME-7: whether a value came to `child`, changed in it or left it,
+/// where `child` is or has in it a dictionary whose entries can have a size and
+/// no value. It asks only what the cycle wrote: a dictionary can have any number
+/// of such entries, and one that the cycle did not reach keeps its validity.
+/// `before` is whether `child` held a value before the cycle, where the writer
+/// kept that. Nothing for a child that has to be asked whole: one of another
+/// form, one with no storage or cleared, one given another source, or a list
+/// that got another size.
+template <class View>
+std::optional<bool> keyed_tick(const View& child, std::optional<bool> before) {
+    const auto& part = child.data_view();
+    if (!part.valid() || !holds_sized_entries(*part.schema()) || !part.has_current_value() ||
+        given_another(child)) {
+        return std::nullopt;
+    }
+    const auto now = child.evaluation_time();
+    if (!child.modified()) {
+        if constexpr (requires { child.is_bindable(); }) {
+            if (!child.is_bindable()) {
+                // Its parts have bindings of their own, and one can move alone.
+                return changed(child) && !holds_value(part);
+            }
+        }
+        return before == true ? std::nullopt : std::optional{false};
+    }
+    if (part.schema()->is_unbounded_tsl()) {
+        const auto count = part.indexed_child_count();
+        if (count == 0 || part.as_list().previous_size(now) != count) {
+            return std::nullopt;
+        }
+    }
+    if (changed(child)) {
+        // A value that came and went in the cycle is no change.
+        return before != false || holds_value(part);
+    }
+    if (part.schema()->kind != hgraph::TSTypeKind::TSD) {
+        return false;
+    }
+    const bool held = before == true || detail::ListGrowth::was_valid(part, now) == true;
+    return held && lost_to_keys(part.as_dict(), now);
+}
+
 /// TIME-7, END-5, END-7: a write reached this valid endpoint. A held
 /// sibling can keep it valid through a resize that published nothing.
 /// Ask each part about its own publication or loss, down to the list
@@ -251,14 +348,18 @@ bool changed(const View& view) {
         }
         // A dictionary can publish on its own, including its first empty value.
         if (!data.modified(now) || (!listed && data.next_modified_slot() == hgraph::TS_DATA_NO_CHILD_ID)) {
-            return true;
+            return !has_sized_entries(*schema) || holds_value(data.base());
         }
         const auto entries = view.as_dict();
         for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
              slot = data.next_modified_slot(slot)) {
             if (data.slot_live(slot)) {
                 const auto child = entries.at(data.key_at_slot(slot));
-                if (holds_value(child.data_view()) ? changed(child) : lost_part(child)) {
+                auto tick = keyed_tick(child, std::nullopt);
+                if (!tick.has_value()) {
+                    tick = holds_value(child.data_view()) ? changed(child) : lost_part(child);
+                }
+                if (*tick) {
                     return true;
                 }
             }
@@ -286,11 +387,26 @@ bool changed(const View& view) {
     for (std::size_t index = 0; index < count; ++index) {
         const auto child = view.indexed_child_at(index);
         const auto& part = child.data_view();
+        std::optional<bool> before;
+        if (positions) {
+            if (const auto it = positions->before.find(index); it != positions->before.end()) {
+                before = it->second;
+            }
+        }
+        const bool dropped = positions && positions->first_dropped && index >= *positions->first_dropped;
+        if (!dropped) {
+            if (const auto tick = keyed_tick(child, before)) {
+                if (*tick) {
+                    return true;
+                }
+                continue;
+            }
+        }
         if (holds_value(part)) {
             // TIME-7, END-5: a shrink and regrowth can restore the original
             // size. Giving back a valid empty row publishes on the list
             // even when the row stays quiet and contributes no update.
-            if (positions && positions->first_dropped && index >= *positions->first_dropped) {
+            if (dropped) {
                 return true;
             }
             if (child.modified() && changed(child)) {
@@ -300,13 +416,11 @@ bool changed(const View& view) {
         }
         // A nested removal can leave the child allocated. Prefer the
         // writer's first observation where the list recorded the slot.
-        if (positions) {
-            if (const auto it = positions->before.find(index); it != positions->before.end()) {
-                if (it->second) {
-                    return true;
-                }
-                continue;
+        if (before.has_value()) {
+            if (*before) {
+                return true;
             }
+            continue;
         }
         if (lost_part(child)) {
             return true;
@@ -318,6 +432,10 @@ bool changed(const View& view) {
 } // namespace
 
 bool detail::holds_entry_value(const hgraph::TSDataView& data) { return holds_value(data); }
+
+bool detail::value_moved(const hgraph::TSInputView& view) {
+    return keyed_tick(view, std::nullopt).value_or(true);
+}
 
 bool detail::published_change(const hgraph::TSInputView& view) { return changed(view); }
 bool detail::published_change(const hgraph::TSOutputView& view) { return changed(view); }

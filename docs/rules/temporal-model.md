@@ -131,6 +131,8 @@ hgraph: partial
   itself a dictionary that has only such keys. A list of dictionaries
   names a position whose dictionary lost its last value in the `removed` of
   its delta (END-7, TYPE-16, #4518, `demo.sized_entries`).
+  An empty dictionary that gets only such keys loses its value, which wakes
+  a reader that does not require it to be valid (END-4).
   A list that drops a position and restores its empty value in one
   evaluation wakes its readers even when the position itself stays quiet.
   A write followed by a clear in one evaluation loses a value only if
