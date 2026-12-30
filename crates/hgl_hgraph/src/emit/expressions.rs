@@ -523,6 +523,7 @@ impl Emitter<'_> {
                     let Some(ty) = self.written_type(&value.ty, value.at) else {
                         return "0".to_string();
                     };
+                    let site = self.index_location(index);
                     let held = if self.refers(base) && !changes(index) {
                         "const auto&"
                     } else {
@@ -534,7 +535,7 @@ impl Emitter<'_> {
                     let list = names::temporary("list", self.temporary());
                     let at = names::temporary("index", self.temporary());
                     format!(
-                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return {}({list}, {at}); }}()",
+                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return {}({list}, {at}{site}); }}()",
                         element_read(of)
                     )
                 }
@@ -542,10 +543,11 @@ impl Emitter<'_> {
                     if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
                         return "0".to_string();
                     }
+                    let site = self.index_location(index);
                     let base = self.expression(scope, base);
                     let index = self.expression(scope, index);
                     scope.acted = true;
-                    format!("{}({base}, {index})", element_read(of))
+                    format!("{}({base}, {index}{site})", element_read(of))
                 }
                 // ERR-6: a dictionary's value for a key (`composites`).
                 Type::Dict { .. } => self.dict_read(scope, value, base, index),
@@ -856,6 +858,35 @@ impl Emitter<'_> {
                 format!("::{library}::require_non_null<{ty}>({value}, {place})")
             }
         }
+    }
+
+    /// ERR-17.3: an index can be on a different line from its base.
+    pub(super) fn index_location(&mut self, index: &Expr) -> String {
+        self.location_argument(index.at)
+    }
+
+    /// An optional location for runtime operations with a default site.
+    pub(super) fn location_argument(&mut self, at: Location) -> String {
+        if self.position.is_some() {
+            format!(", {}", self.source_location(at))
+        } else {
+            String::new()
+        }
+    }
+
+    /// ERR-17.3-5. Enter the operation only when it is evaluated. Core
+    /// inherits the external call, including across nested core calls.
+    pub(super) fn located_call(&mut self, at: Location, call: String) -> String {
+        if self.position.is_none() || self.program.core() == Some(self.module) {
+            return call;
+        }
+        let Some(line) = self.line_directive(at) else {
+            return call;
+        };
+        format!(
+            "[&]() -> decltype(auto) {{\n{line}const ::hglrt::CallSite call_site_{{::std::source_location::current()}}; return {call};\n{}\n}}()",
+            super::RESTORE
+        )
     }
 
     /// GEN-20g, ERR-12: check the receiver at lookup and keep its payload writable.

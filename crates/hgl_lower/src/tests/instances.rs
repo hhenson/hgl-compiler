@@ -501,7 +501,8 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             "struct Child : Base { y: i64 }\n",
             "operator pick_base<T>(value: T, other: T) -> i64\n",
             "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
-            "operator pick_any_result<R>(value: R) -> R\n",
+            "operator pick_any_result<R>(value: R) -> any
+",
             "impl const fn pick_any_result<T>(value: T) -> any => 1\n",
             "instantiate choose_member<i64>\n",
             "instantiate inspect_any<i64>\n",
@@ -1111,8 +1112,8 @@ fn deferred_comparisons_keep_the_required_box_read() {
     let program = program(&[(
         "m.hgl",
         r#"module m
-const fn missing() -> i64? => null
-const I: i64? = missing()
+const fn missing<T>() -> T? => null
+const I: i64? = missing<i64>()
 const LIFTED: any? = I
 const fn flag<const B: bool>() -> bool => B
 const fn forward<const X: any>() -> bool => flag<(X == 1)>()

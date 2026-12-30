@@ -435,6 +435,7 @@ impl Emitter<'_> {
             None => "void".to_string(),
         };
         let mut statements = String::new();
+        statements.push_str(&self.enter_body());
         if let Some(expectations) = expectations.filter(|lines| !lines.lines.is_empty()) {
             let names = names::LocalNames::with_parameters(
                 &local_names,
@@ -1253,15 +1254,7 @@ impl<'a> Printer<'a> {
                         Called::Named { name, graph }
                     }
                 };
-                return self.arguments(
-                    emitter,
-                    scope,
-                    call,
-                    wire.sequenced,
-                    called,
-                    demand,
-                    wire.gives.is_some(),
-                );
+                return self.arguments(emitter, scope, call, wire, called, demand);
             }
         };
         value.map(Ports::single)
@@ -1349,11 +1342,12 @@ impl<'a> Printer<'a> {
         emitter: &mut Emitter,
         scope: &mut Scope,
         call: &Call,
-        sequenced: bool,
+        wire: &Wire,
         called: Called,
         demand: Demand,
-        has_value_dest: bool,
     ) -> Option<Ports> {
+        let sequenced = wire.sequenced;
+        let has_value_dest = wire.gives.is_some();
         let mut written = vec![String::new(); call.inputs.len()];
         let routes = if scope.ref_ports.is_empty() && self.held.references.is_empty() {
             Default::default()
@@ -1374,7 +1368,16 @@ impl<'a> Printer<'a> {
             let is_split = routes.split_params.contains(&input.parameter);
             let is_forwarded = routes.forwarded.contains(&input.parameter);
             let mut split_ref = None;
-            let snapshot = sequenced && !self.holds(&input.from);
+            // ERR-17.3: finish a fallible configuration before entering the
+            // call, whose location would cover the argument's own.
+            let fallible = emitter.position.is_some()
+                && input.constant.is_some()
+                && match &input.from {
+                    Ok(Operand::Value { value, .. }) => emitter.may_fail_here(&value.value),
+                    Ok(Operand::Default { value, .. }) => super::calls::may_fail(&value.value),
+                    _ => false,
+                };
+            let snapshot = (sequenced || fallible) && !self.holds(&input.from);
             let argument = routes.arguments.get(input.parameter);
             let Ports { value, reference } =
                 self.supply_with_demand(emitter, scope, &input.from, argument);
@@ -1487,9 +1490,10 @@ impl<'a> Printer<'a> {
             }
         };
         if graph && emitter.position.is_some() {
-            written.push(emitter.source_location(call.site));
+            written.push(emitter.source_location(call.operation));
         }
-        let call_text = format!("{called}({})", written.join(", "));
+        let call_text =
+            emitter.located_call(call.operation, format!("{called}({})", written.join(", ")));
         if used_split && !routes.forwarded.is_empty() {
             // CTRL-1, FN-16: the form returns the value and the designation.
             let held = Self::hold(emitter, scope, "routes", "auto", call_text);

@@ -1,0 +1,21 @@
+module demo.expects
+errors { "order.floor" }
+const fn guarded<E>(value: i64, failure: E) -> result<i64, E>
+    expect value > 0 raises "order.floor"
+=> ok(value)
+const fn picked<const A: i64, const B: i64>(x: i64) -> i64
+    expect {
+        var hit = false
+        switch x {
+            case A: hit = true
+            case B: hit = true
+        }
+        hit
+    } raises "order.floor"
+=> x
+test bad_result {
+    assert is_ok(guarded(1, "x"))
+}
+test bad_labels {
+    assert picked<1, 1>(1) == 1
+}

@@ -134,6 +134,7 @@ impl Emitter<'_> {
         {
             return "0".to_string();
         }
+        let site = self.index_location(index);
         if self.held_read(base, index) {
             let Some(ty) = self.written_type(&value.ty, value.at) else {
                 return "0".to_string();
@@ -155,14 +156,14 @@ impl Emitter<'_> {
             let book = names::temporary("book", self.temporary());
             let key = names::temporary("key", self.temporary());
             return format!(
-                "[&]() -> {ty} {{ {held} {book} = {base}; const {key_type} {key} = {index}; return ::{}::entry_at({book}, {key}); }}()",
+                "[&]() -> {ty} {{ {held} {book} = {base}; const {key_type} {key} = {index}; return ::{}::entry_at({book}, {key}{site}); }}()",
                 runtime::NAMESPACE
             );
         }
         let base = self.expression(scope, base);
         let index = self.expression(scope, index);
         scope.acted = true;
-        format!("::{}::entry_at({base}, {index})", runtime::NAMESPACE)
+        format!("::{}::entry_at({base}, {index}{site})", runtime::NAMESPACE)
     }
 
     /// `book[key]` as a place (EXPR-3): "A key the dictionary has not is
@@ -185,6 +186,7 @@ impl Emitter<'_> {
         {
             return None;
         }
+        let site = self.index_location(index);
         let function = format!(
             "::{}::{}",
             runtime::NAMESPACE,
@@ -205,9 +207,9 @@ impl Emitter<'_> {
             scope
                 .before
                 .push(format!("const {key_type} {key} = {written};"));
-            return Some(format!("{function}({listed}, {key})"));
+            return Some(format!("{function}({listed}, {key}{site})"));
         }
-        Some(format!("{function}({listed}, {written})"))
+        Some(format!("{function}({listed}, {written}{site})"))
     }
 
     /// CTRL-12: bind a list or set member, or a dictionary entry, for one

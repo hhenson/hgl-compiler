@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <tuple>
 
@@ -181,7 +182,7 @@ template <>
 struct hgraph::native_bundle<st::EventRecord> {
     using schema = NominalBundle<"test.store", "EventRecord", false, BundleParents<>, BundleArguments<>,
                                  Field<"local", CivilDateTime>, Field<"period", Tenor>,
-                                 Field<"err", CanonicalError>>;
+                                 Field<"err", hglrt::error>>;
     static constexpr auto members = ::hglrt::fields<st::EventRecord>::members;
 };
 
@@ -336,18 +337,20 @@ TEST_CASE("a bundled struct with nested, optional, enum, float and list fields i
     CHECK(loaded_sparse == sparse);
     CHECK_FALSE(std::signbit(loaded_sparse.price));
 
-    // Temporal and canonical error scalar fields pack and unpack cleanly as a bundle.
-    const st::EventRecord event{
+    // Temporal and error scalar fields retain their data in a bundle (ERR-4).
+    st::EventRecord event{
         .local = hglrt::civil_datetime{hglrt::date{std::chrono::year{2026}, std::chrono::month{12},
                                                    std::chrono::day{6}},
                                        15, 30},
         .period = hglrt::tenor::months_days(0, 5),
         .err = hglrt::make_error("boom", "demo.boom"),
     };
+    event.err.place.where = std::source_location::current();
     hglrt::put_GlobalState_str_V(store, "event", event);
     REQUIRE(state.view().get("event").is_bundle());
     const st::EventRecord loaded_event = hglrt::get_GlobalState_str<st::EventRecord>(store, "event");
     CHECK(loaded_event == event);
+    CHECK(loaded_event.err.place.where.line() == event.err.place.where.line());
     CHECK(loaded_event.err.code == std::optional<std::string>{"demo.boom"});
 }
 

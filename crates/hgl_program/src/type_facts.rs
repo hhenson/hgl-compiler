@@ -90,6 +90,7 @@ pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) ->
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right, _)
         | ConstantValue::RangeLength(left, right) => nested(left) || nested(right),
+        ConstantValue::Choice(parts) => parts.iter().any(nested),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(nested),
         _ => matches(value),
     }
@@ -222,6 +223,8 @@ impl ConstantValue {
             {
                 alike(operand.compared(other_operand, floats))
             }
+            // The same guard over the same two values is one value.
+            (V::Choice(parts), V::Choice(other)) => alike(all(&parts[..], &other[..])),
             (
                 V::Binary(operator, left, right),
                 V::Binary(other_operator, other_left, other_right),
@@ -318,6 +321,7 @@ impl ConstantValue {
                 | V::BoxRead(..)
                 | V::Unary(..)
                 | V::Binary(..)
+                | V::Choice(..)
                 | V::Field(..)
                 | V::Entry(..)
                 | V::Octets { .. }
@@ -339,6 +343,7 @@ pub fn symbolic(value: &ConstantValue) -> bool {
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             symbolic(left) || symbolic(right)
         }
+        ConstantValue::Choice(parts) => parts.iter().any(symbolic),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
         _ => false,
     }
@@ -514,6 +519,7 @@ impl ConstantValue {
             | V::BoxRead(..)
             | V::Unary(..)
             | V::Binary(..)
+            | V::Choice(..)
             | V::Field(..)
             | V::Entry(..)
             | V::Octets { .. }
@@ -665,6 +671,7 @@ impl ConstantValue {
             | ConstantValue::RangeLength(left, right) => {
                 left.names_where(named) || right.names_where(named)
             }
+            ConstantValue::Choice(parts) => parts.iter().any(|value| value.names_where(named)),
             ConstantValue::List(values) | ConstantValue::Tuple(values) => {
                 values.iter().any(|value| value.names_where(named))
             }

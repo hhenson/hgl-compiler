@@ -21,7 +21,9 @@ use crate::hir::TypePackArgument;
 use crate::program::{Binding, Declaration};
 use crate::substitution::{EqualConstants, Equalities};
 use crate::type_facts::mentions_any;
-use crate::types::{Argument, ConstantValue, GenericKind, GenericParameter, Scalar, Type};
+use crate::types::{
+    Argument, ConstantValue, GenericKind, GenericParameter, NamedKind, Scalar, Type,
+};
 use crate::values::{SourceUse, Typer};
 
 /// The arguments available to a positive quantifier during one
@@ -570,9 +572,15 @@ impl Typer<'_> {
             Some(_) => return None,
             None => self.typed_value(left.view(), None).ok()?.ty()?.clone(),
         };
+        // TYPE-7: two members of one enum are equal where they are the same
+        // member.
         if !matches!(
             ty,
             Type::Scalar(Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration)
+                | Type::Named {
+                    kind: NamedKind::Enum,
+                    ..
+                }
         ) {
             return None;
         }

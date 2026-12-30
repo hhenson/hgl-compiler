@@ -245,6 +245,153 @@ fn optional_boxes_keep_their_contents_in_constant_equality() {
     );
 }
 
+/// Functions that give, forward and choose boxes, and a comparison's result
+/// as a type. A case starts on line 28.
+const COMPUTED_BOXES: &str = "\
+struct Flag<const X: bool> { v: i64 }
+const NO_I: i64? = null
+const NO_S: str? = null
+const fn yes() -> bool => true
+const fn one() -> any => 1
+const fn point() -> any => 1.0
+const fn pass(x: any) -> any => x
+const fn local(x: any) -> any {
+    let y: any = x
+    let z = y
+    return z
+}
+const fn nested(x: any, y: any) -> any {
+    let z: any = pass(y)
+    return pass(x)
+}
+const fn lift(x: any) -> any? => x
+const fn absent() -> any? => null
+const fn defaulted(x: any = one()) -> any => x
+const fn same(x: any, y: any) -> bool => x == y
+const fn pick(first: bool) -> any {
+    if first { return 1 }
+    return 1.0
+}
+const YES: any = yes()
+const TRUE: any = true
+";
+
+/// TYPE-8, UNIT-13: a box that a value function computes keeps the type it
+/// holds, through its parameters, its `let`s and its result, as a literal's
+/// does.
+#[test]
+fn a_computed_box_keeps_the_type_it_holds() {
+    let holds = |declared: &str, comparison: &str, result: bool| {
+        let text = format!(
+            "{COMPUTED_BOXES}{declared}\n\
+             const fn check(x: Flag<({comparison})>) -> Flag<{result}> => x\n"
+        );
+        expect(&text, &[]);
+    };
+    holds("", "YES == TRUE", true);
+    for made in [
+        "one()",
+        "pass(1)",
+        "pass(one())",
+        "local(1)",
+        "local(pass(1))",
+        "nested(1, 1.0)",
+        "defaulted()",
+        "pick(true)",
+        "if yes() { 1 } else { 1.0 }",
+    ] {
+        let declared = format!(
+            "const A: any = {made}\nconst ALIAS: any = A\nconst I: any = 1\nconst F: any = 1.0"
+        );
+        holds(&declared, "A == I", true);
+        holds(&declared, "ALIAS == I", true);
+        holds(&declared, "A != F", true);
+        holds(&declared, "ALIAS == F", false);
+    }
+    // Two computed boxes, and one compared inside a function.
+    holds(
+        "const A: any = one()\nconst B: any = point()",
+        "A == B",
+        false,
+    );
+    holds("const R: bool = same(1, one())", "R", true);
+    holds("const R: bool = same(1, 1.0)", "R", false);
+    holds("const R: bool = same(local(1), pass(1.0))", "R", false);
+}
+
+/// TYPE-8, TYPE-14: a computed box of a typed null differs from an absent
+/// one, and from a null of another type.
+#[test]
+fn a_computed_optional_box_keeps_its_contents() {
+    expect(
+        &format!(
+            "{COMPUTED_BOXES}\
+             const I: any? = lift(NO_I)\n\
+             const S: any? = lift(NO_S)\n\
+             const BOX: any = NO_I\n\
+             const LITERAL: any? = BOX\n\
+             const ABSENT: any? = absent()\n\
+             const fn a(x: Flag<(I == LITERAL)>) -> Flag<true> => x\n\
+             const fn b(x: Flag<(I == S)>) -> Flag<false> => x\n\
+             const fn c(x: Flag<(I == ABSENT)>) -> Flag<false> => x\n\
+             const fn d(x: Flag<(ABSENT == null)>) -> Flag<true> => x\n"
+        ),
+        &[],
+    );
+}
+
+/// ERR-12, UNIT-13: an absent box that a function gives fails where a
+/// required one reads it, a parameter of a function that is followed too.
+#[test]
+fn a_computed_absent_box_fails_at_a_required_one() {
+    expect(
+        &format!(
+            "{COMPUTED_BOXES}\
+             const A: any = absent()\n\
+             const B: any = pass(absent())\n\
+             const C: any? = absent()\n"
+        ),
+        &["28 constant.failure", "29 constant.failure"],
+    );
+}
+
+/// TYPE-8, GEN-7l: a choice that an instance makes between two boxes has the
+/// type both hold. Where they hold two, no comparison of it is known.
+#[test]
+fn a_choice_of_boxes_compares_only_where_both_hold_one_type() {
+    let case = |otherwise: &str| {
+        let checked = module(&format!(
+            "{COMPUTED_BOXES}\
+             const fn take<const X: bool>() -> bool => X\n\
+             const fn a<const N: i64>() -> bool =>\n\
+             take<same(if N > 0 {{ 1 }} else {{ {otherwise} }}, 1.0)>()\n"
+        ));
+        found(&checked)
+    };
+    assert_eq!(case("2"), Vec::<String>::new());
+    assert_eq!(case("2.0"), ["30 generic.argument_constant"]);
+}
+
+/// TYPE-8, GEN-8: a choice can still swap two typed nulls. A list
+/// preserves both payload types and a parameter names one box.
+#[test]
+fn boxes_of_unknown_types_are_equal_only_where_they_are_one() {
+    expect(
+        &format!(
+            "{COMPUTED_BOXES}\
+             const I: any = NO_I\n\
+             const S: any = NO_S\n\
+             const XS: list<any> = [NO_I, NO_S]\n\
+             const fn take<const X: bool>() -> bool => X\n\
+             const fn swapped<const N: i64>() -> bool =>\n\
+             take<same(if N > 0 {{ I }} else {{ S }}, if N > 0 {{ S }} else {{ I }})>()\n\
+             const fn entries(x: Flag<(XS[0] == XS[1])>) -> Flag<false> => x\n\
+             const fn itself<const N: any>(x: Flag<(N == N)>) -> Flag<(N == N)> => x\n"
+        ),
+        &["33 generic.argument_constant"],
+    );
+}
+
 /// UNIT-13: "How a constant is written is kept with it, for diagnostics
 /// ... and is never compared: a constant has one value however it is
 /// written." TYPE-18, FMT-5: a message names each type by its canonical
@@ -526,16 +673,15 @@ fn boxing_cannot_change_a_collection_or_type_a_bare_null() {
     );
 }
 
-/// TYPE-14, EXPR-6: the two calls may both be absent. Their payload
+/// TYPE-14, EXPR-6: the two generic calls may both be absent. Their payload
 /// types cannot settle the comparison before the calls run.
 #[test]
 fn lifted_calls_have_unresolved_presence() {
     let checked = module(concat!(
         "struct Flag<const X: bool> { v: i64 }\n",
-        "const fn number() -> i64? => null\n",
-        "const fn text_value() -> str? => null\n",
-        "const I: i64? = number()\n",
-        "const S: str? = text_value()\n",
+        "const fn missing<T>() -> T? => null\n",
+        "const I: i64? = missing<i64>()\n",
+        "const S: str? = missing<str>()\n",
         "const A: any? = I\n",
         "const B: any? = S\n",
         "const fn probe(x: Flag<(A == B)>) -> i64 => x.v\n",
@@ -623,8 +769,8 @@ fn deferred_entries_keep_fitted_dictionary_keys() {
 #[test]
 fn nested_boxes_keep_declared_keys() {
     let keys = probe_keys(concat!(
-        "const fn make_optional() -> i64? => 7\n",
-        "const CALLED: i64? = make_optional()\n",
+        "const fn make_optional<const N: i64>() -> i64? => N\n",
+        "const CALLED: i64? = make_optional<7>()\n",
         "struct Batch<const XS: list<any>> { v: i64 }\n",
         "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
         "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
@@ -642,9 +788,9 @@ fn present_boxes_survive_optional_round_trips() {
     expect(
         concat!(
             "struct Tag<const N: any> { v: i64 }\n",
-            "const fn make_box() -> any => 3\n",
+            "const fn make_box<const N: i64>() -> any => N\n",
             "const fn missing() -> i64? => null\n",
-            "const BOX: any = make_box()\n",
+            "const BOX: any = make_box<3>()\n",
             "const AGAIN: any? = BOX\n",
             "const NONE: i64? = missing()\n",
             "const WHOLE: any = NONE\n",
@@ -666,9 +812,9 @@ fn projected_boxes_keep_their_instance_after_lifting() {
         concat!(
             "struct Tag<const N: any> { v: i64 }\n",
             "struct Record { n: i64 }\n",
-            "const fn numbers() -> list<i64> => [3]\n",
+            "const fn numbers<const N: i64>() -> list<i64> => [N]\n",
             "const fn make_record() -> Record => Record(n: 3)\n",
-            "const NS: list<i64> = numbers()\n",
+            "const NS: list<i64> = numbers<3>()\n",
             "const R: Record = make_record()\n",
             "const A: any = NS[0]\n",
             "const B: any = R.n\n",
@@ -695,9 +841,9 @@ fn already_boxed_projections_keep_their_instance() {
             "struct Tag<const X: any> { v: i64 }\n",
             "struct Holder { v: any }\n",
             "const fn holder() -> Holder => Holder(v: 1)\n",
-            "const fn items() -> list<any> => [1]\n",
+            "const fn items<const N: i64>() -> list<any> => [N]\n",
             "const H: Holder = holder()\n",
-            "const XS: list<any> = items()\n",
+            "const XS: list<any> = items<1>()\n",
             "const VIA: list<any?> = [H.v, XS[0]]\n",
             "const fn from_field(x: Tag<VIA[0]>) -> Tag<H.v> => x\n",
             "const fn from_entry(x: Tag<VIA[1]>) -> Tag<XS[0]> => x\n",
