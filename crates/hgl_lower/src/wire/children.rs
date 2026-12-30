@@ -57,6 +57,9 @@ pub enum Selector {
     Entry {
         /// The connection supplying the key, including an FN-3 constant.
         key: Result<Operand, Unwritten>,
+        /// GEN-21a.2: the type of that connection. A key that is an ordinary
+        /// value is given whole, as an atomic.
+        key_ty: Type,
         /// The key's own source location.
         at: Location,
         /// The fields and tuple positions read of the entry's value,
@@ -391,8 +394,14 @@ impl Builder<'_, '_> {
                 bind_expression(&mut self.bound, base);
             }
             order.include(index);
+            let key_ty = if self.is_connection_expr(index) {
+                index.ty.clone()
+            } else {
+                Type::atomic(index.ty.clone())
+            };
             let by = Selector::Entry {
-                key: self.connection(index, &index.ty),
+                key: self.connection(index, &key_ty),
+                key_ty,
                 at: index.at,
                 path,
                 ty: value.ty.clone(),

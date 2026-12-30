@@ -848,6 +848,7 @@ impl<'a> Printer<'a> {
                 at: from,
                 path,
                 ty,
+                ..
             } => {
                 let path: String = path.iter().map(|index| format!(".{index}")).collect();
                 format!(

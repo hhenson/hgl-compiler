@@ -9,6 +9,7 @@ use hgl_lower::wire::shape::IndexSource;
 use hgl_lower::wire::{Follow, Member, Operand, Parts, Position, Selector, Unwritten, Wire};
 
 use super::{Emitter, Printer, Scope, WIRING, reasons, runtime};
+use crate::emit::given::Given;
 use crate::emit::lists::fixed_list;
 
 /// GEN-21e: where a part is in the connection an assignment rebinds.
@@ -143,12 +144,27 @@ impl Printer<'_> {
             // reads the entry, or a part of it, as the whole or the key ticks.
             Selector::Entry {
                 key,
+                key_ty,
                 at: key_at,
                 path,
                 ty,
             } => {
-                // TIME-9a: a node's result does not carry the struct of a value.
-                if emitter.keeps_given(ty) || emitter.temporal_schema_of(parent).is_none() {
+                // TIME-9a.2: a key that is a plain abstract struct is read
+                // whole, as a lifted call reads one.
+                let given = if emitter.plain_abstract(key_ty) {
+                    Given::Whole
+                } else {
+                    Given::AsDeclared
+                };
+                // TIME-9a: a node's result does not carry the struct of a
+                // value, and a key with such a struct inside has no whole
+                // value. TYPE-14: the form of a part that may be left out has
+                // no place for the null that the value read can hold.
+                if emitter.keeps_given(ty)
+                    || (given == Given::AsDeclared && emitter.keeps_given(key_ty))
+                    || ty.omission_removed() != ty
+                    || emitter.temporal_schema_of(parent).is_none()
+                {
                     return emitter.missing_reason(at, &WIRE_CHILD);
                 }
                 let Some(schema) = emitter.temporal_schema(ty, at) else {
@@ -159,6 +175,7 @@ impl Printer<'_> {
                     port = Self::hold(emitter, scope, "dictionary", "auto", port);
                 }
                 let key = self.supply(emitter, scope, key);
+                let key = given.wired(emitter, key, *key_at);
                 let site = emitter.location_argument(*key_at);
                 let path: Vec<_> = path.iter().map(ToString::to_string).collect();
                 return format!(

@@ -231,8 +231,10 @@ hgraph: partial
   the dictionary or the key ticks (`hglrt::atomic_entry`, #4514). A key that is not there
   fails with `value.missing_key` (ERR-6). Left: an entry kept as a connection, as by a
   `let`, where its struct has no temporal form: one with no parent and a field of type
-  `atomic<S?>` (#4542); and an entry with a plain abstract struct in it (TIME-9a). Tests:
-  `demo.atomic_entries`.
+  `atomic<S?>` (#4542); an entry with a plain abstract struct in it (TIME-9a); a key
+  with one inside it, as in a tuple, where a key that is one is read whole
+  (`hglrt::whole_port`, TIME-9a.2); and a part whose `?` only says that it may be left
+  out, `atomic<Quote>?` (TYPE-14). Tests: `demo.atomic_entries`, `emit/elements.rs`.
 - Ordinary list reads and fixed-list child selections count a negative index
   from the end. An ordinary list read or a live fixed-list index outside its
   bounds fails with `value.index_out_of_range`.
