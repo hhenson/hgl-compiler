@@ -51,9 +51,10 @@
 - Also run `cargo run -p hgl_build_tool -- check-source-lists` and the cases
   named in the issue before each Ready. The source checks need no Git store.
   Report unavailable checks and unrelated failures in Ready.
-- An author who may not build or test does not run the checks of the two rules
-  above. A pass of the release tests on the exact version counts in their place:
-  its `check-lists` step runs the checks of `check-source-lists` (#3449).
+- For an author who may not build or test, a pass of the release tests on the
+  exact version counts as the tests of each changed crate and as
+  `check-source-lists`: its `check-lists` step runs the same checks (#3449).
+  Ready still accounts for each case named in the issue that this run leaves out.
 - Before saying a change can join a train, run
   `cargo run -p hgl_build_tool -- check-lists`: every check of a hand-kept
   count or list (#2694). Name a new such check in

@@ -1473,6 +1473,33 @@ test t {
     );
 }
 
+/// GEN-39c, GEN-40: what each run chooses for a mesh or a dispatch is no
+/// unknown of a body. One with no more than such a call is not printed among
+/// the services, and a program with no more has none to print.
+#[test]
+fn a_choice_of_each_run_is_not_printed_as_unknown() {
+    let choices = "mesh price(id: str) -> result<f64, error> => ok(1.0)
+fn read(o: result<f64, error>) -> f64 { when valid(o) { return 1.0 } }
+fn asks(s: str) -> f64 => read(price(s))
+abstract struct Shape { id: str }
+struct Round : Shape {}
+dispatch worth(what: atomic<Shape>) -> f64
+impl fn worth(what: atomic<Round>) -> f64 => 1.0
+fn weighs(what: atomic<Shape>) -> f64 => worth(what)
+";
+    let dump = dumped(&format!("{UNREAD}{choices}"));
+    assert!(section(&dump, "deep").is_some(), "{dump}");
+    for name in ["asks", "weighs"] {
+        assert!(section(&dump, name).is_none(), "{name}: {dump}");
+    }
+
+    let text = format!("module m\n{choices}");
+    planned(&[("m.hgl", &text)], |lowered| {
+        let printed = crate::print::lowered(lowered);
+        assert!(!printed.contains("=== services"), "{printed}");
+    });
+}
+
 /// MESH-8 item 3, SVC-11 item 7. An instance that cannot be made
 /// leaves a service call unknown even when only a candidate makes it.
 #[test]

@@ -57,17 +57,22 @@ pub(super) fn services(out: &mut String, lowered: &Lowered) {
 /// depth: one of [`Sites::unread`] or [`Sites::unmade`]. What each run
 /// chooses for a mesh or a dispatch is not among what is unknown here.
 fn unknown(services: &Services) -> BTreeSet<BodyId> {
+    let mut waiting: Vec<BodyId> = services
+        .bodies()
+        .filter(|(_, sites)| !sites.unread.is_empty() || !sites.unmade.is_empty())
+        .map(|(body, _)| body)
+        .collect();
+    let mut unknown = BTreeSet::new();
+    // Nearly every program has none, and then who calls whom says nothing.
+    if waiting.is_empty() {
+        return unknown;
+    }
     let mut callers: BTreeMap<BodyId, Vec<BodyId>> = BTreeMap::new();
-    let mut waiting = Vec::new();
     for (body, sites) in services.bodies() {
         for call in &sites.calls {
             callers.entry(call.body).or_default().push(body);
         }
-        if !sites.unread.is_empty() || !sites.unmade.is_empty() {
-            waiting.push(body);
-        }
     }
-    let mut unknown = BTreeSet::new();
     while let Some(body) = waiting.pop() {
         if unknown.insert(body) {
             waiting.extend(callers.get(&body).into_iter().flatten());
