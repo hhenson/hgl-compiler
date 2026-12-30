@@ -36,11 +36,20 @@ expected output.
    Each command runs with the built `hgl`, in a copy of the source
    directory: the checkout is not written.
 
+   A line containing only `...` stands for zero or more whole lines of
+   output. The lines shown still match in order, and the exit status is
+   checked separately. For an example's `hgl test` run, show the first
+   few cases, including a passing executable case, then use `...` to
+   omit the remaining cases and the totals.
+
    An example's README leaves out the line number of a rejection case, which
    `hgl test` prints: it shows `FILE NAME` for `FILE:LINE NAME`, as in
    `passed   rejection   ./generic_stats.hgl const fn mixed_currencies`. So
    moving a declaration changes no README. Release notes show the output
    exactly, line numbers included.
+
+   This transcript shows the exit status and summary when no target is
+   given.
 
    ````markdown
    ```console

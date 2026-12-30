@@ -480,19 +480,7 @@ From this directory, run the tests on the hgraph target:
 $ hgl test . --target hgraph
 passed   rejection   ./order_validation.hgl const fn trial_size
 passed   executable  examples.order_validation::a_refusal_is_a_value
-passed   executable  examples.order_validation::outcomes_are_published_as_data
-passed   executable  examples.order_validation::a_nullable_read_publishes_null
-passed   executable  examples.order_validation::an_acknowledgement_publishes_empty_tuple_or_null
-passed   executable  examples.order_validation::a_filter_keeps_one_side
-passed   executable  examples.order_validation::an_unknown_instrument_fails_the_run
-passed   executable  examples.order_validation::an_expect_line_fails_the_call
-passed   executable  examples.order_validation::each_instance_checks_its_line
-passed   executable  examples.order_validation::a_policy_combines_two_checks
-passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
-passed   executable  examples.order_validation::a_capture_reports_each_refusal
-passed   executable  examples.order_validation::a_capture_reads_both_sides_together
-rejection cases: 1 passed, 0 failed
-executable cases: 12 passed, 0 failed, 0 not run
+...
 ```
 
 Run the intake application. Each publication is printed with its time

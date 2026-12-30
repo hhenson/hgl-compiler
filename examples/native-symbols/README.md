@@ -86,9 +86,7 @@ provider still compiles with its own header first.
 $ hgl test --target hgraph
 passed   executable  examples.native_symbols::a_symbol_is_trimmed_and_folded
 passed   executable  examples.native_symbols::only_a_symbol_is_published
-passed   executable  examples.native_symbols::two_spellings_are_one_key
-rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+...
 ```
 
 [natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md

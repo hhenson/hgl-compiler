@@ -339,14 +339,7 @@ From this directory, run the tests on the hgraph target:
 $ hgl test . --target hgraph
 passed   executable  examples.backtest_and_live::a_skew_moves_a_price
 passed   executable  examples.backtest_and_live::the_blotter_stamps_each_price_with_venue_and_time
-passed   executable  examples.backtest_and_live::a_run_length_cuts_off_ticks_at_the_end
-passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_the_run
-passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
-passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
-passed   executable  examples.backtest_and_live::the_desk_keeps_londons_hours
-passed   executable  examples.backtest_and_live::the_desk_is_open_in_londons_hours
-rejection cases: 0 passed, 0 failed
-executable cases: 8 passed, 0 failed, 0 not run
+...
 ```
 
 `--integration` adds the integration test, which takes about a second of
@@ -356,15 +349,9 @@ the host clock:
 $ hgl test . --target hgraph --integration
 passed   executable  examples.backtest_and_live::a_skew_moves_a_price
 passed   executable  examples.backtest_and_live::the_blotter_stamps_each_price_with_venue_and_time
-passed   executable  examples.backtest_and_live::a_run_length_cuts_off_ticks_at_the_end
-passed   executable  examples.backtest_and_live::a_heartbeat_lasts_as_long_as_the_run
-passed   executable  examples.backtest_and_live::an_empty_store_fails_at_start
-passed   executable  examples.backtest_and_live::a_selected_quote_reads_the_run_store
-passed   executable  examples.backtest_and_live::the_desk_keeps_londons_hours
-passed   executable  examples.backtest_and_live::the_desk_is_open_in_londons_hours
+...
 passed   executable  examples.backtest_and_live::the_session_quotes_on_the_host_clock
-rejection cases: 0 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+...
 ```
 
 `debug_print` ([DBG-1][core-debugging]) helps while a strategy is written,

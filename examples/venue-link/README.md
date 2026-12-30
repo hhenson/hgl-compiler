@@ -98,13 +98,7 @@ only ([SVC-28][services]), so its tests are integration tests.
 $ hgl test --integration-only --target hgraph
 passed   executable  examples.venue_book::changes_of_different_symbols_arrive_together
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
-passed   executable  examples.venue_link::a_venue_may_be_held_to_one_quote_at_a_time
-passed   executable  examples.venue_link::the_link_says_how_it_is
-passed   executable  examples.venue_link::max_ahead_of_zero_fails_at_start
-passed   executable  examples.venue_link::negative_max_ahead_fails_at_start
-passed   executable  examples.venue_link::max_ahead_past_the_limit_fails_at_start
-rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+...
 ```
 
 The application prints each midpoint with the instant it was published,

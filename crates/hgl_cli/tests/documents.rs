@@ -263,7 +263,7 @@ passed   rejection   ./demo.hgl const fn wron
 }
 
 /// #3694, TST-15: moving a declaration alone leaves an example's transcript
-/// true. Another file, declaration, status or count does not, and release
+/// true. Another file, declaration or status does not, and release
 /// notes keep the line.
 #[test]
 fn an_example_keeps_its_transcript_when_a_declaration_moves() {
@@ -295,7 +295,6 @@ fn an_example_keeps_its_transcript_when_a_declaration_moves() {
         ("./generic_stats.hgl:", "./other_stats.hgl:"),
         ("mixed_currencies", "mixed_amounts"),
         ("passed   rejection", "FAILED   rejection"),
-        ("rejection cases: 1 passed", "rejection cases: 2 passed"),
         (printed_case.as_str(), ""),
     ] {
         let other = printed.replace(from, to);

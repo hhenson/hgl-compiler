@@ -305,16 +305,7 @@ From this directory, run the tests on the hgraph target:
 $ hgl test . --target hgraph
 passed   executable  examples.rolling_average::the_count_starts_when_the_window_is_ready
 passed   executable  examples.rolling_average::a_missing_price_takes_its_place_in_the_window
-passed   executable  examples.rolling_average::an_operators_window_is_averaged
-passed   executable  examples.rolling_average::the_average_waits_for_two_readings
-passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
-passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_oldest
-passed   executable  examples.rolling_average::the_reader_says_how_many_readings_count
-passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
-passed   executable  examples.rolling_average::each_sensor_warms_up_independently
-passed   executable  examples.rolling_average::a_call_writes_the_sizes_of_its_window
-rejection cases: 0 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+...
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts
