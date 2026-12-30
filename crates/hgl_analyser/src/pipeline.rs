@@ -213,15 +213,11 @@ impl ResolvedCore {
         if module.files.len() != store.files.len() {
             return None;
         }
-        // Freeze before reading signatures. Only declaration indices survive
-        // the isolated GEN-6h search.
-        let scope = CoreScope::freeze(module.clone())?;
-        let selected = program.body_tree.clone();
-        prepare_signatures(&mut program, &mut diagnostics, false);
+        let ties = values::CoreTies::build(&program);
         Some(Self {
-            scope,
-            ties: values::CoreTies::build(&program, &diagnostics),
-            selected,
+            scope: CoreScope::freeze(program.modules.pop()?)?,
+            ties,
+            selected: program.body_tree,
         })
     }
 
@@ -371,6 +367,26 @@ fn analyse_store(
     program
 }
 
+/// GEN-6h, UNIT-11: the fast path relies on this exact embedded bundle.
+/// Use the ordinary signature passes and search every eligible pair.
+#[test]
+fn embedded_core_has_no_ties() {
+    use hgl_driver::source::CoreBase;
+
+    let mut sources = hgl_source::SourceMap::new();
+    let files = CoreBase::shared().unwrap().attach(&mut sources);
+    assert_eq!(files.len(), crate::CORE_FILES.len());
+    assert!(files.iter().enumerate().all(|(i, f)| f.shares_core_at(i)));
+    let store = body::build(&files);
+    let omitted: Vec<_> = files.iter().map(|file| file.omit.as_slice()).collect();
+    let mut diagnostics = Diagnostics::new();
+    let (mut program, _) = resolve_store(&store, &omitted, &[], None, &mut diagnostics);
+    assert_eq!(program.modules.len(), 1);
+    assert_eq!(program.core(), Some(0));
+    prepare_signatures(&mut program, &mut diagnostics, false);
+    values::CoreTies::assert_no_ties(&program, &diagnostics);
+}
+
 /// UNIT-11, TST-13: exercise the process cache itself. Output equality
 /// alone would also pass if every check took the fallback.
 #[test]
@@ -385,16 +401,17 @@ fn resolved_core_requires_all_unchanged_inputs() {
         parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
             .unwrap()
             .files;
+    values::take_core_searches();
     let start = std::time::Instant::now();
     let (mut first, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
     let cold = start.elapsed();
+    assert!(values::take_core_searches().is_empty());
     let frozen = checks.core.expect("silent core resolved in isolation");
     let index = frozen.position(&first).unwrap();
     first.modules[index].scope.clear();
     drop(first);
     drop(checks);
 
-    values::take_core_searches();
     let start = std::time::Instant::now();
     let (second, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
     let warm = start.elapsed();
@@ -430,7 +447,7 @@ fn resolved_core_requires_all_unchanged_inputs() {
 }
 
 /// GEN-6h, GEN-16, TST-1: an enum and a test candidate each enable a
-/// different warning. A third, unconditional tie moves with core (UNIT-11).
+/// different warning. A direct extension creates another tie (UNIT-11).
 #[test]
 fn core_ties_follow_witnesses_and_requirements() {
     use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
@@ -445,12 +462,11 @@ fn core_ties_follow_witnesses_and_requirements() {
         impl const fn pick(x: i64) -> i64 => 1\n\
         export operator narrow<A, B>(a: A, b: B) -> i64\n\
         impl const fn narrow<B>(a: i64, b: B) -> i64 => 1\n\
-        impl const fn narrow<A>(a: A, b: i64) -> i64 => 2\n\
         export operator amb<A, B>(a: A, b: B) -> i64\n\
         impl const fn amb<B>(a: i64, b: B) -> i64 => 1\n\
-        impl const fn amb<A>(a: A, b: i64) -> i64 => 2\n";
+        impl const fn amb<B>(a: str, b: B) -> i64 => 2\n";
     let user = b"module aaa\n\
-        impl const fn narrow(a: i64, b: i64) -> i64 => 3\n\
+        impl const fn narrow<A>(a: A, b: i64) -> i64 => 3\n\
         enum Side { buy, sell }\n\
         test local {\n\
         impl const fn helper(value: i64) -> i64 => value\n\

@@ -31,8 +31,7 @@ use crate::values::fit::{open, whole};
 use crate::values::operands::default_at;
 use crate::values::operands::written_null;
 use crate::values::requests::{from_place, public_inputs};
-use crate::values::requirements::intersect_results;
-use crate::values::selection::WitnessKinds;
+use crate::values::requirements::{intersect_results, named_operator};
 use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
 use crate::values::{Candidate, Typer};
@@ -105,7 +104,7 @@ impl<'a> Search<'a> {
         })
     }
 
-    fn run(&self, scope: Option<TestCandidateScope>, ties: &mut Ties) -> WitnessKinds {
+    fn run(&self, scope: Option<TestCandidateScope>, ties: &mut Ties) {
         let visible: Vec<_> = self
             .candidates
             .iter()
@@ -113,7 +112,7 @@ impl<'a> Search<'a> {
             .filter(|&candidate| candidate_visible(self.program, scope, candidate))
             .collect();
         if visible.len() < 2 {
-            return WitnessKinds::default();
+            return;
         }
         witness_ties(
             self.program,
@@ -135,54 +134,72 @@ fn candidate_visible(
     TestCandidateScope::sees(program, scope, module, item)
 }
 
-/// GEN-6h answers for the isolated UNIT-11 bundle. Module indices move
-/// when user modules sort before core, but declaration indices do not.
+/// GEN-16 dependencies of the pinned UNIT-11 bundle. Its declaration
+/// indices stay fixed when user modules sort before core.
 #[derive(Default)]
 pub(crate) struct CoreTies {
-    answers: BTreeMap<usize, Answer>,
     dependents: BTreeMap<usize, BTreeSet<usize>>,
 }
 
-struct Answer {
-    pairs: Ties,
-    named: WitnessKinds,
-}
-
 impl CoreTies {
-    /// Search the production candidates once, before any user extensions.
-    pub(crate) fn build(program: &Program, diagnostics: &Diagnostics) -> Self {
+    /// Resolution has bound the constraint calls and candidate owners.
+    /// Even an operator with one candidate can carry a dependency.
+    pub(crate) fn build(program: &Program) -> Self {
         let mut cache = Self::default();
-        let unit = &program.modules[0];
-        for ((module, declaration), candidates) in grouped(program, false) {
-            let operator = &unit.declarations[declaration];
-            // GEN-16: even a single candidate can carry a dependency on
-            // another operator. Include negated and alternative conditions.
-            for item in std::iter::once(operator)
-                .chain(candidates.iter().map(|&(_, i, _)| &unit.declarations[i]))
-            {
-                if let Some(condition) = item.written_condition(program) {
-                    for node in condition.operations() {
-                        if let Some(required) =
-                            crate::values::requirements::named_operator(program, &node)
-                        {
-                            cache
-                                .dependents
-                                .entry(required.declaration)
-                                .or_default()
-                                .insert(declaration);
-                        }
-                    }
+        for (index, item) in program.modules[0].declarations.iter().enumerate() {
+            let declaration = match item.kind {
+                DeclarationKind::Operator => index,
+                kind => match kind.candidate() {
+                    Some((_, Some(operator))) => operator.declaration,
+                    _ => continue,
+                },
+            };
+            let Some(condition) = item.written_condition(program) else {
+                continue;
+            };
+            // Include negated and alternative conditions.
+            for node in condition.operations() {
+                if let Some(required) = named_operator(program, &node) {
+                    cache
+                        .dependents
+                        .entry(required.declaration)
+                        .or_default()
+                        .insert(declaration);
                 }
             }
-            let key = (module, declaration);
+        }
+        cache
+    }
+
+    /// GEN-6h: prove the empty answer before warning suppression. A new
+    /// tie in the pinned bundle must identify both declarations.
+    #[cfg(test)]
+    pub(crate) fn assert_no_ties(program: &Program, diagnostics: &Diagnostics) {
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+        let unit = &program.modules[0];
+        let mut searched = 0;
+        for (key, candidates) in grouped(program, false) {
             let Some(search) = Search::eligible(program, diagnostics, key, candidates) else {
                 continue;
             };
+            searched += 1;
             let mut pairs = Ties::new();
-            let named = search.run(None, &mut pairs);
-            cache.answers.insert(declaration, Answer { pairs, named });
+            search.run(None, &mut pairs);
+            for ((_, left), others) in pairs {
+                if let Some(&(_, right)) = others.first() {
+                    let location = |i: usize| {
+                        let at = unit.declarations[i].at;
+                        let file = program.source(at.file).unwrap();
+                        format!("{}:{}", file.name(), file.line_number(at.span.start))
+                    };
+                    let name = &unit.declarations[left].name;
+                    let first = location(left);
+                    let second = location(right);
+                    panic!("core candidates of {name} tie at {first} and {second}");
+                }
+            }
         }
-        cache
+        assert!(searched > 0);
     }
 
     // GEN-19, GEN-19d through GEN-19f reserve specific reads for core.
@@ -214,16 +231,6 @@ impl CoreTies {
             }
         }
         affected
-    }
-}
-
-impl Answer {
-    fn replay(&self, module: usize, ties: &mut Ties) {
-        for (&(_, candidate), others) in &self.pairs {
-            ties.entry((module, candidate))
-                .or_default()
-                .extend(others.iter().map(|&(_, other)| (module, other)));
-        }
     }
 }
 
@@ -263,9 +270,7 @@ pub(super) fn check(
             continue;
         };
         let operator = &program.modules[module].declarations[declaration];
-        let answer = cache
-            .filter(|_| Some(module) == core)
-            .and_then(|cache| cache.answers.get(&declaration));
+        let embedded = cache.is_some() && Some(module) == core;
         let mut ties = Ties::new();
         for &(scope, ref uses, ref affected) in &views {
             if let (Some(test), Some(uses)) = (scope, uses)
@@ -274,14 +279,17 @@ pub(super) fn check(
             {
                 continue;
             }
-            if let Some(answer) = answer
+            // embedded_core_has_no_ties proves the GEN-6h answer for
+            // unchanged views. Only a public requirement can reach
+            // visible_named_types through public_requirement_holds.
+            if embedded
                 && !affected.contains(&declaration)
-                && !extra_named_types(program, search.operator, scope, answer.named)
+                && (operator.requirement(program).is_none()
+                    || !extra_named_types(program, search.operator, scope))
             {
-                answer.replay(module, &mut ties);
-            } else {
-                search.run(scope, &mut ties);
+                continue;
             }
+            search.run(scope, &mut ties);
         }
 
         for (candidate, others) in ties {
@@ -351,24 +359,14 @@ fn visible_named_declarations(
         })
 }
 
-/// Only a search that reached visible_named_types can acquire a new fallback.
+/// A public generic parameter may gain a witness from another module.
 fn extra_named_types(
     program: &Program,
     operator: OperatorRef,
     scope: Option<TestCandidateScope>,
-    kinds: WitnessKinds,
 ) -> bool {
-    if kinds == WitnessKinds::default() {
-        return false;
-    }
-    visible_named_declarations(program, operator, scope).any(|(module, _, kind)| {
-        module != operator.module
-            && match kind {
-                NamedKind::Struct => kinds.structs,
-                NamedKind::Enum => kinds.enums,
-                NamedKind::Native => false,
-            }
-    })
+    visible_named_declarations(program, operator, scope)
+        .any(|(module, _, _)| module != operator.module)
 }
 
 /// A declaration witness can name the operator in its own module, through
@@ -499,7 +497,6 @@ pub(crate) fn take_core_searches() -> Vec<String> {
 }
 
 /// Check typed witnesses in an ordinary value function and in composition.
-/// Return which kinds of named type the search consulted.
 fn witness_ties<'a>(
     program: &'a Program,
     operator: OperatorRef,
@@ -507,7 +504,7 @@ fn witness_ties<'a>(
     visible: &[Candidate<'a>],
     test_scope: Option<TestCandidateScope>,
     ties: &mut Ties,
-) -> WitnessKinds {
+) {
     let module = &program.modules[operator.module];
     let declaration = &module.declarations[operator.declaration];
     #[cfg(test)]
@@ -622,7 +619,6 @@ fn witness_ties<'a>(
             }
         }
     }
-    typer.selection.searched_named_types.get()
 }
 
 /// GEN-6h: named members of a finite set can witness an overlap
@@ -2097,11 +2093,6 @@ impl<'a> DomainContext<'a> {
     }
 
     fn visible_named_types(&self, want: Option<NamedKind>) -> Vec<Argument> {
-        let searched = &self.typer.selection.searched_named_types;
-        let mut kinds = searched.get();
-        kinds.structs |= want.is_none_or(|kind| kind == NamedKind::Struct);
-        kinds.enums |= want.is_none_or(|kind| kind == NamedKind::Enum);
-        searched.set(kinds);
         let mut results = Vec::new();
         let mut push_type = |ty: Type| {
             let arg = Argument::Type(ty);

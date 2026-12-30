@@ -41,15 +41,6 @@ pub(super) enum Settled {
     Rejected(hgl_diagnostics::Diagnostic),
 }
 
-/// GEN-6h: which named types could supply a public generic argument.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct WitnessKinds {
-    /// The matcher asked for a concrete struct.
-    pub(super) structs: bool,
-    /// The matcher asked for an enum.
-    pub(super) enums: bool,
-}
-
 /// Candidate selection and cached pair probes for one typing read.
 /// The caller supplies the lexical context of a pair probe.
 pub(super) struct Selector<'a, P> {
@@ -68,8 +59,6 @@ pub(super) struct Selector<'a, P> {
     /// The operator of core's module each symbol met so far stands for,
     /// by the operator's name; `None` for one the program has not.
     identities: HashMap<&'static str, Option<OperatorRef>>,
-    /// GEN-6h: even a failed trial can depend on the visible named types.
-    pub(super) searched_named_types: Cell<WitnessKinds>,
     /// The candidates of each operator called so far, by the operator's
     /// module and declaration and whether the temporal ones are among
     /// them. A chain of symbols asks for the same operator's at every
@@ -112,7 +101,6 @@ impl<P> Default for Selector<'_, P> {
             probing_pair_role: 0,
             probe_saw_temporal: false,
             identities: HashMap::new(),
-            searched_named_types: Cell::default(),
             candidates: HashMap::new(),
         }
     }

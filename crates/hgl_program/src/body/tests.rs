@@ -1520,6 +1520,25 @@ fn silent_parse(sources: &SourceMap, file: hgl_source::FileId) -> hgl_parser::Pa
     tree
 }
 
+/// UNIT-11, GEN-6h: a matching source alone cannot certify another
+/// parse or an attachment created with missing declarations.
+#[test]
+fn pinned_core_requires_the_whole_parsed_text() {
+    let mut sources = SourceMap::new();
+    let (name, text) = crate::CORE_FILES[0];
+    let other = sources.add("other.hgl", "module core\n").unwrap();
+    let file = sources.add_supplied(name, text).unwrap();
+    let attach = |tree, omit| {
+        let input = crate::CoreInput::new(sources.file(file).clone(), tree, omit);
+        Arc::new(input).attach(file)
+    };
+    let tree = silent_parse(&sources, file);
+    assert!(attach(tree.clone(), vec![]).shares_core_at(0));
+    assert!(!attach(tree, vec![Span::empty(0)]).shares_core_at(0));
+    let different = silent_parse(&sources, other);
+    assert!(!attach(different, vec![]).shares_core_at(0));
+}
+
 /// UNIT-11, GEN-14, TST-13: only an explicit, identical attachment
 /// qualifies. The owner and file offsets are allowed to change.
 #[test]
