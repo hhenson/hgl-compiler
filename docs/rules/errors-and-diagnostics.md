@@ -254,7 +254,9 @@ hgraph: partial
   too, including one that a map callback reads (SVC-4).
 - After failure an outside endpoint returned by reference still supplies
   publications, withdrawals (END-4) and silent key changes (SET-1). A local
-  endpoint leaves its last value. Selecting an empty endpoint in a successor
+  endpoint leaves its last value. Each position of a tuple or fixed list made
+  of separate connections counts by itself (EXPR-9). A withdrawal in the
+  failing pass clears the value (ERR-8.1). Selecting an empty endpoint in a successor
   leaves the outside observation in place until the successor has a value.
   Its first publication takes precedence over a simultaneous endpoint tick
   (CTRL-13, `review.capture_results`).

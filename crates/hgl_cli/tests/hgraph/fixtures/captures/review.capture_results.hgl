@@ -772,6 +772,52 @@ test a_removed_attempt_leaves_a_mixed_tuple {
         [_, _, (7, 11), (7, -1), (7, 13)]
 }
 
+# ERR-8.1, END-4: withdrawal of the whole tuple in the failing pass clears both.
+fn withdraw_pair_then_fail(side: i64, ref pair: tuple<i64, i64>) -> ref tuple<i64, i64> {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid(side) {
+        if side == 1 { out = pair }
+        if side == 2 { invalidate(out) }
+        share = 10 // (side - 2)
+    }
+}
+
+fn withdrawn_half_own_pair(side: i64, bid: i64, ask: i64) -> tuple<i64, i64> =>
+    withdraw_pair_then_fail(side, (copied(bid), ask))
+
+fn stopped_withdrawn_pair(probe: i64, side: i64, bid: i64, ask: i64) -> tuple<i64, i64> {
+    let seen = capture{restart: false}(withdrawn_half_own_pair, side, bid, ask)
+    return pair_at(probe, seen.value)
+}
+
+test a_withdrawn_tuple_before_a_failure {
+    assert eval stopped_withdrawn_pair([1, 1, 1], [1, 2], [7, _, 8], [11, _, 12]) == [(7, 11), (-1, -1), (-1, -1)]
+}
+
+# ERR-8.5, EXPR-9: a fixed list of an own price and an outside one does as a tuple.
+fn list_then_fail(side: i64, ref prices: list<i64, 2>) -> ref list<i64, 2> {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid(side) {
+        out = prices
+        share = 10 // (side - 2)
+    }
+}
+
+fn half_own_list(side: i64, bid: i64, ask: i64) -> list<i64, 2> =>
+    list_then_fail(side, [copied(bid), ask])
+
+fn stopped_half_own_list(probe: i64, side: i64, bid: i64, ask: i64) -> tuple<i64, i64> {
+    let seen = capture{restart: false}(half_own_list, side, bid, price_or_clear(ask))
+    return pair_at(probe, (seen.value[0], seen.value[1]))
+}
+
+test a_mixed_list_follows_only_the_outside_price {
+    assert eval stopped_half_own_list([1, 1, 1, 1], [2], [7, 8, _, 9], [11, 12, 0, 13]) ==
+        [(7, 11), (7, 12), (7, -1), (7, 13)]
+}
+
 # TIME-10: a `ref` parameter that holds no reference, returned, publishes the
 # empty designation, and the reader of the saved price has none from then on.
 fn saved_price(take: bool, side: i64, bid: i64) -> i64 {
@@ -850,4 +896,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 48 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
+# eval-run: compiler, 54 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
