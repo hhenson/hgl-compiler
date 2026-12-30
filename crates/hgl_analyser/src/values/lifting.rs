@@ -23,7 +23,7 @@ use crate::hir::{
     walk_statements_mut,
 };
 use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
-use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, Type};
 use crate::{codes, error};
 
 /// Immutable values known while checking an immediate call or counting channel sites.
