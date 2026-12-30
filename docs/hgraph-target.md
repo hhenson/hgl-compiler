@@ -577,7 +577,7 @@ failure from old results.
 
 ## What hgraph is asked for
 
-The SDK is hgraph 0.9.41. It compares native Float zero signs during
+The SDK is hgraph 0.9.45. It compares native Float zero signs during
 interning, directly and inside nominal bundles
 ([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)), native
 tuples, fixed lists and their nullables
