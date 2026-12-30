@@ -11,8 +11,8 @@
 //! the layers, answers it.
 
 use crate::constant::{
-    ConstantParts, ConstantSubstitution, Keyed, combined, distinct, negated_or_not, skipping,
-    worked_out,
+    ConstantParts, ConstantSubstitution, Keyed, combined, contains_unknown, distinct,
+    negated_or_not, skipping, worked_out,
 };
 use crate::hir::BinaryOperator;
 use crate::values::InstanceQueries;
@@ -213,12 +213,19 @@ fn substitute_in(
             value @ ConstantValue::PackKeyMembership { .. } => value.clone(),
             _ => unreachable!("only a type descriptor or pack predicate calls this projection"),
         };
+        let value = constant.value.substituted_with_types(
+            &|at| given(at).map(|given| given.value.clone()),
+            &descriptor,
+        );
+        // GEN-2: `N + 1` with `N` open is as open as `N`, whose `_` it takes.
+        let open = contains_unknown(&value) && !contains_unknown(&constant.value);
         Constant {
-            text: constant.text.clone(),
-            value: constant.value.substituted_with_types(
-                &|at| given(at).map(|given| given.value.clone()),
-                &descriptor,
-            ),
+            text: if open {
+                "_".into()
+            } else {
+                constant.text.clone()
+            },
+            value,
         }
     };
     let sequence_of = |elements: &[Type]| -> Vec<Type> {

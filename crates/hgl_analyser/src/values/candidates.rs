@@ -280,7 +280,8 @@ impl<'a> AdmissionReading<'_, 'a> {
         given: &[Given],
     ) -> (Vec<Argument>, Vec<usize>) {
         let asked = (self.wanted.place, self.wanted.said);
-        typer.public_arguments(self.operator, self.public, taken, asked, given)
+        let found = typer.public_inputs_at_call(self.public, taken, asked, given);
+        typer.public_arguments(self.operator, self.public, &[], found)
     }
 
     /// The trial of a candidate as `taken`, for the ties in it.
@@ -1876,65 +1877,15 @@ impl<'a> Typer<'a> {
         ) == literals::TypeCondition::Fails
     }
 
-    /// [`Typer::public_arguments`], with the operator's type packs: each
-    /// one a tuple captures, moved into its own sequence, and each one a
-    /// variadic parameter takes. GEN-10: a pack is a sequence, so in
-    /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
-    /// into the enclosing tuple; it is never one tuple-valued type.
-    pub(super) fn public_bindings(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        (taken, places): (&Signature, PackPlaces<'_>),
-        asked: (Option<&Type>, Option<&[Option<Argument>]>),
-        given: &[Given],
-    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let (arguments, _) = self.public_arguments(operator, public, taken, asked, given);
-        let (arguments, mut packs) = self.public_packs(public, arguments);
-        // A call of an operator that reflects a pack is judged with its
-        // packs, and what they bind, before its candidates are read
-        // ([`Typer::reflected_operator_call`]).
-        if !reflects(&self.env.program.modules[operator.module], public) {
-            // GEN-10: how many types a pack has, where that is one number.
-            // One that holds a pack of the caller's has as many as it takes.
-            let width = |pack: &hir::TypePackArgument| {
-                let (low, high) = self.call_pack_widths(pack);
-                (Some(low) == high).then_some(low)
-            };
-            add_value_packs(public, (taken, places), given, &width, &mut packs);
-        }
-        (arguments, packs)
-    }
-
-    /// `arguments` for the operator's generic parameters, with each type
-    /// pack a tuple captures moved into its own sequence (GEN-10).
-    pub(super) fn public_packs(
-        &self,
-        public: &Signature,
-        arguments: Vec<Argument>,
-    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let mut found: Vec<Option<Argument>> = arguments.into_iter().map(Some).collect();
-        let packs = super::inference::tuple_pack_bindings(
-            &public.generics,
-            &mut found,
-            &self.env.signature.generics,
-        );
-        // Every slot was filled above; `flatten` only unwraps them.
-        (found.into_iter().flatten().collect(), packs)
-    }
-
     /// The operator's generic arguments at a call that takes a candidate
-    /// as `taken` (GEN-2, GEN-4). One that nothing decides is unknown.
-    pub(super) fn public_arguments(
+    /// as `taken` (GEN-2, GEN-4), before a requirement or default adds any.
+    fn public_inputs_at_call(
         &self,
-        operator: OperatorRef,
         public: &Signature,
         taken: &Signature,
         (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
-    ) -> (Vec<Argument>, Vec<usize>) {
-        let declaration =
-            &self.env.program.modules[operator.module].declarations[operator.declaration];
+    ) -> Vec<Option<Argument>> {
         // The public parameter each candidate parameter supplies, taken
         // with its resolved type: the typed argument decides its generic
         // (GEN-2).
@@ -1969,9 +1920,23 @@ impl<'a> Typer<'a> {
                 value,
             }));
         }
+        found
+    }
+
+    /// `found` completed by requirements and defaults, else unknown, and the slots defaulted.
+    pub(super) fn public_arguments(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        packs: &[hir::TypePackArgument],
+        mut found: Vec<Option<Argument>>,
+    ) -> (Vec<Argument>, Vec<usize>) {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        let defaults = self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
+        let defaults = self.resolve_public_defaults(declaration, public, &own, packs, &mut found);
         let arguments = public
             .generics
             .iter()
@@ -4680,7 +4645,7 @@ fn instance<'s>(
     if generics.is_empty() {
         return Some(trial);
     }
-    let (mut found, type_packs, nullable_result_fallback) = candidate_bindings(
+    let (mut found, mut type_packs, nullable_result_fallback) = candidate_bindings(
         typer,
         signature,
         (module, declaration),
@@ -4706,6 +4671,9 @@ fn instance<'s>(
         defaults,
         &mut found,
     );
+    // GEN-2d, GEN-31: with a default's size, an equality can capture a pack.
+    let call = (declaration, signature, given, bound, wanted);
+    packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -5262,13 +5230,15 @@ fn candidate_bindings(
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
-    let bind = |found: &mut [Option<Argument>]| {
+    let own = |found: &mut [Option<Argument>]| {
         if !contextual.is_empty() && reflects(owner, signature) {
             typer.bind_before_literal_fit(declaration, generics, &type_packs, &contextual, found);
         } else {
             typer.bind_by_requirement(declaration, generics, &type_packs, found);
         }
     };
+    let call = (declaration, signature, given, bound, wanted);
+    let bind = |found: &mut [Option<Argument>]| typer.bind_in_turn(call, &type_packs, found, &own);
     // GEN-3: a positive equality can solve the result without the
     // nullable place's guess. Keep the original admission bindings
     // when that trial does not resolve the result.
@@ -5291,6 +5261,7 @@ fn candidate_bindings(
         found[index] = Some(Argument::Type(listed.clone()));
         bind(&mut found);
     }
+    packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
     Some((
         found,
         type_packs,
