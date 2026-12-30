@@ -1855,10 +1855,15 @@ fn a_member_keeps_its_enum() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        keys,
-        [Some("m::A.x".to_string()), Some("m::B.x".to_string())]
-    );
+    // TYPE-8: the key records the box's type and its qualified member.
+    assert_ne!(keys[0], keys[1]);
+    for (key, member) in keys.iter().zip(["m::A.x", "m::B.x"]) {
+        let key = key.as_ref().unwrap();
+        assert!(
+            key.starts_with("any<") && key.ends_with(&format!(">({member})")),
+            "{key}"
+        );
+    }
 }
 
 /// Siblings of the member's enum and the list's size: a member
@@ -2602,6 +2607,647 @@ fn a_default_that_names_its_own_parameter_gives_no_value() {
     );
 }
 
+/// What the braces of the cases below are given to: line 2 to line 16.
+const BRACED: &str = concat!(
+    "const PRICES: dict<str, i64> = {\"a\": 1}\n",
+    "const LEVELS: set<i64> = {2, 1}\n",
+    "const ROW: list<i64> = [1]\n",
+    "struct Book<const D: dict<str, i64>> { v: i64 }\n",
+    "struct Bag<const S: set<i64>> { v: i64 }\n",
+    "const fn book<const D: dict<str, i64>>() -> i64 => D[\"a\"]\n",
+    "const fn bag<const S: set<i64>>() -> i64 => len(S)\n",
+    "const fn typed<T, const D: dict<str, T>>(x: T) -> i64 => 1\n",
+    "const fn typed_bag<T, const S: set<T>>(x: T) -> i64 => 1\n",
+    "const fn names<const S: set<str>>() -> i64 => len(S)\n",
+    "const fn nested<const D: dict<str, set<i64>>>() -> i64 => len(D)\n",
+    "fn graph_book<const D: dict<str, i64>>(x: i64) -> i64 => x + D[\"a\"]\n",
+    "fn graph_bag<const S: set<i64>>(x: i64) -> i64 => x + len(S)\n",
+    "const fn book_of<const N: i64>() -> i64 => book<{\"a\": N}>()\n",
+    "const fn bag_of<const N: i64>() -> i64 => bag<{N, 2}>()\n",
+);
+
+/// EXPR-9, GEN-8c: a dictionary and a set in braces is a constant wherever
+/// a generic argument is written: after the name of a function, a graph and
+/// a struct, and by name (#2266). UNIT-13: two that hold the same are one
+/// constant, in whichever order they are written.
+#[test]
+fn braces_give_a_generic_value_parameter_a_set_or_a_dictionary() {
+    expect(
+        &format!(
+            "{BRACED}{}",
+            concat!(
+                "const fn a() -> i64 => book<{\"a\": 1, \"b\": 2}>() + book(D: {\"a\": 1})\n",
+                "const fn b() -> i64 => book<{:}>() + book<PRICES>()\n",
+                "const fn c() -> i64 => bag<{1, 2}>() + bag<{1,}>() + bag<{,}>() + bag<LEVELS>()\n",
+                "const fn d() -> i64 => bag(S: {1, 2}) + bag(S: {,}) + bag(S: LEVELS)\n",
+                "const fn e() -> i64 => names<{\"a\", \"b\"}>() + names<{,}>()\n",
+                "const fn f() -> i64 => typed<i64, {\"a\": 1}>(1) + typed(1.0, D: {\"a\": 1})\n",
+                "const fn g() -> i64 => typed_bag<i64, {1, 2}>(1) + typed_bag(1, S: {1, 2})\n",
+                "const fn h() -> i64 => nested<{\"a\": {1, 2}, \"b\": {,}}>()\n",
+                "fn i(x: i64) -> i64 => graph_book<{\"a\": 1}>(x) + graph_book(x, D: {\"a\": 1})\n",
+                "fn j(x: i64) -> i64 => graph_bag<{1, 2}>(x) + graph_bag(x, S: {1, 2})\n",
+                "const fn k(x: Book<{\"a\": 1, \"b\": 2}>) -> Book<{\"b\": 2, \"a\": 1}> => x\n",
+                "const fn l(x: Book<PRICES>) -> Book<{\"a\": 1}> => x\n",
+                "const fn m(x: Bag<LEVELS>) -> Bag<{1, 2}> => x\n",
+                "const fn n() -> i64 => book_of<4>() + bag_of<1>()\n",
+            )
+        ),
+        &[],
+    );
+}
+
+/// TYPE-8, EXPR-9: two boxes are one constant only where what they contain has
+/// one type. Typed nulls stay distinct, but an alias repeats its source.
+#[test]
+fn boxes_in_braces_are_told_apart_by_the_type_they_contain() {
+    let shared = concat!(
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const ALIAS: any = NONE_I\n",
+        "const fn bag<const S: set<any>>() -> i64 => 1\n",
+        "const fn open<T, const S: set<T>>(x: T) -> i64 => 1\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const BOXES: set<any> = {NONE_I, NONE_S}\n",
+                "const fn a() -> i64 => bag<{1, \"a\"}>() + bag(S: {1, 1.0})\n",
+                "const fn b(x: any) -> i64 => open(x, S: {1, \"a\"})\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => bag<{NONE_I, NONE_S}>()\n",
+                "const fn b() -> i64 => bag<{NONE_I, ALIAS}>()\n",
+                "const fn c(x: any) -> i64 => open(x, S: {NONE_I, ALIAS})\n",
+                "const fn d(x: any) -> i64 => open(x, S: {NONE_I, NONE_S})\n",
+            )
+        ),
+        &["8 set.duplicate_member", "9 set.duplicate_member"],
+    );
+}
+
+/// TYPE-8, UNIT-13: the payload type survives in a member, a key, a
+/// dictionary value and a nested collection, including after inference.
+#[test]
+fn boxes_in_braces_keep_their_payload_types() {
+    let shared = concat!(
+        "const NONE_I: i64? = null\n",
+        "const SOME_I: i64? = 1\n",
+        "const BOX: any = NONE_I\n",
+        "const ONE: any = 1\n",
+        "const ROW: list<any> = [NONE_I]\n",
+        "enum Side { buy, sell }\n",
+        "const fn bag<const S: set<any>>() -> i64 => 1\n",
+        "const fn book<const D: dict<str, any>>() -> i64 => 1\n",
+        "const fn keyed<const D: dict<any, i64>>() -> i64 => 1\n",
+        "const fn rows<const D: dict<str, list<any>>>() -> i64 => 1\n",
+        "const fn pairs<const S: set<tuple<any, i64>>>() -> i64 => 1\n",
+        "const fn open<T, const D: dict<str, T>>(x: T) -> i64 => 1\n",
+        "struct Held<const S: set<any>> { v: i64 }\n",
+        "const fn members<T, const S: set<T>>(x: T) -> i64 => 1\n",
+        "const fn lists<T, const L: list<set<T>>>(x: T) -> i64 => 1\n",
+        "const NAMED: set<any> = {NONE_I,}\n",
+        "const SOME_S: str? = \"a\"\n",
+    );
+    let told = concat!(
+        "bag<{1, 1.0, \"a\", true, Side.buy}>() + bag<{ONE,}>() + bag<{[1], (1, \"a\")}>()",
+        " + book<{\"a\": 1, \"b\": ONE}>() + keyed<{1: 1, \"a\": 2}>()",
+        " + rows<{\"a\": [1, \"b\"], \"b\": []}>() + pairs<{(1, 1), (\"a\", 1)}>()",
+        " + open(x, D: {\"a\": 1})",
+    );
+    let inferred = concat!(
+        "members(x, S: {1, \"a\"}) + lists(x, L: [{1,}])",
+        " + members(y, S: {NONE_I,})",
+        // Brackets by name are read as before: #4064 has them.
+        " + members(y, S: [1]) + members(z, S: [\"a\"]) + members(z, S: {\"a\",}) + open(y, D: [\"a\": 1]) + lists(y, L: [{1,}, [2]])",
+    );
+    expect(
+        &format!(
+            "{shared}const fn a(x: any) -> i64 => {told}\n\
+             const fn e(x: any, y: i64, z: str) -> i64 => {inferred}\n\
+             const fn b<const N: i64>() -> i64 => bag<{{N, \"a\"}}>()\n\
+             const fn c() -> i64 => b<3>()\n\
+             const fn d(x: Held<{{1,}}>) -> Held<{{ONE,}}> => x\n"
+        ),
+        &[],
+    );
+    for call in [
+        "bag<{NONE_I,}>()",
+        "bag<{SOME_I,}>()",
+        "bag<{BOX,}>()",
+        "bag<NAMED>()",
+        "bag(S: {NONE_I,})",
+        "book<{\"a\": NONE_I}>()",
+        "keyed<{NONE_I: 1}>()",
+        "rows<{\"a\": [NONE_I]}>()",
+        "rows<{\"a\": ROW}>()",
+        "pairs<{(NONE_I, 1),}>()",
+        "open(x, D: {\"a\": NONE_I})",
+        "open(x, D: {\"a\": BOX})",
+        "members(x, S: {NONE_I,})",
+        "lists(x, L: [{NONE_I,}])",
+        "lists(x, L: [[1], {NONE_I,}])",
+        "bag<{SOME_S,}>()",
+        "members(x, S: {SOME_S,})",
+        "members(x, S: {SOME_S, \"b\"})",
+        "lists(x, L: [{SOME_S,}])",
+        "open(x, D: {\"a\": SOME_S})",
+    ] {
+        expect(
+            &format!("{shared}const fn a(x: any) -> i64 => {call}\n"),
+            &[],
+        );
+    }
+    expect(
+        &format!("{shared}const fn a(x: Held<{{NONE_I,}}>) -> Held<NAMED> => x\n"),
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn a(x: Held<{{SOME_I,}}>) -> Held<{{ONE,}}> => x\n"),
+        &["19 type.mismatch"],
+    );
+}
+
+/// GEN-7, D1: what the `requires` equates is one in braces too, as it is in
+/// a list: `Bag<{N, 9}>` is a `Bag<{M, 9}>` under `N == M`.
+#[test]
+fn equal_parameters_are_one_in_braces() {
+    let source = |requires: &str| {
+        [
+            "struct Row<const L: list<i64>> { v: i64 }",
+            "struct Bag<const S: set<i64>> { v: i64 }",
+            "struct Book<const D: dict<i64, i64>> { v: i64 }",
+            &format!("const fn a<const N: i64, const M: i64>(x: Row<[N, 9]>) -> Row<[M, 9]>{requires} => x"),
+            &format!("const fn b<const N: i64, const M: i64>(x: Bag<{{N, 9}}>) -> Bag<{{M, 9}}>{requires} => x"),
+            &format!(
+                "const fn c<const N: i64, const M: i64>(x: Book<{{N: 1, 9: M}}>) -> Book<{{M: 1, 9: N}}>{requires} => x"
+            ),
+            "",
+        ]
+        .join("\n")
+    };
+    expect(&source(" requires N == M"), &[]);
+    expect(
+        &source(""),
+        &["5 type.mismatch", "6 type.mismatch", "7 type.mismatch"],
+    );
+}
+
+/// EXPR-5, EXPR-9: each entry is held to the parameter's type, and no
+/// member or key is repeated, in every place of the test above (#2266).
+#[test]
+fn braces_for_a_generic_value_parameter_are_held_to_its_type() {
+    let mismatch = "type.mismatch";
+    let cases = [
+        ("book<{\"a\": \"b\"}>()", mismatch),
+        ("book(D: {\"a\": \"b\"})", mismatch),
+        ("book<{1: 1}>()", mismatch),
+        ("book<{1, 2}>()", mismatch),
+        ("book<{,}>()", mismatch),
+        ("book<ROW>()", mismatch),
+        ("typed<i64, {\"a\": \"b\"}>(1)", mismatch),
+        ("nested<{\"a\": {\"x\", \"y\"}}>()", mismatch),
+        ("bag<{\"x\", \"y\"}>()", mismatch),
+        ("bag<{\"x\",}>()", mismatch),
+        ("bag<{\"a\": 1}>()", mismatch),
+        ("bag<{:}>()", mismatch),
+        ("bag<ROW>()", mismatch),
+        ("bag_of<{1, 2}>()", mismatch),
+        ("bag_of<{\"a\": 1}>()", "generic.argument_constant"),
+        ("typed_bag<i64, {\"x\", \"y\"}>(1)", mismatch),
+        ("book<{\"a\": 1, \"a\": 2}>()", "dict.duplicate_key"),
+        ("book(D: {\"a\": 1, \"a\": 2})", "dict.duplicate_key"),
+        ("bag<{1, 1}>()", "set.duplicate_member"),
+        ("bag(S: {1, 1})", "set.duplicate_member"),
+        ("names<{\"a\", \"a\"}>()", "set.duplicate_member"),
+        ("book<{\"a\": 1 // 0}>()", "constant.failure"),
+        ("book<{\"a\": n}>()", "generic.argument_constant"),
+        ("bag<{n, 1}>()", "generic.argument_constant"),
+        // GEN-7l: the caller gives a member that repeats another.
+        ("bag_of<2>()", "set.duplicate_member"),
+        // CTRL-10: braces round one expression are a block, no set.
+        ("bag<{1}>()", "generic.argument_constant"),
+    ];
+    let mut text = BRACED.to_string();
+    let mut wanted = Vec::new();
+    for (index, (call, code)) in cases.iter().enumerate() {
+        text += &format!("const fn case{index}(n: i64) -> i64 => {call}\n");
+        wanted.push(format!("{} {code}", 17 + index));
+    }
+    let places = [
+        (
+            "fn a(x: i64) -> i64 => graph_book<{\"a\": \"b\"}>(x)\n",
+            mismatch,
+        ),
+        (
+            "fn b(x: i64) -> i64 => graph_book(x, D: {\"a\": \"b\"})\n",
+            mismatch,
+        ),
+        (
+            "fn c(x: i64) -> i64 => graph_bag<{\"x\", 1}>(x)\n",
+            mismatch,
+        ),
+        (
+            "fn d(x: i64) -> i64 => graph_bag(x, S: {\"x\", 1})\n",
+            mismatch,
+        ),
+        (
+            "const fn e(x: Book<{\"a\": \"b\"}>) -> i64 => 1\n",
+            mismatch,
+        ),
+        ("const fn f(x: Bag<{\"x\", 1}>) -> i64 => 1\n", mismatch),
+        (
+            "const fn g(x: Book<{\"a\": 1}>) -> Book<{\"a\": 2}> => x\n",
+            mismatch,
+        ),
+    ];
+    for (line, (written, code)) in (17 + cases.len()..).zip(places) {
+        text += written;
+        wanted.push(format!("{line} {code}"));
+    }
+    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    expect(&text, &wanted);
+}
+
+/// EXPR-5, #4064: brackets where a dictionary is expected are held as they
+/// read until EXPR-9 leaves them to lists, and say nothing of what is beside
+/// them: a list there is read in its own type. By name they are no value.
+#[test]
+fn brackets_for_a_dictionary_are_held_where_they_are_written() {
+    let shared = concat!(
+        "struct Row<const R: tuple<list<f64>, dict<str, i64>>> { v: i64 }\n",
+        "const fn book<const D: dict<str, i64>>() -> i64 => 1\n",
+        "const fn rows<const R: list<dict<str, i64>>>() -> i64 => 1\n",
+        "const fn books<const D: dict<str, dict<str, i64>>>() -> i64 => D[\"x\"][\"a\"]\n",
+        "const fn many<const D: dict<str, list<dict<str, i64>>>>() -> i64 => 1\n",
+        "const fn pair<const P: tuple<dict<str, i64>, dict<str, i64>>>() -> i64 => 1\n",
+        "const fn modes<const R: tuple<list<bool>, dict<str, i64>>>() -> i64 => 1\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => book<[\"a\": 1]>() + rows<[[\"a\": 1]]>()\n",
+                "const fn b() -> i64 => pair<([\"a\": 1], {\"a\": 1})>()\n",
+                "const fn c(x: Row<([1], [\"a\": 1])>) -> Row<([1.0], [\"a\": 1])> => x\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => modes<([1], [\"a\": 1])>()\n",
+                "const fn b() -> i64 => modes<([1], {\"a\": 1})>()\n",
+                "const fn c() -> i64 => book(D: [\"a\": 1])\n",
+                // Braces hold no brackets for a dictionary: what they hold is
+                // a value of its type.
+                "const fn d() -> i64 => books<{\"x\": [\"a\": 1], \"y\": {\"a\": 1}}>()\n",
+                "const fn e() -> i64 => books(D: {\"x\": [\"a\": 1]})\n",
+                "const fn f() -> i64 => many<{\"x\": [[\"a\": 1]]}>()\n",
+            )
+        ),
+        &[
+            "9 type.mismatch",
+            "10 type.mismatch",
+            "11 generic.argument_constant",
+            "12 generic.argument_constant",
+            "13 generic.argument_constant",
+            "14 generic.argument_constant",
+        ],
+    );
+}
+
+/// EXPR-5: an empty set declared with one type of member is no set of
+/// another, and `{,}`, which says none, is of its place's.
+#[test]
+fn a_named_empty_set_keeps_its_type() {
+    let shared = concat!(
+        "const NONE: set<i64> = {,}\n",
+        "const UNNAMED: set<str> = {,}\n",
+        "struct Names<const S: set<str>> { v: i64 }\n",
+        "const fn names<const S: set<str>>() -> i64 => 1\n",
+        "const fn bag<const S: set<i64>>() -> i64 => 1\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => bag<NONE>() + bag(S: NONE) + bag<{,}>()\n",
+                "const fn b(x: Names<UNNAMED>) -> Names<{,}> => x\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => names<NONE>()\n",
+                "const fn b() -> i64 => names(S: NONE)\n",
+                "const fn c(x: Names<NONE>) -> i64 => 1\n",
+                "const fn d() -> i64 => bag<UNNAMED>()\n",
+            )
+        ),
+        &[
+            "7 type.mismatch",
+            "8 type.mismatch",
+            "9 type.mismatch",
+            "10 type.mismatch",
+        ],
+    );
+}
+
+/// EXPR-5: a constant that is a list by its own type is no set and no
+/// dictionary, the empty one too.
+#[test]
+fn a_named_empty_list_is_no_set_and_no_dictionary() {
+    expect(
+        concat!(
+            "const NONE: list<i64> = []\n",
+            "const fn book<const D: dict<str, i64>>() -> i64 => 1\n",
+            "const fn bag<const S: set<i64>>() -> i64 => 1\n",
+            "const fn a() -> i64 => book<NONE>()\n",
+            "const fn b() -> i64 => book(D: NONE)\n",
+            "const fn c() -> i64 => bag<NONE>()\n",
+            "const fn d() -> i64 => bag(S: NONE)\n",
+        ),
+        &[
+            "5 type.mismatch",
+            "6 type.mismatch",
+            "7 type.mismatch",
+            "8 type.mismatch",
+        ],
+    );
+}
+
+/// What [`REPEATING`] declares takes a parameter that may make two members
+/// or two keys one: line 2 to line 13.
+const REPEATING: &str = concat!(
+    "const fn pairs<const S: set<tuple<i64, i64>>>() -> i64 => len(S)\n",
+    "const fn bag<const S: set<i64>>() -> i64 => len(S)\n",
+    "const fn book<const D: dict<str, i64>>() -> i64 => len(D)\n",
+    "const fn pairs_of<const N: i64>() -> i64 => pairs<{(N, 1), (N, 2)}>()\n",
+    "const fn pairs_to<const N: i64>() -> i64 => pairs<{(1, N), (1, 2)}>()\n",
+    "const fn bag_of<const N: i64>() -> i64 => bag<{N, 2}>()\n",
+    "const fn bag_by_name<const N: i64>() -> i64 => bag(S: {3, N})\n",
+    "const fn book_of<const K: str>() -> i64 => book<{\"b\": 1, K: 2}>()\n",
+    "const fn deep<const N: i64>() -> i64 => bag_of<(N + 1)>()\n",
+    "struct Left<const N: i64 = 2, const S: set<i64> = {N, 2}> { v: i64 }\n",
+    "const fn left<const N: i64, const S: set<i64> = {N, 2}>() -> i64 => len(S)\n",
+    "const fn both<const N: i64, const M: i64>() -> i64 => bag<{3, N, M}>()\n",
+);
+
+/// EXPR-9: two members of a set are the same only as a whole, and two
+/// entries of a dictionary by their keys.
+#[test]
+fn members_that_share_a_part_are_not_the_same() {
+    expect(
+        &format!(
+            "{REPEATING}{}",
+            concat!(
+                "const fn a() -> i64 => pairs_of<1>() + pairs_to<1>()\n",
+                "const fn b() -> i64 => bag_of<1>() + bag_by_name<2>() + deep<2>()\n",
+                "const fn c() -> i64 => book_of<\"a\">() + left<1>()\n",
+            )
+        ),
+        &[],
+    );
+}
+
+/// EXPR-9, GEN-2d: a default that a candidate of an operator takes, its own
+/// or the operator's, and that repeats a member or a key for the call is
+/// reported, in an instance and at a request too.
+#[test]
+fn a_repeat_in_the_default_of_a_candidate_is_reported() {
+    let shared = concat!(
+        "operator own<const N: i64>(x: i64) -> i64\n",
+        "impl const fn own<const N: i64, const S: set<i64> = {N, 2}>(x: i64) -> i64 => x + len(S)\n",
+        "operator theirs<const N: i64, const S: set<i64> = {N, 2}>(x: i64) -> i64\n",
+        "impl const fn theirs<const N: i64, const S: set<i64>>(x: i64) -> i64 => x + len(S)\n",
+        "operator dropped<const N: i64, const D: dict<i64, i64> = {N: 1, 2: 1}>(x: i64) -> i64\n",
+        "impl const fn dropped<const D: dict<i64, i64>>(x: i64) -> i64 => x + len(D)\n",
+        "const fn within<const M: i64>() -> i64 => own<M>(1)\n",
+    );
+    let calls = |n: i64| {
+        format!(
+            "{shared}const fn a() -> i64 => own<{n}>(1)\n\
+             const fn b() -> i64 => theirs<{n}>(1)\n\
+             const fn c() -> i64 => dropped<{n}>(1)\n\
+             const fn d() -> i64 => within<{n}>()\n\
+             const fn e() -> i64 => theirs<{n}, {{5,}}>(1)\n\
+             instantiate own<{n}>\n"
+        )
+    };
+    expect(&calls(1), &[]);
+    expect(
+        &calls(2),
+        &[
+            "9 set.duplicate_member",
+            "10 set.duplicate_member",
+            "11 dict.duplicate_key",
+            "12 set.duplicate_member",
+            "14 set.duplicate_member",
+        ],
+    );
+}
+
+/// EXPR-5, EXPR-9, GEN-2d: `1` and `1.0` are two members of a default until
+/// the call says that its type is `f64`: the call is rejected for the
+/// repeat, once, for a function, a graph, a struct and a candidate.
+#[test]
+fn a_default_that_repeats_in_the_type_of_the_call_is_reported() {
+    let source = |second: &str| {
+        let set = format!("{{1, {second}}}");
+        [
+            format!("const fn bag<T, const S: set<T> = {set}>(x: T) -> i64 => 1"),
+            format!(
+                "const fn book<T, const D: dict<tuple<T, i64>, i64> = \
+                 {{(1, 2): 1, ({second}, 2): 1}}>(x: T) -> i64 => 1"
+            ),
+            format!("fn wired<T, const S: set<T> = {set}>(x: T) -> i64 => 1"),
+            "operator own<T>(x: T) -> i64".to_string(),
+            format!("impl const fn own<T, const S: set<T> = {set}>(x: T) -> i64 => 1"),
+            format!("operator theirs<T, const S: set<T> = {set}>(x: T) -> i64"),
+            "impl const fn theirs<T, const S: set<T>>(x: T) -> i64 => 1".to_string(),
+            format!("operator dropped<T, const S: set<T> = {set}>(x: T) -> i64"),
+            "impl const fn dropped<T>(x: T) -> i64 => 1".to_string(),
+            "const fn within<T>(x: T) -> i64 => own(x)".to_string(),
+            "const fn a() -> i64 => bag(1.0)".to_string(),
+            "const fn b() -> i64 => book(1.0)".to_string(),
+            "fn c(x: f64) -> i64 => wired(x)".to_string(),
+            "const fn d() -> i64 => own(1.0)".to_string(),
+            "const fn e() -> i64 => theirs(1.0)".to_string(),
+            "const fn f() -> i64 => dropped(1.0)".to_string(),
+            "const fn g() -> i64 => within(1.0)".to_string(),
+            "const fn h() -> i64 => bag(1.0, S: {3,}) + theirs(1.0, S: {3,})".to_string(),
+            "instantiate own<f64>".to_string(),
+            format!("struct Names<T, const S: set<T> = {set}> {{ v: T }}"),
+            "const fn i() -> f64 => Names(v: 1.0).v".to_string(),
+            String::new(),
+        ]
+        .join("\n")
+    };
+    expect(&source("2.0"), &[]);
+    expect(
+        &source("1.0"),
+        &[
+            "12 set.duplicate_member",
+            "13 dict.duplicate_key",
+            "14 set.duplicate_member",
+            "15 set.duplicate_member",
+            "16 set.duplicate_member",
+            "17 set.duplicate_member",
+            "18 set.duplicate_member",
+            "20 set.duplicate_member",
+            "22 set.duplicate_member",
+        ],
+    );
+    let checked = module(&source("1.0"));
+    for place in [
+        "first written here",
+        "this is the same constant as an earlier one",
+    ] {
+        assert!(checked.report.contains(place), "{}", checked.report);
+    }
+}
+
+/// EXPR-9, GEN-7l: a member or a key that repeats another with what the
+/// caller gives is reported as that at the call, with where both are
+/// written.
+#[test]
+fn a_repeat_the_caller_makes_is_reported_with_both_places() {
+    let cases = [
+        (
+            "pairs_to<2>()",
+            "set.duplicate_member",
+            6,
+            "(1, N)",
+            "(1, 2)",
+        ),
+        ("bag_of<2>()", "set.duplicate_member", 7, "N, 2}", "2}"),
+        ("bag_by_name<3>()", "set.duplicate_member", 8, "3, N", "N}"),
+        (
+            "book_of<\"b\">()",
+            "dict.duplicate_key",
+            9,
+            "\"b\": 1",
+            "K: 2",
+        ),
+        ("deep<1>()", "set.duplicate_member", 7, "N, 2}", "2}"),
+        ("left<2>()", "set.duplicate_member", 12, "N, 2}", "2}"),
+        ("both<3, 3>()", "set.duplicate_member", 13, "3, N", "N, M"),
+    ];
+    for (call, code, line, first, again) in cases {
+        let text = format!("{REPEATING}const fn a() -> i64 => {call}\n");
+        let checked = module(&text);
+        assert_eq!(
+            found(&checked),
+            [format!("14 {code}")],
+            "{}",
+            checked.report
+        );
+        let written = text.lines().nth(line - 2).expect("the line is there");
+        // The column a label of the report stands in.
+        let row = |text: &str| {
+            let rows = &mut checked.report.lines();
+            let row = rows.find(|row| row.contains(text));
+            let row = row.unwrap_or_else(|| panic!("no {text}: {}", checked.report));
+            let before = row.split(text).next().unwrap_or_default();
+            let label = before.trim_end_matches(' ');
+            let start = if label.ends_with('-') {
+                label.trim_end_matches('-')
+            } else {
+                before
+            };
+            start.chars().count()
+        };
+        let gutter = row(written);
+        // The literal of a call that takes it by name is read again in the
+        // instance.
+        let again_message = if call.starts_with("bag_by_name") {
+            "the instance's body rejects here"
+        } else {
+            "this is the same constant as an earlier one"
+        };
+        for (part, message) in [(first, "first written here"), (again, again_message)] {
+            let column = written.find(part).expect("the part is there");
+            assert_eq!(row(message) - gutter, column, "{call}: {}", checked.report);
+        }
+    }
+    // The default of a struct's parameter, with an earlier one's.
+    expect(
+        &format!("{REPEATING}const fn a(x: Left) -> i64 => 1\n"),
+        &["14 set.duplicate_member"],
+    );
+    // GEN-2d, GEN-3c: a default may name a later parameter, and an equality
+    // may give the value that makes the repeat.
+    let shared = concat!(
+        "struct Later<const S: set<i64> = {N, 2}, const N: i64 = M, const M: i64 = 2> { v: i64 }\n",
+        "struct Tied<const S: set<i64> = {N, 2}, const N: i64 = 1> requires N == 2 { v: i64 }\n",
+        "struct Apart<const S: set<i64> = {N, 2}, const N: i64 = M, const M: i64 = 1> { v: i64 }\n",
+        "struct Kept<const S: set<i64> = {N, 2}, const N: i64 = 2> requires N == 1 { v: i64 }\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a(x: Later) -> i64 => 1\n",
+                "const fn b(x: Tied) -> i64 => 1\n",
+                "const fn c(x: Apart) -> Apart<{1, 2}, 1, 1> => x\n",
+                "const fn d(x: Kept) -> Kept<{1, 2}, 1> => x\n",
+            )
+        ),
+        &["6 set.duplicate_member", "7 set.duplicate_member"],
+    );
+}
+
+/// EXPR-5, EXPR-9: braces read before the type of their place is known are
+/// held to EXPR-9 in that type: `1` and `1.0` are one `f64`. UNIT-13: the
+/// empty set is one constant whenever its type is known.
+#[test]
+fn braces_given_a_type_later_repeat_nothing_in_it() {
+    let shared = concat!(
+        "const fn floats<T, const S: set<T>>(x: T) -> i64 => 1\n",
+        "const fn table<T, const D: dict<tuple<T, i64>, i64>>(x: T) -> i64 => 1\n",
+        "struct Names<T, const S: set<T>> { v: T }\n",
+        "const NONE: set<str> = {,}\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => floats(1.0, S: {1, 2.0}) + floats(\"a\", S: {,})\n",
+                "const fn b() -> i64 => table(1.0, D: {(1, 1): 1, (1.0, 2): 1})\n",
+                "const fn c(x: Names<str, {,}>) -> Names<str, NONE> => x\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn a() -> i64 => floats(1.0, S: {1, 1.0})\n",
+                "const fn b() -> i64 => table(1.0, D: {(1, 2): 1, (1.0, 2): 1})\n",
+                "const fn c() -> i64 => floats<f64, {1, 1.0}>(1.0)\n",
+            )
+        ),
+        &[
+            "6 set.duplicate_member",
+            "7 dict.duplicate_key",
+            "8 set.duplicate_member",
+        ],
+    );
+}
+
 /// The types of the parameters of the function `name` of `m`.
 fn parameter_types(checked: &Checked, name: &str) -> Vec<Type> {
     let module = checked.program.module("m").expect("the module exists");
@@ -2618,4 +3264,124 @@ fn parameter_types(checked: &Checked, name: &str) -> Vec<Type> {
             .collect(),
         other => panic!("{name} is {other:?}"),
     }
+}
+
+/// UNIT-13, GEN-8c, EXPR-9: braces hold what a value function computes, and a
+/// function or an `if` gives them. An instance in which two members are then
+/// the same is rejected, also where nothing reads the set (EXPR-2), and one
+/// whose guard does not take those braces is not (CTRL-10).
+#[test]
+fn computed_braces_are_checked_in_each_instance() {
+    let shared = "const fn double(x: i64) -> i64 => x * 2\n\
+         const fn pair(x: i64) -> set<i64> => {x, 1}\n\
+         const fn trio(x: i64) -> set<i64> => {x, 2, 3}\n\
+         const fn ignore(x: set<i64>) -> i64 => 1\n\
+         const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
+         const fn book<const D: dict<i64, i64>>() -> i64 => len(D)\n\
+         const fn size<const N: i64>() -> i64 => N\n\
+         const fn called<const M: i64>() -> i64 => bag<pair(M)>()\n\
+         const fn inside<const M: i64>() -> i64 => bag<{double(M), 2}>()\n\
+         const fn keyed<const M: i64>() -> i64 => book<{double(M): 1, 2: 1}>()\n\
+         const fn either<const N: i64, const M: i64>() -> i64 => \
+         bag<(if N > 0 { pair(M) } else { trio(M) })>()\n\
+         const fn half<const N: i64>() -> i64 => either<N, 1>()\n\
+         const fn unread<const M: i64>() -> i64 => size<ignore({M, 1})>()\n";
+    // The cases start on line 15.
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => called<2>() + inside<2>() + keyed<2>() + unread<2>()\n\
+             const fn b() -> i64 => either<1, 3>() + either<0, 1>() + half<0>()\n\
+             const fn c() -> i64 => bag<pair(2)>() + bag<{{double(1), 1}}>()\n\
+             const fn d() -> i64 => bag<(if true {{ {{1, 2}} }} else {{ {{3,}} }})>()\n"
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => called<1>()\n\
+             const fn b() -> i64 => inside<1>()\n\
+             const fn c() -> i64 => keyed<1>()\n\
+             const fn d() -> i64 => either<1, 1>()\n\
+             const fn e() -> i64 => either<0, 3>()\n\
+             const fn f() -> i64 => half<1>()\n\
+             const fn g() -> i64 => unread<1>()\n\
+             const fn h() -> i64 => bag<pair(1)>()\n\
+             const fn i() -> i64 => bag<{{double(1), 2}}>()\n\
+             const fn j() -> i64 => size<ignore(pair(1))>()\n\
+             const P: set<i64> = pair(1)\n\
+             const fn l() -> i64 => size<ignore({{1, 1}})>()\n"
+        ),
+        &[
+            "15 set.duplicate_member",
+            "16 set.duplicate_member",
+            "17 dict.duplicate_key",
+            "18 set.duplicate_member",
+            "19 set.duplicate_member",
+            "20 set.duplicate_member",
+            "21 constant.failure",
+            "22 constant.failure",
+            "23 set.duplicate_member",
+            "24 constant.failure",
+            "25 constant.failure",
+            "26 constant.failure",
+        ],
+    );
+}
+
+/// EXPR-9, ERR-9, GEN-8c: a member or a key that an instance reads from a
+/// module's constant, an entry, a field of one or arithmetic of them, repeats
+/// another as one written in place does. A comparison of such braces fails, and
+/// is not worked out of what is left of them; one whose guard skips them holds.
+#[test]
+fn late_reads_in_braces_are_checked_in_each_instance() {
+    let shared = "struct Held { text: str }\n\
+         const ROW: list<str> = [\"x\", \"y\"]\n\
+         const HELD: list<Held> = [Held(text: \"x\"), Held(text: \"y\")]\n\
+         const NUMS: list<i64> = [1, 2]\n\
+         const fn tags<const S: set<str>>() -> i64 => len(S)\n\
+         const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
+         const fn book<const D: dict<str, i64>>() -> i64 => len(D)\n\
+         const fn flag<const B: bool>() -> i64 => 1\n\
+         const fn one(x: str) -> bool => {x, \"x\"} == {\"x\",}\n\
+         const fn entry<const I: i64>() -> i64 => tags<{ROW[I], \"x\"}>()\n\
+         const fn field<const I: i64>() -> i64 => tags<{HELD[I].text, \"x\"}>()\n\
+         const fn sum<const I: i64>() -> i64 => bag<{NUMS[I] + 1, 2}>()\n\
+         const fn key<const I: i64>() -> i64 => book<{ROW[I]: 1, \"x\": 2}>()\n\
+         const fn told<const I: i64>() -> i64 => flag<one(ROW[I])>()\n\
+         const fn piece<const I: i64>() -> i64 => flag<one(HELD[I].text)>()\n\
+         const fn skip<const N: i64, const I: i64>() -> i64 => \
+         flag<(if N > 0 { one(ROW[I]) } else { false })>()\n\
+         const fn near<const N: i64>() -> i64 => skip<N, 0>()\n\
+         const fn far<const N: i64>() -> i64 => near<N>()\n";
+    // The cases start on line 20.
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => entry<1>() + field<1>() + sum<1>() + key<1>()\n\
+             const fn b() -> i64 => told<1>() + piece<1>() + skip<1, 1>()\n\
+             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n"
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => entry<0>()\n\
+             const fn b() -> i64 => field<0>()\n\
+             const fn c() -> i64 => sum<0>()\n\
+             const fn d() -> i64 => key<0>()\n\
+             const fn e() -> i64 => told<0>()\n\
+             const fn f() -> i64 => piece<0>()\n\
+             const fn g() -> i64 => skip<1, 0>()\n\
+             const fn h() -> i64 => far<1>()\n"
+        ),
+        &[
+            "20 set.duplicate_member",
+            "21 set.duplicate_member",
+            "22 set.duplicate_member",
+            "23 dict.duplicate_key",
+            "24 set.duplicate_member",
+            "25 set.duplicate_member",
+            "26 set.duplicate_member",
+            "27 set.duplicate_member",
+        ],
+    );
 }

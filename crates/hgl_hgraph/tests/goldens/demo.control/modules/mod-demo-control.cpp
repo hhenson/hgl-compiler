@@ -33,7 +33,7 @@ struct impl_
         // when, line 10 (TIME-3)
         {
             count_hgl = ::hglrt::add__i64_i64(count_hgl, 1);
-            out_.set(count_hgl);
+            ::hglrt::publish(out_, count_hgl);
             return;
         }
     }
@@ -74,7 +74,7 @@ struct impl_
     {
         // when, line 17 (TIME-3)
         {
-            out_.set(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(divisor_hgl), 2.0));
+            ::hglrt::publish(out_, ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(divisor_hgl), 2.0));
             return;
         }
     }
@@ -100,7 +100,7 @@ struct impl_
     {
         // when, line 21 (TIME-3)
         {
-            [[maybe_unused]] const ::hgraph::Int checked_hgl = ::hglrt::mul__i64_i64(::hglrt::checked_value(value_hgl), 4611686018427387904);
+            [[maybe_unused]] const ::hgraph::Int checked_hgl = ::hglrt::mul__i64_i64(::hglrt::checked_whole(value_hgl), 4611686018427387904);
         }
     }
 };
@@ -351,7 +351,7 @@ struct impl_
         static constexpr auto name = "demo.control:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -362,7 +362,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -505,7 +505,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -516,7 +516,7 @@ struct impl_
         static constexpr auto name = "demo.control:sub_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::sub__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::sub__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -596,7 +596,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -718,7 +718,7 @@ struct impl_
         static constexpr auto name = "demo.control:gt_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_i64_hgl(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_i64_hgl(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -758,7 +758,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -805,7 +805,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -850,7 +850,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -861,7 +861,7 @@ struct impl_
         static constexpr auto name = "demo.control:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -936,7 +936,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1012,7 +1012,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1126,7 +1126,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1137,7 +1137,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1169,7 +1169,7 @@ struct impl_
                     [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> answer_hgl_l5_ = ::hgraph::wire<lifted_02_>(wiring_, b_hgl, static_cast<::hgraph::Int>(answer_hgl_l4_));
                     {
                         answer_hgl_l5_ = ::hgraph::wire<lifted_03_>(wiring_, answer_hgl_l5_, static_cast<::hgraph::Int>(10));
-                        return ::hglrt::selected_child_result(wiring_, answer_hgl_l5_);
+                        return ::hglrt::branch_result(wiring_, answer_hgl_l5_);
                     }
                 }
             }
@@ -1181,7 +1181,7 @@ struct impl_
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes, answer_hgl_l4_)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hglrt::branch_boundary(::hgraph::boundary_of<branch_01_>(), shaped_), ::hglrt::deferred_composer([shapes_ = shaped_.shapes, configuration_00_ = answer_hgl_l4_](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_branch<branch_01_>("demo.control:if on line 183:branch 1", live_, shapes_, configuration_00_); }), "demo.control:if on line 183:branch 1"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes, answer_hgl_l4_)});
             const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
@@ -1208,7 +1208,7 @@ struct impl_
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
             {
                 [[maybe_unused]] ::hgraph::Int answer_hgl_l4_ = 1;
-                return ::hglrt::deferred_branch_result(wiring_, switch_01_::wire_(wiring_, inner_hgl, b_hgl, answer_hgl_l4_));
+                return ::hglrt::branch_result(wiring_, switch_01_::wire_(wiring_, inner_hgl, b_hgl, answer_hgl_l4_));
             }
         };
 
@@ -1218,7 +1218,7 @@ struct impl_
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hglrt::branch_boundary(::hglrt::forwarding_boundary_of<branch_01_>(), shaped_), ::hglrt::deferred_composer([shapes_ = shaped_.shapes](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_branch<branch_01_>("demo.control:if on line 179:branch 1", live_, shapes_); }), "demo.control:if on line 179:branch 1"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes)});
             const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
@@ -1257,7 +1257,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1268,7 +1268,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1356,7 +1356,7 @@ struct impl_
         static constexpr auto name = "demo.control:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1424,7 +1424,7 @@ struct impl_refs_
         static constexpr auto name = "demo.control:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1694,7 +1694,7 @@ struct impl_
         static constexpr auto name = "demo.control:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -1797,7 +1797,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };

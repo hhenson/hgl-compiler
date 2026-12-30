@@ -25,8 +25,8 @@ impl Emitter<'_> {
         printer: &mut Printer,
         map: &KeyedMap,
     ) -> String {
-        // TIME-9a.1: "what core's `map` gives a child graph" is composed as a
-        // key comes, and has no way yet to say what its entry was given.
+        // TIME-9a.1: one child graph serves every key, and has no way yet to
+        // say what each entry was given.
         if (map.inputs.iter()).any(|input| self.keeps_given(&input.ty))
             || (map.gives.iter()).any(|output| self.keeps_given(output.ty(&scope.body.locals)))
         {
@@ -93,7 +93,7 @@ impl Emitter<'_> {
             if routes.needs_dual_route(position) {
                 let designation = format!("ref_{position}_");
                 designations.push((
-                    self.preserved_port(ty, &schema, format!("{name}reference_{position}_")),
+                    self.preserved_port(&schema, &format!("{name}reference_{position}_")),
                     format!("::hgraph::Port<{refs}> {designation}"),
                 ));
                 references.push((position, format!("{designation}.as<{schema}>()")));
@@ -142,7 +142,7 @@ impl Emitter<'_> {
                     let mut port = parent_name(source.position);
                     let split_source = matches!(input.source, MapSource::Split(_));
                     port = match (preserved, split_source) {
-                        (true, false) => self.preserved_port(ty, &schema, port),
+                        (true, false) => self.preserved_port(&schema, &port),
                         (true, true) => format!("{port}.as<{refs}>().erased()"),
                         (false, _) => format!("{port}.erased()"),
                     };
@@ -152,7 +152,7 @@ impl Emitter<'_> {
                         // from the same stable dictionary for each split.
                         if split_refs.contains(&position) {
                             // FN-16, END-10: preserve the original entry's
-                            // designation across the deferred child boundary.
+                            // designation across the child boundary.
                             input_ports
                                 .push(format!("::hglrt::map_split_references({WIRING}, {port})"));
                             runtime_parameters.push(format!(
@@ -182,7 +182,7 @@ impl Emitter<'_> {
                     captures.push((capture, "auto".into(), parent.clone(), position));
                     runtime_parameters.push(parameter);
                     input_ports.push(if preserved {
-                        self.preserved_port(ty, &schema, parent)
+                        self.preserved_port(&schema, &parent)
                     } else {
                         format!("{parent}.erased()")
                     });
@@ -329,21 +329,15 @@ impl Emitter<'_> {
                 ));
             }
         }
-        // FN-9, MAP-7: a member may compose a different graph on each
-        // activation. Preserve direct dictionary pass-through where the
-        // result needs neither independent withdrawal nor widening.
-        let signature = names::string(&format!(
-            "{}:map on line {}:{name}",
-            self.program.modules[self.module].path,
-            self.line_of(map.at)
-        ));
-        let compose =
-            super::control::composer(&child, &signature, None, scalars.into_iter(), &holds);
-        let preserve = !own_terminal;
+        // FN-3, FN-9, MAP-7: the child is wired once, here, whether or not a
+        // member is ever made. Each member starts from that wiring.
+        let compiled = std::iter::once(WIRING.to_string())
+            .chain(scalars)
+            .collect::<Vec<_>>()
+            .join(", ");
         scope.before.push(format!(
             "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\
-             constexpr ::std::array<::std::size_t, {}> {name}split_{{{}}};\n\
-             auto {name}boundary_ = ::hgraph::boundary_of<{child}>(); {name}boundary_.preserve_terminal = {preserve};",
+             constexpr ::std::array<::std::size_t, {}> {name}split_{{{}}};",
             input_ports.len(),
             input_ports.join(", "),
             split.len(),
@@ -354,7 +348,7 @@ impl Emitter<'_> {
                 .join(", "),
         ));
         let arguments = format!(
-            "{WIRING}, {name}inputs_, {name}split_, ::hgraph::DeferredSubGraph{{::std::move({name}boundary_), {compose}, {signature}}}, \
+            "{WIRING}, {name}inputs_, {name}split_, ::hgraph::compile_subgraph<{child}>({compiled}), \
              ::hgraph::MapKeyArg::{key_policy}, {keys}"
         );
         let Some(result) = result else {

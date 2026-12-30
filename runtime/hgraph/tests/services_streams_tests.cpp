@@ -223,7 +223,6 @@ TEST_CASE("a client in a child joins as it is built and leaves as it is removed 
                         "7: keys -3"},
                        8};
     CHECK(run_subscribe(in_switch<Subscribes>({3}, {0, 1, _, 0, 1, _, 0})) == expected);
-    CHECK(run_subscribe(in_switch<Subscribes>({3}, {0, 1, _, 0, 1, _, 0}, true)) == expected);
 }
 
 // ---- As the compiler writes them ------------------------------------------------------
@@ -295,7 +294,7 @@ struct ReadWindow {
     static void eval(hgraph::Scalar<"client", hglrt::str> client, hgraph::In<"window", Window> window,
                      hgraph::DateTime now) {
         std::string text = client.value();
-        for (const i64 value : hglrt::window_value(window)) {
+        for (const i64 value : hglrt::checked_whole(window)) {
             text += " " + std::to_string(value);
         }
         const auto delta = hglrt::fn_delta_value_checked(window);
@@ -355,7 +354,7 @@ TEST_CASE("a child built as a value arrives samples the feed's window (SVC-4, SV
 struct Collected {
     static constexpr auto name = "test::collected";
     static void eval(hgraph::In<"value", TS<i64>> value, hgraph::Out<hgraph::TSS<i64>> out) {
-        hglrt::keyed_publish(out, hglrt::set_delta<i64>{{value.value()}, {}});
+        hglrt::publish(out, hglrt::set_delta<i64>{{value.value()}, {}});
     }
 };
 
@@ -367,20 +366,16 @@ struct FeedsSet {
     }
 };
 
-TEST_CASE("a child built later reads all of a feed's set as added (SVC-22, SVC-37)") {
-    const auto run = [](bool deferred) {
-        return ran([=](Wiring& wiring) {
-            services::open_feed<hgraph::TSS<i64>>(recent);
-            services::serve_feed(wiring, recent,
-                                 hgraph::wire<Collected>(wiring, replayed(wiring, Dense<i64>{1, 2, _, 4})));
-            const auto on = replayed(wiring, Dense<i64>{0, _, 1, _, 0, 1});
-            services::holds(wiring, child_node<TS<i64>>(wiring, switched<FeedsSet>(wiring, on, on, deferred)), {recent});
-            services::close(wiring, recent);
-        });
-    };
-    const Ran expected{{"2: keys +1 +2", "3: keys +4", "5: keys +1 +2 +4"}, 6};
-    CHECK(run(false) == expected);
-    CHECK(run(true) == expected);
+TEST_CASE("a child selected later reads all of a feed's set as added (SVC-22, SVC-37)") {
+    const auto run = ran([](Wiring& wiring) {
+        services::open_feed<hgraph::TSS<i64>>(recent);
+        services::serve_feed(wiring, recent,
+                             hgraph::wire<Collected>(wiring, replayed(wiring, Dense<i64>{1, 2, _, 4})));
+        const auto on = replayed(wiring, Dense<i64>{0, _, 1, _, 0, 1});
+        services::holds(wiring, child_node<TS<i64>>(wiring, switched<FeedsSet>(wiring, on, on)), {recent});
+        services::close(wiring, recent);
+    });
+    CHECK(run == Ran{{"2: keys +1 +2", "3: keys +4", "5: keys +1 +2 +4"}, 6});
 }
 
 TEST_CASE("a client from the start reads the feed's first value as its delta (SVC-22, TYPE-11)") {
@@ -447,14 +442,14 @@ TEST_CASE("a client in a child follows the output an adaptor designates (SVC-4, 
 /// The selected call is unused, so only the SVC-39 item 4 check can
 /// detect a cycle. Neither feed output depends on the child.
 template <bool own>
-struct DeferredCall {
+struct UnusedCall {
     static Port<TS<i64>> compose(Wiring& wiring, Port<TS<i64>> input) {
         services::feed<TS<i64>>(wiring, own ? recent : scaled);
         return hgraph::wire<ValidUnless0>(wiring, input);
     }
 };
 
-TEST_CASE("a deferred choice counts only the calls its adaptor makes (CTRL-1, SVC-39, RUN-4)") {
+TEST_CASE("a child counts only the calls it makes for its adaptor (CTRL-1, SVC-39, RUN-4)") {
     const auto run = [](const auto& branch, bool calls_back) {
         using Child = std::remove_cvref_t<decltype(branch)>;
         return ran([=](Wiring& wiring) {
@@ -463,7 +458,7 @@ TEST_CASE("a deferred choice counts only the calls its adaptor makes (CTRL-1, SV
             const auto on = replayed(wiring, Dense<i64>{1});
             services::begin_adaptor({recent});
             services::serve_feed(wiring, recent, on);
-            const auto child = child_node<TS<i64>>(wiring, switched<Child>(wiring, on, on, true));
+            const auto child = child_node<TS<i64>>(wiring, switched<Child>(wiring, on, on));
             services::holds(wiring, child, {recent, scaled});
             services::end_adaptor(wiring);
             services::begin_adaptor({scaled});
@@ -477,9 +472,9 @@ TEST_CASE("a deferred choice counts only the calls its adaptor makes (CTRL-1, SV
             services::close(wiring, scaled);
         });
     };
-    CHECK(run(DeferredCall<false>{}, false).cycles == 1);
-    CHECK_THROWS_WITH(run(DeferredCall<true>{}, false), doctest::Contains("adaptors"));
-    CHECK_THROWS_WITH(run(DeferredCall<false>{}, true), doctest::Contains("adaptors"));
+    CHECK(run(UnusedCall<false>{}, false).cycles == 1);
+    CHECK_THROWS_WITH(run(UnusedCall<true>{}, false), doctest::Contains("adaptors"));
+    CHECK_THROWS_WITH(run(UnusedCall<false>{}, true), doctest::Contains("adaptors"));
 }
 
 /// `if near { a() } else { b() }`, of two feeds: one is composed.
@@ -493,7 +488,7 @@ struct OneFeed {
 TEST_CASE("a child is ranked by the clients it composes, not by one left out (CTRL-15, SVC-39, #2729)") {
     // The adaptor of `test::b` reads what the child gives: a cycle, where the
     // child holds a client of it.
-    const auto run = [](const auto& child, bool deferred) {
+    const auto run = [](const auto& child) {
         using Child = std::remove_cvref_t<decltype(child)>;
         return ran([=](Wiring& wiring) {
             services::open_feed<TS<i64>>("test::a");
@@ -501,18 +496,7 @@ TEST_CASE("a child is ranked by the clients it composes, not by one left out (CT
             services::serve_feed(wiring, "test::a", replayed(wiring, Dense<i64>{1, 2}));
             const auto on = replayed(wiring, Dense<i64>{1});
             std::vector<hgraph::SwitchBranchGraph> branches;
-            if (deferred) {
-                hgraph::SwitchBranchGraph branch;
-                branch.key = hgraph::Value{i64{1}};
-                branch.boundary = hgraph::boundary_of<Child>();
-                branch.compose = services::deferred_composer(
-                    [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); },
-                    {"test::a", "test::b"});
-                branch.checkpoint_signature = "test.services.one_feed";
-                branches.push_back(std::move(branch));
-            } else {
-                branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
-            }
+            branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
             branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Idle>(wiring)});
             const std::array<hgraph::WiringPortRef, 1> inputs{on.erased()};
             const Port<TS<i64>> child{
@@ -524,11 +508,8 @@ TEST_CASE("a child is ranked by the clients it composes, not by one left out (CT
             services::close(wiring, "test::b");
         });
     };
-    CHECK(run(OneFeed<true>{}, false) == Ran{{"0: read 1", "1: read 2"}, 2});
-    CHECK_THROWS_WITH(run(OneFeed<false>{}, false), doctest::Contains("cycle"));
-    // Which one a child composed later has is not known before: it is ranked by
-    // both.
-    CHECK_THROWS_WITH(run(OneFeed<true>{}, true), doctest::Contains("cycle"));
+    CHECK(run(OneFeed<true>{}) == Ran{{"0: read 1", "1: read 2"}, 2});
+    CHECK_THROWS_WITH(run(OneFeed<false>{}), doctest::Contains("cycle"));
 }
 
 } // namespace

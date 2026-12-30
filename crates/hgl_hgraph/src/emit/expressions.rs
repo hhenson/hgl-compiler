@@ -185,6 +185,9 @@ impl Emitter<'_> {
                 }
                 // TYPE-8. Template deduction needs a type for a bare null.
                 let mut operand = self.code_value(scope, of);
+                if !hgl_lower::types::is_nullable(&of.ty) {
+                    return format!("::{}::any{{{operand}}}", runtime::NAMESPACE);
+                }
                 if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
                     let Some(ty) = self.written_type(&of.ty, of.at) else {
                         return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
@@ -326,7 +329,7 @@ impl Emitter<'_> {
                         scope.acted = true;
                         self.reader_value(scope, local, false, of.at)
                             .unwrap_or_else(|| {
-                                format!("::{}::nullable_value({name})", runtime::NAMESPACE)
+                                format!("::{}::checked_whole({name})", runtime::NAMESPACE)
                             })
                     }
                     super::nodes::Role::Config => super::configuration::read(
@@ -1069,12 +1072,11 @@ impl Emitter<'_> {
         at: Location,
     ) -> bool {
         let any = Type::Scalar(Scalar::Any);
-        let nullable_any = |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == any);
-        let delta = |ty: &Type| matches!(ty, Type::Delta(inner) if nullable_any(inner));
+        let delta = |ty: &Type| matches!(ty, Type::Delta(inner) if hgl_lower::types::is_nullable_any(inner));
         let boxed = |ty: &Type| *ty == any || delta(ty);
         let optional = matches!(expected, Type::Nullable(inner) if boxed(inner));
-        if boxed(expected) && (is_null || matches!(value_ty, Type::Nullable(_)))
-            || (*value_ty == any || nullable_any(value_ty))
+        if boxed(expected) && (is_null || hgl_lower::types::is_nullable(value_ty))
+            || (*value_ty == any || hgl_lower::types::is_nullable_any(value_ty))
                 && *expected != Type::Unknown
                 && !boxed(expected)
                 && !optional

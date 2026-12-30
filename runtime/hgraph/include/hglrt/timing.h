@@ -27,7 +27,8 @@ namespace detail {
 /// for composites. Other inputs report publications directly.
 template <class E>
 bool published(const E& input) {
-    if constexpr (requires { endpoint_read<schema_of<E>>::valid(input); }) {
+    if constexpr (requires { endpoint_read<schema_of<E>>::valid(input); } ||
+                  requires { requires can_resize<schema_of<E>>; }) {
         return fn_modified(input);
     } else {
         return input.modified();

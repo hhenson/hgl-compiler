@@ -142,25 +142,25 @@ fn a_size_worked_out_from_an_unmarked_parameter_is_one_size() {
 fn a_struct_application_that_gives_a_window_a_size_it_cannot_have_is_rejected() {
     let checked = module(concat!(
         "struct Ticks<const N: i64> { w: rolling_window<f64, N> }\n",
-        "const fn ticks(w: Ticks<0>) -> i64 => 0\n",
+        "fn ticks(w: Ticks<0>) -> i64 => 0\n",
         "struct Aged<const D: duration> { w: rolling_window<f64, D> }\n",
-        "const fn aged(w: Aged<0s>) -> i64 => 0\n",
+        "fn aged(w: Aged<0s>) -> i64 => 0\n",
         "struct Bounded<const N: i64, const M: i64> { w: rolling_window<f64, N, M> }\n",
-        "const fn bounded(w: Bounded<3, 5>) -> i64 => 0\n",
+        "fn bounded(w: Bounded<3, 5>) -> i64 => 0\n",
         "struct Kinded<N> { w: rolling_window<f64, N> }\n",
-        "const fn kinded(w: Kinded<\"x\">) -> i64 => 0\n",
+        "fn kinded(w: Kinded<\"x\">) -> i64 => 0\n",
         "struct Floor<const M: duration> { w: rolling_window<f64, 5m, M> }\n",
-        "const fn floor(w: Floor<-1s>) -> i64 => 0\n",
-        "const fn admitted(a: Ticks<1>, b: Aged<5m>, c: Bounded<5, 3>, d: Floor<0s>, e: Kinded<2s>) -> i64 => 0\n",
+        "fn floor(w: Floor<-1s>) -> i64 => 0\n",
+        "fn admitted(a: Ticks<1>, b: Aged<5m>, c: Bounded<5, 3>, d: Floor<0s>, e: Kinded<2s>) -> i64 => 0\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:19 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:5:18 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:7:21 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:9:20 type/rolling_window.size_kind TYPE-11",
-            "m.hgl:11:19 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:3:13 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:5:12 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:7:15 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:9:14 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:11:13 type/rolling_window.size_bounds TYPE-11",
         ]
     );
     let messages = messages(&checked);
@@ -845,8 +845,38 @@ fn a_size_can_test_for_a_pack_key() {
         "    when { return 1 }\n}\n",
         "const fn row_for<...Ps>(xs: ...Ps) -> list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
         "const fn concrete() -> list<i64, 2>? => row_for(1)\n",
+        "const BOXED_WIDTHS: dict<any, i64> = {true: 2, false: 4}\n",
+        "const fn boxed_row<...Ps>(xs: ...Ps) -> list<i64, BOXED_WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
+        "const fn present() -> list<i64, 2>? => boxed_row(1)\n",
+        "const fn absent() -> list<i64, 4>? => boxed_row()\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-8c, GEN-17, UNIT-13: the same entry is read in braces that a type is
+/// given, so a pack with that key gives the type its members say.
+#[test]
+fn braces_in_a_type_can_test_for_a_pack_key() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "struct Bag<const S: set<i64>> { v: i64 }\n",
+        "struct Book<const D: dict<str, i64>> { v: i64 }\n",
+        "const fn bag<...Ps>(xs: ...Ps) -> Bag<{WIDTHS[FIRST in arg_keys(Ps)], 9}>? => null\n",
+        "const fn book<...Ps>(xs: ...Ps) -> Book<{\"a\": WIDTHS[FIRST in arg_keys(Ps)]}>? => null\n",
+        "const fn a() -> Bag<{9, 2}>? => bag(1)\n",
+        "const fn b() -> Book<{\"a\": 2}>? => book(1)\n",
+        "const fn c() -> Bag<{9, 4}>? => bag(1)\n",
+        "const fn d() -> Book<{\"a\": 4}>? => book(1)\n",
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [bag, book]
+            if bag.starts_with("m.hgl:10:") && bag.contains("type/type.mismatch")
+                && book.starts_with("m.hgl:11:") && book.contains("type/type.mismatch")),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-17c: an open pack still requires an i64 or str key.
@@ -917,6 +947,38 @@ fn a_projected_window_maximum_failure_precedes_a_minimum_failure() {
         "{}",
         checked.report
     );
+}
+
+/// TYPE-10, TYPE-11, EXPR-9, ERR-9: a size that compares braces fails where a
+/// call makes two members the same, and a maximum that does is told before a
+/// minimum that fails too.
+#[test]
+fn a_size_whose_braces_repeat_a_member_fails() {
+    for size in ["WIDTHS[{N, 1} == {1,}]", "WIDTHS[N > 0 && {N, 1} == {1,}]"] {
+        let source = |given: i64| {
+            format!(
+                "const WIDTHS: dict<bool, i64> = {{true: 2, false: 4}}\n\
+                 const fn row<const N: i64>() -> list<i64, {size}>? => null\n\
+                 fn windows<const N: i64>(x: i64) -> rolling_window<i64, {size}, (4 // (N - 1))> {{\n    \
+                 when {{ return 1 }}\n}}\n\
+                 const fn a() -> i64 => if row<{given}>() == null {{ 0 }} else {{ 1 }}\n\
+                 fn b(x: i64) -> i64 => len(windows<{given}>(x))\n"
+            )
+        };
+        let checked = module(&source(2));
+        assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+        let checked = module(&source(1));
+        let summary = checked.summary();
+        assert!(
+            matches!(summary.as_slice(), [list, window]
+                if list.ends_with("type/constant.failure TYPE-10")
+                    && window.ends_with("type/constant.failure TYPE-11")),
+            "{}",
+            checked.report
+        );
+        let maximum = format!("evaluating a window's size, `{size}`");
+        assert!(checked.report.contains(&maximum), "{}", checked.report);
+    }
 }
 
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an

@@ -2,7 +2,7 @@
 //! Lowering settles the parameters, admission and the ordinary call
 //! evaluated by the node. The target supplies the physical ports.
 
-use super::calls::{Order, default_operand};
+use super::calls::{Order, default_operand, held_defaults};
 use super::reads::{null_test, reader_chain};
 use super::{
     Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
@@ -15,11 +15,11 @@ use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId,
-    Stmt, Value, ValueCategory,
+    Node, Stmt, UnaryOperator, Value, ValueCategory,
 };
 use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 
 /// FN-11: how a lifted connection supplies its argument.
 #[derive(Debug, Clone)]
@@ -74,6 +74,19 @@ pub(crate) fn lifted(
     run
 }
 
+/// What [`Builder::lift`] is given.
+struct Lifting<'e> {
+    value: &'e Expr,
+    at: Location,
+    given: &'e [(usize, Option<Type>)],
+    defaults: &'e [usize],
+    result: Option<&'e Type>,
+    publication: Option<&'e Expr>,
+    /// The values of the first arguments, where the call has a stand-in for
+    /// each.
+    parts: &'e [&'e Expr],
+}
+
 impl Builder<'_, '_> {
     /// Lifts the call `value`, which is `at`: where its expression is, but
     /// for a captured call, which is where its callable is named (ERR-17.3).
@@ -86,6 +99,46 @@ impl Builder<'_, '_> {
         result: Option<&Type>,
         publication: Option<&Expr>,
     ) -> Result<Operand, Unwritten> {
+        self.lifted_call(Lifting {
+            value,
+            at,
+            given,
+            defaults,
+            result,
+            publication,
+            parts: &[],
+        })
+    }
+
+    /// Lifts the call `value`, made for a form that is written as none. Each
+    /// of its arguments stands in for the one of `parts` at its place, so that
+    /// no part is copied: it may hold any number of such forms.
+    pub(super) fn lift_parts(
+        &mut self,
+        value: &Expr,
+        parts: &[&Expr],
+    ) -> Result<Operand, Unwritten> {
+        self.lifted_call(Lifting {
+            value,
+            at: value.at,
+            given: &[],
+            defaults: &[],
+            result: Some(&value.ty),
+            publication: None,
+            parts,
+        })
+    }
+
+    fn lifted_call(&mut self, lifting: Lifting<'_>) -> Result<Operand, Unwritten> {
+        let Lifting {
+            value,
+            at,
+            given,
+            defaults,
+            result,
+            publication,
+            parts,
+        } = lifting;
         let program = self.site.program;
         let unknown = || Unwritten::new(at, &reasons::LIFT_CALL);
         let ExprKind::Call {
@@ -163,7 +216,7 @@ impl Builder<'_, '_> {
             .cloned()
             .collect();
         for (position, argument) in arguments.iter().enumerate() {
-            let arg = &argument.value;
+            let arg = parts.get(position).copied().unwrap_or(&argument.value);
             let supplied = given.iter().position(|(pos, _)| *pos == position);
             // EXPR-2, FN-17: count even a static callback in the conservative
             // failure tally, though it supplies no runtime slot.
@@ -294,6 +347,7 @@ impl Builder<'_, '_> {
         }
         // UNIT-8, EXPR-14: a non-failing nullable default may remain in
         // the ordinary call. Evaluate other defaults during composition.
+        let held = held_defaults(defaults);
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if inputs[index].is_some() || matches!(parameter.ty, Type::Function(_)) {
                 continue;
@@ -320,20 +374,18 @@ impl Builder<'_, '_> {
             };
             let ty = default.ty.clone();
             // FN-6: the default may still need widening to the selected type.
-            inputs[index] = Some(
-                if let Some(slot) = defaults.iter().position(|p| *p == declared) {
-                    let from = Operand::Input {
-                        index: given.len() + slot,
-                    };
-                    let mut input = Input::new(index, &taken, Ok(from), None);
-                    input.note_held(&default);
-                    input
-                } else {
-                    order.failing += usize::from(may_fail(&default));
-                    let from = default_operand(declared, default);
-                    Input::new(index, &taken, Ok(from), None)
-                },
-            );
+            inputs[index] = Some(if let Some(&slot) = held.get(&declared) {
+                let from = Operand::Input {
+                    index: given.len() + slot,
+                };
+                let mut input = Input::new(index, &taken, Ok(from), None);
+                input.note_held(&default);
+                input
+            } else {
+                order.failing += usize::from(may_fail(&default));
+                let from = default_operand(declared, default);
+                Input::new(index, &taken, Ok(from), None)
+            });
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),
@@ -481,61 +533,131 @@ fn form_on(form: &Expr, operand: Expr) -> Expr {
 /// EXPR-6, ERR-12: wire the continuation of a composed null guard as
 /// a branch (CTRL-2, CTRL-13). The other branch supplies the connective's
 /// short-circuit value.
-pub(super) fn guarded_logic(program: &Program, value: &Expr) -> Option<Expr> {
-    let (operator, _) = logic_arguments(program, value)?;
+pub(super) fn guarded_logic(site: &Site, value: &Expr) -> Result<Option<Expr>, Unwritten> {
+    let Some((operator, _)) = logic_arguments(site.program, value) else {
+        return Ok(None);
+    };
     let mut operands = Vec::new();
-    logic_operands(program, value, operator, &mut operands);
+    logic_operands(site.program, value, operator, &mut operands);
 
     let stop = operator == BinaryOperator::Or;
-    let mut guarded = HashSet::new();
-    if !operands.iter().any(|operand| {
-        if !guarded.is_empty() && reads_guarded_connection(operand, &guarded) {
-            return true;
+    let mut tests = HashMap::new();
+    let mut guards = Vec::new();
+    let mut assigns = false;
+    for (position, &operand) in operands.iter().enumerate() {
+        // Deduplicate repeated reads and preserve the order of the tests.
+        let mut needed = BTreeMap::new();
+        let mut writes = false;
+        operand.walk_nodes(&mut |node| match node {
+            Node::Expression(expr) => {
+                // FN-15: a call can write a place through a var parameter.
+                writes |= crate::copies::call_assigns(site.program, site.locals, expr, |_| true);
+                payload_locals(expr, &mut |local| {
+                    if let Some(&(index, test)) = tests.get(&local) {
+                        needed.insert(index, test);
+                    }
+                });
+            }
+            Node::Statement(Stmt::Assign { .. } | Stmt::AssignPlace { .. }) => writes = true,
+            _ => {}
+        });
+        if writes && !needed.is_empty() {
+            // CTRL-14: selecting this operand would also select its assignment.
+            return Err(Unwritten::new(operand.at, &reasons::GUARDED_ASSIGNMENT));
         }
-        if let Some((tested, equal)) = null_test(operand)
+        guards.push(needed.into_values().collect::<Vec<_>>());
+        assigns |= writes;
+        if let Some((tested, equal)) = logic_null_test(site.program, operand)
             && equal == stop
+            && let Some(local) = nullable_connection_local(tested)
+            && site.locals[local].kind != LocalKind::Var
         {
-            guarded.extend(nullable_connection_local(tested));
+            // ERR-12: only immutable bindings carry a fact across operands.
+            tests.insert(local, (position, operand));
         }
-        false
-    }) {
-        return None;
+    }
+    if guards.iter().all(Vec::is_empty) {
+        return Ok(None);
     }
 
-    let (last, prefix) = operands.split_last()?;
+    // EXPR-6: leave assignments in the original call, in source order.
+    // Only duplicate tests of immutable locals, which cannot change.
+    if assigns {
+        let mut call = value.clone();
+        guard_inputs(site.program, &mut call, operator, &mut guards.into_iter());
+        return Ok(Some(call));
+    }
+
+    let (last, prefix) = operands
+        .split_last()
+        .expect("a guarded read has an operand");
     let mut continuation = (*last).clone();
     for &condition in prefix.iter().rev() {
-        let category = if condition.is_connection() || continuation.is_connection() {
-            ValueCategory::Connection
-        } else {
-            ValueCategory::Value
-        };
-        let constant = Expr {
-            kind: ExprKind::Literal(Value::Bool(stop)),
-            ty: value.ty.clone(),
-            at: condition.at,
-            category: ValueCategory::Value,
-            widened: false,
-        };
-        let (then, otherwise) = if stop {
-            (constant, continuation)
-        } else {
-            (continuation, constant)
-        };
-        continuation = Expr {
-            kind: ExprKind::If {
-                condition: Box::new(condition.clone()),
-                then: Box::new(then),
-                otherwise: Some(Box::new(otherwise)),
-                inference: IfInference::Both,
-            },
-            ty: value.ty.clone(),
-            at: value.at,
-            category,
-            widened: false,
-        };
+        continuation = selected_logic(value, condition, continuation, stop);
     }
-    Some(continuation)
+    Ok(Some(continuation))
+}
+
+/// Visit the same leaves as logic_operands, preserving grouping and call arity.
+fn guard_inputs<'a>(
+    program: &Program,
+    value: &mut Expr,
+    operator: BinaryOperator,
+    guards: &mut impl Iterator<Item = Vec<&'a Expr>>,
+) {
+    if logic_arguments(program, value).is_some_and(|(op, _)| op == operator)
+        && let ExprKind::Call { arguments, .. } = &mut value.kind
+    {
+        for argument in arguments {
+            guard_inputs(program, &mut argument.value, operator, guards);
+        }
+        return;
+    }
+    for condition in guards
+        .next()
+        .expect("one guard list per operand")
+        .into_iter()
+        .rev()
+    {
+        *value = selected_logic(
+            value,
+            condition,
+            value.clone(),
+            operator == BinaryOperator::Or,
+        );
+    }
+}
+
+fn selected_logic(value: &Expr, condition: &Expr, continuation: Expr, stop: bool) -> Expr {
+    let category = if condition.is_connection() || continuation.is_connection() {
+        ValueCategory::Connection
+    } else {
+        ValueCategory::Value
+    };
+    let constant = Expr {
+        kind: ExprKind::Literal(Value::Bool(stop)),
+        ty: value.ty.clone(),
+        at: condition.at,
+        category: ValueCategory::Value,
+        widened: false,
+    };
+    let (then, otherwise) = if stop {
+        (constant, continuation)
+    } else {
+        (continuation, constant)
+    };
+    Expr {
+        kind: ExprKind::If {
+            condition: Box::new(condition.clone()),
+            then: Box::new(then),
+            otherwise: Some(Box::new(otherwise)),
+            inference: IfInference::Both,
+        },
+        ty: value.ty.clone(),
+        at: value.at,
+        category,
+        widened: false,
+    }
 }
 
 /// Grouping with the same connective preserves the order and polarity
@@ -574,22 +696,61 @@ fn logic_arguments<'a>(
     }
 }
 
-/// Follow eager inputs, including a conditional's selector. Its arms
-/// and failure boundaries can admit their own reads.
-fn reads_guarded_connection(value: &Expr, guarded: &HashSet<LocalId>) -> bool {
+/// EXPR-6, EXPR-20: only an unconfigured core negation reverses a guard.
+fn logic_null_test<'a>(program: &Program, mut expr: &'a Expr) -> Option<(&'a Expr, bool)> {
+    let mut negated = false;
+    while let ExprKind::Call {
+        callee: Callee::Candidate { module, .. },
+        form: Form::Unary(UnaryOperator::Not),
+        arguments,
+        braced,
+        lifted: true,
+        ..
+    } = &expr.kind
+        && Some(*module) == program.core()
+        && braced.is_empty()
+        && let [argument] = arguments.as_slice()
+    {
+        negated = !negated;
+        expr = &argument.value;
+    }
+    let (tested, equal) = null_test(expr)?;
+    Some((tested, equal != negated))
+}
+
+/// ERR-12: the analyser can record a contextual read or a refined local.
+fn payload_locals(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
+    match &expr.kind {
+        ExprKind::NullRead { value, .. } => nullable_sources(value, visit),
+        ExprKind::Narrowed(local) if expr.is_connection() => visit(*local),
+        _ => {}
+    }
+}
+
+/// CTRL-10, CTRL-13: a projection may read the whole block or conditional.
+/// Only the tail or the selected arm supplies that read. The outer walk
+/// visits statements and selectors for their own reads and writes.
+fn nullable_sources(value: &Expr, visit: &mut impl FnMut(LocalId)) {
     match &value.kind {
-        ExprKind::NullRead { value, .. } => {
-            nullable_connection_local(value).is_some_and(|local| guarded.contains(&local))
-        }
-        ExprKind::Call { arguments, .. } => arguments
-            .iter()
-            .any(|argument| reads_guarded_connection(&argument.value, guarded)),
-        ExprKind::If { condition, .. } => reads_guarded_connection(condition, guarded),
         ExprKind::Block {
-            statements,
-            value: Some(tail),
-        } if statements.is_empty() => reads_guarded_connection(tail, guarded),
-        _ => false,
+            value: Some(tail), ..
+        }
+        | ExprKind::Widen(tail) => {
+            nullable_sources(tail, visit);
+        }
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            nullable_sources(then, visit);
+            if let Some(other) = otherwise {
+                nullable_sources(other, visit);
+            }
+        }
+        _ => {
+            if let Some(local) = nullable_connection_local(value) {
+                visit(local);
+            }
+        }
     }
 }
 

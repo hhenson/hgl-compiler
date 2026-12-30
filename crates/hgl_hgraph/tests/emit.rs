@@ -88,6 +88,8 @@ mod negative_indices;
 mod no_result_maps;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
+#[path = "emit/nullable_guards.rs"]
+mod nullable_guards;
 #[path = "emit/nullable_reduction.rs"]
 mod nullable_reduction;
 #[path = "emit/omitted_defaults.rs"]
@@ -896,7 +898,7 @@ fn a_compound_update_publishes_a_whole_atomic_output() {
         "}\n",
     ));
     assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
-    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+    assert_eq!(unit.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
 }
 
 /// TYPE-9: a whole atomic struct can carry supported set, map and growing
@@ -1491,11 +1493,10 @@ fn guarded_pass_copies_are_budgeted() {
     assert_eq!(emitted.blocked("few"), None);
 }
 
-/// ERR-5, CTRL-2, FN-9: an ordinary fallible read is evaluated when its
-/// temporal child is selected. A failure escapes that phase, and a child
-/// that is never selected does not evaluate it (#896).
+/// ERR-5, FN-3: an ordinary fallible read in a temporal arm is evaluated in
+/// wiring, whether or not the arm is selected (#896, #2429).
 #[test]
-fn a_fallible_read_in_a_selected_temporal_child_is_written() {
+fn a_fallible_read_in_a_temporal_arm_is_written() {
     let emitted = emit_with(
         &[(
             "audit.raise_temporal_branch.hgl",
@@ -1512,8 +1513,8 @@ fn a_fallible_read_in_a_selected_temporal_child_is_written() {
     }
 }
 
-/// CTRL-2, CTRL-6, FN-9, ERR-5: a call in a mapping child can install a
-/// temporal arm without evaluating that arm's wiring-time switch.
+/// CTRL-6, CTRL-7, FN-3: an ordinary `switch` in a temporal arm of a mapped
+/// function is wired with the map.
 #[test]
 fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     let emitted = emit_with(
@@ -1532,9 +1533,9 @@ fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     }
 }
 
-/// CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): a temporal arm whose construction
-/// leaves out a field with a fallible default is written as a child built
-/// when selected, and no test is blocked.
+/// CTRL-2, FN-3, RUN-4, UNIT-7 (#2125): a temporal arm whose construction
+/// leaves out a field with a fallible default is written, and no test is
+/// blocked.
 #[test]
 fn an_omitted_fallible_field_default_in_a_temporal_arm_is_written() {
     let emitted = emit_with(
@@ -1571,180 +1572,64 @@ fn a_covering_switch_is_written_as_a_loop_return_continuation() {
     }
 }
 
-/// FN-9: a child of a `switch` "is built then, and its calls are
-/// evaluated then". A branch with an ordinary value that may fail is
-/// composed when selected; one that is only a connection's work, a lifted
-/// call, is composed ahead of the run as before.
+/// FN-3, CTRL-2, CTRL-7: every child is compiled as the graph around it is
+/// wired: a branch that may fail in its own body, in a graph it calls or in a
+/// default it leaves to a call, one that uses the store, one that gives what a
+/// selection in it gives, and a mapped function, by name and anonymous.
 #[test]
-fn a_value_that_may_fail_in_a_branch_is_deferred() {
+fn every_child_is_compiled_in_wiring() {
     let emitted = emit_with(
         &[(
             "m.hgl",
             concat!(
                 "module m\n",
-                "\n",
-                "fn scaled(open: bool, value: i64, const factor: i64) -> i64 {\n",
-                "    if open {\n",
-                "        let n = factor * 4611686018427387904\n",
-                "        return value + n\n",
-                "    }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn lifted(open: bool, value: i64, const factor: i64) -> i64 {\n",
-                "    if open { return value * factor }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "test scaled_once { assert eval scaled(open: [false], value: [1], factor: 2) == [1] }\n",
-                "\n",
-                "test lifted_once { assert eval lifted(open: [true], value: [1], factor: 2) == [2] }\n",
+                "const fn inverse(n: i64) -> i64 => 1 // n\n",
+                "fn shifted(value: i64, const by: i64 = inverse(0)) -> i64 { when { return value + by } }\n",
+                "fn divided(value: i64, const d: i64) -> i64 {\n    let q = 1 // d\n    return value + q\n}\n",
+                "fn own(open: bool, value: i64, const d: i64) -> i64 {\n",
+                "    if open {\n        let n = 1 // d\n        return value + n\n    }\n    return value\n}\n",
+                "fn called(open: bool, value: i64) -> i64 {\n    if open { return divided(value, d: 0) }\n    return value\n}\n",
+                "fn omitted(open: bool, value: i64) -> i64 {\n    if open { return shifted(value) }\n    return value\n}\n",
+                "fn nested(open: bool, side: bool, bid: i64, const d: i64) -> i64 {\n",
+                "    if open {\n        let n = 1 // d\n        if side { return bid }\n        return bid + n\n    }\n",
+                "    return bid\n}\n",
+                "fn visited(item: i64) -> i64 {\n    inject global_state\n    put(global_state, \"visit\", 1)\n    return item\n}\n",
+                "fn stored(open: bool, value: i64) -> i64 {\n    if open { return visited(value) }\n    return value\n}\n",
+                "fn mapped(items: list<i64>) -> list<i64> => map(visited, items)\n",
+                "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(visited, items)\n",
+                "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
+                "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(visited, x) }, items)\n",
+                "test a { assert eval own([true], [1], 1) == [2] }\n",
+                "test b { assert raises(\"numeric.division_by_zero\") { eval called([false], [1]) } }\n",
+                "test c { assert raises(\"numeric.division_by_zero\") { eval omitted([false], [1]) } }\n",
+                "test d { assert eval nested([true], [true], [1], 1) == [1] }\n",
+                "test e { assert eval stored([false], [1]) == [1] }\n",
+                "test f { assert eval mapped([[]]) == [[]] }\n",
+                "test g { assert eval mapped_dict([{:}]) == [{:}] }\n",
+                "test h { assert eval mapped_anonymous([[]]) == [[]] }\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("scaled_once"), None);
-    assert_eq!(emitted.blocked("lifted_once"), None);
-}
-
-/// CTRL-13, FN-9: hgraph composes a deferred branch once it is selected. Its
-/// boundary says before that its terminal may forward where the branch gives
-/// what a selection in it gives, and only there.
-#[test]
-fn a_deferred_branch_that_gives_a_selection_says_that_it_forwards() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn chosen(open: bool, side: bool, bid: i64, const factor: i64) -> i64 {\n",
-                "    if open {\n",
-                "        let n = factor * 4611686018427387904\n",
-                "        if side { return bid }\n",
-                "        return bid + n\n",
-                "    } else {\n",
-                "        let n = factor * 4611686018427387904\n",
-                "        return bid + n\n",
-                "    }\n",
-                "}\n",
-                "\n",
-                "test once { assert eval chosen([true], [true], [1], 1) == [1] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.output.tests.len(), 8);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
     let written: String = emitted
         .output
         .files
         .iter()
         .map(|file| file.text.as_str())
         .collect();
-    assert_eq!(written.matches("::forwarding_boundary_of<").count(), 1);
-    assert_eq!(written.matches("::hgraph::boundary_of<").count(), 1);
-}
-
-/// FN-9: a graph a branch calls is composed with the selected branch, so
-/// an ordinary value that may fail there defers the branch through any
-/// depth of graphs. One in a node's body runs only when the node is
-/// evaluated and leaves the branch precompiled.
-#[test]
-fn a_value_that_may_fail_in_a_graph_a_branch_calls_is_deferred() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "fn divided(value: i64, const d: i64) -> i64 {\n",
-                "    let q = 1 // d\n",
-                "    return value + q\n",
-                "}\n",
-                "\n",
-                "fn relayed(value: i64, const d: i64) -> i64 {\n",
-                "    return divided(value, d: d)\n",
-                "}\n",
-                "\n",
-                "fn guarded(open: bool, value: i64) -> i64 {\n",
-                "    if open { return relayed(value, d: 0) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn counted(value: i64, const d: i64) -> i64 {\n",
-                "    when { return value + 1 // d }\n",
-                "}\n",
-                "\n",
-                "fn evaluated(open: bool, value: i64) -> i64 {\n",
-                "    if open { return counted(value, d: 0) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "test guarded_once { assert eval guarded(open: [false], value: [1]) == [1] }\n",
-                "\n",
-                "test evaluated_once { assert eval evaluated(open: [false], value: [1]) == [1] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("guarded_once"), None);
-    assert_eq!(emitted.blocked("evaluated_once"), None);
-}
-
-/// FN-9, UNIT-7: a parameter a call in a branch leaves out is given its
-/// default as the call is composed. A default that may fail, of a node's
-/// `const` parameter or of a lifted call's, defers the branch to selection;
-/// a literal one leaves it precompiled.
-#[test]
-fn a_default_that_may_fail_in_a_branch_is_deferred() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "\n",
-                "const fn inverse(n: i64) -> i64 => 1 // n\n",
-                "\n",
-                "const fn plus(value: i64, by: i64 = inverse(0)) -> i64 => value + by\n",
-                "\n",
-                "fn shifted(value: i64, const by: i64 = inverse(0)) -> i64 {\n",
-                "    when { return value + by }\n",
-                "}\n",
-                "\n",
-                "fn kept(value: i64, const by: i64 = 2) -> i64 {\n",
-                "    when { return value + by }\n",
-                "}\n",
-                "\n",
-                "fn noded(open: bool, value: i64) -> i64 {\n",
-                "    if open { return shifted(value) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn lifted(open: bool, value: i64) -> i64 {\n",
-                "    if open { return plus(value) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "fn literal(open: bool, value: i64) -> i64 {\n",
-                "    if open { return kept(value) }\n",
-                "    return value\n",
-                "}\n",
-                "\n",
-                "test noded_once { assert eval noded(open: [false], value: [1]) == [1] }\n",
-                "\n",
-                "test lifted_once { assert eval lifted(open: [false], value: [1]) == [1] }\n",
-                "\n",
-                "test literal_once { assert eval literal(open: [false], value: [1]) == [1] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    assert_eq!(emitted.blocked("noded_once"), None);
-    assert_eq!(emitted.blocked("lifted_once"), None);
-    assert_eq!(emitted.blocked("literal_once"), None);
+    // Two branches of each of the six selections, and three maps.
+    assert_eq!(written.matches("branches_.push_back(").count(), 12);
+    assert_eq!(written.matches("::hglrt::compile_branch<").count(), 12);
+    assert_eq!(written.matches("::hgraph::compile_subgraph<").count(), 3);
+    assert!(!written.to_lowercase().contains("deferred"), "{written}");
+    // A child's own wiring has no part of the run's store (FN-9).
+    assert_eq!(written.matches("::hglrt::run_store(wiring_)").count(), 1);
+    assert!(!written.contains(".global_state()"), "{written}");
 }
 
 const STORE_CHILD_START: (&str, &str) = (
@@ -1833,52 +1718,6 @@ test sliced_once {
     let baseline = module(source);
     assert!(baseline.contains("synthetic"), "{baseline}");
     assert_eq!(baseline, module(&source.replace("=> x[2:]", "=>    x[2:]")));
-}
-
-/// FN-9, MAP-7: direct, specialized and anonymous children compose on
-/// activation.
-#[test]
-fn mapping_children_defer_store_and_fallible_composition() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "fn child_map(item: i64) -> i64 { inject global_state\n put(global_state, \"visit\", 1)\n return item }\n",
-                "fn mapped(items: list<i64>) -> list<i64> => map(child_map, items)\n",
-                "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(child_map, items)\n",
-                "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
-                "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(child_map, x) }, items)\n",
-                "fn fallible_map(item: i64) -> i64 { let n = 1 // 0\n return item }\n",
-                "fn mapped_failure(items: list<i64>) -> list<i64> => map(fallible_map, items)\n",
-                "test empty_map { assert eval mapped(items: [[]]) == [[]] }\n",
-                "test empty_map_failure { assert eval mapped_failure(items: [[]]) == [[]] }\n",
-                "test empty_map_dict { assert eval mapped_dict(items: [{:}]) == [{:}] }\n",
-                "test empty_map_anonymous { assert eval mapped_anonymous(items: [[]]) == [[]] }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    for test in &emitted.output.tests {
-        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
-    }
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    let children: Vec<_> = unit
-        .lines()
-        .filter(|line| line.contains("compiled::map_("))
-        .collect();
-    assert_eq!(children.len(), 4, "{children:?}");
-    for child in children {
-        assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
-        assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
-    }
 }
 
 /// The activity of a node's inputs (TIME-9, END-5) and the temporal form
@@ -2012,10 +1851,7 @@ fn a_source_of_a_struct_window_yields_each_arrival() {
         ),
         "{unit}"
     );
-    assert!(
-        unit.contains("::hglrt::window_push(out_, value_)"),
-        "{unit}"
-    );
+    assert!(unit.contains("::hglrt::publish(out_, value_)"), "{unit}");
 }
 
 /// TIME-7, TYPE-16, GEN-5: a generic source's yields are as its instance's
@@ -2093,17 +1929,17 @@ fn references_are_written() {
         // designation when the `return` executes".
         "out_.set(::hglrt::designation(high_hgl));",
         // "a `ref` result is a connection of T to whoever reads it".
-        "(wiring_, flag_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         // An input designated is given again, and followed.
-        "(wiring_, flag_hgl, low_hgl, high_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, low_hgl, high_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         "::hgraph::In<\"designated:low\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_",
         "if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))",
         // FN-16: a position of a fixed list designated, `items[idx]`: each
         // position given again, the index checked, and the one it names
         // published.
-        "(wiring_, idx_hgl, items_hgl, ::hglrt::element_port(items_hgl, 0), ::hglrt::element_port(items_hgl, 1))",
+        "(wiring_, idx_hgl, items_hgl, ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 0)), ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 1)))",
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
-        "= ::hglrt::designated_position(::hglrt::checked_value(idx_hgl), 2);",
+        "= ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
         // EXPR-7: a dictionary's entry selected in a graph, a node of its
         // own whose result designates it, given as a connection of the
@@ -2180,7 +2016,7 @@ fn child_designations_are_written() {
         "out_.set(::hglrt::designation(designated_00_f1_));",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",
-        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_value(idx_hgl), state_.modify().designated_01_elem_, out_);",
+        "::hglrt::designate_element(designated_01_elem_, ::hglrt::checked_whole(idx_hgl), state_.modify().designated_01_elem_, out_);",
         "::hglrt::refresh_element_designation(designated_01_elem_, state_.modify().designated_01_elem_, out_);",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
@@ -2316,7 +2152,7 @@ fn struct_field_reference_designations_are_written() {
     for written in [
         "::hgraph::In<\"designated:input.0\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f0_",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f1_",
-        "::hglrt::field_port<0>(input_hgl), ::hglrt::field_port<1>(input_hgl)",
+        "::hglrt::designated(wiring_, ::hglrt::field_port<0>(input_hgl)), ::hglrt::designated(wiring_, ::hglrt::field_port<1>(input_hgl))",
         "::hgraph::In<\"designated:input.0.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f0_1_",
         "::hglrt::field_port<1>(::hglrt::field_port<0>(input_hgl))",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
@@ -2967,20 +2803,22 @@ fn lifting_code_is_written() {
     // FN-11: an input whose parameter has a default is not required valid,
     // and binds the default where it is not.
     assert!(unit.contains("::hgraph::InputValidity::Unchecked> input_00_"));
-    assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_value(input_00_)} : ::hgraph::Int{2}"));
+    assert!(unit.contains("::hglrt::fn_valid(input_00_) ? ::hgraph::Int{::hglrt::checked_whole(input_00_)} : ::hgraph::Int{2}"));
     // ERR-7: a capture is hgraph's `try_except_` of a graph of its own.
     assert!(unit.contains("::hglrt::capture<captured_"));
     // ERR-4, FN-6: a direct property of an error connection is a read
     // node of its own, whose eval reads the payload and applies the
     // part, failing on a read of a null context (ERR-12).
-    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).message);"));
+    assert!(unit.contains("::hglrt::publish(out_, (::hglrt::checked_whole(input_)).message);"));
     assert!(unit.contains(
-        "out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);"
+        "::hglrt::publish(out_, (::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_whole(input_)).context, ::std::source_location::current())).phase);"
     ));
     // ERR-3, FN-6: `is_ok` and `is_err` of a result connection are a
     // read node of their own, whose eval tests the whole result's tag.
-    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).has_value());"));
-    assert!(unit.contains("out_.set((!(::hglrt::checked_value(input_)).has_value()));"));
+    assert!(unit.contains("::hglrt::publish(out_, (::hglrt::checked_whole(input_)).has_value());"));
+    assert!(
+        unit.contains("::hglrt::publish(out_, (!(::hglrt::checked_whole(input_)).has_value()));")
+    );
 }
 
 /// ERR-3: a tag test of a connection grants no payload fact, so an
@@ -3458,7 +3296,7 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 /// path through the selected handlers, mutually exclusive ones included. A
 /// whole read of a dictionary `out` in a condition or a body writes
 /// directly; one confined to `stop` leaves staging in place. Each read is
-/// written as `::hglrt::keyed_value(out_)`, the `stop` one too.
+/// written as `::hglrt::checked_whole(out_)`, the `stop` one too.
 #[test]
 fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
     for (read, staged) in [
@@ -3484,7 +3322,7 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
             "{read}\n{unit}"
         );
         assert_eq!(
-            unit.contains("::hglrt::keyed_value(out_)"),
+            unit.contains("::hglrt::checked_whole(out_)"),
             !read.is_empty(),
             "{read}\n{unit}"
         );
@@ -3512,6 +3350,27 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
             staged,
             "{first}\n{unit}"
         );
+    }
+}
+
+/// TIME-3, TIME-7 (#4469): only a growing list in a dictionary entry
+/// can cause a resize that the generated reader must filter.
+#[test]
+fn dictionary_wake_checks_follow_growing_lists() {
+    for (ty, guarded) in [
+        ("dict<str, tuple<i64, str>>", false),
+        ("dict<str, list<i64, 2>>", false),
+        ("dict<str, Row>", true),
+        ("list<dict<str, Row>>", true),
+        ("dict<i64, dict<str, Row>>", true),
+    ] {
+        let source = format!(
+            "module m\nstruct Row {{\n    values: list<i64>\n}}\n\
+             export fn watch(book: {ty}) -> bool {{ when {{ return modified(book) }} }}\n"
+        );
+        let unit = keyed_unit(&source, ty);
+        let checks_wake = unit.contains("::hglrt::ticked(book_hgl)");
+        assert_eq!(checks_wake, guarded, "{ty}\n{unit}");
     }
 }
 
@@ -3920,8 +3779,11 @@ fn a_dictionary_or_list_out_is_read_whole() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    assert!(unit.contains("::hglrt::keyed_value(out_)"), "{unit}");
-    assert!(unit.contains("::hglrt::checked_whole(out_)"), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::checked_whole(out_)").count(),
+        2,
+        "{unit}"
+    );
 }
 
 /// TIME-1: an entry or an element of `out` is a child endpoint, read
@@ -4799,7 +4661,7 @@ test renders { assert eval describe(value: [7]) == ["EXPECTED"] }"#
         let render = unit
             .text
             .lines()
-            .find(|line| line.contains("format_text_") && line.contains("out_.set("))
+            .find(|line| line.contains("format_text_") && line.contains("::hglrt::publish(out_, "))
             .expect("the graph format return expression");
         assert_eq!(
             render.matches(".evaluation_time()").count(),
@@ -5496,13 +5358,13 @@ fn shared(x: i64) -> i64 {
 }
 "#;
     let unit = module(source);
-    let read = "::hglrt::checked_value(x_hgl)";
+    let read = "::hglrt::checked_whole(x_hgl)";
     for part in [
         "const ::hglrt::list<::hgraph::Int> argument_00_ = items_hgl; ",
         "const ::hgraph::Int argument_00_ = ::hglrt::item(items_hgl, 0); ",
         "m_::first_and_hgl(argument_00_, argument_01_); }()",
         "m_::sum_hgl(argument_00_, argument_01_); }()",
-        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_value(y_hgl))"),
+        &format!("m_::less_hgl(1, {read}, ::hglrt::checked_whole(y_hgl))"),
         &format!("m_::less_hgl({read}, 2, ::std::nullopt)"),
         "static_cast<void>([&] { ::hgraph::Int argument_00_ = n_hgl; \
          ::hgraph::Int argument_01_ = n_hgl; ",
@@ -5543,7 +5405,7 @@ fn in_place(x: i64) -> i64 {
             "const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child(xs_hgl, 0)); \
              const ::hgraph::Int argument_01_ = {}\
              return ::hgl::m_hgl::m_::diff_hgl(argument_01_, argument_00_); }}()",
-            divided("::hglrt::checked_value(z_hgl)", 1)
+            divided("::hglrt::checked_whole(z_hgl)", 1)
         ),
         &format!(
             "const ::hgraph::Int& argument_00_ = ::hglrt::item(xs_hgl, 0); \
@@ -5552,7 +5414,7 @@ fn in_place(x: i64) -> i64 {
             divided("z_hgl", 1),
             divided("z_hgl", 2)
         ),
-        "out_.set(::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
+        "::hglrt::publish(out_, ::hgl::m_hgl::m_::id_hgl(anonymous_00_(n_hgl)));",
     ] {
         assert!(unit.contains(part), "{part}\n{unit}");
     }
@@ -6470,7 +6332,7 @@ test views { assert eval quote(px: [7], bid: ["bid"]) == [1] }"#,
     for name in ["pack_0_0", "pack_0_1", "pack_1_0_side"] {
         assert!(call.contains(name), "{call}");
     }
-    assert!(!call.contains("checked_value"), "{call}");
+    assert!(!call.contains("checked_whole"), "{call}");
 }
 
 /// EXPR-7, GEN-21, TIME-10: a constant index below zero on a growing

@@ -3,7 +3,6 @@
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 use super::Written;
 use super::constants::FieldDefaults;
@@ -12,20 +11,20 @@ use crate::body::terms::Operand;
 use crate::declared::MemberTypes;
 use crate::hir::{DefaultExpr, Expr, ExprKind};
 use crate::types::{Argument, FieldRef};
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::Diagnostics;
 use std::rc::Rc;
 
 use super::Typer;
-use crate::constant::{ConstantParts, Typed, non_null};
+use crate::constant::{Keyed, box_value, non_null};
 use crate::types::{ConstantValue, Detail, Scalar, StructWidths, Type};
 use crate::values::operands::SourceOperands;
-use crate::{codes, error};
 
 /// A constant constructor retains its actual specialization and member
 /// names until every selector has been applied. Unselected inputs must
 /// also be constant for the literal duplicate rules to apply.
 enum KeyValue {
     Leaf(ConstantValue),
+    Boxed(Type, Rc<KeyValue>, bool),
     Record(String, Vec<(String, Rc<KeyValue>)>, OnceCell<i64>),
     Tuple(Vec<Rc<KeyValue>>),
     Sequence(Type, Vec<Rc<KeyValue>>),
@@ -65,12 +64,13 @@ impl KeyRead<'_> {
 
 /// Folded defaults and explicit sequences must sort by the same keys,
 /// including string sets nested inside folded tuples and lists.
-fn projected_leaf(value: &ConstantValue) -> ConstantValue {
-    match value {
+fn projected_leaf(of: &ConstantValue) -> ConstantValue {
+    match of {
+        ConstantValue::Boxed(ty, inner, lifted) => {
+            box_value(ty.clone(), projected_leaf(inner), *lifted)
+        }
         ConstantValue::StringSet(names) => {
-            let mut values: Vec<_> = names.iter().cloned().map(ConstantValue::Str).collect();
-            values.sort_by_cached_key(ConstantValue::key);
-            ConstantValue::List(values)
+            projected_set(names.iter().cloned().map(ConstantValue::Str).collect())
         }
         ConstantValue::List(values) => {
             ConstantValue::List(values.iter().map(projected_leaf).collect())
@@ -78,31 +78,29 @@ fn projected_leaf(value: &ConstantValue) -> ConstantValue {
         ConstantValue::Tuple(values) => {
             ConstantValue::Tuple(values.iter().map(projected_leaf).collect())
         }
-        _ => value.clone(),
-    }
-}
-
-/// TYPE-8: whether a folded constant of type `ty` still says what each `any`
-/// in it contains. A tuple or a list has only the values of its entries, and
-/// an `any` read from a field or an entry only its value.
-fn keeps_contents(contained: Option<&str>, value: &ConstantValue, ty: &Type) -> bool {
-    let any = Type::Scalar(Scalar::Any);
-    if matches!(value, ConstantValue::Tuple(_) | ConstantValue::List(_)) {
-        !ty.any_part(&|part| *part == any, &|_| false)
-    } else {
-        contained.is_none() || contained != any.identity().as_deref()
-    }
-}
-
-/// TYPE-8: `value` with the type that the `any` it stands in contains.
-fn boxed(contained: Option<String>, value: Rc<KeyValue>) -> Rc<KeyValue> {
-    match contained {
-        Some(ty) => {
-            let ty = Rc::new(KeyValue::Leaf(ConstantValue::Str(ty)));
-            Rc::new(KeyValue::Tuple(vec![ty, value]))
+        ConstantValue::Set(values, _) => projected_set(values.iter().map(projected_leaf).collect()),
+        // EXPR-9: in the order of its keys, as `KeyValue::project` has it.
+        ConstantValue::Dict(values, _) => {
+            let mut values: Vec<_> = values.iter().map(projected_leaf).collect();
+            values.sort_by_cached_key(|entry| match entry {
+                ConstantValue::Tuple(entry) => entry.first().and_then(ConstantValue::key),
+                _ => None,
+            });
+            ConstantValue::List(values)
         }
-        None => value,
+        // NUM-5: `-0.0 == 0.0`. A projected key is compared by its text, in
+        // which the two constants differ (UNIT-13).
+        ConstantValue::Float(0.0) => ConstantValue::Float(0.0),
+        _ => of.clone(),
     }
+}
+
+/// EXPR-9: the set of `values`, each projected, as a part of a key: in one
+/// order, and each of them once.
+fn projected_set(mut values: Vec<ConstantValue>) -> ConstantValue {
+    values.sort_by_cached_key(ConstantValue::key);
+    values.dedup_by(|a, b| a.equals(b) == Some(true));
+    ConstantValue::List(values)
 }
 
 impl KeyValue {
@@ -144,6 +142,13 @@ impl KeyValue {
             ));
         }
         match self {
+            // TYPE-8: project the contents before boxing so folded defaults
+            // and explicit constructors have the same typed key.
+            Self::Boxed(payload, inner, lifted) => Some(box_value(
+                Box::new(payload.clone()),
+                inner.project(None, read)?,
+                *lifted,
+            )),
             Self::Record(name, fields, cached) => {
                 let reference = |id| ConstantValue::Tuple(vec![ConstantValue::Int(id)]);
                 if let Some(id) = cached.get() {
@@ -182,15 +187,15 @@ impl KeyValue {
                     Type::Set(element) => (element, true),
                     _ => return None,
                 };
-                let mut values = items
+                let values = items
                     .iter()
                     .map(|item| item.project(Some(element), read))
                     .collect::<Option<Vec<_>>>()?;
-                if unordered {
-                    values.sort_by_cached_key(ConstantValue::key);
-                    values.dedup_by(|a, b| a.equals(b) == Some(true));
-                }
-                Some(ConstantValue::List(values))
+                Some(if unordered {
+                    projected_set(values)
+                } else {
+                    ConstantValue::List(values)
+                })
             }
             Self::Pairs(actual, items) => {
                 let Type::Dict { key, value } = ty.unwrap_or(actual) else {
@@ -347,18 +352,20 @@ impl Typer<'_> {
             }
             ExprKind::Literal(value) => Some(Rc::new(KeyValue::Leaf(value.clone().into()))),
             _ => {
-                let Some((contained, value)) = self.key_scalar(source?, &expr.ty, state) else {
+                let Some(value) = self.key_scalar(source?, &expr.ty, state) else {
                     return self.key_member(expr, source, next, state);
                 };
-                let known = crate::constant::worked_out(&value);
-                if !known || !keeps_contents(contained.as_deref(), &value, &expr.ty) {
-                    let member = self.key_member(expr, source, next, state);
-                    // One read of a constant held by its name is one value.
-                    if member.is_some() || !known || !value.unsettled() {
-                        return member;
-                    }
+                if !crate::constant::worked_out(&value) {
+                    return self.key_member(expr, source, next, state);
                 }
-                Some(boxed(contained, Rc::new(KeyValue::Leaf(value))))
+                // TYPE-8: prefer the actual box when available. A deferred
+                // projection still identifies repeated reads of one source.
+                if value.is_box_projection()
+                    && let Some(member) = self.key_member(expr, source, next, state)
+                {
+                    return Some(member);
+                }
+                Some(Rc::new(KeyValue::Leaf(value)))
             }
         }
     }
@@ -386,8 +393,7 @@ impl Typer<'_> {
                 ExprKind::Index { index, .. },
                 KeyValue::Tuple(items) | KeyValue::Sequence(Type::List { .. }, items),
             ) => {
-                let (_, index) =
-                    self.key_scalar(source.operand(Operand::Key)?, &index.ty, state)?;
+                let index = self.key_scalar(source.operand(Operand::Key)?, &index.ty, state)?;
                 let ConstantValue::Int(index) = index else {
                     return None;
                 };
@@ -490,23 +496,16 @@ impl Typer<'_> {
         if *non_null(place) != any || *non_null(&ty) == any {
             return Some(value);
         }
-        let leaf = match value.as_ref() {
-            KeyValue::Leaf(leaf) => leaf.clone(),
-            _ => ConstantValue::Unevaluated,
-        };
-        let contained = Typed::of(leaf, Some(ty)).contained_at(place);
-        Some(boxed(contained, value))
+        let lifted = matches!(place, Type::Nullable(_)) && matches!(ty, Type::Nullable(_));
+        let payload = if lifted { non_null(&ty).clone() } else { ty };
+        Some(Rc::new(KeyValue::Boxed(payload, value, lifted)))
     }
 
-    /// A constant that no part is selected from, as a member or a key of type
-    /// `ty`. TYPE-8: fit erases the source type. Keep it alongside the key so
-    /// that, for example, i64? and str? nulls differ.
-    fn plain_key(&self, node: Written<'_>, ty: &Type) -> Option<(Option<String>, ConstantValue)> {
+    /// TYPE-8: fitting records the contained type in the constant itself.
+    fn plain_key(&self, node: Written<'_>, ty: &Type) -> Option<ConstantValue> {
         let expected = super::fit::whole(ty).then_some(ty);
         let read = self.typed_value(node, expected).ok()?;
-        let contained = read.contained_at(ty);
-        let value = crate::constant::fit(read, expected, self.env.program).ok()?;
-        Some((contained, value))
+        crate::constant::fit(read, expected, self.env.program).ok()
     }
 
     fn key_operand_type(&self, ty: &Type, state: &KeyRead<'_>) -> Option<Type> {
@@ -530,7 +529,7 @@ impl Typer<'_> {
         source: Written<'_>,
         ty: &Type,
         state: &KeyRead<'_>,
-    ) -> Option<(Option<String>, ConstantValue)> {
+    ) -> Option<ConstantValue> {
         let Some((field, applied, widths)) = &state.initializer else {
             return self.plain_key(source, ty);
         };
@@ -546,9 +545,7 @@ impl Typer<'_> {
         let read = self
             .typed_field_initializer(source, &expected, &origin.generics, &map)
             .ok()?;
-        let contained = read.contained_at(&expected);
-        let value = crate::constant::fit(read, Some(&expected), program).ok()?;
-        Some((contained, value))
+        crate::constant::fit(read, Some(&expected), program).ok()
     }
 
     /// TYPE-5, UNIT-8: evaluate the initializer in the declaring parent's
@@ -573,14 +570,12 @@ impl Typer<'_> {
             origin.fields.get(default.field)?,
         )?;
         let map = origin.single_arguments_in(&applied, widths.as_deref());
-        if let Ok(read) = self.typed_field_initializer(node, expected, &origin.generics, &map) {
-            let contained = read.contained_at(expected);
-            if let Ok(value) = crate::constant::fit(read, Some(expected), program)
-                && crate::constant::worked_out(&value)
-                && keeps_contents(contained.as_deref(), &value, expected)
-            {
-                return Some(boxed(contained, Rc::new(KeyValue::Leaf(value))));
-            }
+        if let Ok(read) = self.typed_field_initializer(node, expected, &origin.generics, &map)
+            && let Ok(value) = crate::constant::fit(read, Some(expected), program)
+            && crate::constant::worked_out(&value)
+            && !value.is_box_projection()
+        {
+            return Some(Rc::new(KeyValue::Leaf(value)));
         }
         let read;
         let value = match program.declared_field_default(default) {
@@ -622,7 +617,7 @@ impl Typer<'_> {
         ty: &Type,
         expr: Option<&Expr>,
         pool: &mut KeyPool,
-    ) -> Option<(Option<String>, ConstantValue)> {
+    ) -> Option<ConstantValue> {
         if !ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             return self.plain_key(node, ty);
         }
@@ -647,9 +642,9 @@ impl Typer<'_> {
             } = &expr.kind
         {
             let name = format!("{module}:{declaration}");
-            return Some((None, ConstantValue::Str(name)));
+            return Some(ConstantValue::Str(name));
         }
-        projected.map(|value| (None, value))
+        projected
     }
 
     pub(super) fn check_collection_constants<'a, 'e>(
@@ -658,55 +653,23 @@ impl Typer<'_> {
         expressions: impl Iterator<Item = &'e Expr>,
         collection: &Type,
     ) {
-        let (ty, set) = match collection {
-            Type::Dict { key, .. } => (key.as_ref(), false),
-            Type::Set(element) => (element.as_ref(), true),
+        let (ty, kind) = match collection {
+            Type::Dict { key, .. } => (key.as_ref(), Keyed::Key),
+            Type::Set(element) => (element.as_ref(), Keyed::Member),
             _ => return,
         };
         let mut pool = KeyPool::default();
-        let mut known = HashMap::new();
-        let mut symbolic: Vec<(Option<String>, ConstantValue, Location)> = Vec::new();
+        let mut written = crate::constant::Written::default();
         for (node, expr) in nodes.zip(expressions) {
-            let Some((contained, value)) = self.constant_key(node, ty, Some(expr), &mut pool)
-            else {
+            let Some(value) = self.constant_key(node, ty, Some(expr), &mut pool) else {
                 continue;
             };
             // EXPR-9, GEN-7l: a key or a member that a generic argument
             // decides may repeat another in the instance.
             self.defer_value_check(&value, node);
             let at = node.at();
-            let first = if let Some(key) = value.key() {
-                match known.entry((contained, key)) {
-                    Entry::Occupied(entry) => Some(*entry.get()),
-                    Entry::Vacant(entry) => {
-                        entry.insert(at);
-                        None
-                    }
-                }
-            } else if let Some((_, _, first)) = symbolic
-                .iter()
-                .find(|(ty, old, _)| *ty == contained && old.same(&value) == Some(true))
-            {
-                Some(*first)
-            } else {
-                if value.same(&value) == Some(true) {
-                    symbolic.push((contained, value, at));
-                }
-                None
-            };
-            if let Some(first) = first {
-                let report = if set {
-                    crate::constant::duplicate_set_member(first, at)
-                } else {
-                    error(
-                        Category::Type,
-                        codes::DICT_DUPLICATE_KEY,
-                        at,
-                        "this dictionary key is the same constant as an earlier key".to_string(),
-                        "EXPR-9",
-                    )
-                    .with_related(first, "first written here")
-                };
+            if let Some(first) = written.repeats(None, &value, at) {
+                let report = kind.report(first, at);
                 // ERR-9: a required constant may already have reported
                 // this pair of occurrences before the expression read.
                 if !self.results.diagnostics.as_slice().contains(&report) {

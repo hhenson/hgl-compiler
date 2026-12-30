@@ -22,7 +22,7 @@ struct impl_
         static constexpr auto name = "demo.control:twice";
         static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::control_hgl::m_::twice_hgl(::hglrt::checked_value(value_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::control_hgl::m_::twice_hgl(::hglrt::checked_whole(value_hgl)));
             return;
         }
     };
@@ -230,7 +230,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -241,7 +241,7 @@ struct impl_
         static constexpr auto name = "demo.control:sub_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::sub__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::sub__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -252,7 +252,7 @@ struct impl_
         static constexpr auto name = "demo.control:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -296,7 +296,7 @@ struct impl_
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes, n_hgl)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hglrt::branch_boundary(::hgraph::boundary_of<branch_01_>(), shaped_), ::hglrt::deferred_composer([shapes_ = shaped_.shapes, configuration_00_ = n_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_branch<branch_01_>("demo.control:if on line 322:branch 1", live_, shapes_, configuration_00_); }), "demo.control:if on line 322:branch 1"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes, n_hgl)});
             ::hglrt::if_sink_(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_));
         }
     };

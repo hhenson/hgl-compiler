@@ -3,6 +3,11 @@
 For somebody who has forgotten the spelling. The code is in [tested sources](cheat-sheet/).
 **Not yet** is what the present release refuses, with its issue. **In hgraph** is the name there, in Python unless it says C++; "none" where it has no such form.
 
+## Native commands
+
+Use `hgl run . --optimise full` to build and run at the highest optimisation
+level. See the [checked payments desk example](../examples/payments-desk/README.md).
+
 ## Which spelling
 
 | Spelling | What it is | Why |
@@ -87,6 +92,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `shapes: dict<str, atomic<Shape>>`, `sample: atomic<ShapeSample>` with `shape: Shape` | On hgraph, a dictionary entry carries a whole descendant, and a whole sample carries its shape together with its other fields. Read the declared fields with `shapes["main"].area` or `sample.shape.area`. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
 | `spread({1, 2})`, `Limits(sizes: {"a": 1})` | Braces write a set or a dictionary. Given to a `set<T>` or a `dict<K, T>`, their entries say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for an empty `[]`, `{:}` or `{,}` beside them | [EXPR-9][expr], [GEN-2][gen] |
+| `limits == Limits(sizes: {"a": 1})`, `newer(limits, Limits(sizes: {"a": 1}))` | A constructor that writes no types takes those of the struct before it, as an operand or as the argument that decided the `T`: for a `limits: Limits<str, f64>` the `1` is an `f64`. Written first, `Limits(sizes: {"a": 1})` is a `Limits<str, i64>` and `==` takes no such pair | [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
 | `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
@@ -95,6 +101,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))` | A `const fn` or an `if` of constants where a call needs a constant: a generic value argument, or a `const` parameter in value code or a hook | [GEN-8][gen], [FN-1][fn] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
+| `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R`. It holds no `state`, `cache` or hook: `node.in_value_function` there, `node.in_composition` where a `fn` is expected | [FN-17][fn] |
 | `const fn(x: i64, x: i64) -> i64` | A callback signature with a repeated parameter name reports `name.duplicate` at the second `x`. Parameters may also be unnamed. | [FN-17][fn], [UNIT-5][unit] |
@@ -108,7 +115,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
 | `fn optional_bid(quote: Quote?) -> i64 => quote.bid` | Forward a field of a nullable connection. The field is invalid while the quote holds null. Positions and slices of nullable tuples follow the same rule | [TIME-9][time], [GEN-21][gen] |
-| `quote: atomic<Quote>` | One connection: every tick is a whole quote | [TYPE-9][types] |
+| `quote: atomic<Quote>` | Every tick carries a whole quote. A window in a struct field makes the payload invalid when the window is outside a `delta` argument. | [TYPE-9][types], [TYPE-12][types] |
 | `sides: atomic<tuple<i64, i64>>?`, `sides[0]`, `sides[-1]` | The input may be omitted. A position of the tuple or of an `atomic<list<T>>` ticks with every whole publication. Negative positions count from the end | [TYPE-9][types], [TYPE-14][types], [EXPR-7][expr] |
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
@@ -181,6 +188,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Write | Get, and from a branch not taken | Rule |
 | --- | --- | --- |
 | `if c { a } else { b }` | In a graph, one branch runs, the other stops.<br>A change ticks with the value held | [CTRL-2][ctrl], [CTRL-13][ctrl] |
+| `if c { scaled(a, by: 6 // d) } else { a }` | In a graph, `6 // d` is worked out once, before the run, though the branch may never run; so is a `get` or `put` there. A failure ends the run at startup | [FN-3][fn], [FN-9][fn] |
 | `let marks: list<i64, 2> = [bid, ask]`<br>`if c { latest(marks) }` | A branch reads a list, struct or tuple made outside it of separate connections, with the values held as it starts | [CTRL-2][ctrl], [EXPR-9][expr], [EXPR-15][expr] |
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
@@ -220,6 +228,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `[for size in sizes: size + offset]` | In a graph, over a `const sizes: list<T>`: an entry for each, as the graph is built | [EXPR-17][expr] |
 | `width([for i in 0..<3: i])` | For a parameter `list<i64, N>`, the three passes give `N` its value. A runtime bound cannot supply `N` | [EXPR-17][expr], [GEN-5d][gen] |
 | `[for i in 0..<n: offset + i]` | In a graph, `n` a `const` parameter or a local: a `list<T>` with no size.<br>With a compile-time constant for `n`, a `list<T, N>` | [EXPR-16][expr], [EXPR-17][expr] |
+| `[for i in 0..<2: legs[i]]`<br>`for i in 0..<2 { if i == 0 { total = total + legs[i] } }` | In a graph, over a range of constant bounds, `i` is a constant in each pass: it indexes a tuple, and an `if` on it checks only the branch it selects | [CTRL-16][ctrl], [EXPR-16][expr] |
 | `for name, price in prices { debug_print("{}: {}", name, price) }`, `[for price in prices: twice(price)]` | In a graph, over a connection of a `list<T>`, `set<T>`, `dict<K, V>` or tuple: refused, `for.sequence`.<br>Use `map`, for a list or a dictionary | [CTRL-7][ctrl], [CTRL-15][ctrl] |
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
@@ -291,6 +300,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
 | `let seen = capture(attempt_number, value)` | A failure as a tick, and the run goes on. In a graph only | `try_except_`; of one node, `exception_time_series` | [ERR-7][err] |
+| `if show { code_seen(seen.error) } else { "hidden" }` | In a branch, either connection of a capture made outside it. The capture runs on while no branch reads it | `switch_` given that output | [ERR-7][err], [CTRL-2][ctrl] |
+| `saved(take, seen.value)` | Where the captured call has a `ref` result, the connection it returned: `saved` keeps the bid after `best` moves to the ask | `out` keeps the value. A `REF[TS[int]]` beside it gives a `ref` reader the connection | [ERR-7][err], [FN-16][fn] |
 | `capture{restart: false}(attempt_number, value)` | `restart` is `true` unless written. With `false` the first failure is the last: no new instance starts, `seen.error` ticks once, and `seen.value` keeps its last value. | none | [ERR-8][err] |
 | `seen.error` | An `error`: its `.message`, its `.code` or null, and its `.context`, the node, the phase and the time | `NodeError` | [ERR-4][err] |
 | `result<i64, error>` | A value or a failure, as data | none | [ERR-2][err] |

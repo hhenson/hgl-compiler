@@ -6,8 +6,8 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal value of a scalar `T` | hgraph's `TS<T>` |
-//! | A read of its payload in a hook (TIME-1) | `::hglrt::checked_value(view)` |
-//! | `return value`, `out = value` (TIME-7) | `view.set(value);`: a scalar publishes whole, and its delta is itself (TYPE-16) |
+//! | A read of its payload in a hook (TIME-1) | `::hglrt::checked_whole(view)` |
+//! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(view, value);`: a scalar publishes whole, and its delta is itself (TYPE-16) |
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result` |
 //! | An ordinary value where a connection is expected (FN-3) | `::hglrt::constant<T>(wiring_, value)` |
 //! | A cell of a trace of it (TST-5) | the value |
@@ -45,27 +45,6 @@ fn scalar(emitter: &Emitter, ty: &Type) -> Option<String> {
 impl Family for Scalars {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         scalar(emitter, ty).map(|written| format!("::hgraph::TS<{written}>"))
-    }
-
-    // TIME-1: "A payload read requires admission/readability". The
-    // analyser has proved each read admitted; it is checked again when it
-    // runs, and fails with `value.unset_read` where it is not.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        scalar(emitter, ty)?;
-        Some(format!("::{}::checked_value({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "Where T publishes whole, as a scalar does, `delta<T>` is T
-    // and the two are one."
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        scalar(emitter, ty)?;
-        Some(format!("{view}.set({value});"))
     }
 
     // END-3: "For a scalar it is the value published"; ERR-14 has the read

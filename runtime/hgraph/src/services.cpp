@@ -4,6 +4,7 @@
 #include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
+#include "composition.h"
 #include "crossing.h"
 #include "map_entries.h"
 
@@ -17,10 +18,6 @@
 #include <stdexcept>
 
 namespace hglrt::services {
-namespace {
-void check_calls(const detail::Set& set);
-}
-
 namespace detail {
 
 namespace {
@@ -436,18 +433,15 @@ std::shared_ptr<Set> composing() noexcept {
     return current;
 }
 
-Within::Within(std::shared_ptr<Set> set, std::optional<std::size_t> adaptor) noexcept
+Within::Within(std::shared_ptr<Set> set) noexcept
     : before_(std::exchange(current, std::move(set))), counts_before_(std::exchange(current_counts, &counts_)) {
     if (current) {
-        ++current->compositions;
-        adaptor_before_ = std::exchange(current->building, adaptor);
         noted_before_ = std::exchange(current->in_children, {});
     }
 }
 
 Within::~Within() {
     if (current) {
-        current->building = adaptor_before_;
         current->in_children = std::move(noted_before_);
     }
     current = std::move(before_);
@@ -468,12 +462,7 @@ void receives_at(const CallSite& site, channels::Form form, std::optional<i64> m
         native->second.instance->receives(form, max_burst);
         return;
     }
-    LinkBook& link = *current->instances.find(site.name)->second.link;
-    if (form == channels::Form::uncalled) {
-        link.uncalled();
-    } else {
-        link.receives(form);
-    }
+    current->instances.find(site.name)->second.link->receives(form);
 }
 
 /// Makes `site` the call of its graph: how it receives is the instance's.
@@ -483,21 +472,6 @@ void choose(CallSite& site) {
     }
 }
 
-/// Makes `site`, which a child composed later holds, the call of its graph,
-/// where no other is. What the instance does until then depends on which site it
-/// is, so two of one instance are not told apart, nor two whose members are read.
-void expect(CallSites& sites, CallSite& site) {
-    for (const CallSite& other : sites.all) {
-        if (&other != &site && other.chosen->call && (sites.members || other.name == site.name)) {
-            fail_uncoded(std::format("a part of the graph that is composed while the run is under way has "
-                                     "two calls of the channel {}, and which of them it composes is not "
-                                     "known before, which is not written yet (hgl-compiler#2733)",
-                                     site.name));
-        }
-    }
-    choose(site);
-}
-
 /// The sites that `name` and `site` are of; null where the graph has one.
 CallSites* sites_of(std::string_view name, std::size_t site) {
     if (!current) {
@@ -505,11 +479,6 @@ CallSites* sites_of(std::string_view name, std::size_t site) {
     }
     const auto at = current->sites.find({std::string{name}, site});
     return at == current->sites.end() ? nullptr : at->second.get();
-}
-
-/// Whether some site of `sites` is composed.
-bool one_composed(const CallSites& sites) {
-    return std::ranges::any_of(sites.all, &CallSite::composed);
 }
 
 } // namespace
@@ -525,27 +494,21 @@ CallSite* site_of(std::string_view name, std::size_t site) {
     return sites == nullptr ? nullptr : &sites->all.at(site);
 }
 
+void note_beside(std::string_view name, std::size_t site, const hgraph::WiringInstance* send) {
+    if (current && current->building) {
+        current->sent_beside[{std::string{name}, site}] = send;
+    }
+}
+
 CallSite* composed_site(std::string_view name, std::size_t site) {
     CallSites* sites = sites_of(name, site);
     if (sites == nullptr) {
         return nullptr;
     }
     CallSite& here = sites->all.at(site);
-    // The first composition is the run's, and each other is of a child under way.
-    const bool before = current->compositions == 1;
-    for (CallSite& other : sites->all) {
-        if (&other == &here) {
-            continue;
-        }
-        if (other.composed) {
+    for (const CallSite& other : sites->all) {
+        if (&other != &here && other.composed) {
             second_call(name);
-        }
-        // One expected of a child composed later is not the call after all.
-        if (before && std::exchange(other.chosen->call, false)) {
-            receives_at(other, channels::Form::uncalled, {});
-            if (const auto native = current->channels.find(other.name); native != current->channels.end()) {
-                native->second.child = nullptr;
-            }
         }
     }
     here.composed = true;
@@ -565,28 +528,7 @@ Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
 /// SVC-39 item 4 judges even a call whose result is unused.
 void called_by_adaptor(Instance& instance) {
     if (current->building && instance.kind != Kind::channel) {
-        const bool added = current->calls[*current->building].insert(&instance).second;
-        // At activation the root calls have been checked. A new edge
-        // can close a cycle through them, even for an unused result.
-        if (added && instance.closed) {
-            check_calls(*current);
-        }
-    }
-}
-
-void composed_later(std::initializer_list<Held> held) {
-    for (const Held& call : held) {
-        if (current) {
-            note_in_child(call.name);
-            const auto at = current->instances.find(call.name);
-            if (at != current->instances.end()) {
-                // A potential client needs a rank and a capture watch only.
-                watch_feed(at->second);
-            }
-        }
-        if (CallSite* site = site_of(call.name, call.site); site != nullptr) {
-            site->later = true;
-        }
+        current->calls[*current->building].insert(&instance);
     }
 }
 
@@ -668,6 +610,34 @@ hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, h
 
 } // namespace detail
 
+detail::NotedComposition::NotedComposition() : set_(current) {
+    if (!set_) {
+        return;
+    }
+    in_children_ = set_->in_children;
+    for (const auto& [name, site] : set_->channels) {
+        if (site.composed) {
+            called_.insert(name);
+        }
+    }
+    if (current_counts != nullptr) {
+        counts_ = *current_counts;
+    }
+}
+
+void detail::NotedComposition::put_back() {
+    if (!set_) {
+        return;
+    }
+    set_->in_children = std::move(in_children_);
+    for (auto& [name, site] : set_->channels) {
+        site.composed = called_.contains(name);
+    }
+    if (current_counts != nullptr) {
+        *current_counts = std::move(counts_);
+    }
+}
+
 Children::Children() : set_(detail::composing()) {
     if (set_) {
         before_ = std::exchange(set_->in_children, {});
@@ -687,7 +657,7 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
             continue;
         }
         const detail::CallSite* site = detail::site_of(name, place);
-        if (site != nullptr && !site->composed && !site->later) {
+        if (site != nullptr && !site->composed) {
             continue;
         }
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
@@ -710,13 +680,18 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
         if (open && !held.contains(name)) {
             continue;
         }
-        detail::CallSites* sites = detail::sites_of(name, place);
+        const detail::CallSites* sites = detail::sites_of(name, place);
         if (sites != nullptr && !sites->all.at(place).composed) {
-            // The branch that has it is not selected, or another is the call.
-            if (!sites->all.at(place).later || detail::one_composed(*sites)) {
-                continue;
+            // An ordinary value left it out, or another is the call (CTRL-15).
+            continue;
+        }
+        // SVC-40 item 6: only the composed site contributes its send.
+        // Follow it for SVC-23 without ranking the child after the send.
+        if (set && child && !set->sent_beside.empty()) {
+            const auto send = set->sent_beside.find({std::string{name}, place});
+            if (send != set->sent_beside.end()) {
+                set->arguments[child].push_back(send->second);
             }
-            detail::expect(*sites, sites->all.at(place));
         }
         if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
             set && channel != set->channels.end() && child != nullptr) {
@@ -853,7 +828,9 @@ void end_adaptor(hgraph::Wiring& wiring) {
     auto& set = *detail::composing();
     const auto group = std::exchange(set.group, {});
     set.building.reset();
-    // SVC-23: an argument leads to the result of its own request.
+    set.sent_beside.clear();
+    // SVC-23: an argument leads to the result of its own request
+    // and a send beside a child leads to the results of that child.
     // Channel arrivals have no such edge. Do not cross into another
     // adaptor's graph by following the ranks installed at close.
     const auto arguments = std::exchange(set.arguments, {});
@@ -929,7 +906,6 @@ void check_cycles() {
         roots.push_back({after});
     }
     upstream(std::move(roots), joins, true);
-    // Retain actual calls for children composed later (SVC-39 item 4).
 }
 
 void close(hgraph::Wiring& wiring, std::string_view name) {
@@ -989,8 +965,6 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
     if (request || channel) {
         rank(instance.reads, instance.close);
     }
-    // What is left finds the instance in a child composed later; the wiring's
-    // own nodes are gone by then.
     instance.closed = true;
     instance.served.reset();
     instance.senders.clear();

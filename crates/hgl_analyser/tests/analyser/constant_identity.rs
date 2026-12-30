@@ -372,9 +372,31 @@ fn a_choice_of_boxes_compares_only_where_both_hold_one_type() {
     assert_eq!(case("2.0"), ["30 generic.argument_constant"]);
 }
 
-/// TYPE-8, GEN-8: two boxes whose contained types are not known are not equal
-/// for having equal contents: typed nulls that two choices swap, and nulls
-/// in a list of boxes. One parameter is one box, whatever it holds.
+/// CTRL-10, GEN-7l, ERR-9: a failed arm contributes no payload type
+/// and reports its failure only in an instance that selects it.
+#[test]
+fn boxed_comparisons_defer_failure_in_either_arm() {
+    let shared = format!(
+        "{COMPUTED_BOXES}\
+         const fn take<const X: bool>() -> bool => X\n\
+         const fn compare_first<const N: i64>() -> bool => take<same(if N > 0 {{ 1 }} else {{ 4 // 0 }}, 1)>()\n\
+         const fn compare_second<const N: i64>() -> bool => take<same(if N > 0 {{ 4 // 0 }} else {{ 1 }}, 1)>()\n"
+    );
+    expect(
+        &format!("{shared}const fn good() -> bool => compare_first<1>() && compare_second<0>()\n"),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn bad_first() -> bool => compare_first<0>()\n\
+             const fn bad_second() -> bool => compare_second<1>()\n"
+        ),
+        &["31 constant.failure", "32 constant.failure"],
+    );
+}
+
+/// TYPE-8, GEN-8: a choice can still swap two typed nulls. A list
+/// preserves both payload types and a parameter names one box.
 #[test]
 fn boxes_of_unknown_types_are_equal_only_where_they_are_one() {
     expect(
@@ -386,13 +408,10 @@ fn boxes_of_unknown_types_are_equal_only_where_they_are_one() {
              const fn take<const X: bool>() -> bool => X\n\
              const fn swapped<const N: i64>() -> bool =>\n\
              take<same(if N > 0 {{ I }} else {{ S }}, if N > 0 {{ S }} else {{ I }})>()\n\
-             const fn entries() -> bool => take<(XS[0] == XS[1])>()\n\
+             const fn entries(x: Flag<(XS[0] == XS[1])>) -> Flag<false> => x\n\
              const fn itself<const N: any>(x: Flag<(N == N)>) -> Flag<(N == N)> => x\n"
         ),
-        &[
-            "33 generic.argument_constant",
-            "34 generic.argument_constant",
-        ],
+        &["33 generic.argument_constant"],
     );
 }
 
@@ -587,6 +606,329 @@ fn a_deltas_keys_are_compared_by_the_languages_equality_as_proposed() {
     );
 }
 
+/// TYPE-8, EXPR-7, EXPR-9: projections retain the type in each box.
+#[test]
+fn projected_boxes_compare_by_type_and_value() {
+    let shared = concat!(
+        "struct Flag<const X: bool> { v: i64 }\n",
+        "const NUMS: list<any> = [1, 1.0]\n",
+        "const PAIR: tuple<any, any> = (1, 1.0)\n",
+    );
+    expect(
+        &format!(
+            "{shared}const fn a(x: Flag<(NUMS[0] == NUMS[1])>) -> Flag<false> => x\n\
+             const fn b(x: Flag<(PAIR[0] != PAIR[1])>) -> Flag<true> => x\n\
+             const fn c(x: Flag<(NUMS[0] == PAIR[0])>) -> Flag<true> => x\n\
+             const fn distinct() -> set<any> => {{NUMS[0], PAIR[1]}}\n\
+             const fn distinct_keys() -> dict<any, i64> => {{NUMS[0]: 1, PAIR[1]: 2}}\n"
+        ),
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn duplicate() -> set<any> => {{NUMS[0], PAIR[0]}}\n"),
+        &["5 set.duplicate_member"],
+    );
+}
+
+/// TYPE-8, TYPE-14, GEN-5k: a nullable boxed whole keeps its type in
+/// the instance key. Lifting that box into any? keeps it present.
+#[test]
+fn generic_boxes_keep_their_nullable_type() {
+    let shared = concat!(
+        "struct Tag<const N: any> { v: i64 }\n",
+        "struct Maybe<const N: any?> { v: i64 }\n",
+        "const NONE_I: i64? = null\n",
+        "const NONE_S: str? = null\n",
+        "const BOX_I: any = NONE_I\n",
+        "const BOX_S: any = NONE_S\n",
+        "const PRESENT_I: i64? = 7\n",
+        "const PRESENT_S: str? = \"seven\"\n",
+    );
+    expect(
+        &format!(
+            "{shared}const fn a(x: Tag<NONE_I>) -> Tag<BOX_I> => x\n\
+             const fn b(x: Maybe<NONE_I>) -> Maybe<null> => x\n\
+             const fn c(x: Maybe<PRESENT_I>) -> Maybe<7> => x\n\
+             struct Flag<const X: bool> {{ v: i64 }}\n\
+             const fn check_box<const N: any>(x: Flag<(N == BOX_I)>) -> Flag<(N == BOX_I)> => x\n\
+             const fn check_absent<const N: any?>(x: Flag<(N == null)>) -> Flag<(N == null)> => x\n\
+             const fn d(x: Flag<false>) -> Flag<false> => check_box<NONE_S>(x)\n\
+             const fn e(x: Flag<false>) -> Flag<false> => check_absent<BOX_I>(x)\n"
+        ),
+        &[],
+    );
+    for (from, to) in [
+        ("Tag<NONE_I>", "Tag<NONE_S>"),
+        ("Tag<PRESENT_I>", "Tag<7>"),
+        ("Tag<PRESENT_S>", "Tag<\"seven\">"),
+        ("Maybe<BOX_I>", "Maybe<null>"),
+        ("Maybe<BOX_I>", "Maybe<BOX_S>"),
+    ] {
+        expect(
+            &format!("{shared}const fn bad(x: {from}) -> {to} => x\n"),
+            &["10 type.mismatch"],
+        );
+    }
+}
+
+/// TYPE-3, GEN-8: only a literal can fit its entries individually.
+/// TYPE-14: an any destination supplies no context for a nested null.
+#[test]
+fn boxing_cannot_change_a_collection_or_type_a_bare_null() {
+    expect(
+        concat!(
+            "const MISSING_LIST: list<any?> = [null]\n",
+            "const fn take<const XS: list<any>>() -> i64 => 1\n",
+            "const fn bad() -> i64 => take<MISSING_LIST>()\n",
+        ),
+        &["4 type.mismatch"],
+    );
+    expect(
+        concat!(
+            "const fn take<const XS: list<any>>() -> i64 => 1\n",
+            "const fn bad<const XS: list<any?>>() -> i64 => take<XS>()\n",
+        ),
+        &["3 type.mismatch"],
+    );
+    expect(
+        "const fn bad() -> any => {\"a\": (null, 1)}\n",
+        &["2 null.context_type"],
+    );
+}
+
+/// TYPE-3, TYPE-8, GEN-13: braces can box entries in a default, but a
+/// named collection keeps the types of its members, keys and values.
+#[test]
+fn named_collection_defaults_keep_their_entry_types() {
+    expect(
+        concat!(
+            "const NUMBERS: set<i64> = {1,}\n",
+            "const INDEX: dict<i64, i64> = {1: 2}\n",
+            "const MISSING: dict<str, any?> = {\"a\": null}\n",
+            "const fn members<const S: set<any> = NUMBERS>() -> i64 => 1\n",
+            "const fn boxed_keys<const D: dict<any, i64> = INDEX>() -> i64 => 1\n",
+            "const fn values<const D: dict<str, any> = MISSING>() -> i64 => 1\n",
+        ),
+        &["5 type.mismatch", "6 type.mismatch", "7 type.mismatch"],
+    );
+    expect(
+        concat!(
+            "const fn members<const S: set<any> = {1,}>() -> i64 => 1\n",
+            "const fn boxed_keys<const D: dict<any, i64> = {1: 2}>() -> i64 => 1\n",
+            "const fn values<const D: dict<str, any> = {\"a\": 2}>() -> i64 => 1\n",
+        ),
+        &[],
+    );
+}
+
+/// TYPE-14, EXPR-6: the two generic calls may both be absent. Their payload
+/// types cannot settle the comparison before the calls run.
+#[test]
+fn lifted_calls_have_unresolved_presence() {
+    let checked = module(concat!(
+        "struct Flag<const X: bool> { v: i64 }\n",
+        "const fn missing<T>() -> T? => null\n",
+        "const I: i64? = missing<i64>()\n",
+        "const S: str? = missing<str>()\n",
+        "const A: any? = I\n",
+        "const B: any? = S\n",
+        "const fn probe(x: Flag<(A == B)>) -> i64 => x.v\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(argument_keys(&checked, "probe"), [None]);
+}
+
+/// GEN-2d, ERR-9: a known type difference cannot skip a failing operand.
+#[test]
+fn a_boxed_comparison_evaluates_its_default_operand() {
+    expect(
+        concat!(
+            "const S: any = \"s\"\n",
+            "const fn pick<const N: i64, const B: bool = ((1 // N) == S)>() -> bool => B\n",
+            "const fn bad() -> bool => pick<0>()\n",
+        ),
+        &["4 generic.argument_constant"],
+    );
+}
+
+/// GEN-2d, TYPE-8, EXPR-9: inferred payloads and dependent defaults
+/// give the same instance as the corresponding explicit arguments.
+#[test]
+fn inferred_boxes_have_the_explicit_instance_key() {
+    expect(
+        concat!(
+            "struct W<const A: i64 = 1, const B: any = A> { v: i64 }\n",
+            "const fn defaults(x: W) -> W<1, 1> => x\n",
+            "struct Tag<const N: any> { v: i64 }\n",
+            "const X: any = [1, 2.0]\n",
+            "const Y: any = [1, null]\n",
+            "const F: list<f64> = [1.0, 2.0]\n",
+            "const I: list<i64?> = [1, null]\n",
+            "const EMPTY_FIRST: any = [[], [1]]\n",
+            "const NESTED: list<list<i64>> = [[], [1]]\n",
+            "const fn nested(x: Tag<EMPTY_FIRST>) -> Tag<NESTED> => x\n",
+            "const fn floats(x: Tag<X>) -> Tag<F> => x\n",
+            "const fn optional(x: Tag<Y>) -> Tag<I> => x\n",
+        ),
+        &[],
+    );
+}
+
+fn probe_keys(text: &str) -> Vec<String> {
+    let checked = module(text);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let index = module
+        .declarations
+        .iter()
+        .position(|d| d.name == "probe")
+        .unwrap();
+    let Detail::Callable(signature) = &module.details[index] else {
+        panic!("expected probe's signature");
+    };
+    signature
+        .parameters
+        .iter()
+        .map(|parameter| {
+            let key = hgl_analyser::canonical::canonical(&checked.program, &parameter.ty).unwrap();
+            let Type::Named { arguments, .. } = &parameter.ty else {
+                panic!("expected a generic probe parameter");
+            };
+            let argument =
+                hgl_analyser::instance_set::GenericArg::of(&checked.program, &arguments[0]);
+            assert!(
+                key.contains(&format!("<{}>", argument.text().unwrap())),
+                "{key}"
+            );
+            key
+        })
+        .collect()
+}
+
+/// TYPE-8, GEN-5k: the dictionary's key type determines the identity of
+/// an entry even when only the call can supply its value.
+#[test]
+fn deferred_entries_keep_fitted_dictionary_keys() {
+    let keys = probe_keys(concat!(
+        "const PRESENT_I: i64? = 7\n",
+        "const SEVEN: any = 7\n",
+        "const fn make_map() -> dict<any, any> => {7: 10, PRESENT_I: 20}\n",
+        "const D: dict<any, any> = make_map()\n",
+        "struct Tag<const N: any> { v: i64 }\n",
+        "const fn probe(x: Tag<D[7]>, y: Tag<D[PRESENT_I]>, z: Tag<D[SEVEN]>) -> i64 => x.v + y.v + z.v\n",
+    ));
+    assert_eq!(keys.len(), 3);
+    assert_eq!(keys[0], keys[2]);
+    assert_ne!(keys[0], keys[1]);
+}
+
+/// GEN-5k, UNIT-13: canonical types and instance arguments use the same
+/// declaration for a call inside either kind of aggregate.
+#[test]
+fn nested_boxes_keep_declared_keys() {
+    let keys = probe_keys(concat!(
+        "const fn make_optional<const N: i64>() -> i64? => N\n",
+        "const CALLED: i64? = make_optional<7>()\n",
+        "struct Batch<const XS: list<any>> { v: i64 }\n",
+        "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
+        "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
+    ));
+    assert_eq!(keys.len(), 2);
+    for key in keys {
+        assert!(key.contains("any<i64?>(m::CALLED)"), "{key}");
+    }
+}
+
+/// UNIT-13, GEN-8c: order is immaterial even when only a declaration
+/// identifies the boxed member or key. The association still matters.
+#[test]
+fn boxed_declarations_in_braces_have_order_independent_keys() {
+    let keys = probe_keys(concat!(
+        "const fn make_optional<const N: i64>() -> i64? => N\n",
+        "const A: i64? = make_optional<1>()\n",
+        "const B: i64? = make_optional<2>()\n",
+        "struct Held<const S: set<any>> { v: i64 }\n",
+        "struct Map<const D: dict<any, i64>> { v: i64 }\n",
+        "const fn probe(x: Held<{A, B}>, y: Held<{B, A}>, ",
+        "p: Map<{A: 1, B: 2}>, q: Map<{B: 2, A: 1}>, r: Map<{A: 2, B: 1}>) ",
+        "-> i64 => x.v + y.v + p.v + q.v + r.v\n",
+    ));
+    assert_eq!(keys[0], keys[1]);
+    assert_eq!(keys[2], keys[3]);
+    assert_ne!(keys[2], keys[4]);
+}
+
+/// TYPE-8, GEN-2, GEN-5k: lifting a known box preserves the declaration
+/// key. A required read in a parameter pattern still admits inference.
+#[test]
+fn present_boxes_survive_optional_round_trips() {
+    expect(
+        concat!(
+            "struct Tag<const N: any> { v: i64 }\n",
+            "const fn make_box<const N: i64>() -> any => N\n",
+            "const fn missing() -> i64? => null\n",
+            "const BOX: any = make_box<3>()\n",
+            "const AGAIN: any? = BOX\n",
+            "const NONE: i64? = missing()\n",
+            "const WHOLE: any = NONE\n",
+            "const LIFTED: any? = WHOLE\n",
+            "const fn direct(x: Tag<AGAIN>) -> Tag<BOX> => x\n",
+            "const fn whole(x: Tag<LIFTED>) -> Tag<WHOLE> => x\n",
+            "const fn unpack<const X: any?>(x: Tag<X>) -> any? => X\n",
+            "const fn inferred() -> any? => unpack(Tag<1>(v: 0))\n",
+        ),
+        &[],
+    );
+}
+
+/// EXPR-7, GEN-5k: a call's non-nullable projections are present boxes
+/// even though their values cannot be folded.
+#[test]
+fn projected_boxes_keep_their_instance_after_lifting() {
+    expect(
+        concat!(
+            "struct Tag<const N: any> { v: i64 }\n",
+            "struct Record { n: i64 }\n",
+            "const fn numbers<const N: i64>() -> list<i64> => [N]\n",
+            "const fn make_record() -> Record => Record(n: 3)\n",
+            "const NS: list<i64> = numbers<3>()\n",
+            "const R: Record = make_record()\n",
+            "const A: any = NS[0]\n",
+            "const B: any = R.n\n",
+            "const OPTIONAL_A: any? = A\n",
+            "const OPTIONAL_B: any? = B\n",
+            "const WRAPPED: list<i64?> = [NS[0], R.n]\n",
+            "const VIA_ENTRY: any? = WRAPPED[0]\n",
+            "const VIA_FIELD: any? = WRAPPED[1]\n",
+            "const fn entry_via_list(x: Tag<VIA_ENTRY>) -> Tag<A> => x\n",
+            "const fn field_via_list(x: Tag<VIA_FIELD>) -> Tag<B> => x\n",
+            "const fn item(x: Tag<OPTIONAL_A>) -> Tag<A> => x\n",
+            "const fn member(x: Tag<OPTIONAL_B>) -> Tag<B> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// TYPE-8, GEN-5k, EXPR-7: a projected any needs no new read after
+/// an optional container supplies the context.
+#[test]
+fn already_boxed_projections_keep_their_instance() {
+    expect(
+        concat!(
+            "struct Tag<const X: any> { v: i64 }\n",
+            "struct Holder { v: any }\n",
+            "const fn holder() -> Holder => Holder(v: 1)\n",
+            "const fn items<const N: i64>() -> list<any> => [N]\n",
+            "const H: Holder = holder()\n",
+            "const XS: list<any> = items<1>()\n",
+            "const VIA: list<any?> = [H.v, XS[0]]\n",
+            "const fn from_field(x: Tag<VIA[0]>) -> Tag<H.v> => x\n",
+            "const fn from_entry(x: Tag<VIA[1]>) -> Tag<XS[0]> => x\n",
+        ),
+        &[],
+    );
+}
+
 #[test]
 fn projected_constants_use_nested_fields_defaults_and_null_paths() {
     expect(
@@ -668,6 +1010,7 @@ const NONE_S: str? = null
 const ALIAS: any = NONE_I
 const ONE: any = 1
 const LIST: any = [1]
+const NUMS: list<any> = [1, 1.0]
 struct Tag {{
     id: any
     rate: f64
@@ -708,6 +1051,8 @@ struct Bond {{
         (tags("ALIAS", "NONE_S"), false),
         (tags("1", "ONE"), true),
         (tags("1", "1.0"), false),
+        (tags("NUMS[0]", "ONE"), true),
+        (tags("NUMS[0]", "NUMS[1]"), false),
         (tags("[1]", "LIST"), true),
         (tags("[1]", "[1.0]"), false),
         (named("id: NONE_S, "), false),
@@ -960,5 +1305,90 @@ fn folded_and_explicit_string_sets_have_one_key() {
             "const fn change() -> delta<set<Group with key {.ids}>> => delta<set<Group with key {.ids}>>(added: [Group()], removed: [Group(ids: {\"b\", \"a\"})])\n",
         ),
         &["3 set.duplicate_member", "5 delta.overlap"],
+    );
+}
+
+/// TYPE-25, EXPR-9: so is a default set of other members, and a default
+/// dictionary, one inside a tuple too. TYPE-8: a member that is boxed in one
+/// is compared with the type in its box.
+#[test]
+fn folded_and_explicit_braces_have_one_key() {
+    expect(
+        concat!(
+            "const NONE_I: i64? = null\n",
+            "const NONE_S: str? = null\n",
+            "struct Group { ids: set<i64> = {2, 10, 1}\n by: dict<str, i64> = {\"b\": 1, \"a\": 2} }\n",
+            "struct Boxes { of: set<any> = {1, \"a\"}\n names: set<any> = {\"a\", \"b\"}\n none: set<any> = {NONE_I,} }\n",
+            "struct Pair { of: tuple<set<i64>, i64> = ({3, 4}, 1) }\n",
+            "const fn a() -> set<Group with key {.ids}> => {Group(), Group(ids: {1, 2, 10})}\n",
+            "const fn b() -> set<Group with key {.by}> => {Group(), Group(by: {\"a\": 2, \"b\": 1})}\n",
+            "const fn c() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {\"a\", 1})}\n",
+            "const fn d() -> set<Boxes with key {.names}> => {Boxes(), Boxes(names: {\"b\", \"a\"})}\n",
+            "const fn e() -> set<Boxes with key {.none}> => {Boxes(), Boxes(none: {NONE_I,})}\n",
+            "const fn f() -> set<Pair with key {.of}> => {Pair(), Pair(of: ({4, 3}, 1))}\n",
+            "const fn g() -> set<Group with key {.ids}> => {Group(), Group(ids: {1, 2})}\n",
+            "const fn h() -> set<Group with key {.by}> => {Group(), Group(by: {\"a\": 1, \"b\": 2})}\n",
+            "const fn i() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {1.0, \"a\"})}\n",
+            "const fn j() -> set<Boxes with key {.none}> => {Boxes(), Boxes(none: {NONE_S,})}\n",
+        ),
+        &[
+            "10 set.duplicate_member",
+            "11 set.duplicate_member",
+            "12 set.duplicate_member",
+            "13 set.duplicate_member",
+            "14 set.duplicate_member",
+            "15 set.duplicate_member",
+        ],
+    );
+}
+
+/// TYPE-25, NUM-5: the two zeros are one value in a key, however it holds
+/// them: in a set, from a default or written out, alone or with another member
+/// between them, and in a field, a tuple, a struct or a dictionary. TYPE-1: a
+/// key takes no `set<f64>`. An `f64` in an `any` fails when the program runs.
+#[test]
+fn the_two_zeros_are_one_value_in_a_key() {
+    let shared = concat!(
+        "struct Inner { v: any }\n",
+        "struct Held { of: set<any> = {-0.0, 0.0}\n far: set<any> = {-0.0, -1.0, 0.0}\n one: any = -0.0\n",
+        " two: tuple<any, i64> = (-0.0, 1)\n deep: set<Inner> = {Inner(v: -0.0),}\n by: dict<str, any> = {\"a\": -0.0}\n",
+        " keys: dict<any, i64> = {-0.0: 1} }\n",
+    );
+    for (field, value, repeated) in [
+        ("of", "{0.0, -0.0}", true),
+        ("of", "{-0.0,}", true),
+        ("of", "{0.0,}", true),
+        ("of", "{0.0, 1.0}", false),
+        ("of", "{0,}", false),
+        ("far", "{-1.0, -0.0}", true),
+        ("far", "{-1.0, 0.0}", true),
+        ("far", "{0.0,}", false),
+        ("one", "0.0", true),
+        ("one", "0", false),
+        ("two", "(0.0, 1)", true),
+        ("two", "(0.0, 2)", false),
+        ("deep", "{Inner(v: 0.0),}", true),
+        ("deep", "{Inner(v: 1.0),}", false),
+        ("by", "{\"a\": 0.0}", true),
+        ("keys", "{0.0: 1}", true),
+        ("keys", "{0.0: 2}", false),
+    ] {
+        let source = format!(
+            "{shared}const fn f() -> set<Held with key {{.{field}}}> => \
+             {{Held(), Held({field}: {value})}}\n"
+        );
+        let expected: &[&str] = if repeated {
+            &["10 set.duplicate_member"]
+        } else {
+            &[]
+        };
+        expect(&source, expected);
+    }
+    expect(
+        concat!(
+            "struct Rates { of: set<f64> = {-0.0, 0.0} }\n",
+            "const fn a() -> set<Rates with key {.of}> => {Rates(), Rates(of: {0.0,})}\n",
+        ),
+        &["2 key.unstable", "3 key.unstable", "3 set.duplicate_member"],
     );
 }

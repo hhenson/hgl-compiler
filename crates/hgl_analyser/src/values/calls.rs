@@ -6,8 +6,10 @@
 //! [`super::operators`].
 
 use super::arguments::{applies, given_none};
-use super::held::{connection_in_ordinary, ordinary_place};
-use super::held::{holds_trace, null_is_omission};
+use super::held::{
+    connection_in_ordinary, holds_trace, null_is_omission, ordinary_place,
+    written_struct_with_a_window,
+};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern,
@@ -47,7 +49,7 @@ use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::services::{callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
-    NamedKind, Parameter, Scalar, Signature, Type,
+    NamedKind, Parameter, Scalar, Signature, StructWidths, Type,
 };
 use crate::{codes, error};
 
@@ -1699,25 +1701,25 @@ impl<'a> Typer<'a> {
                     .any(unfit)
                     .then_some("FN-1")
             } else {
-                signature
-                    .parameters
-                    .iter()
-                    .find_map(|parameter| {
-                        if parameter.constant && unfit(&parameter.ty) {
-                            Some("GEN-1a, FN-1")
-                        } else {
-                            nested_ordinary_position_rejection(
-                                &parameter.ty,
-                                !parameter.constant && parameter.pack.is_none(),
-                                &unfit,
-                            )
-                        }
-                    })
-                    .or_else(|| {
-                        signature.result.iter().find_map(|result| {
-                            nested_ordinary_position_rejection(result, false, &unfit)
-                        })
-                    })
+                temporal_ordinary_position_rejection(signature, &unfit)
+            };
+            // A value result has no held-value conversion. Check its
+            // instantiated fields even when it takes no connections.
+            let rule = if rule.is_none()
+                && value
+                && let Some(result) = signature.result.as_ref().and_then(substitute)
+            {
+                match written_struct_with_a_window(program, &result) {
+                    Ok(window) => window.map(|_| "FN-1"),
+                    Err(_) => {
+                        self.results
+                            .diagnostics
+                            .emit(crate::key_types::storage_limit(at));
+                        return;
+                    }
+                }
+            } else {
+                rule
             };
             let Some(rule) = rule else {
                 // GEN-1a, FN-16: the mark applies to the whole resolved
@@ -2117,7 +2119,13 @@ impl<'a> Typer<'a> {
                 } else if self.report_own_fields(own, &pattern, given) {
                     argument.value.kind = ExprKind::Unread;
                     argument.value.ty = slot.ty;
-                } else if !self.report_own_constructor(argument, own, place, given) {
+                } else if !self.report_own_constructor(
+                    argument,
+                    own,
+                    place,
+                    given,
+                    Takes::Parameters,
+                ) {
                     self.replay_argument(argument, own, &slot, Takes::Parameters);
                 }
                 continue;
@@ -2338,7 +2346,7 @@ impl<'a> Typer<'a> {
                 return false;
             };
             let fields = (arguments.as_slice(), pending.contextual.as_slice());
-            if whole(&settled) && self.report_own_constructors(structure, fields) {
+            if whole(&settled) && self.report_own_constructors((&settled, structure), fields) {
                 value.kind = ExprKind::Unread;
                 return true;
             }
@@ -2372,6 +2380,13 @@ impl<'a> Typer<'a> {
             self.check_settled_pack(*at, structure, applied);
         }
         self.index_instance_locals();
+        // GEN-2, TYPE-5: a field that decides a parameter keeps the type its
+        // own constructor gives it, as an argument does.
+        let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
+        let generics = structure.generics.as_slice();
+        let undecided: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let fields = (arguments.as_slice(), pending.contextual.as_slice());
+        let deciding = deciding_arguments(place, (&undecided, generics), fields);
         for (source, node) in sources {
             let argument = &mut arguments[source.position];
             let Some(index) = argument.parameter else {
@@ -2391,7 +2406,12 @@ impl<'a> Typer<'a> {
                 omits_null: false,
                 any_size: false,
             };
-            self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
+            let own = (source, &node);
+            let place = (&structure.members[index].ty, &slot);
+            let given = (generics, deciding[source.position].as_slice());
+            if !self.report_own_constructor(argument, own, place, given, Takes::Fields) {
+                self.replay_argument(argument, own, &slot, Takes::Fields);
+            }
         }
         pending.contextual.clear();
         true
@@ -2591,10 +2611,17 @@ impl<'a> Typer<'a> {
     /// `structure`, before the construction takes its type from them.
     fn report_own_constructors(
         &mut self,
-        structure: &crate::types::StructType,
+        (ty, structure): (&Type, &crate::types::StructType),
         (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
     ) -> bool {
         let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
+        // GEN-10d: a pack that another field decides splits a tuple that spreads
+        // two, and places the entries beside the one this field decides.
+        let packs = structure.generics.iter().filter(|generic| is_pack(generic));
+        let found = (packs.count() > 1)
+            .then(|| self.fields_offer(ty, (fields, contextual)))
+            .flatten()
+            .unwrap_or_default();
         let generics = structure.generics.iter().map(|generic| generic.at);
         let undecided = (&generics.collect::<Vec<_>>()[..], &structure.generics[..]);
         let deciding = deciding_arguments(place, undecided, (fields, contextual));
@@ -2605,38 +2632,49 @@ impl<'a> Typer<'a> {
             if let Some(pattern) = fields[source.position].parameter.and_then(place)
                 && let Some(node) = self.contextual_source(source.at)
             {
-                self.report_own_fields((source, &node), pattern, (&structure.generics, deciding));
+                let settled = |index: usize| match found.get(index)? {
+                    Some(Argument::Type(Type::Tuple(types)))
+                        if !deciding.contains(&structure.generics[index].at) =>
+                    {
+                        Some(types.clone())
+                    }
+                    _ => None,
+                };
+                let pattern = bind_packs(pattern, &structure.generics, &settled);
+                self.report_own_fields((source, &node), &pattern, (&structure.generics, deciding));
             }
         }
         self.results.diagnostics.len() != before
     }
 
     /// GEN-2, TYPE-5: a struct so built can have another type than `slot` has
-    /// there, which is reported, as can one whose place is a bare parameter. One
-    /// that takes a type from its place is read in it instead.
+    /// there, which is reported. One that decides nothing, or takes a type from
+    /// its place, is read in that place instead (GEN-2e).
     fn report_own_constructor(
         &mut self,
         argument: &mut hir::Argument,
         (source, node): (&hir::ContextualArgument, &SourceUse),
         (pattern, slot): (&Type, &Slot),
         given: (&[GenericParameter], &[Location]),
+        takes: Takes,
     ) -> bool {
         let Some(offer) = source.offers.as_ref().filter(|offer| whole(offer)) else {
             return false;
         };
-        // GEN-2: one given to a bare `T` that is a struct is read for what it
-        // would widen `T` to, and keeps that reading.
-        let kept = super::unification::bare_parameter(pattern, given.0).is_some()
-            && matches!((&slot.ty, offer), (Type::Named { .. }, Type::Named { .. }))
-            && !super::candidates::typed_by_place(node)
-            && !self.admits(&slot.ty, offer);
-        if !(kept || self.builds_another(pattern, (&slot.ty, offer), given))
+        // EXPR-8, EXPR-9: an aggregate is read again as the type of its place,
+        // and so is every constructor among its entries.
+        if super::candidates::typed_by_place(node)
+            || !self.builds_another(pattern, (&slot.ty, offer), given)
             || has_ordered_block(node)
             || super::inference::contains_contextual_leaf(self.env.program, node)
         {
             return false;
         }
-        let place = format!("the parameter `{}`", slot.name);
+        let of = match takes {
+            Takes::Parameters => "parameter",
+            Takes::Fields => "field",
+        };
+        let place = format!("the {of} `{}`", slot.name);
         argument.value.ty.clone_from(offer);
         self.fit_input(argument.value.clone(), &slot.ty, &place);
         argument.value.kind = ExprKind::Unread;
@@ -4041,6 +4079,27 @@ fn given_types(arguments: &[hir::Argument]) -> Vec<Type> {
         .collect()
 }
 
+/// GEN-2, GEN-2e: a construction of `name` leaves its parameters `unresolved`.
+pub(super) fn unresolved_construction(
+    at: Location,
+    name: &str,
+    unresolved: &str,
+) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Type,
+        codes::GENERIC_UNRESOLVED,
+        at,
+        format!(
+            "this construction of `{name}` leaves {unresolved} unresolved: no field and no \
+             expected type says what it is"
+        ),
+        "GEN-2",
+    )
+    .with_note(format!(
+        "a constructor may write its generic arguments: `{name}<...>(...)`"
+    ))
+}
+
 /// Where a construction by `name` with the fields of `list` is written.
 fn construction_at(file: FileId, name: &TokenSite, list: &SourceUse) -> Location {
     if list.view().keyed() {
@@ -4053,42 +4112,35 @@ fn construction_at(file: FileId, name: &TokenSite, list: &SourceUse) -> Location
 impl<'a> Typer<'a> {
     /// Reports the parameters of a struct, of `generics`, that its
     /// constructor `name` leaves unresolved (GEN-2, GEN-2e): nothing is
-    /// `found` for them. A pack is reported nowhere yet (#2154).
+    /// `found` for them. `packs` are those its fields give, or `None` while
+    /// a graph instance has still to say.
     fn report_unresolved_construction(
         &mut self,
         name: &TokenSite,
         generics: &[GenericParameter],
         found: &[Option<Argument>],
+        packs: Option<&[hir::TypePackArgument]>,
     ) -> bool {
         let unresolved: Vec<String> = generics
             .iter()
             .zip(found)
-            .filter(|(generic, found)| {
-                found.is_none() && !matches!(generic.kind, GenericKind::Pack { .. })
+            .enumerate()
+            .filter(|(index, (_, found))| {
+                let given = |packs: &[hir::TypePackArgument]| {
+                    packs.iter().any(|pack| pack.parameter == *index)
+                };
+                found.is_none() && !(is_pack(&generics[*index]) && packs.is_none_or(given))
             })
-            .map(|(generic, _)| format!("`{}`", generic.name))
+            .map(|(_, (generic, _))| format!("`{}`", generic.name))
             .collect();
         if unresolved.is_empty() {
             return false;
         }
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                Location::new(self.env.file, name.span),
-                format!(
-                    "this construction of `{}` leaves {} unresolved: no field and no expected \
-                     type says what it is",
-                    name.text.as_ref(),
-                    unresolved.join(", ")
-                ),
-                "GEN-2",
-            )
-            .with_note(format!(
-                "a constructor may write its generic arguments: `{}<...>(...)`",
-                name.text.as_ref()
-            )),
-        );
+        self.results.diagnostics.emit(unresolved_construction(
+            Location::new(self.env.file, name.span),
+            name.text.as_ref(),
+            &unresolved.join(", "),
+        ));
         true
     }
 
@@ -4120,7 +4172,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         module: usize,
         declaration: usize,
-        given: Option<Vec<Argument>>,
+        given: Option<(Vec<Argument>, Option<StructWidths>)>,
         settled: bool,
     ) -> (ExprKind, Type) {
         let program = self.env.program;
@@ -4128,6 +4180,9 @@ impl<'a> Typer<'a> {
         let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
             return self.unread_call(list);
         };
+        // GEN-10d: an expected type can hold a split that its arguments do not.
+        let (given, given_widths) = given.unzip();
+        let given_widths = given_widths.flatten();
         let before = self.results.diagnostics.len();
         if program
             .body_tree
@@ -4145,7 +4200,8 @@ impl<'a> Typer<'a> {
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is
         // then not known, and nothing more is reported of it (ERR-9).
-        let mut reported = given.as_ref().is_some_and(|given| !applies(read, given));
+        let mut reported =
+            given_widths.is_none() && given.as_ref().is_some_and(|given| !applies(read, given));
         let given = given.filter(|_| !reported);
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
@@ -4166,7 +4222,7 @@ impl<'a> Typer<'a> {
         // ordinary field binding once the enclosing pack is known.
         if super::pack_entries::spread_operands(list).next().is_some() {
             let result = (!inferring && !reported)
-                .then(|| structure(given.clone().unwrap_or_default(), None));
+                .then(|| structure(given.clone().unwrap_or_default(), given_widths.clone()));
             if let Some(call) = self.defer_pack_call(list, result.as_ref(), None) {
                 return call;
             }
@@ -4184,7 +4240,7 @@ impl<'a> Typer<'a> {
             Some(given) => self
                 .env
                 .program
-                .specialized_members(read, given, None)
+                .specialized_members(read, given, given_widths.as_deref())
                 .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
             None => read
                 .members
@@ -4221,10 +4277,10 @@ impl<'a> Typer<'a> {
         // values are read against it.
         let mut pending = hir::PendingFields::default();
         let mut defaulted = Vec::new();
-        let mut widths = None;
+        let mut widths = given_widths;
         let (arguments, arguments_of_type) = match given {
-            Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
-            None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
+            Some(given) => (self.bind_fields(name, list, &slots), given),
+            None if !inferring => (self.bind_fields(name, list, &slots), Vec::new()),
             // GEN-2: "infers them from constructor fields".
             None => {
                 let places = Places {
@@ -4336,27 +4392,21 @@ impl<'a> Typer<'a> {
                             &found,
                             &type_packs,
                         )
-                        || self.report_unresolved_construction(name, &read.generics, &found);
+                        || self.report_unresolved_construction(
+                            name,
+                            &read.generics,
+                            &found,
+                            pending.contextual.is_empty().then_some(&type_packs[..]),
+                        );
                 }
                 // GEN-31 (proposed), GEN-2: a pack a field binds gives
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is
                 // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
-                // GEN-10d: a flat list gives every pack after the first
-                // one argument. Keep the actual widths when that would
-                // change the inferred split, including an empty later pack.
-                if let Some(first) = read.generics.iter().position(is_pack)
-                    && type_packs.iter().any(|pack| {
-                        pack.parameter > first
-                            && match pack.types.as_slice() {
-                                [Type::Parameter { at, .. }] => program.is_type_pack(*at),
-                                [ty] => matches!(ty, Type::Expansion { .. }),
-                                _ => true,
-                            }
-                    })
-                {
-                    widths = read.pack_widths(&type_packs);
-                }
+                let packs: Vec<_> = (type_packs.iter())
+                    .map(|pack| (pack.parameter, pack.types.as_slice()))
+                    .collect();
+                widths = program.inferred_widths(read, &packs);
                 let mut position = 0;
                 let found: Vec<Argument> = found
                     .into_iter()
@@ -4460,6 +4510,48 @@ impl<'a> Typer<'a> {
         };
         (kind, ty)
     }
+
+    /// TYPE-5, ERR-9: the fields of a construction whose field types are all
+    /// known. A graph instance does not judge one again that is reported here.
+    fn bind_fields(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        slots: &[Slot],
+    ) -> Vec<hir::Argument> {
+        let from = self.results.diagnostics.len();
+        let mut fields = self.bind(name, list, slots, Takes::Fields);
+        self.set_reported_aside(from, &mut fields, &mut Vec::new());
+        fields
+    }
+}
+
+/// GEN-1a: a temporal signature still requires ordinary types in const
+/// inputs and in positions constrained by nested type constructors.
+fn temporal_ordinary_position_rejection(
+    signature: &Signature,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    signature
+        .parameters
+        .iter()
+        .find_map(|parameter| {
+            if parameter.constant && unfit(&parameter.ty) {
+                Some("GEN-1a, FN-1")
+            } else {
+                nested_ordinary_position_rejection(
+                    &parameter.ty,
+                    !parameter.constant && parameter.pack.is_none(),
+                    unfit,
+                )
+            }
+        })
+        .or_else(|| {
+            signature
+                .result
+                .iter()
+                .find_map(|result| nested_ordinary_position_rejection(result, false, unfit))
+        })
 }
 
 /// GEN-1a: test the parts of a temporal signature type that require an

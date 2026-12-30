@@ -30,7 +30,7 @@
 //! the call leaves out as configuration, and written ahead of the test.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Publication, Stmt};
+use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Publication, Stmt, Value};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
@@ -483,12 +483,25 @@ impl Emitter<'_> {
         value: &Expr,
         publication: Publication,
     ) -> String {
-        let publication = if matches!(ty, Type::Delta(_)) {
+        let publication = if let Type::Delta(of) = ty {
             if &value.ty != ty {
                 return self.missing(
                     value.at,
-                    "a whole value in an expectation of a delta result",
+                    "a payload cell in an expectation of a delta result",
                 );
+            }
+            // TST-5, TST-6, TYPE-16: the typed null literal is a delta
+            // whose payload is empty. A dense gap uses the outer optional.
+            let nullable = matches!(of.as_ref(), Type::Nullable(_))
+                || matches!(
+                    of.as_ref(),
+                    Type::Atomic(inner) if matches!(inner.as_ref(), Type::Nullable(_))
+                );
+            if nullable && matches!(value.kind, ExprKind::Literal(Value::Null)) {
+                let Some(written) = self.payload_type(ty, value.at) else {
+                    return "0".to_string();
+                };
+                return format!("{written}{{::std::nullopt}}");
             }
             Publication::Whole
         } else {

@@ -34,7 +34,7 @@ use crate::read::written_type;
 use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
-    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, Type,
+    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, StructWidths, Type,
 };
 use crate::{codes, error};
 
@@ -107,7 +107,8 @@ pub(crate) fn check(program: &mut Program, ids: &[Id], diagnostics: &mut Diagnos
     for &id in ids {
         structs.fields(id);
     }
-    structs.recursion(ids);
+    let rejected_recursive_fields = structs.recursion(ids);
+    program.rejected_recursive_fields = rejected_recursive_fields;
     crate::type_values::check_deltas(program, diagnostics);
     crate::key_types::check_declared(program, diagnostics);
 }
@@ -719,6 +720,34 @@ pub(crate) fn parents_above(
 /// The members and parents of a struct for its arguments.
 #[ext(MemberTypes)]
 impl Program {
+    /// GEN-10d: a flat list gives every pack after the first one argument.
+    /// The widths of the inferred `packs` of `read`, each with its parameter,
+    /// where that would change the split, including an empty later pack.
+    pub(crate) fn inferred_widths(
+        &self,
+        read: &StructType,
+        packs: &[(usize, &[Type])],
+    ) -> Option<StructWidths> {
+        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let first = read.generics.iter().position(is_pack)?;
+        let split = packs.iter().any(|(slot, types)| {
+            *slot > first
+                && match types {
+                    [Type::Parameter { at, .. }] => self.is_type_pack(*at),
+                    [ty] => matches!(ty, Type::Expansion { .. }),
+                    _ => true,
+                }
+        });
+        if !split {
+            return None;
+        }
+        let mut counts = vec![1; read.generics.len()];
+        for (slot, types) in packs {
+            *counts.get_mut(*slot)? = types.len();
+        }
+        Some(StructWidths::inferred(first, counts.into_boxed_slice()))
+    }
+
     /// The type of each member of the struct `read`, with the struct's
     /// generic `arguments` in place, in the members' order. See
     /// [`Program::specialized_member`]; `None` where a pack's arguments are
@@ -1868,7 +1897,7 @@ impl Structs<'_> {
     /// collection `[]`. Descendants cannot remove a null default it has
     /// ... Cycles through ... collection elements outside an
     /// `atomic<...>`" are rejected.
-    fn recursion(&mut self, ids: &[Id]) {
+    fn recursion(&mut self, ids: &[Id]) -> HashSet<(Id, Location)> {
         // A graph with a node for each struct, and an edge from each to
         // every struct it holds: the structs its fields hold, those it
         // has from its parents included, with the parents' arguments in
@@ -2147,6 +2176,10 @@ impl Structs<'_> {
                 "TYPE-6",
             ));
         }
+        faulty
+            .into_iter()
+            .map(|(edge, _)| (edge.owner, edge.at))
+            .collect()
     }
 }
 
@@ -2675,17 +2708,23 @@ pub(crate) fn forward_match(
     own: &[Location],
     allow_unresolved: bool,
 ) -> bool {
+    // TYPE-8, TYPE-14: forwarding can widen the whole argument once.
+    let (ty, expected) = match (ty, expected) {
+        (Type::Nullable(left), Type::Nullable(right)) => (left.as_ref(), right.as_ref()),
+        (_, Type::Nullable(inner)) => (ty, inner.as_ref()),
+        _ => (ty, expected),
+    };
+    *expected == Type::Scalar(Scalar::Any) || forward_part(ty, expected, own, allow_unresolved)
+}
+
+// TYPE-3: the element types of an existing list or tuple are fixed.
+fn forward_part(ty: &Type, expected: &Type, own: &[Location], allow_unresolved: bool) -> bool {
     if allow_unresolved && (crate::constant::unknown(ty) || crate::constant::unknown(expected)) {
         return true;
     }
-    // TYPE-8: forwarding into a box widens in one direction only.
-    if *expected == Type::Scalar(Scalar::Any) {
-        return true;
-    }
-    let part = |left: &Type, right: &Type| forward_match(left, right, own, allow_unresolved);
+    let part = |left: &Type, right: &Type| forward_part(left, right, own, allow_unresolved);
     match (ty, expected) {
         (Type::Nullable(left), Type::Nullable(right)) => part(left, right),
-        (_, Type::Nullable(inner)) => part(ty, inner),
         (
             Type::List { element, size },
             Type::List {

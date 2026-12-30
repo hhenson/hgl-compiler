@@ -10,7 +10,7 @@ use super::braces::{
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
     Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, contains_sequence,
-    typed_by_place, unreadable,
+    typed_by_place, undecided, unreadable,
 };
 use super::modes::Modes;
 use super::requests::{
@@ -33,7 +33,7 @@ use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
-    accepts_float, collection_pattern, fitted_input_pattern, has_any_slot, is_integer_literal,
+    accepts_float, aggregate_pattern, fitted_input_pattern, has_any_slot, is_integer_literal,
     no_context, open, placed, whole,
 };
 use super::held::null_is_omission;
@@ -88,9 +88,9 @@ enum LambdaKind {
 /// generic body. Requirement matching still uses that source place.
 #[derive(Clone, Copy)]
 pub(super) struct ReplayedCall<'a> {
-    arguments: &'a [hir::Argument],
-    contextual: &'a [bool],
-    source_expected: Option<&'a Type>,
+    pub(super) arguments: &'a [hir::Argument],
+    pub(super) contextual: &'a [bool],
+    pub(super) source_expected: Option<&'a Type>,
 }
 
 /// Whether a named operator can select its candidate with the current inputs.
@@ -351,7 +351,9 @@ impl<'a> Typer<'a> {
                 !given.by_function
                     && !self.forwarded_function(given)
                     && self.listed_value(&given.value).is_none()
-                    && if given.by_place {
+                    // GEN-2e: so is a constructor whose field waits for the
+                    // candidate alone, `Box(value: .buy)`.
+                    && if given.by_place || undecided(given) {
                         self.contextual_operator_argument_pending(&given.value, false)
                     } else {
                         !whole(given.ty())
@@ -1039,7 +1041,7 @@ impl<'a> Typer<'a> {
             Some(Type::Parameter { .. })
         ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
             && whole(&shape)
-            && collection_pattern(&shape)
+            && aggregate_pattern(&shape)
         {
             self.results.defer_type_fit();
             return shape;
@@ -1047,9 +1049,8 @@ impl<'a> Typer<'a> {
         pattern
     }
 
-    /// EXPR-9: a known public collection selects which reading of the
-    /// literal the candidate can take. GEN-8 fixes the element types only
-    /// where a written argument determines the collection.
+    /// EXPR-8, EXPR-9, ERR-2: a public type can guide a literal or tag.
+    /// GEN-8 fixes its entries only where a written argument determines them.
     fn type_written_collections(
         &mut self,
         public: &Signature,
@@ -1085,7 +1086,7 @@ impl<'a> Typer<'a> {
             }
             // ERR-2, GEN-8: a written type can complete the result
             // place of ok or err even when the payload is a variable.
-            let tagged = argument.explicit.is_none()
+            let tagged = !fixed
                 && !public_bindings.is_empty()
                 && argument.source().ungrouped().result_tag().is_some()
                 && matches!(
@@ -1098,7 +1099,7 @@ impl<'a> Typer<'a> {
             {
                 continue;
             }
-            let pattern = if keep && !tagged {
+            let pattern = if keep {
                 argument.by_place = false;
                 // GEN-5k, GEN-5l: the public place can take null without
                 // making a literal nullable. Only a nullable arm needs R4.
@@ -1835,7 +1836,11 @@ impl<'a> Typer<'a> {
     /// is not settled. That dependency must settle before the call can
     /// choose a place for the literal. An empty list or null itself can
     /// still need the candidate's type.
-    fn contextual_operator_argument_pending(&self, argument: &Expr, replaying: bool) -> bool {
+    pub(super) fn contextual_operator_argument_pending(
+        &self,
+        argument: &Expr,
+        replaying: bool,
+    ) -> bool {
         let mut pending = false;
         argument.walk(&mut |value| {
             if pending {
@@ -1856,108 +1861,6 @@ impl<'a> Typer<'a> {
             pending = dependency || (replaying && contextual_type_is_pending(self, value));
         });
         pending
-    }
-
-    /// GEN-5 and GEN-7: reapply named selection to the original written
-    /// call with the types and categories of its settled arguments.
-    pub(super) fn settle_operator(&mut self, call: &Expr) -> Option<(ExprKind, Type)> {
-        let ExprKind::Call {
-            callee: Callee::DeferredOperator(deferred),
-            arguments,
-            form,
-            ..
-        } = &call.kind
-        else {
-            return None;
-        };
-        let ready = arguments
-            .iter()
-            .zip(&deferred.contextual)
-            .all(|(argument, contextual)| {
-                if *contextual {
-                    !self.contextual_operator_argument_pending(&argument.value, true)
-                } else {
-                    whole(&argument.value.ty)
-                        && self.category(&argument.value) != ValueCategory::Unsettled
-                }
-            });
-        if !ready {
-            return None;
-        }
-        if *form != Form::Named {
-            let node = self.retained_operand(Read::Logic, deferred.list)?.retain();
-            return self.settle_logic(*form, deferred.identity, &node, arguments);
-        }
-        // EXPR-2: a deferred named call records the list, even for ().
-        let application = self
-            .retained_operand(Read::Operator, deferred.list)?
-            .retain();
-        // GEN-7, GEN-14: an undecided run that has no constructor arm has no
-        // separate unqualified name for replay.
-        let list = application.construction();
-        if !deferred.captured
-            && matches!(list.term(), crate::body::Term::Select { .. })
-            && !list.qualified()
-        {
-            return None;
-        }
-        let callable = if deferred.captured {
-            Some(super::operands::arguments_of(&list).into_iter().next()?.1)
-        } else {
-            None
-        };
-        let named = callable
-            .clone()
-            .or_else(|| list.callee())
-            .unwrap_or_else(|| list.clone());
-        let name = named.name()?;
-        let map: Vec<_> = self
-            .env
-            .instance()
-            .iter()
-            .map(|(at, argument)| (*at, argument))
-            .collect();
-        let expected = deferred
-            .expected
-            .as_ref()
-            .map(|ty| substitute_within(ty, &map));
-        let written = deferred.generics.as_ref().map(|given| CallArguments {
-            at: given.at,
-            arguments: given
-                .arguments
-                .iter()
-                .map(|(at, argument)| (*at, crate::instance::placed(argument, &map)))
-                .collect(),
-            declined: given.declined.clone(),
-        });
-        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
-        // this call a member or index read before candidate selection.
-        if callable.is_none()
-            && let Some(read) =
-                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
-        {
-            return Some(read);
-        }
-        self.index_instance_locals();
-        let captured = callable.as_ref().map(|node| node.site());
-        let lifted = deferred.lifted.then(|| list.at());
-        let selected = self.with_position(Modes::CALLABLE, captured, |typer| {
-            typer.with_position(Modes::LIFTED_CALL, lifted, |typer| {
-                typer.call_operator_with(
-                    &name,
-                    &list,
-                    deferred.identity,
-                    expected.as_ref(),
-                    written.as_ref(),
-                    OperatorRead::Replay(ReplayedCall {
-                        arguments,
-                        contextual: &deferred.contextual,
-                        source_expected: deferred.expected.as_ref(),
-                    }),
-                )
-            })
-        });
-        Some(selected)
     }
 
     /// Read the arguments in source order. The public reading of a
@@ -2213,6 +2116,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value: replayed.arguments[position].value.clone(),
                         by_place,
+                        alone: None,
                         by_function,
                         type_evidence: true,
                         gives_on: None,
@@ -2267,6 +2171,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value,
                         by_place: false,
+                        alone: None,
                         by_function: by_function || open_callback,
                         type_evidence: true,
                         gives_on: None,
@@ -2292,6 +2197,7 @@ impl<'a> Typer<'a> {
                             widened: false,
                         },
                         by_place: false,
+                        alone: None,
                         by_function: true,
                         type_evidence: true,
                         gives_on: None,
@@ -2326,20 +2232,10 @@ impl<'a> Typer<'a> {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
                     // one of which may take a function.
+                    let value = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
                     Given {
-                        constant: None,
-                        key,
-                        value: Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()),
                         node: Some(node),
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
-                        explicit: None,
-                        retried: false,
-                        spelled: None,
-                        symbolic_place: None,
+                        ..Given::witness(key, value)
                     }
                 } else {
                     let hint = written_branch_collection(self, public, said, &key, &node);
@@ -2641,16 +2537,6 @@ impl<'a> Typer<'a> {
             Some((ty, fit)) => self.read_source_with_fit(&node, Some(ty), fit),
             None => self.read_source(&node, Some(&Type::Unknown)),
         };
-        // GEN-2e, GEN-5h: a constructor without written generic arguments
-        // can take the type of its fields from a candidate's input.
-        by_place |= hint.is_none()
-            && matches!(
-                value.kind,
-                ExprKind::Construct {
-                    infer_types: true,
-                    ..
-                }
-            );
         // GEN-2, GEN-5: a nested call whose result nothing but its place
         // says, and which reported nothing, is read as the type the
         // candidate's input fixes, as a literal is.
@@ -2670,6 +2556,10 @@ impl<'a> Typer<'a> {
         let retried = by_place
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        let alone = (clean && !by_place && hint.is_none())
+            .then(|| self.alone(&node, &value))
+            .flatten();
         if retried {
             self.take_back(mark, true);
         }
@@ -2677,6 +2567,7 @@ impl<'a> Typer<'a> {
             constant: None,
             key,
             by_place,
+            alone,
             by_function: false,
             type_evidence: true,
             gives_on: None,
@@ -2772,7 +2663,7 @@ impl<'a> Typer<'a> {
                     );
                 }
             } else {
-                let value = if argument.retried {
+                let value = if argument.retried || argument.alone.is_some() {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
@@ -2811,20 +2702,18 @@ impl<'a> Typer<'a> {
                 } else {
                     fit_from.is_some_and(|fit| from + index >= fit)
                 };
+                // GEN-2b, ERR-9: both branches retain the error from this
+                // trial. Recover the operand in its original context so
+                // unselected cannot report the same failed fit again.
+                if argument.retried && argument.explicit.as_ref().is_some_and(aggregate_pattern) {
+                    argument.explicit = None;
+                    argument.symbolic_place = None;
+                }
                 if report.primary == at && report.code.as_str() == codes::OPERATOR_NO_CANDIDATE
                     || !selects_position
                         && signature_fit
                         && report.code.as_str() == codes::TYPE_MISMATCH
                 {
-                    // GEN-2b, ERR-9: the call owns this mismatch. Recover
-                    // the operand without fitting its entries a second time
-                    // against the rejected collection type in unselected.
-                    if argument.retried
-                        && argument.explicit.as_ref().is_some_and(collection_pattern)
-                    {
-                        argument.explicit = None;
-                        argument.symbolic_place = None;
-                    }
                     mismatches.push(report);
                 } else {
                     rejected.push(report);
@@ -3496,7 +3385,9 @@ impl<'a> Typer<'a> {
 
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
-        if given.retried {
+        if given.retried
+            || given.alone.is_some() && (undecided(&given) || !self.admits(ty, given.ty()))
+        {
             match argument_place(given.reread_place(ty), given.source()) {
                 Some(ty) => self.committed_expression(given.source(), ty),
                 None => self.read_source(given.source(), None),
@@ -3602,39 +3493,38 @@ fn written_bindings<'a>(
         .collect()
 }
 
-/// EXPR-9, GEN-8: a collection pattern ready to guide its literal entries.
+/// GEN-7e, GEN-8: a written type can still name the enclosing declaration.
+/// Only an unbound operator parameter leaves the aggregate open.
 fn known_collection(pattern: &Type, public: &Signature, fixed: bool) -> bool {
-    if !whole(pattern) {
+    if !whole(pattern) || !aggregate_pattern(pattern) {
         return false;
     }
-    if names_parameter(pattern) {
-        // GEN-7e, GEN-8: a written element type can still name the enclosing
-        // declaration. Only an unbound operator parameter leaves it open.
-        return fixed
-            && collection_pattern(pattern)
-            && !public
-                .generics
-                .iter()
-                .any(|generic| mentions(pattern, &[generic.at]));
+    if !names_parameter(pattern) {
+        return true;
     }
-    collection_pattern(pattern)
-        || matches!(
-            super::fit::not_null(Some(pattern)),
-            Some(Type::Tuple(_) | Type::Result { .. })
-        )
+    fixed
+        && !public
+            .generics
+            .iter()
+            .any(|generic| mentions(pattern, &[generic.at]))
 }
 
 /// GEN-8, EXPR-9: brackets can need a public reading even without a
-/// written generic. Braces name their kind, but their entries, like a
-/// tuple's (EXPR-5), can still need the types the call writes.
+/// written generic. A written type also guides brace and tuple entries
+/// (EXPR-5) and supplies both sides of a result tag (ERR-2).
 fn written_collection_literal(pattern: &Type, node: &SourceUse, fixed: bool) -> bool {
     contains_sequence(node.view())
         || fixed
             && (contains_braced_literal(node.view())
-                || matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
-                    && super::operands::branch_has_tail(node, |tail| {
+                || match super::fit::not_null(Some(pattern)) {
+                    Some(Type::Tuple(_)) => super::operands::branch_has_tail(node, |tail| {
                         tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
-                    }))
+                    }),
+                    Some(Type::Result { .. }) => {
+                        super::operands::branch_has_tail(node, |tail| tail.result_tag().is_some())
+                    }
+                    _ => false,
+                })
 }
 
 /// CTRL-10, GEN-8: the first read joins the arms before candidate selection.

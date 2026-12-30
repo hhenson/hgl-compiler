@@ -190,6 +190,7 @@ impl Program {
             layout_queries: _,
             type_value_storage: _,
             float_key_storage: _,
+            rejected_recursive_fields: _,
             key_orders: _,
             runtime_store_key_owners: _,
             // Not written through a shared reference.
@@ -335,6 +336,9 @@ pub struct Program {
     pub(crate) key_orders: std::cell::RefCell<KeyOrders>,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
+    /// Fields rejected by the declaration recursion check (TYPE-6), keyed
+    /// by the struct that has the field and the field's declaration site.
+    pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element depends on generic parameters or packs (TYPE-1).
     pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<TermKey>>,
@@ -946,6 +950,10 @@ pub struct Module {
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
     pub written: Vec<WrittenType>,
+    /// CTRL-16: each written type that names what a loop's pass gives, as each
+    /// pass that was read has it, by the owner that writes it.
+    /// [`Module::written`] keeps it open.
+    pub pass_types: HashMap<OwnerId, Vec<WrittenType>>,
     /// The owner and term of each annotation in publication order.
     pub annotation_keys: Vec<TermKey>,
     /// First publication of a written type, including cold queries (TYPE-18).

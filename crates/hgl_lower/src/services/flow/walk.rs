@@ -1,5 +1,7 @@
 //! The walk over a graph's statements and expressions.
 
+use std::collections::BTreeMap;
+
 use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Case, Expr, ExprKind, LabelValue, LocalId, ServiceMember, Stmt, Value,
@@ -12,6 +14,7 @@ use super::state::{Known, Path, State};
 use super::{Children, Flows};
 use crate::references::passes::{PassCount, pass_count};
 use crate::types::fixed_list_size;
+use crate::work::{Work, note_all};
 
 /// A way through a selection, walked from the point it starts at.
 pub(super) type Arm<'b, 'a> = Box<dyn FnMut(&mut Flows<'a>, &mut Path) -> Shape + 'b>;
@@ -255,14 +258,26 @@ impl<'a> Flows<'a> {
     }
 
     /// CTRL-1: composes one of `arms`, as a value decides that is not known.
-    pub(super) fn choose(&mut self, path: &mut Path, arms: Vec<Arm<'_, 'a>>) -> Shape {
+    /// Where the arms are `scoped`, what one declares ends with it. The case
+    /// of a `switch` leaves its locals to what follows.
+    pub(super) fn choose(
+        &mut self,
+        path: &mut Path,
+        arms: Vec<Arm<'_, 'a>>,
+        scoped: bool,
+    ) -> Shape {
         let start = Path {
             state: path.state.take(),
             ..Path::default()
         };
         let walked = arms.into_iter().map(|mut arm| {
             let mut path = start.clone();
+            let entry = start.state.as_ref().map(|state| &state.bindings);
+            note_all(Work::ArmBinding, entry.map_or(0, BTreeMap::len));
             let given = arm(self, &mut path);
+            if scoped && let (Some(state), Some(entry)) = (&mut path.state, entry) {
+                state.bindings.retain(|local, _| entry.contains_key(local));
+            }
             (given, path)
         });
         let walked = walked.collect();
@@ -325,7 +340,7 @@ impl<'a> Flows<'a> {
         if selector.is_connection() {
             self.select(&flow, &Flow::default(), path, arms);
         } else {
-            self.choose(path, arms);
+            self.choose(path, arms, false);
         }
     }
 
@@ -352,7 +367,7 @@ impl<'a> Flows<'a> {
         if condition.is_connection() {
             self.select(&flow, &Flow::default(), path, arms.into())
         } else {
-            self.choose(path, arms.into())
+            self.choose(path, arms.into(), true)
         }
     }
 

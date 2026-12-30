@@ -227,7 +227,6 @@ lowering: done
 hgraph: partial
 
 - Item 2: fails the graph's construction on a second call that only building it shows, of one instance or two (RUN-4). Where an ordinary value chooses one of several calls, the form, the bound and the members are those of the one composed.
-- Left: two sites of one instance, or two whose members are read, in a child composed while the run is under way (#2733). Such a run fails its construction and says so.
 - Item 4: an instance that nothing calls is served all the same, and drops what is offered (CSVC-39).
 
 ## SVC-14
@@ -331,14 +330,17 @@ hgraph: partial
 lowering: done
 
 - Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. A mesh call carries dependence from key to result even when the member ignores its key.
+- Timing uses `Children::Whole` (TIME-2). A temporal branch takes an outer connection passed to a helper even if the helper ignores it. Each input reaches every result of the selection, including a binding forwarded by an arm that leaves it unchanged (CTRL-14). Tests: `service_timing`.
+- A selection with a return keeps its continuation inside the child. Assignments in continuing arms export no bindings, so a value overwritten before the continuation reads it adds no input (CTRL-5).
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
 - `Delivery::Wiring` leaves a dependence on a wiring value to construction.
 
 hgraph: done
 
-- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, eager temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39).
-- A deferred sibling keeps incoming connections it can read before replacement or forward unchanged. Eager branches still choose their other captures (CTRL-4, CTRL-7, CTRL-14, FN-9).
+- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39). The `.value` and `.error` that a branch reads of a capture around it count as such connections (ERR-7).
+- The branches of one selection are traced together, as all are wired before the run. An incoming connection that none reads or forwards is left out (FN-3, CTRL-4, CTRL-7, CTRL-14).
+- An abstract input keeps its declared boundary. The branch captures the concrete source on demand, so an ordinary choice can leave it disconnected (CTRL-1, TIME-9a.1, SVC-39). Tests: `demo.service_timing`.
 
 hgl-rust: partial
 
@@ -359,7 +361,7 @@ hgraph: done
 
 lowering: done
 
-- What a channel gives comes from nothing that is sent on it: `services::flow` has no path from the one to the other, nor to a channel's `status` and `error`, so SVC-23 and SVC-39 see none.
+- A channel arrival, its `status` and its `error` have no path from the send. A child holding the call has its own timing dependencies (SVC-40 item 6).
 
 hgraph: done
 
@@ -498,8 +500,7 @@ lowering: partial
 hgraph: partial
 
 - Construction rejects a selected call cycle containing a non-request, or a connection cycle left after the chosen feedbacks (RUN-4).
-- An eager temporal child ranks only the clients it composes (CTRL-15). For item 4, a deferred child records its actual calls under the owning adaptor when it composes.
-- Left: a child composed while the run is under way is ranked by each client written in it, so one left out may close a cycle there (#2733). Such a run fails its construction and says so.
+- A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
 
 ## SVC-40
 
@@ -511,10 +512,12 @@ analyser: done
 lowering: done
 
 - Item 1: a site in a temporal child is one call, listed with the child it stands in (`ChannelCall::child`).
+- Item 6: the argument of a channel call in a child counts for service timing even when the send is wired beside the child. Selecting only the argument keeps the call outside. Tests: `flow`, `service_timing`.
 
 hgraph: done
 
 - Items 1 to 5: a call in a child is live while the child is, sends its argument at each start, takes what waited (CSVC-19), and is the same call when the child starts again.
+- Item 6: when wiring decides timing, `services::holds` links the child to the send of the composed site for the SVC-23 walk alone. Every branch is wired before the run, so each chooses its own calls first (CTRL-1, FN-3). Tests: `demo.service_timing`.
 
 ## SVC-41
 

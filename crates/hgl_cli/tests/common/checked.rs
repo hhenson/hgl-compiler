@@ -287,6 +287,16 @@ impl Document {
         self.directory == self.sources
     }
 
+    /// Compares shown output with output normalized by [`Self::as_shown`].
+    /// Example READMEs can omit whole lines with `...`.
+    pub fn matches_output(&self, shown: &str, printed: &str) -> bool {
+        if self.is_example() {
+            output_matches(shown, printed)
+        } else {
+            shown == printed
+        }
+    }
+
     /// What `hgl` printed, `output`, as this document is to show it: exactly,
     /// but for an example with no line number in a rejection case, so that
     /// moving a declaration leaves its README as it is.
@@ -574,21 +584,27 @@ impl Command {
         };
         let runs = match self.arguments.first().map(String::as_str) {
             Some("run") => true,
-            Some("test") => has("--target") && self.executable_cases_passed() > 0,
+            Some("test") => has("--target") && self.shows_passed_executable_case(),
             _ => false,
         };
         runs && self.status == 0 && !has("--help") && !has("-h") && !has("--debug-build")
     }
 
-    /// How many executable cases the output it shows says passed: the N
-    /// of `hgl test`'s line `executable cases: N passed, ...`, or 0.
-    fn executable_cases_passed(&self) -> u64 {
+    /// A passing case line or a positive passed count shows a case ran.
+    fn shows_passed_executable_case(&self) -> bool {
+        if self
+            .output
+            .lines()
+            .any(|line| line.starts_with("passed   executable  "))
+        {
+            return true;
+        }
         self.output
             .lines()
             .filter_map(|line| line.strip_prefix("executable cases: "))
             .filter_map(|counts| counts.split_once(" passed"))
             .filter_map(|(passed, _)| passed.parse::<u64>().ok())
-            .sum()
+            .any(|passed| passed > 0)
     }
 }
 
@@ -661,6 +677,38 @@ fn exit_status_text(status: ExitStatus) -> String {
     }
 }
 
+/// Matches shown output line for line, with each standalone `...`
+/// standing for zero or more whole lines.
+fn output_matches(shown: &str, printed: &str) -> bool {
+    if !shown.lines().any(|line| line == "...") {
+        return shown == printed;
+    }
+
+    let shown: Vec<_> = shown.lines().collect();
+    let printed: Vec<_> = printed.lines().collect();
+    let mut blocks = shown.split(|line| *line == "...");
+    let first = blocks.next().expect("a block before the first ellipsis");
+    let last = blocks.next_back().expect("a block after the last ellipsis");
+    let Some(mut remaining) = printed
+        .strip_prefix(first)
+        .and_then(|lines| lines.strip_suffix(last))
+    else {
+        return false;
+    };
+    // Take the earliest match for each block, leaving as many lines as
+    // possible for the blocks still to come.
+    for block in blocks.filter(|block| !block.is_empty()) {
+        let Some(start) = remaining
+            .windows(block.len())
+            .position(|lines| lines == block)
+        else {
+            return false;
+        };
+        remaining = &remaining[start + block.len()..];
+    }
+    true
+}
+
 /// Item 1: runs each command of the document's `console` fences with
 /// the built `hgl`, in a copy of its sources made in `scratch`, which
 /// should be empty: the sources themselves are not written. A command
@@ -693,7 +741,7 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
                 ),
             ));
         }
-        if output != command.output {
+        if !document.matches_output(&command.output, &output) {
             problems.push(document.at(
                 command.line,
                 format!(

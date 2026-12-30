@@ -187,8 +187,14 @@ fn constant_expr(
         });
     }
     // A present aggregate has a payload the constant reader can project.
-    if matches!(value, ConstantValue::List(_) | ConstantValue::Tuple(_))
-        && let Type::Nullable(payload) = ty
+    if matches!(
+        value,
+        ConstantValue::List(_)
+            | ConstantValue::Tuple(_)
+            | ConstantValue::StringSet(_)
+            | ConstantValue::Set(_, _)
+            | ConstantValue::Dict(_, _)
+    ) && let Type::Nullable(payload) = ty
     {
         ty = *payload;
     }
@@ -209,6 +215,21 @@ fn constant_expr_kind(
     at: Location,
 ) -> Option<ExprKind> {
     match value {
+        // TYPE-8, GEN-5k: preserve the payload type on a generic read.
+        ConstantValue::Boxed(..) if matches!(ty, Type::Nullable(_)) => {
+            let inner = constant_expr(program, value, Type::Scalar(hgl_analyser::Scalar::Any), at)?;
+            Some(ExprKind::NullableValue(Box::new(inner)))
+        }
+        ConstantValue::Boxed(payload, value, _) => {
+            let inner = Expr {
+                kind: constant_expr_kind(program, value, payload, at)?,
+                ty: (**payload).clone(),
+                at,
+                category: ValueCategory::Value,
+                widened: false,
+            };
+            Some(ExprKind::Widen(Box::new(inner)))
+        }
         ConstantValue::Int(v) => Some(ExprKind::Literal(Value::Int(*v))),
         ConstantValue::Float(v) => Some(ExprKind::Literal(Value::Float(*v))),
         ConstantValue::Bool(v) => Some(ExprKind::Literal(Value::Bool(*v))),
@@ -242,6 +263,11 @@ fn constant_expr_kind(
                 .map(|item| constant_expr(program, item, element.clone(), at))
                 .collect::<Option<Vec<_>>>()?;
             Some(ExprKind::Sequence(entries))
+        }
+        ConstantValue::StringSet(_) | ConstantValue::Set(..) | ConstantValue::Dict(..) => {
+            let part =
+                |value: &ConstantValue, ty: &Type| constant_expr(program, value, ty.clone(), at);
+            value.collection(ty, Some(&Type::Unknown), &part)
         }
         ConstantValue::Tuple(items) => {
             let parts = match ty {
@@ -332,11 +358,67 @@ mod tests {
             let generics = Generics {
                 arguments: vec![(at, argument(given))],
             };
-            let forwarded = V::Entry(parameter(), Box::new(V::Int(0)));
+            let forwarded = V::Entry(parameter(), Box::new(V::Int(0)), Default::default());
             assert!(matches!(
                 generics.resolve_constant(&forwarded),
                 Some(V::Bool(true))
             ));
+        }
+    }
+
+    /// EXPR-9, FN-8: a set of strings is an expression too, the empty one
+    /// among them, as any other set and a dictionary are.
+    #[test]
+    fn a_set_or_a_dictionary_is_an_expression_of_its_parts() {
+        use ConstantValue as V;
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "S").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let program = Program::default();
+        let string = || Type::Scalar(Scalar::Str);
+        let whole = || Type::Scalar(Scalar::I64);
+        let set = |element| Type::Set(Box::new(element));
+        let names =
+            |names: &[&str]| V::StringSet(names.iter().map(|name| (*name).into()).collect());
+        let entry = V::Tuple(vec![V::Str("a".into()), V::Int(1)]);
+        let dictionary = Type::Dict {
+            key: Box::new(string()),
+            value: Box::new(whole()),
+        };
+        for (value, ty, parts) in [
+            (names(&["a", "b"]), set(string()), vec![string(), string()]),
+            (names(&[]), set(string()), vec![]),
+            (names(&["a"]), Type::Unknown, vec![string()]),
+            (
+                names(&["a"]),
+                Type::Nullable(Box::new(set(string()))),
+                vec![string()],
+            ),
+            (
+                V::set(vec![V::Int(1)], vec![at]),
+                set(whole()),
+                vec![whole()],
+            ),
+            (
+                V::dictionary(vec![entry], vec![at]),
+                dictionary,
+                vec![string(), whole()],
+            ),
+        ] {
+            let made = constant_expr(&program, &value, ty, at).expect("an expression");
+            assert!(
+                !matches!(made.ty, Type::Unknown | Type::Nullable(_)),
+                "{made:?}"
+            );
+            let held: Vec<Type> = match made.kind {
+                ExprKind::Sequence(members) => members.into_iter().map(|part| part.ty).collect(),
+                ExprKind::Pairs(entries) => entries
+                    .into_iter()
+                    .flat_map(|(key, value)| [key.ty, value.ty])
+                    .collect(),
+                other => panic!("no collection: {other:?}"),
+            };
+            assert_eq!(held, parts, "{value:?}");
         }
     }
 

@@ -618,6 +618,8 @@ pub(crate) struct Builder<'a, 'p> {
     pub(crate) steps: Vec<Step>,
     // GEN-21e.3: the compound left operand's members, leaf to root.
     save_parents: Vec<Location>,
+    // EXPR-7: the constants that indices of this run have named.
+    positions: children::Positions,
 }
 
 impl<'a, 'p> Builder<'a, 'p> {
@@ -627,6 +629,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             bound: Cow::Borrowed(site.bound),
             steps: Vec::new(),
             save_parents: Vec::new(),
+            positions: children::Positions::new(),
         }
     }
 
@@ -873,8 +876,10 @@ impl<'a, 'p> Builder<'a, 'p> {
                 ))
             }
             ExprKind::Call { .. } if expr.is_lifted() => {
-                if let Some(conditional) = lifting::guarded_logic(site.program, expr) {
-                    return self.port(&conditional);
+                let guarded = lifting::guarded_logic(site, expr)?;
+                let expr = guarded.as_ref().unwrap_or(expr);
+                if matches!(expr.kind, ExprKind::If { .. }) {
+                    return self.port(expr);
                 }
                 self.lift(expr, expr.at, &[], &[], Some(&expr.ty), None)
             }

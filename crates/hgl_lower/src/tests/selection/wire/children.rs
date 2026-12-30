@@ -2,6 +2,7 @@
 
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, program, returned, steps, wire};
 use crate::wire::{Follow, Parts, Position, Selector};
+use crate::work::{Work, counted};
 use hgl_analyser::hir::{ExprKind, Value};
 
 const CHILDREN: &str = include_str!("../../fixtures/children/m.hgl");
@@ -614,4 +615,180 @@ fn a_negative_tuple_index_selects_the_canonical_member() {
         child(&run[0]).1,
         Selector::Member { index: 1, .. }
     ));
+}
+
+/// TYPE-5: whether a field is left out is asked of each field once, and those
+/// written stay in the order written.
+#[test]
+fn a_constructor_looks_at_each_field_once() {
+    for count in [32, 64] {
+        let fields: String = (0..count)
+            .map(|index| format!("    f{index}: f64\n"))
+            .collect();
+        let written: Vec<String> = (0..count)
+            .rev()
+            .map(|index| format!("f{index}: x"))
+            .collect();
+        let source = format!(
+            "module m\nstruct Wide {{\n{fields}}}\nfn made(x: f64) -> Wide => Wide({})\n",
+            written.join(", ")
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let (run, looked) = counted(Work::FieldLookup, || steps(&program, "made"));
+        assert_eq!(looked, count);
+        let expected: Vec<_> = (0..count).rev().map(|index| (index, None)).collect();
+        assert_eq!(members(run.last().unwrap()), expected);
+    }
+}
+
+/// GEN-21a, FN-6: an element of an element of a `str` is a lifted call of a
+/// lifted call. The base of each is wired where it stands, and not copied for
+/// each call around it.
+#[test]
+fn nested_elements_are_not_copied() {
+    let copies = [8, 16].map(|depth| {
+        let source = format!(
+            "module m\nfn letter(word: str) -> str => word{}\n",
+            "[0]".repeat(depth)
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let word = At::new(&program, "letter", 0).local("word");
+        let (run, copies) = counted(Work::CopiedArgument, || steps(&program, "letter"));
+        assert_eq!(run.len(), depth);
+        for (index, step) in run.iter().enumerate() {
+            let Step::Wire(Wire {
+                what: Wired::Lifted { lifted },
+                ..
+            }) = step
+            else {
+                panic!("a lifted call: {step:?}")
+            };
+            let [input] = lifted.call.inputs.as_slice() else {
+                panic!("the base alone is connected: {lifted:?}")
+            };
+            match (index, &input.from) {
+                (0, Ok(Operand::Local { local })) => assert_eq!(*local, word),
+                (_, Ok(Operand::Temp { name })) => assert_eq!(name.0 as usize + 1, index),
+                (_, other) => panic!("{index}: {other:?}"),
+            }
+        }
+        copies
+    });
+    assert!(copies[1] <= 2 * copies[0], "{copies:?}");
+}
+
+/// EXPR-7, GEN-21: a chain of constants that every index names is read once.
+/// Analysis writes an index as its number, so the chain is put back in the
+/// typed tree. Each entry selects from its own parent, in written order.
+#[test]
+fn a_constant_that_many_indices_name_is_read_once() {
+    use crate::tests::declaration;
+    use hgl_analyser::hir::{NodeMut, walk_statement_nodes_mut};
+    use hgl_analyser::{Scalar, Type};
+
+    for (first, count) in [("0", 32), ("0", 64), ("-1", 32), ("-1", 64)] {
+        let constants: String = (0..count)
+            .map(|index| format!("const K{index}: i64 = {first}\n"))
+            .collect();
+        let entries: Vec<String> = (0..count)
+            .map(|index| format!("p[{}][0]", index % 2))
+            .collect();
+        let source = format!(
+            "module m\n{constants}fn read(p: tuple<list<i64>, list<i64>>) -> list<i64, {count}> => \
+             [{}]\n",
+            entries.join(", ")
+        );
+        let mut program = program(&[("m.hgl", &source)]);
+        let module = program.module_index("m").expect("module m");
+        let unit = &mut program.modules[module];
+        let places: Vec<usize> = (0..count)
+            .map(|index| declaration(unit, &format!("K{index}")))
+            .collect();
+        let named = |index: usize| ExprKind::Constant {
+            module,
+            declaration: places[index],
+        };
+        for index in 1..count {
+            let constant = unit.constants[places[index]].as_mut().expect("a constant");
+            constant.value.kind = named(index - 1);
+        }
+        let read = declaration(unit, "read");
+        let body = unit.bodies[read].as_mut().expect("the body of read");
+        let mut indices = 0;
+        walk_statement_nodes_mut(&mut body.statements, &mut |node| {
+            if let NodeMut::Expression(value) = node
+                && value.ty == Type::Scalar(Scalar::I64)
+                && let ExprKind::Index { index, .. } = &mut value.kind
+            {
+                index.kind = named(count - 1);
+                indices += 1;
+            }
+        });
+        assert_eq!(indices, count);
+
+        let (run, constants) = counted(Work::IndexConstant, || steps(&program, "read"));
+        assert_eq!(constants, count);
+        let children: Vec<(usize, &Operand, &Selector)> = run
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| {
+                matches!(
+                    step,
+                    Step::Wire(Wire {
+                        what: Wired::Child { .. },
+                        ..
+                    })
+                )
+            })
+            .map(|(at, step)| {
+                let (of, by) = child(step);
+                (at, of, by)
+            })
+            .collect();
+        assert_eq!(children.len(), 2 * count);
+        let mut selected = Vec::new();
+        for (entry, pair) in children.chunks(2).enumerate() {
+            let [(parent, _, member), (at, of, by)] = pair else {
+                panic!("a parent and its element")
+            };
+            assert!(
+                matches!(member, Selector::Member { index, .. } if *index == entry % 2),
+                "{entry}: {member:?}"
+            );
+            assert!(
+                matches!(of, Operand::Temp { name } if name.0 as usize == *parent),
+                "{entry}: {of:?}"
+            );
+            assert!(
+                match by {
+                    Selector::At { .. } => first == "0",
+                    Selector::Followed {
+                        by: Follow::Offset(_),
+                        ..
+                    } => first == "-1",
+                    _ => false,
+                },
+                "{entry} at {first}: {by:?}"
+            );
+            selected.push(*at);
+        }
+        let Some(Step::Wire(Wire {
+            what: Wired::Made { parts, .. },
+            ..
+        })) = run.last()
+        else {
+            panic!("the list last")
+        };
+        let Parts::Entries(entries) = &**parts else {
+            panic!("the entries of a list")
+        };
+        let taken: Vec<usize> = entries
+            .iter()
+            .map(|entry| match entry {
+                Ok(Operand::Temp { name }) => name.0 as usize,
+                other => panic!("an element: {other:?}"),
+            })
+            .collect();
+        assert_eq!(taken, selected);
+    }
 }

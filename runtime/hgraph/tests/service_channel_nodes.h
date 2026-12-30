@@ -89,9 +89,9 @@ struct Books {
     static void eval(hgraph::In<"value", Integer> value, hgraph::Out<Book> out) {
         const i64 given = value.value();
         if (given < 0) {
-            hglrt::keyed_publish(out, hglrt::dict<i64, i64>{{-given / 10, -given % 10}});
+            hglrt::publish(out, hglrt::dict<i64, i64>{{-given / 10, -given % 10}});
         } else {
-            hglrt::keyed_publish(out, BookDelta{{{given / 10, given % 10}}, {}});
+            hglrt::publish(out, BookDelta{{{given / 10, given % 10}}, {}});
         }
     }
 };
@@ -101,18 +101,11 @@ struct Nowhere {
     static Port<Schema> compose(Wiring& wiring, Port<Integer>) { return hglrt::never<Schema>(wiring); }
 };
 
-/// `Child` of `argument` while `on` is 1, composed as it is selected, as the
-/// compiler composes a branch.
+/// `Child` of `argument` while `on` is 1, as the compiler composes a branch.
 template <class Child, class Schema>
 Port<Schema> selected(Wiring& wiring, const Port<Integer>& on, const Port<Integer>& argument) {
     std::vector<hgraph::SwitchBranchGraph> branches;
-    hgraph::SwitchBranchGraph branch;
-    branch.key = hgraph::Value{i64{1}};
-    branch.boundary = hgraph::boundary_of<Child>();
-    branch.compose = services::deferred_composer(
-        [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); }, {wire});
-    branch.checkpoint_signature = "test.services.channel";
-    branches.push_back(std::move(branch));
+    branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
     branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Nowhere<Schema>>(wiring)});
     const std::array<hgraph::WiringPortRef, 1> inputs{argument.erased()};
     return services::holding(wiring,

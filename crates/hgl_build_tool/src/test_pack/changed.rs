@@ -1,0 +1,726 @@
+//! Use the compiler's libtest descriptors to map changed lines and files to compiled
+//! cases. The pack includes every selected name before the test clock starts.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{Read, Seek};
+use std::num::NonZeroU64;
+use std::ops::RangeInclusive;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use syn::visit::{self, Visit};
+
+use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
+
+const LIMIT: Duration = Duration::from_secs(180);
+const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
+const DEFAULT_LIST_SECONDS: u64 = 20;
+const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
+const PLAN: &str = "target/debug/changed-test-cases.json";
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+enum Plan {
+    NoBase,
+    Compared {
+        cases: Vec<PlannedCase>,
+        deferred_harnesses: Vec<String>,
+        unexamined_harnesses: usize,
+    },
+}
+
+impl Plan {
+    fn write(&self, tree: &Path) -> Result<()> {
+        fs::write(tree.join(PLAN), serde_json::to_vec(self)?)?;
+        Ok(())
+    }
+
+    fn read(tree: &Path) -> Result<Self> {
+        let bytes = fs::read(tree.join(PLAN))
+            .map_err(|error| format!("cannot read changed-test plan: {error}"))?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+struct PlannedCase {
+    program: usize,
+    name: String,
+    edited: bool,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    name: String,
+    ignore: bool,
+    source_path: PathBuf,
+    start_line: usize,
+}
+
+fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
+    let mut cases = Vec::new();
+    let mut complete = false;
+    for line in std::str::from_utf8(stdout)?.lines() {
+        let entry: Value = serde_json::from_str(line)?;
+        if entry["type"] == "test" && entry["event"] == "discovered" {
+            cases.push(serde_json::from_value(entry)?);
+        } else if entry["type"] == "suite" && entry["event"] == "completed" {
+            complete = true;
+        }
+    }
+    if !complete {
+        return Err("libtest did not complete discovery".into());
+    }
+    Ok(cases)
+}
+
+fn comparison_base() -> Result<Option<String>> {
+    let base = env::var_os("HGL_AI_BASE_SHA");
+    let Some(base) = base.filter(|base| !base.is_empty() && base != "none") else {
+        return Ok(None);
+    };
+    let base = crate::output(Command::new("git").args(["merge-base", "HEAD"]).arg(base))?;
+    Ok(Some(
+        std::str::from_utf8(&base.stdout)?.trim_end().to_owned(),
+    ))
+}
+
+#[derive(Default)]
+struct ChangedFile {
+    lines: Vec<RangeInclusive<usize>>,
+    edited_functions: OnceCell<BTreeSet<usize>>,
+}
+
+impl ChangedFile {
+    fn edits_function(&self, path: &Path, line: usize) -> Result<bool> {
+        if self.lines.is_empty() {
+            return Ok(false);
+        }
+        if let Some(starts) = self.edited_functions.get() {
+            return Ok(starts.contains(&line));
+        }
+        let syntax = syn::parse_file(&fs::read_to_string(path)?).map_err(|error| {
+            format!(
+                "could not locate test functions in {}: {error}",
+                path.display()
+            )
+        })?;
+        let starts = self.edited_functions.get_or_init(|| {
+            let mut starts = BTreeSet::new();
+            EditedFunctions {
+                lines: &self.lines,
+                starts: &mut starts,
+            }
+            .visit_file(&syntax);
+            starts
+        });
+        Ok(starts.contains(&line))
+    }
+}
+
+type ChangedFiles = BTreeMap<PathBuf, ChangedFile>;
+
+fn changed_files(
+    paths: &[u8],
+    source: &Path,
+    mut patch: impl FnMut(&Path) -> Result<Vec<u8>>,
+) -> Result<ChangedFiles> {
+    let mut files = ChangedFiles::new();
+    let paths = paths
+        .split(|&byte| byte == 0)
+        .map(|entry| Path::new(OsStr::from_bytes(entry)))
+        .filter(|path| path.starts_with("crates") && path.extension() == Some(OsStr::new("rs")));
+    for path in paths {
+        let source_path = source.join(path);
+        let Ok(file) = source_path.canonicalize() else {
+            continue;
+        };
+        let changed = files.entry(file).or_default();
+        // A symlink's patch describes the link text, not the target's lines.
+        if source_path.is_symlink() {
+            continue;
+        }
+        changed.lines.extend(added_lines(&patch(path)?)?);
+    }
+    Ok(files)
+}
+
+fn added_lines(patch: &[u8]) -> Result<Vec<RangeInclusive<usize>>> {
+    let mut lines = Vec::new();
+    // Zero-context hunks describe exactly the lines written on the HEAD side.
+    for header in patch
+        .split(|&byte| byte == b'\n')
+        .filter(|line| line.starts_with(b"@@ "))
+    {
+        let range = header
+            .split(|&byte| byte == b' ')
+            .nth(2)
+            .and_then(|range| range.strip_prefix(b"+"))
+            .ok_or("missing new range in diff hunk")?;
+        let range = std::str::from_utf8(range)?;
+        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+        let start = start.parse::<usize>()?;
+        let count = count.parse::<usize>()?;
+        if count != 0 {
+            lines.push(start..=start + (count - 1));
+        }
+    }
+    Ok(lines)
+}
+
+// Rust's libtest reports the span of the function name. Use that line to
+// join its discovered tests to function bodies, including tests in nested modules.
+struct EditedFunctions<'a> {
+    lines: &'a [RangeInclusive<usize>],
+    starts: &'a mut BTreeSet<usize>,
+}
+
+impl<'ast> Visit<'ast> for EditedFunctions<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let start = item
+            .attrs
+            .first()
+            .map_or(item.sig.fn_token.span, |attr| attr.pound_token.span);
+        let start = start.start().line;
+        let end = item.block.brace_token.span.close().end().line;
+        if self
+            .lines
+            .iter()
+            .any(|range| *range.start() <= end && start <= *range.end())
+        {
+            self.starts.insert(item.sig.ident.span().start().line);
+        }
+        visit::visit_item_fn(self, item);
+    }
+}
+
+impl Case {
+    fn in_changed_file(
+        &self,
+        files: &ChangedFiles,
+        source: &Path,
+        krate: &Path,
+    ) -> Result<Option<bool>> {
+        if self.ignore {
+            return Ok(None);
+        }
+        let mut matched = None;
+        for root in [source, krate] {
+            if let Ok(path) = root.join(&self.source_path).canonicalize()
+                && let Some(file) = files.get(&path)
+            {
+                if file.edits_function(&path, self.start_line)? {
+                    return Ok(Some(true));
+                }
+                matched = Some(false);
+            }
+        }
+        Ok(matched)
+    }
+}
+
+fn discover(
+    tree: &Path,
+    program: &Program,
+    source: &Path,
+    files: &ChangedFiles,
+    index: usize,
+    deadline: Instant,
+) -> Result<Option<Vec<PlannedCase>>> {
+    let krate = source.join(&program.crate_dir);
+    let mut command = Command::new(tree.join(&program.path));
+    command.current_dir(&krate).arg("--list");
+    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), deadline)?;
+    let Some(ignored) = ignored else {
+        return Ok(None);
+    };
+    let ignored = std::str::from_utf8(&ignored)?.lines().filter_map(|line| {
+        line.strip_suffix(": test")
+            .or_else(|| line.strip_suffix(": benchmark"))
+    });
+    // Libtest's discovery JSON does not escape ignore reasons. Exclude
+    // the ignored names before requesting source locations.
+    let mut command = Command::new(tree.join(&program.path));
+    // Only the compiled libtest executable sees the unstable-options
+    // override. No compiler or test body runs during discovery.
+    let output = discovery_output(
+        command
+            .current_dir(&krate)
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args([
+                "-Z",
+                "unstable-options",
+                "--list",
+                "--format=json",
+                "--exact",
+            ])
+            .args(ignored.flat_map(|name| ["--skip", name])),
+        deadline,
+    )?;
+    let Some(output) = output else {
+        return Ok(None);
+    };
+    let mut selected = Vec::new();
+    for case in cases(&output)? {
+        if let Some(edited) = case.in_changed_file(files, source, &krate)? {
+            selected.push(PlannedCase {
+                program: index,
+                name: case.name,
+                edited,
+            });
+        }
+    }
+    Ok(Some(selected))
+}
+
+fn discovery_output(command: &mut Command, deadline: Instant) -> Result<Option<Vec<u8>>> {
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let mut log = Report::capture(command)?;
+    let child = command.process_group(0).spawn()?;
+    let Some(status) = children::wait_until(child, deadline)? else {
+        return Ok(None);
+    };
+    log.rewind()?;
+    let mut output = Vec::new();
+    log.read_to_end(&mut output)?;
+    if !status.success() {
+        return Err(format!(
+            "could not list {} ({status}): {}",
+            command.get_program().to_string_lossy(),
+            String::from_utf8_lossy(&output)
+        )
+        .into());
+    }
+    Ok(Some(output))
+}
+
+fn filename_filter(
+    tree: &Path,
+    source: &Path,
+    files: &ChangedFiles,
+) -> Result<Option<regex::bytes::Regex>> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut spellings: BTreeSet<_> = files.keys().cloned().collect();
+    for entry in walkdir::WalkDir::new(tree) {
+        let entry = entry?;
+        if entry.file_type().is_symlink() {
+            let alias = source.join(entry.path().strip_prefix(tree)?);
+            if alias
+                .canonicalize()
+                .is_ok_and(|file| files.contains_key(&file))
+            {
+                spellings.insert(alias);
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    for spelling in &spellings {
+        let Some(name) = spelling.file_name().and_then(OsStr::to_str) else {
+            return Ok(None);
+        };
+        names.insert(regex::escape(name));
+    }
+    Ok(Some(regex::bytes::Regex::new(
+        &names.into_iter().collect::<Vec<_>>().join("|"),
+    )?))
+}
+
+/// Pack the changed paths and corresponding cases while Git and the
+/// unrelocated harnesses are available.
+pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> {
+    let Some(base) = comparison_base()? else {
+        return Plan::NoBase.write(tree);
+    };
+    let diff = crate::output(Command::new("git").args([
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-filter=AMT",
+        &base,
+        "HEAD",
+    ]))?;
+    let files = changed_files(&diff.stdout, source, |path| {
+        let patch = crate::output(
+            Command::new("git")
+                .args([
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--unified=0",
+                    "--inter-hunk-context=0",
+                    &base,
+                    "HEAD",
+                    "--",
+                ])
+                .arg(path),
+        )?;
+        Ok(patch.stdout)
+    })?;
+    pack_cases_for_diff(tree, source, pack, &diff.stdout, &files)
+}
+
+fn pack_cases_for_diff(
+    tree: &Path,
+    source: &Path,
+    pack: &Pack,
+    diff: &[u8],
+    files: &ChangedFiles,
+) -> Result<()> {
+    let start = Instant::now();
+    let filter = filename_filter(tree, source, files)?;
+    let list_seconds = match env::var("HGL_CHANGED_TEST_LIST_SECONDS") {
+        Ok(value) => value.parse::<NonZeroU64>()?.get(),
+        Err(env::VarError::NotPresent) => DEFAULT_LIST_SECONDS,
+        Err(error) => return Err(error.into()),
+    };
+    let list_limit = Duration::from_secs(list_seconds);
+    let discovery_end = start + DISCOVERY_BUDGET;
+    let mut plan = Vec::new();
+    let mut deferred_harnesses = Vec::new();
+    let mut unexamined_harnesses = 0;
+    for (index, program) in pack.programs.iter().enumerate() {
+        if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
+            continue;
+        }
+        if Instant::now() >= discovery_end {
+            unexamined_harnesses += 1;
+            continue;
+        }
+        // A source path in a compiled descriptor must contain the file name.
+        // This prefilter avoids listing unrelated harnesses, even across crates.
+        if let Some(filter) = &filter {
+            let binary = fs::read(tree.join(&program.path))
+                .map_err(|error| format!("could not read {}: {error}", program.id()))?;
+            if !filter.is_match(&binary) {
+                continue;
+            }
+        }
+        // Each harness gets a fresh allowance within the packer's budget.
+        // Both listing commands share that allowance.
+        let deadline = listing_deadline(Instant::now(), list_limit, discovery_end);
+        let listed = discover(tree, program, source, files, index, deadline)
+            .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
+        if let Some(cases) = listed {
+            plan.extend(cases);
+        } else {
+            deferred_harnesses.push(program.id());
+        }
+    }
+    // A stable sort keeps the discovery order within each group.
+    plan.sort_by_key(|case| !case.edited);
+    println!(
+        "Packed {} changed Rust test cases in {:.2?}",
+        plan.len(),
+        start.elapsed()
+    );
+    fs::write(tree.join(CHANGED_PATHS), diff)?;
+    Plan::Compared {
+        cases: plan,
+        deferred_harnesses,
+        unexamined_harnesses,
+    }
+    .write(tree)
+}
+
+fn listing_deadline(now: Instant, limit: Duration, discovery_end: Instant) -> Instant {
+    now + limit.min(discovery_end.saturating_duration_since(now))
+}
+
+/// Run exact cases from the plan and report the cases deferred at the deadline.
+pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
+    let plan = match Plan::read(&root.join("tree"))? {
+        Plan::NoBase => {
+            println!("no base given: the change's own tests were not run");
+            return Ok(0);
+        }
+        Plan::Compared {
+            cases,
+            deferred_harnesses,
+            unexamined_harnesses,
+        } => {
+            for harness in &deferred_harnesses {
+                println!("{harness}: its tests were not listed before the discovery deadline");
+            }
+            if unexamined_harnesses != 0 {
+                println!(
+                    "Discovery budget exhausted with {unexamined_harnesses} test programs unexamined"
+                );
+            }
+            if cases.is_empty() {
+                if deferred_harnesses.is_empty() && unexamined_harnesses == 0 {
+                    println!("No changed Rust tests");
+                }
+                return Ok(0);
+            }
+            cases
+        }
+    };
+    let start = Instant::now();
+    let deadline = start + LIMIT;
+    let tree = relocate(root)?;
+    children::watch()?;
+    let report = Report::default();
+    let (failed, deferred_edits) = run_cases(plan, pack, |program, name| {
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        execute_harness(
+            &tree,
+            program,
+            &report,
+            Some(name),
+            |command| {
+                command.args(["--exact", "--color=never", "--", name]);
+            },
+            |child| children::wait_until(child, deadline),
+        )
+        .map_err(|error| error.to_string().into())
+    })?;
+    println!("Changed Rust test check took {:.2?}", start.elapsed());
+    for line in deferred_edits {
+        println!("{line}");
+    }
+    Ok(u8::from(failed))
+}
+
+fn run_cases(
+    plan: Vec<PlannedCase>,
+    pack: &Pack,
+    mut execute: impl FnMut(&Program, &str) -> Result<Option<u8>>,
+) -> Result<(bool, Vec<String>)> {
+    let mut failed = false;
+    let mut deferred_edits = Vec::new();
+    for PlannedCase {
+        program,
+        name,
+        edited,
+    } in plan
+    {
+        let program = pack
+            .programs
+            .get(program)
+            .ok_or("changed-test plan refers to a missing harness")?;
+        if let Some(code) = execute(program, &name)? {
+            failed |= code != 0;
+        } else if edited {
+            deferred_edits.push(format!("Deferred (edited test): {} {name}", program.label));
+        } else {
+            println!("Deferred: {} {name}", program.label);
+        }
+    }
+    Ok((failed, deferred_edits))
+}
+
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+mod fixture_second;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_gets_at_most_the_remaining_discovery_budget() {
+        let start = Instant::now();
+        let limit = Duration::from_secs(20);
+        let end = start + DISCOVERY_BUDGET;
+        assert_eq!(listing_deadline(start, limit, end), start + limit);
+        let last = end - Duration::from_secs(2);
+        assert_eq!(listing_deadline(last, limit, end), end);
+        assert_eq!(listing_deadline(last, Duration::MAX, end), end);
+    }
+
+    #[test]
+    fn listing_a_stalled_program_does_not_consume_the_next_programs_time() -> Result<()> {
+        let mut stalled = Command::new("sh");
+        stalled.args(["-c", "exec sleep 60"]);
+        let deadline = Instant::now() + Duration::from_millis(50);
+        assert!(discovery_output(&mut stalled, deadline)?.is_none());
+
+        let mut next = Command::new("sh");
+        next.args(["-c", "printf listed"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(discovery_output(&mut next, deadline)?.unwrap(), b"listed");
+        Ok(())
+    }
+
+    #[test]
+    fn listing_errors_are_failures() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 7"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let error = discovery_output(&mut command, deadline).unwrap_err();
+        assert!(error.to_string().contains("could not list sh"));
+    }
+
+    #[test]
+    fn filename_filter_keeps_the_spelling_of_a_source_alias() -> Result<()> {
+        let tree = tempfile::tempdir()?;
+        let original = tree.path().join("original.rs");
+        fs::write(&original, "")?;
+        std::os::unix::fs::symlink("original.rs", tree.path().join("alias.rs"))?;
+        let files = ChangedFiles::from([(original.canonicalize()?, ChangedFile::default())]);
+        let filter = filename_filter(tree.path(), tree.path(), &files)?.unwrap();
+        assert!(filter.is_match(b"crates/other/tests/alias.rs"));
+        assert!(filter.is_match(b"crates/sample/tests/original.rs"));
+        assert!(!filter.is_match(b"crates/sample/tests/unrelated.rs"));
+        Ok(())
+    }
+
+    fn pack_without_harnesses() -> Pack {
+        Pack {
+            programs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_build_without_a_base_writes_a_skip_plan() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().join("tree");
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let pack = pack_without_harnesses();
+        Plan::NoBase.write(&tree)?;
+        assert_eq!(Plan::read(&tree)?, Plan::NoBase);
+        assert_eq!(run(root.path(), &pack)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_comparison_without_edited_tests_writes_an_empty_case_list() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().join("tree");
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let pack = pack_without_harnesses();
+        let paths = b"README.md\0";
+        let files = changed_files(paths, root.path(), |_| unreachable!())?;
+        pack_cases_for_diff(&tree, root.path(), &pack, paths, &files)?;
+        assert_eq!(
+            Plan::read(&tree)?,
+            Plan::Compared {
+                cases: Vec::new(),
+                deferred_harnesses: Vec::new(),
+                unexamined_harnesses: 0,
+            }
+        );
+        assert_eq!(run(root.path(), &pack)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_compared_pack_runs_edits_across_both_files_before_the_budget_expires() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let tree = root.join("tree");
+        let crate_dir = PathBuf::from("crates/hgl_build_tool");
+        let work = tree.join(&crate_dir);
+        fs::create_dir_all(&work)?;
+        fs::create_dir_all(tree.join("target/debug"))?;
+        fs::write(work.join("changed-test-fixture-input"), "")?;
+        let binary = PathBuf::from("target/debug/fixture-harness");
+        std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
+        let pack = Pack {
+            programs: vec![Program {
+                crate_dir: crate_dir.clone(),
+                kind: "bin".into(),
+                label: "unittests src/main.rs".into(),
+                path: binary,
+            }],
+        };
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        let edited = concat!(
+            "crates/hgl_build_tool/src/test_pack/changed/fixture.rs\0",
+            "crates/hgl_build_tool/src/test_pack/changed/fixture_second.rs\0",
+        )
+        .as_bytes();
+        let files = changed_files(edited, &source, |path| {
+            Ok(if path.ends_with("fixture.rs") {
+                // The body of selected, a deletion-only hunk, and a helper outside all tests.
+                b"@@ -9 +9 @@\n@@ -22 +22,0 @@\n@@ -25 +25,2 @@\n".to_vec()
+            } else {
+                b"@@ -0,0 +1,6 @@\n".to_vec()
+            })
+        })?;
+        pack_cases_for_diff(&tree, &source, &pack, edited, &files)?;
+        let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
+            panic!("expected a compared plan");
+        };
+        let mut finished = Vec::new();
+        let (failed, deferred_edits) = run_cases(cases, &pack, |_, name| {
+            // Model a deadline reached after two cases without depending on wall time.
+            if finished.len() == 2 {
+                return Ok(None);
+            }
+            finished.push(name.to_owned());
+            Ok(Some(0))
+        })?;
+        assert_eq!(
+            finished,
+            [
+                "test_pack::changed::fixture::selected",
+                "test_pack::changed::fixture_second::new_case",
+            ],
+        );
+        assert!(!failed);
+        assert!(deferred_edits.is_empty());
+
+        let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
+            panic!("expected a compared plan");
+        };
+        assert_eq!(cases.len(), 3);
+        let (failed, deferred_edits) = run_cases(cases, &pack, |_, _| Ok(None))?;
+        assert!(!failed);
+        assert_eq!(
+            deferred_edits,
+            [
+                "Deferred (edited test): unittests src/main.rs test_pack::changed::fixture::selected",
+                "Deferred (edited test): unittests src/main.rs test_pack::changed::fixture_second::new_case",
+            ],
+        );
+        assert_eq!(run(&root, &pack)?, 0);
+        let relocated = fs::read_dir(&root)?
+            .next()
+            .transpose()?
+            .ok_or("expected a relocated tree")?;
+        let result = relocated
+            .path()
+            .join(crate_dir)
+            .join("changed-test-fixture-output");
+        assert_eq!(fs::read_to_string(result)?, "selected");
+        Ok(())
+    }
+
+    #[test]
+    fn a_compared_pack_with_a_missing_or_unreadable_plan_fails() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().join("tree");
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let pack = pack_without_harnesses();
+        fs::write(
+            tree.join(CHANGED_PATHS),
+            b"crates/sample/tests/selected.rs\0",
+        )?;
+        assert!(run(root.path(), &pack).is_err());
+        fs::write(tree.join(PLAN), b"invalid JSON")?;
+        assert!(run(root.path(), &pack).is_err());
+        Ok(())
+    }
+}

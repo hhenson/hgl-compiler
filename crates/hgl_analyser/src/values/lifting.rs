@@ -2,6 +2,7 @@
 //! while the graph is built, and the places that take no connection
 //! (FN-3, FN-6, CTRL-14, EXPR-14). Part of the typing pass ([`super`]).
 
+pub(super) use crate::constant::sequence_element;
 use crate::layout_queries::LayoutChecks;
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
@@ -22,7 +23,7 @@ use crate::hir::{
     walk_statements_mut,
 };
 use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
-use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, Type};
 use crate::{codes, error};
 
 /// Immutable values known while checking an immediate call or counting channel sites.
@@ -1999,25 +2000,6 @@ pub(super) fn iteration_types(ty: &Type, names: usize) -> Option<Vec<&Type>> {
         (Type::Dict { key, value }, 2) => Some(vec![key, value]),
         _ => None,
     }
-}
-
-/// EXPR-9: the first entry that supplies a type fixes the element type,
-/// with numeric widening and the nullable form for a literal null.
-pub(super) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> {
-    let first = *known.first()?;
-    let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
-    let ty = if known.iter().all(|ty| numbers(ty))
-        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64))
-    {
-        Type::Scalar(Scalar::F64)
-    } else {
-        first.clone()
-    };
-    Some(if has_null && !matches!(ty, Type::Nullable(_)) {
-        Type::Nullable(Box::new(ty))
-    } else {
-        ty
-    })
 }
 
 /// GEN-10, EXPR-9: a named call can still need inference or a

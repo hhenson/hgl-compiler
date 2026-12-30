@@ -13,9 +13,10 @@
 //! graph around it (the connections whole and the ordinary values as its
 //! configuration, CTRL-7), what each child composes, whole, statement by
 //! statement as any other run of the graph (`statement`), what the graph does
-//! with what the selection gives, and where a child composes an ordinary
-//! value that may fail (ERR-5, FN-9). What a target cannot write of it,
-//! a capability a child reads, say, is the target's to report.
+//! with what the selection gives. Every child is wired with the graph around
+//! it, before the run, whether or not it is ever selected (FN-3, FN-9). What
+//! a target cannot write of it, a capability a child reads, say, is the
+//! target's to report.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
@@ -30,16 +31,19 @@ use crate::{
     wire::{
         self, Builder, KeyedMap, Operand, ProgramId, Reduction, Temp, Wire, readers::Collector,
     },
+    work::{Work, note, note_all},
 };
-use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Stmt};
+use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
-use hgl_analyser::{Program, Type};
+use hgl_analyser::{EndpointShapes as _, Program, Type};
 use hgl_diagnostics::Location;
+
+use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, built_with, configured, continued, may_return, named_in, nested_return, parts,
-    returning_temporal_if, taken, temporal_return,
+    block_arm, configured, continued, expression_always_returns, may_return, named_in,
+    nested_return, parts, returning_temporal_if, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -134,43 +138,6 @@ impl Output {
     }
 }
 
-/// What happens when a branch's graph is built (FN-9, ERR-5). The operations
-/// themselves stay in source order among its steps.
-#[derive(Debug, Clone)]
-pub struct Built {
-    /// Building the graph reads a captured store or reaches a store injection.
-    pub live_store: bool,
-    /// Where ordinary work can fail during composition, including called graphs.
-    pub fallible: Option<Location>,
-    /// GEN-39e.7: what is so in some programs alone, through what a dispatch
-    /// call can choose there. The fields above are so in every program.
-    pub only: Vec<BuiltIn>,
-}
-
-/// What [`Built`] says beside, of one program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BuiltIn {
-    /// The program.
-    pub program: ProgramId,
-    /// [`Built::live_store`] there.
-    pub live_store: bool,
-    /// [`Built::fallible`] there.
-    pub fallible: Option<Location>,
-}
-
-impl Built {
-    /// FN-9, ERR-5: whether composition must wait until this child is
-    /// selected, in every program.
-    pub fn on_activation(&self) -> bool {
-        self.live_store || self.fallible.is_some()
-    }
-
-    /// [`Built::on_activation`] where `program` wires the graph.
-    pub fn on_activation_in(&self, program: ProgramId) -> bool {
-        self.on_activation() || self.only.iter().any(|only| only.program == program)
-    }
-}
-
 /// The common boundary of the children of a selection (CTRL-7).
 #[derive(Debug, Clone)]
 pub struct Captures {
@@ -178,7 +145,8 @@ pub struct Captures {
     pub inputs: Vec<usize>,
     /// Ordinary configuration in local order, excluding the live store.
     pub configured: Vec<usize>,
-    /// All outer names of the run store to bind when this child activates (CAP-6).
+    /// All outer names of the run's store, which each child binds as it is
+    /// wired (FN-9, CRUN-7).
     pub stores: Vec<usize>,
 }
 
@@ -283,6 +251,41 @@ impl Step {
     }
 }
 
+/// ERR-7: a connection of a `capture` in the graph around that a branch
+/// reads. The whole capture has no type, so a branch takes the connection.
+#[derive(Debug, Clone)]
+pub struct CapturedField {
+    /// The local that holds the capture, one of the boundary's inputs.
+    pub capture: usize,
+    /// True for `.error`, false for `.value`.
+    pub error: bool,
+    /// The connection's type.
+    pub ty: Type,
+}
+
+/// Adds to `fields` the connection of a named capture that `node` reads.
+fn captured_field(node: hgl_analyser::hir::Node, fields: &mut Vec<CapturedField>) {
+    let hgl_analyser::hir::Node::Expression(Expr {
+        kind: ExprKind::Captured { capture, error },
+        ty,
+        ..
+    }) = node
+    else {
+        return;
+    };
+    let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = capture.kind else {
+        return;
+    };
+    let read = (local, *error);
+    if fields.iter().all(|f| (f.capture, f.error) != read) {
+        fields.push(CapturedField {
+            capture: local,
+            error: *error,
+            ty: ty.clone(),
+        });
+    }
+}
+
 /// A runtime selection over a connection (CTRL-2, CTRL-15). Its branches
 /// share a boundary so any one of them can be selected by the same key.
 #[derive(Debug, Clone)]
@@ -302,10 +305,35 @@ pub struct Selection {
     pub at: Location,
     /// Connections, configuration and store aliases shared by its children.
     pub captures: Rc<Captures>,
+    /// The connections the branches read of each input that is a `capture`,
+    /// `.value` before `.error` (ERR-7).
+    pub fields: Vec<CapturedField>,
     /// Connections the selection gives the enclosing graph.
     pub gives: Vec<Output>,
+    /// Set where a target has to see that wiring evaluates each statement of
+    /// the branches and after them once, and in the order written (FN-3,
+    /// CTRL-5).
+    pub shared: Option<Shared>,
     /// Child graphs in source order, including a fallback for a switch.
     pub branches: Vec<Branch>,
+}
+
+/// How the calls that wiring makes once stand in the branches of a returning
+/// selection and after it (`wired_calls`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shared {
+    /// What marks the copies of what follows
+    /// ([`Block::shared`](crate::choice::Block::shared)).
+    pub mark: Location,
+    /// Whether a branch after the first that goes on has such a call of its own.
+    /// It comes before what follows, which the first one's graph ends with. True
+    /// too where `settles` names a binding, whose struct each such branch says.
+    pub rehearsed: bool,
+    /// The connections with a plain abstract struct in them that the branches bind
+    /// and what follows reads, where it is reached in more than one way. After the
+    /// selection each is one connection (CTRL-14), so a copy knows no more of its
+    /// struct than what all that reach it have in common (TIME-9a.1).
+    pub settles: Vec<LocalId>,
 }
 
 /// A child graph and the key that starts it.
@@ -313,13 +341,8 @@ pub struct Selection {
 pub struct Branch {
     /// What selects the branch.
     pub key: Key,
-    /// The shared connection inputs this branch can read or forward
-    /// (CTRL-4, CTRL-7). A deferred branch needs these before activation.
-    pub inputs: Vec<usize>,
     /// The complete child graph.
     pub body: Graph,
-    /// Work whose timing matters when building it.
-    pub built: Built,
     /// Outer variables needing storage inside the child: first bindings, and
     /// ordinary variables carried by value into a returning continuation (CTRL-5).
     pub declares: Vec<usize>,
@@ -597,6 +620,9 @@ pub(crate) fn statement(
                 at,
                 condition,
                 arms,
+                // `each::expand` has given one that has to be held its `let`.
+                held: false,
+                ..
             }) => {
                 let block = |statements: Vec<Stmt>| {
                     Box::new(Expr {
@@ -629,7 +655,7 @@ pub(crate) fn statement(
                     at,
                 ))))
             }
-            None => None,
+            _ => None,
         },
     }
 }
@@ -751,6 +777,161 @@ fn continue_block(
     statements
 }
 
+/// CTRL-5, FN-3: what the selection at `at` does so that wiring evaluates each
+/// statement once and in the order written: `own` are the statements of its
+/// branches in their order, less what follows the selection, `None` for one that
+/// has none, and `rest` is what follows. With it, `rest` as the one block that
+/// each branch that goes on has a copy of, marked, where it is not such a block
+/// already, of a selection around this one. `None` where nothing in `rest` can
+/// tell: see [`acts`] and [`matters`].
+fn shared(
+    site: &Site,
+    own: &[Option<&[Stmt]>],
+    rest: &[Stmt],
+    at: Location,
+) -> (Option<Shared>, Option<Vec<Stmt>>) {
+    let program = site.program;
+    let goes_on = |own: &Option<&[Stmt]>| own.is_some_and(|own| !always_returns(program, own));
+    let Some(first) = own.iter().position(goes_on) else {
+        return (None, None);
+    };
+    let copies = own.iter().filter(|own| goes_on(own)).count();
+    let mut settles = settled(site, own, rest);
+    // A failure of either keeps what is written after it from showing.
+    let rehearsed = copies > 1 && !settles.is_empty()
+        || matters(program, rest)
+            && own[first + 1..]
+                .iter()
+                .flatten()
+                .any(|own| matters(program, own));
+    if copies == 1 && !settles.is_empty() && own.iter().flatten().all(|own| ways(program, own) < 2)
+    {
+        settles.clear();
+    }
+    let marked = matches!(rest, [lone] if shared_block(lone).is_some());
+    let mark = shared_mark(at);
+    if marked {
+        // The selection that made the block settles them.
+        settles.clear();
+    }
+    let shared = (rehearsed || (copies > 1 && !marked && acts(program, rest))).then_some(Shared {
+        mark,
+        rehearsed,
+        settles,
+    });
+    let block = shared
+        .as_ref()
+        .filter(|_| !marked)
+        .map(|_| vec![statement_block(rest.to_vec(), mark)]);
+    (shared, block)
+}
+
+/// CTRL-14, TIME-9a.1: the connections with a plain abstract struct in them that
+/// `own`, the branches of a selection, bind on a path that goes on to `rest`, what
+/// follows it, and that `rest` reads.
+fn settled(site: &Site, own: &[Option<&[Stmt]>], rest: &[Stmt]) -> Vec<LocalId> {
+    let mut bound = Vec::new();
+    for own in own.iter().flatten() {
+        bound_going_on(site.program, own, None, &mut bound);
+    }
+    bound.retain(|&local| {
+        (site.is_connection)(local) && site.locals[local].ty.has_abstract_endpoint(site.program)
+    });
+    if !bound.is_empty() {
+        let (mut read, mut declared) = (Vec::new(), Vec::new());
+        walk_statement_nodes(rest, &mut |node| named_in(node, &mut read, &mut declared));
+        bound.retain(|local| read.contains(local));
+        bound.sort_unstable();
+        bound.dedup();
+    }
+    bound
+}
+
+/// CTRL-5: adds to `bound` what `statements` and then `value` bind, less what each
+/// nested branch that always returns does: nothing after such a branch sees it.
+fn bound_going_on(
+    program: &Program,
+    statements: &[Stmt],
+    value: Option<&Expr>,
+    bound: &mut Vec<LocalId>,
+) {
+    if always_returns(program, statements) {
+        return;
+    }
+    walk_block_nodes_if(statements, value, &mut |node| match node {
+        Node::Expression(expr) => !expression_always_returns(program, expr),
+        Node::Statement(Stmt::Switch {
+            selector,
+            cases,
+            default,
+            ..
+        }) => {
+            bound_going_on(program, &[], Some(selector), bound);
+            for body in cases.iter().map(|case| &case.body).chain(default) {
+                bound_going_on(program, body, None, bound);
+            }
+            false
+        }
+        Node::Statement(statement) => {
+            bound.extend(match statement {
+                Stmt::Declare { local, .. } | Stmt::Assign { local, .. } => Some(*local),
+                Stmt::AssignPlace { place, .. } => place.place_root().local_read(),
+                _ => None,
+            });
+            true
+        }
+    });
+}
+
+/// CTRL-5: in how many ways, two standing for more, the statements after
+/// `statements` can be reached in one run: a temporal selection with a `return`
+/// has its branches each give one, and of an ordinary one a single arm is wired.
+fn ways(program: &Program, statements: &[Stmt]) -> usize {
+    let mut ways = 1;
+    for statement in statements {
+        let ordinary = match statement {
+            Stmt::Return { .. } => return 0,
+            Stmt::Expr(Expr {
+                kind: ExprKind::If { condition, .. },
+                ..
+            }) => !condition.is_connection(),
+            Stmt::Switch { selector, .. } => !selector.is_connection(),
+            _ => false,
+        };
+        if let Some(arms) = continuation_arms(program, statement) {
+            let arms = arms.iter().map(|arm| self::ways(program, arm));
+            ways *= if ordinary {
+                arms.max().unwrap_or(0)
+            } else {
+                arms.sum()
+            };
+        }
+        ways = ways.min(2);
+    }
+    ways
+}
+
+/// What marks the copies of what follows the selection at `at`: the empty
+/// place where it begins, which no written block has.
+fn shared_mark(at: Location) -> Location {
+    let mut mark = at;
+    mark.span.end = mark.span.start;
+    mark
+}
+
+/// The mark of `statement` where it is a copy that [`shared_rest`] made.
+pub(crate) fn shared_block(statement: &Stmt) -> Option<Location> {
+    match statement {
+        Stmt::Expr(Expr {
+            kind: ExprKind::Block { value: None, .. },
+            ty: Type::Unknown,
+            at,
+            ..
+        }) if at.span.start == at.span.end => Some(*at),
+        _ => None,
+    }
+}
+
 /// A statement block whose statements produce no trailing value (UNIT-12).
 fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
     Stmt::Expr(Expr {
@@ -860,9 +1041,29 @@ pub(crate) fn case_binding_reads<'a>(
     statements: &'a [Stmt],
     tail: Option<&'a Expr>,
 ) -> impl Fn(usize, LocalId) -> bool + 'a {
+    last_reads(statements.iter(), statements.len(), tail)
+}
+
+/// [`case_binding_reads`] over the lists of `segments`, one after another. A
+/// position counts the statements of all before it.
+pub(crate) fn case_binding_reads_in<'a>(
+    segments: &'a [&'a [Stmt]],
+) -> impl Fn(usize, LocalId) -> bool + 'a {
+    let count = segments.iter().map(|segment| segment.len()).sum();
+    last_reads(segments.iter().copied().flatten(), count, None)
+}
+
+/// [`case_binding_reads`] of the `count` statements that `statements` gives.
+/// Nothing is allocated before the first lookup.
+fn last_reads<'a>(
+    statements: impl Iterator<Item = &'a Stmt> + Clone + 'a,
+    count: usize,
+    tail: Option<&'a Expr>,
+) -> impl Fn(usize, LocalId) -> bool + 'a {
     let last_uses = OnceCell::new();
     move |first, local| {
-        first < statements.len() + usize::from(tail.is_some())
+        note(Work::CaseRead);
+        first < count + usize::from(tail.is_some())
             && last_uses
                 .get_or_init(|| {
                     let mut read = Vec::new();
@@ -876,13 +1077,13 @@ pub(crate) fn case_binding_reads<'a>(
                         last.extend(read.drain(..).map(|local| (local, position)));
                         declared.clear();
                     };
-                    for (position, statement) in statements.iter().enumerate() {
+                    for (position, statement) in statements.clone().enumerate() {
                         #[cfg(test)]
                         CASE_READ_STATEMENT_VISITS.with(|visits| visits.set(visits.get() + 1));
                         index(position, std::slice::from_ref(statement), None);
                     }
                     if let Some(tail) = tail {
-                        index(statements.len(), &[], Some(tail));
+                        index(count, &[], Some(tail));
                     }
                     last
                 })
@@ -921,15 +1122,45 @@ fn returned(
             reason: &reasons::UNROLLED_RETURN,
         });
     }
+    let own: Vec<_> = branches
+        .iter()
+        .map(|(key, own)| (!matches!(key, Key::Unmatched)).then_some(own.as_slice()))
+        .collect();
+    let (shared, block) = shared(site, &own, rest, at);
+    let rest = block.as_deref().unwrap_or(rest);
     let branches = branches
         .into_iter()
-        .map(|(key, statements)| Pending {
-            statements: match key {
+        .map(|(key, statements)| {
+            let statements = match key {
                 Key::Unmatched => Vec::new(),
                 Key::Condition(_) => continue_block(site.program, statements, rest, at),
                 _ => continued(site.program, &statements, rest),
-            },
+            };
+            (key, statements)
+        })
+        .collect();
+    went_on(site, (key, form), branches, shared, at)
+}
+
+/// [`returned`] of branches that have what follows the selection already.
+fn went_on(
+    site: &Site,
+    (key, form): (&Expr, Form),
+    branches: Vec<(Key, Vec<Stmt>)>,
+    shared: Option<Shared>,
+    at: Location,
+) -> Result<Vec<Step>, Unwritten> {
+    if site.unrolled {
+        return Err(Unwritten {
+            at,
+            reason: &reasons::UNROLLED_RETURN,
+        });
+    }
+    let branches = branches
+        .into_iter()
+        .map(|(key, statements)| Pending {
             key,
+            statements,
             value: None,
         })
         .collect();
@@ -946,6 +1177,9 @@ fn returned(
         },
         at,
     )?;
+    if let Some(Step::Selection(selection)) = builder.steps.last_mut() {
+        selection.shared = shared;
+    }
     Ok(builder.steps)
 }
 
@@ -960,29 +1194,36 @@ fn returned_value(
     branches: [Option<(&[Stmt], Option<&Expr>)>; 2],
     rest: &[Stmt],
 ) -> Result<Vec<Step>, Unwritten> {
-    let mut written = Vec::new();
-    for (key, branch) in [true, false].into_iter().zip(branches) {
+    let mut own = Vec::new();
+    for branch in branches {
         let (statements, value) = branch.unwrap_or((&[], None));
-        let statements = match value {
-            _ if always_returns(site.program, statements) => statements.to_vec(),
-            Some(value) => {
-                let mut all = statements.to_vec();
-                all.push(Stmt::Declare {
-                    local,
-                    value: Some(value.clone()),
-                });
-                continue_block(site.program, all, rest, at)
-            }
-            None => {
+        let mut statements = statements.to_vec();
+        if !always_returns(site.program, &statements) {
+            let Some(value) = value else {
                 return Err(Unwritten {
                     at,
                     reason: &reasons::MISSING_VALUE,
                 });
-            }
-        };
-        written.push((Key::Condition(key), statements));
+            };
+            statements.push(Stmt::Declare {
+                local,
+                value: Some(value.clone()),
+            });
+        }
+        own.push(statements);
     }
-    returned(site, (condition, Form::If), written, &[], at)
+    let each: Vec<_> = own.iter().map(|own| Some(own.as_slice())).collect();
+    let (shared, block) = shared(site, &each, rest, at);
+    let rest = block.as_deref().unwrap_or(rest);
+    let written = [true, false]
+        .into_iter()
+        .zip(own)
+        .map(|(key, own)| {
+            let statements = continue_block(site.program, own, rest, at);
+            (Key::Condition(key), statements)
+        })
+        .collect();
+    went_on(site, (condition, Form::If), written, shared, at)
 }
 
 /// An `if` or a `switch` over the connection `key` that stands as a
@@ -1015,78 +1256,15 @@ fn assigned(
 /// CTRL-11, CTRL-14: a first binding can cross a child boundary only
 /// when it exists on every path that reaches that boundary.
 fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
-    incoming(var, statements, tail, None) == Incoming::Replaced
-}
-
-/// CTRL-4, CTRL-14: across alternatives a read on any path needs the
-/// input. Otherwise it survives if any continuing path leaves it alone.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Incoming {
-    Replaced,
-    Retained,
-    Read,
-}
-
-impl Incoming {
-    /// Visit later work only while it can still see the incoming value.
-    fn then(self, next: impl FnOnce() -> Self) -> Self {
-        match self {
-            Self::Retained => next(),
-            other => other,
-        }
-    }
-}
-
-/// SVC-23: for an existing binding, stop at the first read or definite
-/// replacement. First-binding checks pass no program and only track writes.
-fn incoming(
-    var: usize,
-    statements: &[Stmt],
-    tail: Option<&Expr>,
-    reads: Option<&Program>,
-) -> Incoming {
-    use Incoming::{Read, Replaced, Retained};
-    use hgl_analyser::ConstInputs;
     use hgl_analyser::hir::{BinaryOperator, Node};
-    let expr = |value: &Expr| incoming(var, &[], Some(value), reads);
-    let block = |body: &[Stmt]| incoming(var, body, None, reads);
-    // CTRL-15: only the first pass can read the incoming binding before
-    // a definite write. A possible zero passes also preserves the input.
-    let passes = |sequence: &Expr, body: &[Stmt], tail: Option<&Expr>| {
-        let Some(program) = reads else {
-            return Retained;
-        };
-        let count = crate::references::passes::pass_count(
-            sequence,
-            &|bound| program.range_bound(bound, &[]),
-            &|key| program.collection_key(key, &[]),
-        );
-        let pass = || incoming(var, body, tail, reads);
-        match count {
-            Some(count) if count.required > 0 => pass(),
-            Some(count) if count.optional == 0 => Retained,
-            _ => Retained.max(pass()),
-        }
-    };
-    let mut state = Retained;
+    let mut bound = false;
     walk_block_nodes_if(statements, tail, &mut |node| {
-        if state != Retained {
+        if bound {
             return false;
         }
-        state = match node {
-            // EXPR-3: the RHS, including the old value in a compound
-            // assignment, is evaluated before the new binding takes effect.
-            Node::Statement(Stmt::Assign { local, value, .. }) if *local == var => {
-                if reads.is_some() && expr(value) == Read {
-                    Read
-                } else {
-                    Replaced
-                }
-            }
-            // CTRL-5: a return never forwards a variable to the continuation.
-            Node::Statement(Stmt::Return { value, .. }) if reads.is_some() => {
-                value.as_ref().map_or(Retained, expr).then(|| Replaced)
-            }
+        let binds = |expr: &Expr| binds_on_exit(var, &[], Some(expr));
+        bound = match node {
+            Node::Statement(Stmt::Assign { local, .. }) if *local == var => true,
             Node::Expression(Expr {
                 kind:
                     ExprKind::If {
@@ -1096,9 +1274,7 @@ fn incoming(
                         ..
                     },
                 ..
-            }) => {
-                expr(condition).then(|| expr(then).max(otherwise.as_deref().map_or(Retained, expr)))
-            }
+            }) => binds(condition) || (otherwise.as_deref().is_some_and(binds) && binds(then)),
             // EXPR-6: connected Boolean operators are calls in the HIR.
             // A scalar connective can skip its right operand.
             Node::Expression(Expr {
@@ -1110,61 +1286,34 @@ fn incoming(
                         ..
                     },
                 ..
-            }) => expr(left).then(|| {
-                if crate::graphs::always_evaluates_right(*op, left) {
-                    expr(right)
-                } else if reads.is_some() {
-                    Retained.max(expr(right))
-                } else {
-                    Retained
-                }
-            }),
+            }) => binds(left) || (crate::graphs::always_evaluates_right(*op, left) && binds(right)),
             Node::Statement(Stmt::Switch {
                 selector,
                 cases,
                 default,
                 ..
-            }) => expr(selector).then(|| {
+            }) => {
                 // An unmatched selector fails and cannot reach the exit (CTRL-6).
-                cases
+                let mut arms = cases
                     .iter()
                     .map(|case| case.body.as_slice())
                     .chain(default.as_deref())
-                    .map(block)
-                    .max()
-                    .unwrap_or(Retained)
-            }),
-            Node::Statement(Stmt::For { sequence, body, .. }) => {
-                expr(sequence).then(|| passes(sequence, body, None))
+                    .peekable();
+                binds(selector)
+                    || (arms.peek().is_some() && arms.all(|arm| binds_on_exit(var, arm, None)))
             }
+            // A loop can make no pass.
+            Node::Statement(Stmt::For { sequence, .. }) => binds(sequence),
             Node::Expression(Expr {
-                kind:
-                    ExprKind::ListComprehension {
-                        sequence, entry, ..
-                    },
+                kind: ExprKind::ListComprehension { sequence, .. },
                 ..
-            }) => expr(sequence).then(|| passes(sequence, &[], Some(entry))),
-            Node::Statement(Stmt::While {
-                condition, body, ..
-            }) => condition.as_ref().map_or(Retained, expr).then(|| {
-                if reads.is_some() {
-                    Retained.max(block(body))
-                } else {
-                    Retained
-                }
-            }),
-            Node::Expression(value)
-                if reads.is_some()
-                    && (value.local_read() == Some(var)
-                        || crate::graphs::anonymous_captures(value).contains(&var)) =>
-            {
-                Read
-            }
+            }) => binds(sequence),
+            Node::Statement(Stmt::While { condition, .. }) => condition.as_ref().is_some_and(binds),
             _ => return true,
         };
         false
     });
-    state
+    bound
 }
 
 /// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
@@ -1300,10 +1449,13 @@ fn selection(
     let mut read = Vec::new();
     let mut declared = Vec::new();
     let mut assigned = Vec::new();
-    let mut branch_uses = Vec::with_capacity(branches.len());
+    let mut branch_writes = Vec::with_capacity(branches.len());
+    let mut fields = Vec::new();
     for branch in &branches {
-        let start = read.len();
-        let mut visit = |node| named_in(node, &mut read, &mut declared);
+        let mut visit = |node| {
+            captured_field(node, &mut fields);
+            named_in(node, &mut read, &mut declared);
+        };
         walk_statement_nodes(&branch.statements, &mut visit);
         if let Some(value) = &branch.value {
             value.walk_nodes(&mut visit);
@@ -1312,7 +1464,7 @@ fn selection(
         if !continues {
             assigned.extend_from_slice(&writes);
         }
-        branch_uses.push((start..read.len(), writes));
+        branch_writes.push(writes);
     }
     // CTRL-4, CTRL-13, CTRL-14: the expression precedes the final bindings,
     // in local order. Every arm forwards the bindings it leaves alone.
@@ -1349,9 +1501,11 @@ fn selection(
         });
     }
     let inputs = taken(locals, &bound, read.clone(), &declared);
+    fields.retain(|field| inputs.contains(&field.capture));
+    fields.sort_by_key(|field| (field.capture, field.error));
     let mut configured = configured(locals, site.is_connection, &read, &declared, &bound);
-    // The run's store is no configuration: the statements that operate on
-    // it run as the child starts (FN-9).
+    // The run's store is no configuration: each child names the one store
+    // itself, and its calls on it are evaluated in wiring (FN-9).
     let store_type = program.capability_type("global_state");
     let stores: Vec<_> = configured
         .iter()
@@ -1365,18 +1519,18 @@ fn selection(
         configured,
         stores,
     });
+    // What every child has a value for as it starts, the stores among it (FN-9).
+    let given = [
+        captures.inputs.as_slice(),
+        &captures.configured,
+        &captures.stores,
+    ]
+    .concat();
+    note_all(Work::BoundInput, given.len());
     let branches = branches
         .into_iter()
-        .zip(branch_uses)
-        .map(|(branch, (names, writes))| {
-            let tails: Vec<_> = branch.value.iter().collect();
-            let named = &read[names];
-            let built = built_with(
-                program,
-                site.instances,
-                (locals, branch.statements.as_slice(), tails.as_slice()),
-                captures.stores.iter().any(|local| named.contains(local)),
-            );
+        .zip(branch_writes)
+        .map(|(branch, writes)| {
             // Even a first binding confined to this arm needs local storage.
             let mut declares: Vec<_> = writes
                 .iter()
@@ -1394,38 +1548,11 @@ fn selection(
                         .filter(|&var| locals[var].kind == hgl_analyser::LocalKind::Var),
                 );
             }
-            let (body, sources) = child(site, (&captures, &built), &branch, &gives, at);
-            // CTRL-4: the final local can be a replacement. Only a path
-            // that keeps its incoming binding forwards the original port.
-            let inputs = captures
-                .inputs
-                .iter()
-                .copied()
-                .filter(|input| {
-                    let forwarded = sources
-                        .iter()
-                        .any(|source| matches!(source, Operand::Local { local } if local == input));
-                    if !writes.contains(input) {
-                        return named.contains(input) || forwarded;
-                    }
-                    match incoming(
-                        *input,
-                        &branch.statements,
-                        branch.value.as_ref(),
-                        Some(program),
-                    ) {
-                        Incoming::Read => true,
-                        Incoming::Retained => forwarded,
-                        Incoming::Replaced => false,
-                    }
-                })
-                .collect();
+            let (body, sources) = child(site, &given, &branch, &gives, at);
             Branch {
                 key: branch.key,
-                inputs,
                 declares,
                 sources,
-                built,
                 body: Graph {
                     captures: Rc::clone(&captures),
                     body,
@@ -1444,18 +1571,20 @@ fn selection(
         key_assigns,
         at,
         captures,
+        fields,
         gives,
+        shared: None,
         branches,
     }));
     Ok(name)
 }
 
 /// The statements of `branch`, a graph of its own in which only what it
-/// takes has a value (CTRL-7), and the sources of what it `gives`, taken in
-/// a last statement (CTRL-3, CTRL-4).
+/// takes, `bound`, has a value (CTRL-7), and the sources of what it `gives`,
+/// taken in a last statement (CTRL-3, CTRL-4).
 fn child(
     site: &Site,
-    (captures, built): (&Captures, &Built),
+    bound: &[LocalId],
     branch: &Pending,
     gives: &[Output],
     at: Location,
@@ -1463,13 +1592,8 @@ fn child(
     if matches!(branch.key, Key::Unmatched) {
         return (Vec::new(), Vec::new());
     }
-    let mut bound = [captures.inputs.as_slice(), &captures.configured].concat();
-    // CAP-6: a store is bound anew as the child starts.
-    if built.on_activation() {
-        bound.extend(&captures.stores);
-    }
     let site = Site {
-        bound: &bound,
+        bound,
         hoisted: &[],
         result: match gives {
             [output] => Some(output.ty(site.locals)),

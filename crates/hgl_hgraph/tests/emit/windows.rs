@@ -37,15 +37,15 @@ fn windows_are_written() {
     for written in [
         "::hgraph::Out<::hgraph::TSW<::hgraph::Int, 3, 2>> out_",
         "::hgraph::Out<::hgraph::TSWDuration<::hgraph::Int, 3, 1>> out_",
-        "arrival_.hold(::hglrt::checked_value(reading_hgl));",
-        "::hglrt::window_value_checked(readings_hgl)",
+        "arrival_.hold(::hglrt::checked_whole(reading_hgl));",
+        "::hglrt::checked_whole<::hglrt::read_as::result>(readings_hgl)",
         "::hglrt::fn_removed_value_checked(readings_hgl)",
         "::hglrt::fn_delta_value_checked(readings_hgl)",
         "::hglrt::fn_all_valid(readings_hgl)",
         // FN-12: a lifted helper is given the window's `list<V>`, and is
         // not called where the window is valid and not all valid.
         "::hgraph::In<\"readings\", ::hgraph::TSW<::hgraph::Int, 3, 2>> readings_hgl",
-        "if (!::hglrt::fn_admitted(readings_hgl))\n            {\n                return;\n            }\n            out_.set(::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));",
+        "if (!::hglrt::fn_admitted(readings_hgl))\n            {\n                return;\n            }\n            ::hglrt::publish(out_, ::hgl::demo_hgl::windows_hgl::m_::total_hgl(::hglrt::borrow_window(readings_hgl)));",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -60,7 +60,7 @@ fn windows_are_written() {
         .text;
     for written in [
         "using yielded_type_ = ::hglrt::Yielded<::hgraph::Int>;\n    using body_type_ = ::hglrt::generator<yielded_type_>;\n\n    // The body (SOURCE-1), given its configuration by value.\n    static body_type_ body_([[maybe_unused]] ::hglrt::list<::std::tuple<::hgraph::DateTime, ::hgraph::Int>> items_hgl)",
-        "[&out_](::hgraph::Int value_) { ::hglrt::window_push(out_, value_); }",
+        "[&out_](::hgraph::Int value_) { ::hglrt::publish(out_, value_); }",
         "::hgraph::In<\"input\", ::hgraph::TSWDuration<::hgraph::Int, 3, 0>> input_hgl",
     ] {
         assert!(core.contains(written), "{written} in\n{core}");
@@ -225,7 +225,7 @@ fn a_window_given_to_a_lifted_default_is_read_as_its_list() {
     for written in [
         "::hgraph::In<\"values\", ::hgraph::TSW<::hgraph::Int, 2, 2>, ::hgraph::InputValidity::Unchecked> input_00_",
         "if (::hglrt::fn_valid(input_00_) && !::hglrt::fn_admitted(input_00_))",
-        "const ::hglrt::list<::hgraph::Int> values_hgl = ::hglrt::fn_valid(input_00_) ? ::hglrt::list<::hgraph::Int>{::hglrt::window_value(input_00_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
+        "const ::hglrt::list<::hgraph::Int> values_hgl = ::hglrt::fn_valid(input_00_) ? ::hglrt::list<::hgraph::Int>{::hglrt::checked_whole(input_00_)} : ::hglrt::list<::hgraph::Int>{::hglrt::list<::hgraph::Int>{0}};",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -265,7 +265,9 @@ fn a_direct_window_value_index_reads_the_held_list() {
         .unwrap()
         .text;
     assert!(
-        unit.contains("out_.set(::hglrt::item(::hglrt::window_value(readings_hgl), 0));"),
+        unit.contains(
+            "::hglrt::publish(out_, ::hglrt::item(::hglrt::checked_whole(readings_hgl), 0));"
+        ),
         "{unit}"
     );
     assert!(!unit.contains("::hglrt::child(readings_hgl"), "{unit}");
@@ -407,7 +409,7 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
         .text;
     for written in [
         "::hglrt::WindowArrival<decltype(out_)> arrival_{out_};\n        arrival_.run([&] {\n",
-        "arrival_.hold(::hglrt::checked_value(reading_hgl));\n                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_value(reading_hgl), 10));\n",
+        "arrival_.hold(::hglrt::checked_whole(reading_hgl));\n                arrival_.hold(::hglrt::add__i64_i64(::hglrt::checked_whole(reading_hgl), 10));\n",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -423,7 +425,7 @@ fn a_window_result_holds_its_arrival_until_the_evaluation_ends() {
     assert_eq!(unit.matches("fn_last_modified(").count(), 1, "{unit}");
     assert!(
         unit.find(before)
-            < unit.find("arrival_.hold(::hglrt::checked_value(reading_hgl));\n                if"),
+            < unit.find("arrival_.hold(::hglrt::checked_whole(reading_hgl));\n                if"),
         "{unit}"
     );
     assert!(!unit.contains("arrival_.observe()"), "{unit}");

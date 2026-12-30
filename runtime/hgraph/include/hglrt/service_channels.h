@@ -94,12 +94,10 @@ class LinkBook {
     /// A call of the instance receives as `form` (SVC-16), which is said as the
     /// run is composed, wherever the call stands.
     void receives(Form form);
-    /// The run composes a call of the instance, or may compose one in a child
-    /// under way. Until this is said, no arrival is held (CSVC-39): an ordinary
-    /// value may leave out a call that is written (CTRL-15).
+    /// The run composes a call of the instance. Until this is said, no arrival is
+    /// held (CSVC-39): an ordinary value may leave out a call that is written
+    /// (CTRL-15).
     void called() noexcept { called_ = true; }
-    /// None is after all, and what was said of its form is of no call.
-    void uncalled() noexcept;
 
     /// The call is live from `now` (CSVC-19), and `take` takes for it, where the
     /// channel has a result. Gives what `stopped` takes.
@@ -308,7 +306,7 @@ struct Take {
             channels::publish_net(out, book.merged(now), here);
         } else {
             for (const auto& change : book.take(1, now)) {
-                publish_as_form(out, change, here);
+                hglrt::publish(out, change, here);
             }
         }
     }
@@ -580,6 +578,7 @@ void send_beside(hgraph::Wiring& wiring, std::string_view name, const hgraph::Po
     const hgraph::WiringPortRef node = detail::add<detail::GiveBeside<S, R>>(
         wiring, detail::channel_of<S, R>(instance), detail::chosen_at(name, site), argument);
     instance.beside.push_back(node.peered_node());
+    detail::note_beside(name, site, instance.beside.back());
 }
 
 /// The call of the channel `name` in the form `F`, as what the compiler calls a

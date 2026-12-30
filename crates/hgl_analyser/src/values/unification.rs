@@ -619,21 +619,33 @@ fn infer_each(
     element
 }
 
+/// GEN-2, ERR-12: a required read preserves a present argument.
+/// Bind the entire argument, including any check it already carries.
+/// Substituting the binding reapplies the pattern's read.
+pub(super) fn binding_pattern(value: &ConstantValue) -> &ConstantValue {
+    match value {
+        ConstantValue::BoxRead(true, inner) => inner,
+        _ => value,
+    }
+}
+
+pub(super) fn binds_value(value: &ConstantValue, at: Location) -> bool {
+    match binding_pattern(value) {
+        ConstantValue::Boxed(_, value, _) => binds_value(value, at),
+        ConstantValue::Parameter { at: slot, .. } => *slot == at,
+        ConstantValue::List(items) | ConstantValue::Tuple(items) => {
+            items.iter().any(|item| binds_value(item, at))
+        }
+        _ => false,
+    }
+}
+
 /// GEN-3c: a position where [`infer_value`] can bind a value.
 /// Neither a pack lookup nor `strip_null` supplies its input.
 pub(super) fn value_position(ty: &Type, at: Location) -> bool {
-    fn binds(value: &ConstantValue, at: Location) -> bool {
-        match value {
-            ConstantValue::Parameter { at: slot, .. } => *slot == at,
-            ConstantValue::List(items) | ConstantValue::Tuple(items) => {
-                items.iter().any(|item| binds(item, at))
-            }
-            _ => false,
-        }
-    }
     ty.any_part_within(
         &|_| false,
-        &|constant| binds(&constant.value, at),
+        &|constant| binds_value(&constant.value, at),
         &|part| !matches!(part, Type::PackMember { .. } | Type::StripNull(_)),
     )
 }
@@ -646,9 +658,21 @@ fn infer_value(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
-    match (pattern, &actual.value) {
+    if matches!(pattern, ConstantValue::BoxRead(true, _))
+        && matches!(actual.value, ConstantValue::Null)
+    {
+        return;
+    }
+    match (binding_pattern(pattern), &actual.value) {
         (ConstantValue::Parameter { at, .. }, _) => {
             find(*at, Argument::Constant(actual.clone()), generics, found);
+        }
+        (ConstantValue::Boxed(a, pattern, _), ConstantValue::Boxed(b, value, _)) if a == b => {
+            let payload = Constant {
+                text: value.key().unwrap_or_else(|| actual.text.clone()),
+                value: (**value).clone(),
+            };
+            infer_value(pattern, &payload, generics, found);
         }
         (ConstantValue::List(patterns), ConstantValue::List(values))
         | (ConstantValue::Tuple(patterns), ConstantValue::Tuple(values))

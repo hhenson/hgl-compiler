@@ -18,7 +18,7 @@ use super::slots::{Slot, Takes, takes_any_size};
 use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Argument, BinaryOperator, Body, Callee,
     EndpointOperation, Expr, ExprKind, Form, Hook, LocalId, Node, PackKey, Value, ValueCategory,
-    walk_statement_nodes, walk_statements_mut,
+    walk_statement_nodes, walk_statements, walk_statements_mut,
 };
 use crate::program::LocalKind;
 use crate::types::{FunctionParameter, FunctionType, Type};
@@ -524,12 +524,7 @@ impl Typer<'_> {
                 captures,
                 pack_captures,
                 specialization: AnonymousSpecialization {
-                    pack_pass_keys: self
-                        .flow
-                        .pack_passes()
-                        .iter()
-                        .map(|(_, key)| key.clone())
-                        .collect(),
+                    pack_pass_keys: self.anonymous_pass_keys(),
                     ..Default::default()
                 },
             }))
@@ -965,4 +960,21 @@ fn materialize_pack_captures(
 /// Remap the body's references after fitting its captures.
 pub(crate) fn remap_locals(body: &mut Body, slots: &[LocalId]) {
     crate::hir::remap_locals(&mut body.statements, slots);
+}
+
+/// Record the declaration slots used by this anonymous body, including
+/// the slots referenced in a nested anonymous argument.
+pub(crate) fn used_function_parameters(body: &Body, used: &mut Vec<usize>) {
+    walk_statements(&body.statements, &mut |expression| {
+        let target = match &expression.kind {
+            ExprKind::Call { callee, .. } => callee,
+            ExprKind::StaticCallable(callee) => callee,
+            _ => return,
+        };
+        match target {
+            Callee::Parameter { parameter, .. } => used.push(*parameter),
+            Callee::Anonymous(nested) => used_function_parameters(&nested.body, used),
+            _ => {}
+        }
+    });
 }

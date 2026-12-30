@@ -995,6 +995,19 @@ impl PartialEq for Constant {
 
 impl Eq for Constant {}
 
+/// EXPR-7, TYPE-8, TYPE-14: facts about a deferred field or entry
+/// before its enclosing expression supplies a wider type.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectionType {
+    /// The source can be absent.
+    pub nullable: bool,
+    /// The source already holds a box (`any` or `any?`).
+    pub boxed: bool,
+    /// EXPR-7: the typed path to a dictionary for a lookup still unresolved
+    /// at execution. The entry itself keeps the contents for substitution.
+    pub dictionary: Option<Box<ConstantValue>>,
+}
+
 /// What a compile-time constant comes to (GEN-8, UNIT-13): a value of
 /// the type its place gives it, held as that value and not as it is
 /// written. `1.0` and `1.00`, `"\u{61}"` and `"a"`, `60s` and `1m`,
@@ -1005,6 +1018,15 @@ impl Eq for Constant {}
 /// that `f64`), and compares two ([`ConstantValue::same`]).
 #[derive(Debug, Clone)]
 pub enum ConstantValue {
+    /// TYPE-8, GEN-5k: a present box holds the exact source type, even
+    /// when its value is null. An absent optional box is simply Null.
+    /// The last field records a pending lift from T? to any? (TYPE-14).
+    /// Its payload type is T, just as for a whole box of a T.
+    Boxed(Box<Type>, Box<ConstantValue>, bool),
+    /// TYPE-8, ERR-12: a deferred read of an existing box. True for a
+    /// required read (`any`), false for `any?`. A required read survives
+    /// forwarding to an optional parameter before use or comparison.
+    BoxRead(bool, Box<ConstantValue>),
     /// A type's identity, fixed at compilation (TYPE-18, GEN-13).
     Type(Box<Type>),
     /// A cold query whose operand selects its result only after
@@ -1050,6 +1072,13 @@ pub enum ConstantValue {
     StringSet(BTreeSet<String>),
     /// A `tuple<...>`, its elements in order.
     Tuple(Vec<ConstantValue>),
+    /// A `set<T>` that is no resolved `set<str>`, its members in the order
+    /// [`ConstantValue::set`] gives them, and where each is written.
+    Set(Vec<ConstantValue>, Vec<Location>),
+    /// A `dict<K, V>`: each entry a tuple of its key and its value, in the
+    /// order [`ConstantValue::dictionary`] gives them, and where each is
+    /// written.
+    Dict(Vec<ConstantValue>, Vec<Location>),
     /// `unbounded`, the size sentinel of a list (TYPE-10).
     Unbounded,
     /// A generic value parameter of the declaration it is written in:
@@ -1080,6 +1109,9 @@ pub enum ConstantValue {
         /// written without its offset. LEX-12: it is then no compile-time
         /// constant, though a part of it may be one.
         offset_left_out: bool,
+        /// TYPE-14: whether a lift can observe absence. Substitution
+        /// may need this fact without access to the declaration.
+        nullable: bool,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once
@@ -1113,11 +1145,11 @@ pub enum ConstantValue {
     /// A field of a struct that has no value here: of a generic value
     /// parameter, `N.width`, or of a constant that a call computes
     /// (FN-1). It is one constant with the same field of the same.
-    Field(Box<ConstantValue>, String),
+    Field(Box<ConstantValue>, String, ProjectionType),
     /// An entry at a constant index or key, `N[0]`, of what has no value
     /// here or at one that has none (FN-1). It is worked out once a
     /// parameter in it is given a value.
-    Entry(Box<ConstantValue>, Box<ConstantValue>),
+    Entry(Box<ConstantValue>, Box<ConstantValue>, ProjectionType),
     /// A `bytes` whose octets are worked out: no literal writes one, so it
     /// is held as what names it, a constant or a part of one, with its
     /// octets beside it. An entry of it is known (EXPR-7), and everything

@@ -73,6 +73,20 @@ test brackets_say_the_types {
     assert prices["a"] == 1.0
 }
 
+# GEN-2: the operand or argument before a constructor says what its types are.
+const fn only_a(limits: Limits<str, f64>) -> bool => limits == Limits(sizes: {"a": 1})
+const fn newer<T>(before: T, after: T) -> T => after
+const fn only_a_now(limits: Limits<str, f64>) -> Limits<str, f64> {
+    let now = newer(limits, Limits(sizes: {"a": 1}))
+    return now
+}
+
+test a_constructor_takes_the_types_before_it {
+    assert only_a(Limits(sizes: {"a": 1.0}))
+    assert !only_a(Limits(sizes: {"a": 1.5}))
+    assert only_a(only_a_now(Limits(sizes: {"b": 2.5})))
+}
+
 # EXPR-9, GEN-2: the nonempty branch supplies the nested collection types.
 const fn accepts_levels<K, T>(levels: dict<K, set<T>>) -> bool => true
 
@@ -201,6 +215,12 @@ test a_removed_part {
 
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
+
+struct RecentPrices { prices: rolling_window<i64, 2> }
+# TYPE-9, TYPE-12: a window in a field outside a delta argument makes the payload non-ordinary.
+# expect-error(type, "type.not_ordinary")
+native fn whole_recent(recent: atomic<RecentPrices>)
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 
@@ -621,6 +641,17 @@ const fn has_limit<const limit: i64?>() -> bool => limit != null
 test a_nullable_generic_value {
     assert has_limit<3>()
     assert has_limit<null>() == false
+}
+
+# GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
+const fn price_of<const book: dict<str, i64>>(side: str) -> i64 => book[side]
+const fn levels<const sizes: set<i64>>() -> i64 => len(sizes)
+
+test braces_as_generic_values {
+    assert price_of<{"bid": 3, "ask": 4}>("ask") == 4
+    assert price_of("bid", book: {"bid": 3}) == 3
+    assert levels<{1, 2}>() == 2
+    assert levels<{1,}>() == 1
 }
 
 test collections_in_value_code {

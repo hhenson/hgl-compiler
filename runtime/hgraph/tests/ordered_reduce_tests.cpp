@@ -330,9 +330,9 @@ struct NullableDriver {
         if (step.value() == -2) {
             hglrt::fn_invalidate(out);
         } else if (step.value() == -1) {
-            hglrt::publish_nullable(out, std::optional<i64>{});
+            hglrt::publish(out, std::optional<i64>{});
         } else {
-            hglrt::publish_nullable(out, std::optional<i64>{step.value()});
+            hglrt::publish(out, std::optional<i64>{step.value()});
         }
     }
 };
@@ -360,16 +360,16 @@ struct NullableCombinerNode {
 
     static void eval(hgraph::In<"acc", Nullable> acc, hgraph::In<"member", Nullable> member,
                      hgraph::Out<Nullable> out) {
-        const auto a = hglrt::nullable_value(acc);
-        const auto m = hglrt::nullable_value(member);
+        const auto a = hglrt::checked_whole(acc);
+        const auto m = hglrt::checked_whole(member);
         if (!a.has_value() && !m.has_value()) {
-            hglrt::publish_nullable(out, std::optional<i64>{100});
+            hglrt::publish(out, std::optional<i64>{100});
         } else if (!a.has_value()) {
-            hglrt::publish_nullable(out, std::optional<i64>{200 + *m});
+            hglrt::publish(out, std::optional<i64>{200 + *m});
         } else if (!m.has_value()) {
-            hglrt::publish_nullable(out, std::optional<i64>{*a + 1000});
+            hglrt::publish(out, std::optional<i64>{*a + 1000});
         } else {
-            hglrt::publish_nullable(out, std::optional<i64>{*a + *m});
+            hglrt::publish(out, std::optional<i64>{*a + *m});
         }
     }
 };
@@ -397,7 +397,7 @@ struct ReadNullableProbe {
             out.set(i64{-1});
             return;
         }
-        const auto held = hglrt::nullable_value(value);
+        const auto held = hglrt::checked_whole(value);
         out.set(held.has_value() ? *held : i64{-2});
     }
 };
@@ -406,7 +406,7 @@ struct ReadNullableProbe {
 struct AppendOptional {
     static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"digit", Nullable> digit,
                      hgraph::Out<TS<i64>> out) {
-        out.set(acc.value() * 10 + hglrt::nullable_value(digit).value_or(5));
+        out.set(acc.value() * 10 + hglrt::checked_whole(digit).value_or(5));
     }
 };
 

@@ -133,6 +133,26 @@ TEST_CASE("a `ref` parameter designates a connection made of separate ones from 
     CHECK(designated_at == std::vector<datetime>{start});
 }
 
+TEST_CASE("an element of a crossed list has one designation for all its readers (EXPR-7, FN-16)") {
+    present_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        std::vector<hgraph::WiringPortRef> parts{replayed(wiring, Dense<i64>{7}).erased(),
+                                                 replayed(wiring, Dense<i64>{8}).erased()};
+        const hgraph::Port<Two> made{
+            &wiring,
+            hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<Two>::ts_meta(), std::move(parts))};
+        const auto whole = hglrt::designated(wiring, made);
+        const hglrt::CrossedPort crossed{wiring, whole, whole};
+        const auto index = replayed(wiring, Dense<i64>{1});
+        const auto element = hglrt::element_port(crossed.port(), index);
+        const auto first = hglrt::designated(wiring, element);
+        CHECK(first.node() != element.node());
+        CHECK(hglrt::designated(wiring, element).node() == first.node());
+        hgraph::wire<Present>(wiring, replayed(wiring, Dense<i64>{1, 1}), first);
+    });
+    CHECK(present_seen == std::vector<Seen>{{start, true, true}, {start + 1us, true, true}});
+}
+
 /// `fn sample(take: i64, ref target: i64) -> ref i64 { when modified(take) {
 /// return target } }`.
 struct Sample {
@@ -208,6 +228,57 @@ TEST_CASE("a valid empty designation survives capture (TIME-10, ERR-8)") {
         hglrt::keep(wiring, hglrt::capture<CapturedPresent>(wiring, probe, none.as<hgraph::TS<i64>>()));
     });
     CHECK(present_seen == std::vector<Seen>{{start, false, false}, {start + 1us, true, false}});
+}
+
+using Number = hgraph::TS<i64>;
+using NumberRef = hgraph::REF<Number>;
+
+struct ReplaceAndFail {
+    static constexpr auto name = "test::replace_and_fail";
+
+    static void eval(hgraph::In<"first", NumberRef> first, hgraph::In<"second", NumberRef> second,
+                     hgraph::Out<NumberRef> out) {
+        // TIME-2, TIME-7: the reader cannot run between these writes.
+        out.set(first.value());
+        out.set(second.value());
+        hglrt::fail(hglrt::codes::out_of_range, "after replacement");
+    }
+};
+
+struct CapturedReplacement {
+    static constexpr bool returns_designation = true;
+
+    static hgraph::Port<Number> compose(hgraph::Wiring& wiring, hgraph::Port<NumberRef> first,
+                                        hgraph::Port<NumberRef> second) {
+        const auto result = hgraph::wire<ReplaceAndFail>(wiring, first.as<Number>(), second.as<Number>());
+        return hglrt::designating(wiring, result.as<Number>());
+    }
+};
+
+struct CheckReplacement {
+    static constexpr auto name = "test::check_replacement";
+    inline static bool observed = false;
+
+    static void eval(hgraph::In<"failure", hgraph::TS<hglrt::error>> failure,
+                     hgraph::In<"held", NumberRef> held, hgraph::In<"expected", NumberRef> expected,
+                     hgraph::DateTime now) {
+        CHECK(now == start);
+        CHECK(hglrt::checked_whole(failure).code == "numeric.out_of_range");
+        CHECK(held.value() == expected.value());
+        observed = true;
+    }
+};
+
+TEST_CASE("a capture keeps the last of two designations written before failure (ERR-8, TIME-7)") {
+    CheckReplacement::observed = false;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto first = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{20});
+        const auto boundary = hglrt::capture<CapturedReplacement>(wiring, first, second);
+        hgraph::wire<CheckReplacement>(wiring, hglrt::captured_error(boundary),
+                                       hglrt::designated(wiring, hglrt::captured_value(boundary)), second);
+    });
+    CHECK(CheckReplacement::observed);
 }
 
 TEST_CASE("an ordinary reader of a `ref` result observes the endpoint it designates (FN-16, TIME-10)") {
@@ -290,22 +361,22 @@ struct WriteBook {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<BookSchema> out) {
         switch (command.value()) {
         case 1:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 7}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 7}}, {}});
             break;
         case 2:
-            hglrt::keyed_publish(out, BookDelta{{{"B", 20}}, {}});
+            hglrt::publish(out, BookDelta{{{"B", 20}}, {}});
             break;
         case 3:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 8}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 8}}, {}});
             break;
         case 4:
-            hglrt::keyed_publish(out, BookDelta{{}, {"B"}});
+            hglrt::publish(out, BookDelta{{}, {"B"}});
             break;
         case 5:
-            hglrt::keyed_publish(out, BookDelta{{{"B", 22}}, {}});
+            hglrt::publish(out, BookDelta{{{"B", 22}}, {}});
             break;
         case 6:
-            hglrt::keyed_publish(out, BookDelta{{{"C", 30}}, {}});
+            hglrt::publish(out, BookDelta{{{"C", 30}}, {}});
             break;
         default:
             break;

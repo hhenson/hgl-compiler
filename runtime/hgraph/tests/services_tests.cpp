@@ -51,7 +51,7 @@ void publish_due(datetime now, const hgraph::Out<Outcomes>& out) {
         owed.erase(owed.begin());
     }
     if (!delta.updated.empty()) {
-        hglrt::keyed_publish(out, delta);
+        hglrt::publish(out, delta);
     }
 }
 
@@ -111,10 +111,10 @@ struct OneKey {
         const bool held = out.valid() && out.contains(1);
         if (on.value() == 0) {
             if (held) {
-                hglrt::keyed_publish(out, EntriesDelta{{}, {1}});
+                hglrt::publish(out, EntriesDelta{{}, {1}});
             }
         } else if (argument.valid() && (!held || argument.modified())) {
-            hglrt::keyed_publish(out, EntriesDelta{{{1, argument.value()}}, {}});
+            hglrt::publish(out, EntriesDelta{{{1, argument.value()}}, {}});
         }
     }
 };
@@ -338,7 +338,6 @@ TEST_CASE("two replies in one cycle, in each row and each kind of child (SVC-24,
                     4};
     CHECK(run_request(Row::third, in_root({1, 5})) == third);
     CHECK(run_request(Row::third, in_switch({1, 5}, {1})) == third);
-    CHECK(run_request(Row::third, in_switch({1, 5}, {1}, true)) == third);
     CHECK(run_request(Row::third, in_map({1, 5}, {1})) == third);
     CHECK(run_request(Row::third, in_switch<MapInSwitch>({1, 5}, {1})) == third);
     CHECK(run_request(Row::third, in_map<SwitchInMap>({1, 5}, {1})) == third);
@@ -359,7 +358,6 @@ TEST_CASE("a removed client's requests are cancelled and its responses dropped (
                      "5: requests {}", "7: requests {3}", "9: got 3 -> 6", "10: requests {}"},
                     9};
     CHECK(run_request(Row::third, in_switch({1, 2, 3}, on)) == third);
-    CHECK(run_request(Row::third, in_switch({1, 2, 3}, on, true)) == third);
     CHECK(run_request(Row::third, in_map({1, 2, 3}, on)) == third);
     CHECK(run_request(Row::third, in_switch<MapInSwitch>({1, 2, 3}, on)) == third);
     CHECK(run_request(Row::third, in_map<SwitchInMap>({1, 2, 3}, on)) == third);

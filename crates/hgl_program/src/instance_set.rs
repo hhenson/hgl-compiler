@@ -423,6 +423,43 @@ impl ConstKey {
     }
 }
 
+impl ConstantValue {
+    /// TYPE-8, EXPR-7: the projection supplies its own box even when
+    /// there is no conversion or required null read to mark it.
+    pub fn is_box_projection(&self) -> bool {
+        match self {
+            Self::Field(_, _, source) | Self::Entry(_, _, source) => source.boxed,
+            _ => false,
+        }
+    }
+
+    /// TYPE-8, TYPE-14: a comparison whose boxes depend on a declaration
+    /// can be named and evaluated even though its Boolean is still unknown.
+    pub fn boxed_comparison(
+        &self,
+        program: &Program,
+    ) -> Option<(hir::BinaryOperator, &Self, &Self)> {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let Self::Binary(op @ (Equal | NotEqual), left, right) = self else {
+            return None;
+        };
+        let operand = |value: &Self| match value {
+            Self::Boxed(..) | Self::BoxRead(..) | Self::Null => true,
+            value if value.is_box_projection() => true,
+            Self::Named {
+                module,
+                declaration,
+                ..
+            } => matches!(
+                program.modules[*module].details.get(*declaration),
+                Some(Detail::Constant(ty)) if ty.is_any_box()
+            ),
+            _ => false,
+        };
+        (operand(left) && operand(right)).then_some((*op, left, right))
+    }
+}
+
 /// The text of a constant in an instance's key. One held by its name, a
 /// struct or what a call computes (UNIT-13), or a field or an entry of one,
 /// is the declaration it is read from: "The constant has that one value wherever
@@ -431,29 +468,59 @@ impl ConstKey {
 /// it would of one (GEN-2). The instances of a service are not so: what
 /// serves each is chosen by its value (SVC-3b), so who compares those asks
 /// the analyser's `Program::arguments_may_be_one` too.
-fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
+pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
     let all = |values: &[ConstantValue]| {
-        values
+        let mut texts = values
             .iter()
             .map(|value| declared_text(program, value))
-            .collect::<Option<Vec<String>>>()
-            .map(|texts| texts.join(", "))
+            .collect::<Option<Vec<String>>>()?;
+        // UNIT-13: names can tie before qualification. Sort whole entries
+        // so each dictionary key stays with its value.
+        if matches!(value, ConstantValue::Set(..) | ConstantValue::Dict(..)) {
+            texts.sort_unstable();
+        }
+        Some(texts.join(", "))
     };
     match value {
+        ConstantValue::BoxRead(required, value) => {
+            let read = if *required { "any" } else { "any?" };
+            Some(format!("{read}({})", declared_text(program, value)?))
+        }
+        ConstantValue::Binary(..) => {
+            let (operator, left, right) = value.boxed_comparison(program)?;
+            let operation = if operator == hir::BinaryOperator::Equal {
+                "eq"
+            } else {
+                "ne"
+            };
+            Some(format!(
+                "{operation}({}, {})",
+                declared_text(program, left)?,
+                declared_text(program, right)?
+            ))
+        }
         // LEX-12: one with its offset left out is no compile-time constant.
         ConstantValue::Named {
             module,
             declaration,
             offset_left_out: false,
+            ..
         } => {
             let owner = &program.modules[*module];
             let declared = &owner.declarations[*declaration];
             // Two tests may each declare the name (TST-1).
             Some(owner.qualified_declaration_name(&declared.name, declared.test_owner))
         }
+        ConstantValue::Boxed(ty, value, _) => Some(format!(
+            "any<{}>({})",
+            canonical(program, ty)?,
+            declared_text(program, value)?
+        )),
         ConstantValue::Octets { read, .. } => declared_text(program, read),
-        ConstantValue::Field(of, name) => Some(format!("{}.{name}", declared_text(program, of)?)),
-        ConstantValue::Entry(of, key) => Some(format!(
+        ConstantValue::Field(of, name, _) => {
+            Some(format!("{}.{name}", declared_text(program, of)?))
+        }
+        ConstantValue::Entry(of, key, _) => Some(format!(
             "{}[{}]",
             declared_text(program, of)?,
             declared_text(program, key)?
@@ -461,6 +528,8 @@ fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
+        ConstantValue::Set(values, _) => Some(format!("set[{}]", all(values)?)),
+        ConstantValue::Dict(values, _) => Some(format!("dict[{}]", all(values)?)),
         value => value.key(),
     }
 }

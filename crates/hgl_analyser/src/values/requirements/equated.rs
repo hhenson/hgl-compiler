@@ -509,10 +509,12 @@ impl Typer<'_> {
         // It holds of the two zeros of an `f64`, which are two constants.
         fn zero(value: &ConstantValue) -> bool {
             match value {
+                ConstantValue::Boxed(_, value, _) => zero(value),
                 ConstantValue::Float(value) => *value == 0.0,
-                ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                    values.iter().any(zero)
-                }
+                ConstantValue::List(values)
+                | ConstantValue::Tuple(values)
+                | ConstantValue::Set(values, _)
+                | ConstantValue::Dict(values, _) => values.iter().any(zero),
                 _ => false,
             }
         }

@@ -18,12 +18,13 @@ analyser: partial
 
 analyser: partial
 
-- Compares what the rule names, where it is known, and reports the rule's codes.
+- Compares what the rule names, where known, and reports the rule's codes.
 - Agreed readings (#517). Public parameter names match, and generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
-- Order and grouping of plain conjuncts, operand order of an equality or inequality between generic parameters, and type order in a finite membership do not matter (GEN-3, GEN-8). Omitting or changing a restriction on either side is a mismatch.
-- An equality that can bind a value must also offer the same value: positive and negative zero differ (UNIT-13). Self-equality adds no restriction for types, `i64`, `bool`, `str` and `duration`; for `f64` it excludes NaN (GEN-3c.4). Other value domains await comparison.
-- Repeated candidate signatures with known equivalent constraints report `name.duplicate`. So does a second body completing a candidate that one in the same part is confirmed to complete.
-- Closed equalities use the requirement’s constant comparison, on evaluated operands. Dependent type operands compare by generic position where type identity is known. Repeated deferred conditions can match by written form and resolved references.
+- Plain conjuncts match in any order and grouping, equalities and inequalities between generic parameters in either operand order, and finite memberships in any type order (GEN-3, GEN-8).
+- Constant operands are evaluated before box conversion; against an `any` constant, a parameter is boxed by its declared type (TYPE-8). Numbers compare exactly, in lists and tuples too; nothing equals NaN (NUM-2, NUM-5, UNIT-13).
+- An equality that can bind a value must also offer the same value: positive and negative zero differ (UNIT-13). Self-equality adds no restriction for types, `i64`, `bool`, `str` and `duration` (GEN-3c.4). Other value domains await comparison.
+- Repeated candidates with known equivalent constraints report `name.duplicate`, as does a part's second body for a candidate its first is confirmed to complete.
+- Dependent type operands compare by generic position where type identity is known. Repeated deferred conditions can match by written form and resolved references.
 - Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs. Provider selection remains open (NATIVE-4).
 
 ## NATIVE-3

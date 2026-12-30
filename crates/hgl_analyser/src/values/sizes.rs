@@ -624,7 +624,7 @@ pub(super) fn applied_sizes(program: &Program, diagnostics: &mut Diagnostics) {
 }
 
 /// The fault of each struct application in `written`, by its own arguments.
-fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Diagnostic> {
+pub(super) fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Diagnostic> {
     let mut applications = Vec::new();
     applications_in(&written.ty, &mut applications);
     let faults = applications.into_iter().filter_map(|application| {
@@ -991,7 +991,12 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        crate::constant::unvalued_when_given(&size.value, &given, known) == Some(true)
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known);
+        // EXPR-9: braces in it that repeat a member or a key fail too.
+        matches!(
+            unvalued,
+            Some(crate::constant::Unvalued::Fails | crate::constant::Unvalued::Repeats(_))
+        )
     };
     let failure =
         |what: &str, size: &Constant| format!("evaluating {what}, `{}`, fails", size.text);
@@ -1136,6 +1141,8 @@ fn kind_words(value: &ConstantValue) -> Option<&'static str> {
         ConstantValue::Member(_) => "a member of an enum",
         ConstantValue::List(_) => "a list",
         ConstantValue::Tuple(_) => "a tuple",
+        ConstantValue::Set(_, _) | ConstantValue::StringSet(_) => "a set",
+        ConstantValue::Dict(_, _) => "a dictionary",
         _ => return None,
     })
 }

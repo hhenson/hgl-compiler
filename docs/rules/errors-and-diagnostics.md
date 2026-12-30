@@ -27,8 +27,9 @@ analyser: partial
   alongside the pack before checking the constraint (GEN-2b, GEN-7, GEN-10).
   A direct constructor reports `result.context_type` if an ordinary type
   parameter remains unconstrained.
-  An inferred type pack that needs the constructor to supply its entry type
-  remains unresolved at the call (`generic.unresolved`, GEN-8).
+  The payload of a direct constructor decides a type pack that its side
+  names, `ok((1, 2))` for a `result<tuple<...Ps>, str>` (GEN-2b). A pack on
+  the other side remains unresolved (`generic.unresolved`, GEN-8).
 - Left: when inference leaves a generic call unresolved, the call can still
   report `generic.unresolved` for contexts outside these direct arguments.
 
@@ -101,7 +102,6 @@ analyser: partial
 
 lowering: partial
 
-- Says where building a graph can fail before its nodes start, through the graphs it calls, and so which child is composed when it is selected (`hgl_lower::graphs`, `selection`).
 - Says of each value function which contextual reads in its `expect` lines and its body end it with its own error (`hgl_lower::code::Function::propagates`), and whether a false line does (`raises`, FN-20, #3782). Tested in the golden `functions` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
 
@@ -112,12 +112,10 @@ hgraph: partial
   raises the error at the HGL read.
 - Writes propagation in a `while` condition, an omitted callable default and a value
   expression block, as well as in an ordinary graph-building branch.
-- Composes a temporal child with fallible ordinary work when it is selected, so its
-  failure is raised in that phase and an unselected child never evaluates it (CTRL-2,
-  FN-9, #896). This includes `switch.unmatched` from a wiring-time switch (CTRL-6,
-  #1501). A pass-through or forwarding result is given a child-owned terminal.
-- A live map evaluates fallible ordinary work at member entry. An empty
-  collection with no members evaluates none (FN-9, MAP-7).
+- Evaluates the ordinary work of every temporal branch and mapped function in wiring,
+  so a failure there ends the run before its first cycle, also where no child is ever
+  made (FN-3, RUN-4, #2429). This includes `switch.unmatched` from an ordinary switch
+  (CTRL-6, #1501).
 - Left: not itemised; the target reports each form it does not write.
 
 hgl-rust: partial
@@ -155,6 +153,12 @@ lowering: partial
 - Wires a temporal error boundary and its two connections (`hgl_lower::wire`).
 - Finds the inputs the call may give to a reference input, so the boundary keeps
   their designations, and those it also projects (`hgl_lower::references`, #2105).
+- Finds the calls that may return a designation: a `ref` result, or a graph that
+  gives on one, its own parameter, a part of one or a temporal selection, also
+  through another capture. Where those are only the designations of arguments, it
+  says of which (#2111).
+- A temporal branch takes `.value` and `.error` of a capture around it as
+  connections of their own types (`hgl_lower::selection`, #2134).
 - Left: a `capture` of a call with no wiring, of an instance that is not written or of another form, and a read of a capture, are reported (`CAPTURE_CALL`, `CAPTURE_INSTANCE`, `CAPTURE_FORM`, `CAPTURE_READ`).
 
 hgraph: partial
@@ -173,9 +177,36 @@ hgraph: partial
   direct reads of the capture's fields.
 - The callable receives the arguments of its own call: an input it may give to a
   reference input crosses as `::hgraph::REF<S>`, with its designation, and also as
-  `S` where the call projects it. A `ref` result passed in is absent before its
+  `S` where the call projects it or gives it to an ordinary reader too (CTRL-13).
+  One the call may return crosses on both too, so
+  that `.value` has the ticks of the argument's own, a selection's sample among them
+  (CTRL-13, #2111). A `ref` result passed in is absent before its
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
+- `.value` is an output of the boundary's own. It takes the sample of a change of
+  branch inside the call (CTRL-13) and keeps its last value after the part stops
+  (ERR-8). Where the call may return a designation, a node beside it publishes that
+  one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
+  gives on one, an argument, a part of one or a temporal selection, also through
+  nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
+  An argument given on is a reference only where the caller gives one, such as a
+  `ref` result, a live element or a selection (`hglrt::designates_reference`). For
+  an ordinary argument a `ref` input takes the boundary's own output, which keeps
+  its value after the part stops (ERR-8).
+- An argument of which the call returns only a part, or one through a selection,
+  serves the call by one port. That is its value where it may have ticks of its own
+  (`hglrt::has_own_ticks`), and a part of it is designated through the same part of
+  the designation that crossed beside it (`hglrt::captured_argument`). An element at
+  a live index or key, of it or of `.value`, is designated by a second selection
+  from that designation, one for all readers of the element.
+- Left: in a branch or a `map`'s child, an argument that comes from around it counts
+  as an ordinary one where the call gives it on, so a reader that saves `.value`
+  there follows the capture.
+- Left: such an argument with ticks of its own that the call returns through a
+  selection is designated as the part's copy of it (#4108). A branch that gives
+  `.value` on gives the ordinary connection, so a reader that saves the branch's
+  result follows the capture. A designation of an endpoint made inside the part
+  ends with the part.
 - A list written in the graph, or a struct or tuple with a field rebound, crosses
   position by position, so the callable reads each position's own connection
   (EXPR-9, EXPR-15, #2246).
@@ -214,16 +245,19 @@ hgraph: partial
   tick unless restart is disabled. Two distinct live switch branches share
   one compiled graph so consecutive input ticks can each start a fresh part.
   A `ref` argument restarts the part on a new designation that wakes an
-  active reference input. An ordinary argument restarts it on value ticks
+  active reference input. An ordinary argument restarts it on value ticks, not
+  on a move of the designation beside it (#2111)
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
-  too, including one named by a deferred map callback (SVC-4).
+  too, including one that a map callback reads (SVC-4).
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
   the part, including in a branch selected during that cycle (ERR-8.6).
-  The capture samples fixture covers direct, graph and
-  nested calls, held and simultaneous publications, and window arrivals.
+  A first attempt samples the same way where its branch is selected while an
+  input holds a value, with its inner captures (#3962) and the `.value` of a
+  call that gives such an argument straight back. Tested by the capture
+  samples fixture.
 - The caller supplies its designation as data across both boundaries. The
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
@@ -236,8 +270,8 @@ hgraph: partial
   The replacement assertions in `hgl_cli/tests/fixtures/probe.captured_function.hgl`
   run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
-  with no cycles. Deferred construction and HGL start and stop failures escape
-  enclosing boundaries with their raise sites (ERR-17). Host exceptions
+  with no cycles. No capture sees a failure in wiring (RUN-4). HGL start and stop failures
+  escape enclosing boundaries with their raise sites (ERR-17). Host exceptions
   remain #2079.
 - An input reader that missed an evaluation can still observe the loss of
   a published empty list when it grows to vacant positions (TIME-3, END-7, #2982).
@@ -483,6 +517,9 @@ hgraph: partial
 - ERR-4, FN-3: calls whose configurations hold the same errors, their
   contexts and places included, share a node. Errors that differ only there
   keep two. Tested by `demo.configurations` and `sources_tests`.
+- ERR-4, FN-3: constant connections compare error provenance when sharing
+  nodes, including errors in tuples, fixed lists and nested structs. Tested
+  by `demo.constant_connections` and `sources_tests`.
 - Left: user native temporal functions are unsupported by this target.
   Cross-target coverage still depends on the other targets.
 
