@@ -203,6 +203,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "hgl_program/lookup.rs",
     // Slice 6: instance reads.
     "values/tables.rs",
+    "values/instance_checks.rs",
     "values/instance_requests.rs",
     "obligations.rs",
     "instance.rs",
@@ -436,6 +437,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
+    ("values/instance_checks.rs", 0),
     ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),

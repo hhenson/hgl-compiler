@@ -1,0 +1,54 @@
+//! Checks instances after the analyser types the program's bodies.
+//! Layer 14 in `docs/architecture/analyser-layers.md`.
+
+use hgl_diagnostics::Diagnostics;
+
+use crate::Program;
+use crate::const_inputs;
+use crate::store_keys::KeyUses;
+
+use super::{application_views, forwarded_packs, operator_defaults, requirements, sizes};
+
+/// Collects const demands, checks instances and applications, and returns
+/// the store key uses found in instances for the whole-program key check.
+pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> KeyUses {
+    let (
+        const_demands,
+        runtime_store_keys,
+        generic_store_bodies,
+        generic_payload_bodies,
+        changing_store_slots,
+    ) = const_inputs::demands(program);
+    program.set_const_demands(
+        const_demands,
+        runtime_store_keys,
+        generic_store_bodies,
+        generic_payload_bodies,
+        changing_store_slots,
+    );
+    let source = requirements::independent_source_bodies(program);
+    let read = diagnostics.len();
+    let mut instance_calls = operator_defaults::check(program, &source, diagnostics);
+    let mut store_keys = KeyUses::default();
+    forwarded_packs::check_instances(
+        program,
+        &mut instance_calls,
+        &source,
+        &mut store_keys,
+        diagnostics,
+    );
+    requirements::instances_hold(
+        program,
+        instance_calls,
+        &source,
+        Some(&mut store_keys),
+        read,
+        diagnostics,
+    );
+    requirements::check_constant_calls(program, &source, diagnostics);
+    application_views::check(program, diagnostics);
+    // TYPE-10, TYPE-11: the sizes each struct application written in a
+    // type gives the struct's lists and windows.
+    sizes::applied_sizes(program, diagnostics);
+    store_keys
+}
