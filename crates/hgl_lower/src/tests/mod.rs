@@ -97,6 +97,7 @@ const PASSES: usize = 128;
 /// Limits that no small fixture reaches (GEN-2).
 const LIMITS: CallableLimits = CallableLimits {
     size: 128,
+    total: usize::MAX,
     depth: 16,
     growth: 16,
 };

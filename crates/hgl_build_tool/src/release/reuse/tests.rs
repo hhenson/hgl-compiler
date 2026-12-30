@@ -6,6 +6,9 @@ use super::*;
 
 struct Responses {
     run: Value,
+    newer: Option<Value>,
+    unavailable: Option<&'static str>,
+    trees: BTreeMap<&'static str, String>,
     jobs: Vec<Value>,
     artifacts: Vec<Value>,
 }
@@ -15,6 +18,9 @@ impl Default for Responses {
         Self {
             run: json!({ "id": 2, "head_sha": "same", "head_branch": "main", "event": "push",
                 "status": "in_progress", "run_attempt": 3 }),
+            newer: None,
+            unavailable: None,
+            trees: BTreeMap::new(),
             jobs: REQUIRED
                 .into_iter()
                 .map(|name| json!({ "name": name, "conclusion": "success" }))
@@ -28,31 +34,52 @@ impl Default for Responses {
 }
 
 impl Responses {
-    fn verified_run(&self) -> Option<(u64, u64, u64)> {
-        verified_run("test/project", "same", "1", |endpoint, key, fields| {
-            assert_eq!(fields.last(), Some(&("per_page", "100")));
-            let relative = endpoint
-                .strip_prefix("repos/test/project/actions/")
-                .unwrap();
-            Ok(match (relative, key) {
-                ("workflows/release.yml/runs", "workflow_runs") => {
-                    assert_eq!(
-                        fields,
-                        [
-                            ("branch", "main"),
-                            ("event", "push"),
-                            ("head_sha", "same"),
-                            ("per_page", "100")
-                        ]
-                    );
-                    vec![self.run.clone()]
+    fn verified_run(&self) -> Option<String> {
+        verified_run(
+            "test/project",
+            "same",
+            "1",
+            |endpoint, key, fields| {
+                assert_eq!(fields.last(), Some(&("per_page", "100")));
+                let relative = endpoint
+                    .strip_prefix("repos/test/project/actions/")
+                    .unwrap();
+                Ok(match (relative, key) {
+                    ("workflows/release.yml/runs", "workflow_runs") => {
+                        assert_eq!(fields[..2], [("branch", "main"), ("event", "push")]);
+                        match fields[2] {
+                            ("head_sha", "same") if self.run["head_sha"] != "same" => {
+                                return Ok(vec![]);
+                            }
+                            ("head_sha", "same") | ("status", "success") => {}
+                            _ => panic!("unexpected filter"),
+                        }
+                        let mut runs = Vec::new();
+                        if let Some(newer) = &self.newer {
+                            runs.push(newer.clone());
+                        }
+                        runs.push(self.run.clone());
+                        runs
+                    }
+                    ("runs/2/attempts/3/jobs", "jobs") => self.jobs.clone(),
+                    ("runs/2/artifacts", "artifacts") => self.artifacts.clone(),
+                    _ => panic!("unexpected list: {endpoint}/{key}"),
+                })
+            },
+            |repository, commit| {
+                assert_eq!(repository, "test/project");
+                assert_ne!(
+                    self.run["head_sha"], "same",
+                    "exact reuse needs no tree lookup"
+                );
+                if self.unavailable == Some(commit) {
+                    return Err("commit unavailable".into());
                 }
-                ("runs/2/attempts/3/jobs", "jobs") => self.jobs.clone(),
-                ("runs/2/artifacts", "artifacts") => self.artifacts.clone(),
-                _ => panic!("unexpected list: {endpoint}/{key}"),
-            })
-        })
+                Ok(self.trees.get(commit).cloned())
+            },
+        )
         .unwrap()
+        .map(|run| run.outputs("same"))
     }
 }
 
@@ -68,9 +95,73 @@ fn workspace_test_does_not_gate_verification_reuse() {
         fixture
             .jobs
             .push(json!({ "name": "hgraph-macos", "conclusion": outcome }));
-        assert_eq!(fixture.verified_run(), Some((2, 10, 11)));
+        assert_eq!(
+            fixture.verified_run().unwrap(),
+            "run-id=2\nartifact-id=10\nlinux-artifact-id=11\ntag-commit=same\nbuild-commit=same"
+        );
         fixture.jobs.pop();
     }
+}
+
+#[test]
+fn the_tree_must_belong_to_the_requested_commit() {
+    let sha = "a".repeat(40);
+    let mut object = json!({ "sha": "merge", "tree": { "sha": sha } });
+    assert_eq!(root_tree(&object, "merge"), Some(sha));
+    assert_eq!(root_tree(&object, "other"), None);
+    for invalid in [Value::Null, json!(""), json!("z".repeat(40))] {
+        object["tree"]["sha"] = invalid;
+        assert_eq!(root_tree(&object, "merge"), None);
+    }
+}
+
+#[test]
+fn a_successful_main_merge_can_supply_the_tag_bundles() {
+    let mut fixture = Responses::default();
+    fixture.run["head_sha"] = json!("merge");
+    fixture.run["status"] = json!("completed");
+    fixture.run["conclusion"] = json!("success");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.trees.insert("same", "tree".into());
+    assert_eq!(fixture.verified_run(), None);
+    fixture.trees.insert("merge", "changed-submodule".into());
+    assert_eq!(fixture.verified_run(), None);
+    fixture.trees.insert("merge", "tree".into());
+    assert_eq!(
+        fixture.verified_run().unwrap(),
+        "run-id=2\nartifact-id=10\nlinux-artifact-id=11\ntag-commit=same\nbuild-commit=merge"
+    );
+
+    fixture.run["conclusion"] = json!("failure");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.run["conclusion"] = json!("success");
+    fixture.run["status"] = json!("in_progress");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.run["status"] = json!("completed");
+    fixture.jobs[0]["conclusion"] = json!("failure");
+    assert_eq!(fixture.verified_run(), None);
+    fixture.jobs[0]["conclusion"] = json!("success");
+    fixture.artifacts[0]["expired"] = json!(true);
+    assert_eq!(fixture.verified_run(), None);
+}
+
+#[test]
+fn a_failed_lookup_skips_the_candidate_or_falls_back_to_a_fresh_build() {
+    let mut fixture = Responses::default();
+    fixture.run["head_sha"] = json!("merge");
+    fixture.run["status"] = json!("completed");
+    fixture.run["conclusion"] = json!("success");
+    fixture.trees.insert("same", "tree".into());
+    fixture.trees.insert("merge", "tree".into());
+    let mut newer = fixture.run.clone();
+    newer["id"] = json!(3);
+    newer["head_sha"] = json!("newer");
+    fixture.newer = Some(newer);
+    fixture.unavailable = Some("newer");
+    assert!(fixture.verified_run().unwrap().starts_with("run-id=2\n"));
+
+    fixture.unavailable = Some("same");
+    assert_eq!(fixture.verified_run(), None);
 }
 
 #[test]

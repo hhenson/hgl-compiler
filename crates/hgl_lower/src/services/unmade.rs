@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Node, Stmt, walk_statement_nodes_at};
 use hgl_analyser::monomorphise::Missing;
-use hgl_analyser::{Phase, Program};
+use hgl_analyser::{CallableLimit, Phase, Program};
 use hgl_diagnostics::Location;
 
 use super::bodies::{Bodies, Id};
@@ -49,7 +49,7 @@ pub enum WhyUnmade {
     /// An argument that tells its instance from another is not worked out.
     Argument,
     /// The target's limits declined it (FN-17).
-    Limits,
+    Limits(CallableLimit),
     /// It is past the instances the compiler follows (GEN-13).
     Followed,
     /// No body is available for a program-specific choice (GEN-39c, GEN-40).
@@ -60,7 +60,7 @@ impl From<Missing> for WhyUnmade {
     fn from(missing: Missing) -> Self {
         match missing {
             Missing::Argument => WhyUnmade::Argument,
-            Missing::Limit(_) => WhyUnmade::Limits,
+            Missing::Limit(limit) => WhyUnmade::Limits(limit),
             Missing::Followed => WhyUnmade::Followed,
         }
     }

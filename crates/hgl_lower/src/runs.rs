@@ -721,6 +721,8 @@ pub struct Replayed {
     pub replay: Result<CoreCall, Unwritten>,
     /// What is replayed.
     pub trace: Trace,
+    /// TYPE-14: wrap each recorded delta for a nullable replay input.
+    pub nullable_widening: bool,
 }
 
 /// The trace a `replay` is given.
@@ -1055,11 +1057,17 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 value: held(&argument.value),
             }),
         };
+        let nullable_widening = matches!(trace, Trace::Value(_))
+            && matches!(
+                (ty, argument.value.ty.trace_payload()),
+                (Type::Nullable(payload), Some(actual)) if **payload == actual
+            );
         given.push(Given::Replayed(Replayed {
             at,
             ty: ty.clone(),
             replay: core(site, "replay", ty, at),
             trace,
+            nullable_widening,
         }));
         if temporal {
             positions.push(position);
