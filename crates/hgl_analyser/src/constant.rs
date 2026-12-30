@@ -1007,9 +1007,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             Err(Fault::NotConstant) => computed::call(at, scope),
             read => read,
         },
-        WrittenForm::PackKeyMembership if !scope.type_packs.is_empty() => {
-            pack_key_membership(at, scope)
-        }
+        WrittenForm::PackKeyMembership => pack_key_membership(at, scope),
         WrittenForm::Unary => unary(at, expected, scope),
         WrittenForm::Binary => binary(at, expected, scope),
         WrittenForm::Sequence => sequence(at, expected, scope),
@@ -1310,22 +1308,44 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let Binding::Local { at: declared, .. } = binding else {
         return Err(Fault::NotConstant);
     };
-    let (_, pack) = scope
-        .type_packs
-        .iter()
-        .find(|(each, _)| each == declared)
-        .ok_or(Fault::NotConstant)?;
-    let key = name(key, scope)?;
-    if pack.forwarded_from.is_some()
-        || pack.infer_from_arguments
-        || !matches!(key.value, ConstantValue::Int(_) | ConstantValue::Str(_))
+    let given = scope.type_packs.iter().find(|(each, _)| each == declared);
+    if given.is_none()
+        && !crate::constant_terms::generic_forms(at.body)
+            .iter()
+            .any(|(_, name, form)| {
+                matches!(form, crate::constant_terms::Form::Pack(..))
+                    && Location::new(scope.file, name.span) == *declared
+            })
     {
-        return Ok(Typed::unevaluated(Some(Type::Scalar(Scalar::Bool))));
+        return Err(Fault::NotConstant);
     }
-    Ok(Typed::scalar(
-        ConstantValue::Bool(pack.member(&key.value).is_some()),
-        Scalar::Bool,
-    ))
+    let read = name(key, scope)?;
+    let pass_key = is_pack_key(key, scope);
+    if !read.ty().map_or(pass_key, |ty| {
+        matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+    }) {
+        // Leave the key diagnostic to the expression checker.
+        return Err(Fault::NotConstant);
+    }
+    let key = read.value;
+    let value = given
+        .and_then(|(_, pack)| known_pack_membership(pack, &key))
+        .unwrap_or_else(|| ConstantValue::PackKeyMembership {
+            pack: *declared,
+            key: Box::new(key),
+        });
+    Ok(Typed::scalar(value, Scalar::Bool))
+}
+
+/// The GEN-17 predicate's value once both the keys and the tested key are known.
+pub(crate) fn known_pack_membership(
+    pack: &TypePackArgument,
+    key: &ConstantValue,
+) -> Option<ConstantValue> {
+    (pack.forwarded_from.is_none()
+        && !pack.infer_from_arguments
+        && matches!(key, ConstantValue::Int(_) | ConstantValue::Str(_)))
+    .then(|| ConstantValue::Bool(pack.member(key).is_some()))
 }
 
 /// A name: a generic value parameter, or a constant of a module. A
@@ -2111,6 +2131,7 @@ pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<
 /// constant. `None` where the constant does not say.
 pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Type> {
     Some(match value {
+        ConstantValue::PackKeyMembership { .. } => Type::Scalar(Scalar::Bool),
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
         ConstantValue::Tuple(values) => Type::Tuple(
             values
@@ -3023,6 +3044,32 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
     }
 }
 
+/// TYPE-8: compare the contained types where either operand is boxed.
+pub(crate) fn box_contents_agree(left: &Typed, right: &Typed) -> Option<bool> {
+    if !left.is_box() && !right.is_box() {
+        return Some(true);
+    }
+    let required = Type::Scalar(Scalar::Any);
+    let place = [left.ty(), right.ty()]
+        .into_iter()
+        .flatten()
+        .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
+        .unwrap_or(&required);
+    let a = left.contained_at(place);
+    let b = right.contained_at(place);
+    let known = |read: &Typed, contained: &Option<String>| match contained {
+        Some(contained) => names_contents(contained),
+        None => matches!(read.value, ConstantValue::Null),
+    };
+    if known(left, &a) && known(right, &b) {
+        Some(a == b)
+    } else {
+        // One box is equal to itself, whatever it holds. Two that are
+        // written alike need not be one: their values say no type.
+        (names_one(&left.value) && left.value.same(&right.value) == Some(true)).then_some(true)
+    }
+}
+
 /// The operands of `==` or `!=`, each written at its node, as the values
 /// the operation compares. What it comes to instead where their kinds
 /// settle it, or where no `==` takes the two.
@@ -3057,31 +3104,15 @@ fn equated(
     }
     // TYPE-8: comparing the unboxed constants alone would equate
     // distinct nullable types and apply mixed numeric comparison.
-    if left.is_box() || right.is_box() {
-        let required = Type::Scalar(Scalar::Any);
-        let place = [left.ty(), right.ty()]
-            .into_iter()
-            .flatten()
-            .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
-            .unwrap_or(&required);
-        let a = left.contained_at(place);
-        let b = right.contained_at(place);
-        let known = |read: &Typed, contained: &Option<String>| match contained {
-            Some(contained) => names_contents(contained),
-            None => matches!(read.value, ConstantValue::Null),
-        };
-        if !known(&left, &a) || !known(&right, &b) {
-            // One box is equal to itself, whatever it holds. Two that are
-            // written alike need not be one: their values say no type.
-            if !names_one(&left.value) || left.value.same(&right.value) != Some(true) {
-                return Err(untyped());
-            }
-        } else if a != b {
+    match box_contents_agree(&left, &right) {
+        Some(true) => {}
+        Some(false) => {
             return Err(Box::new(Typed::scalar(
                 ConstantValue::Bool(operator == BinaryOperator::NotEqual),
                 Scalar::Bool,
             )));
         }
+        None => return Err(untyped()),
     }
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's
@@ -3092,6 +3123,36 @@ fn equated(
         return Err(untyped());
     }
     Ok((left, right))
+}
+
+/// GEN-3: the generic bindings a written expression reads.
+pub(crate) fn generic_reads(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+) -> impl Iterator<Item = Location> + '_ {
+    let body = program.body_tree.owner(owner);
+    walk::references(body, used).filter_map(move |used| match program.binding_of(owner, used) {
+        Some(Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        }) => Some(*at),
+        _ => None,
+    })
+}
+
+/// GEN-6e, GEN-6f: a standalone candidate comparison selects a
+/// candidate without supplying an omitted option.
+pub(crate) fn value_offer_eligible(
+    program: &Program,
+    kind: DeclarationKind,
+    operand: (OwnerId, Use),
+    has_keys: bool,
+    is_own: impl FnMut(Location) -> bool,
+) -> bool {
+    has_keys
+        || (kind.candidate().is_none()
+            && !matches!(kind, DeclarationKind::NativeCandidateImplementation(_)))
+        || generic_reads(program, operand).any(is_own)
 }
 
 /// Whether `contained`, which [`Typed::contained_at`] gives, says what the box
@@ -3134,6 +3195,70 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     }
 }
 
+/// GEN-3: evaluate a Boolean connective. A missing operand is distinct
+/// from a written operand whose truth is still unknown.
+pub(crate) fn requirement_connective(
+    predicate: Predicate,
+    mut operand: impl FnMut(Operand) -> Option<Option<bool>>,
+) -> Option<bool> {
+    let both = match predicate {
+        Predicate::Not => return operand(Operand::Sole)?.map(|held| !held),
+        Predicate::And => true,
+        Predicate::Or => false,
+        _ => return None,
+    };
+    let left = operand(Operand::Left)?;
+    if left == Some(!both) {
+        return left;
+    }
+    let right = operand(Operand::Right)?;
+    if right == Some(!both) {
+        return right;
+    }
+    left.zip(right).map(|_| both)
+}
+
+/// GEN-3: evaluate a closed Boolean requirement without treating its
+/// predicate nodes as ordinary value expressions.
+pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<bool> {
+    let node = at(scope.program, used).ok()?;
+    let node = node.to(Use {
+        term: node.used.term,
+        at: node.body.term_site(node.used.term),
+    });
+    let child = |slot| Some((node.owner, operand(node, slot)?.value));
+    match node.term() {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(predicate)),
+            ..
+        } => match predicate {
+            Predicate::Not | Predicate::And | Predicate::Or => {
+                requirement_connective(*predicate, |slot| {
+                    child(slot).map(|used| closed_requirement(used, scope))
+                })
+            }
+            Predicate::Equal | Predicate::NotEqual => {
+                let left = child(Operand::Left)?;
+                let right = child(Operand::Right)?;
+                let left = (left.0, walk::ungrouped(node.body, left.1));
+                let right = (right.0, walk::ungrouped(node.body, right.1));
+                Some(equal(left, right, scope)? == (*predicate == Predicate::Equal))
+            }
+            _ => None,
+        },
+        _ => match read(
+            (node.owner, node.used),
+            Some(&Type::Scalar(Scalar::Bool)),
+            scope,
+        )
+        .ok()?
+        {
+            ConstantValue::Bool(value) => Some(value),
+            _ => None,
+        },
+    }
+}
+
 /// True where `left op right` of these values has no value because it
 /// fails when it is evaluated, and not because this reader does not
 /// work it out: an `i64` result outside the `i64`s (NUM-2: "An
@@ -3141,7 +3266,7 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
 /// of two `i64`, two durations or a duration by a number under the
 /// default `.fail` (NUM-12), a duration outside its range or scaled by
 /// a NaN or an infinity (OPS-10), and a tenor sum of two forms (TEN-2).
-fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
+pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
     matches!(
@@ -3387,6 +3512,7 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
         (
             _,
             V::Parameter { .. }
+            | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
             | V::Unary(..)
@@ -3426,6 +3552,7 @@ pub(crate) fn combined(
     fn needs_evaluation(value: &ConstantValue) -> bool {
         match value {
             V::Parameter { .. }
+            | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
             | V::Unary(..)
@@ -3867,6 +3994,7 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
+        | ConstantValue::PackKeyMembership { key: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => part(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
@@ -4050,6 +4178,40 @@ pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -
     read.substituted(&|_| None)
 }
 
+/// Read a projected boolean dictionary lookup and any operation over it.
+/// GEN-17 can supply the boolean key only after pack projection.
+pub(crate) fn fold_projected_entries(
+    value: &ConstantValue,
+    program: &Program,
+) -> Option<ConstantValue> {
+    fn has_boolean_index(value: &ConstantValue) -> bool {
+        match value {
+            ConstantValue::Entry(base, key) => {
+                matches!(**key, ConstantValue::Bool(_))
+                    || has_boolean_index(base)
+                    || has_boolean_index(key)
+            }
+            ConstantValue::Field(base, _)
+            | ConstantValue::Unary(_, base)
+            | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
+            ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
+                has_boolean_index(left) || has_boolean_index(right)
+            }
+            _ => false,
+        }
+    }
+    (has_boolean_index(value)
+        && contains_query(value, &|part| matches!(part, ConstantValue::Named { .. })))
+    .then(|| {
+        let value = parts::read_out(value, program, &Constants::default());
+        if fails_when_given(&value, &|_| None) {
+            value
+        } else {
+            value.substituted(&|_| None)
+        }
+    })
+}
+
 /// Whether `value`, with what `given` gives each generic value parameter in
 /// it, has no value: `Some(true)` where evaluating it fails (ERR-9), and
 /// `Some(false)` where this compiler does not work it out. A part it reads of
@@ -4227,8 +4389,9 @@ impl ConstantValue {
         self.substituted_with_types(given, &Clone::clone)
     }
 
-    /// Evaluate the constant after placing both ordinary generic values
-    /// and Type-valued descriptors, including those inside aggregates.
+    /// Evaluate the constant after placing ordinary generic values,
+    /// type descriptors, and pack-key predicates, including those inside
+    /// aggregates.
     pub(crate) fn substituted_with_types(
         &self,
         given: &dyn Fn(Location) -> Option<ConstantValue>,
@@ -4252,6 +4415,12 @@ impl ConstantValue {
         match self {
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
+            ConstantValue::PackKeyMembership { pack, key } => {
+                descriptor(&ConstantValue::PackKeyMembership {
+                    pack: *pack,
+                    key: Box::new(part(key)),
+                })
+            }
             ConstantValue::Unary(operator, operand) => {
                 let operand = part(operand);
                 let value = negated_or_not(*operator, &operand);

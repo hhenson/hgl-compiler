@@ -14,7 +14,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use common::{fixture, hgl, text};
 
@@ -104,7 +103,7 @@ fn rejected_source_reports_each_error_and_exits_one() {
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_malformed_temporal_literal_is_reported_once() {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("literals");
+    let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR").join("literals");
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("malformed-date.hgl");
     // LEX-18 rejects the first token as malformed. LEX-11 still checks the
@@ -138,7 +137,7 @@ fn a_tenor_is_printed_with_the_counts_it_denotes() {
     // LEX-28: "the literal denotes a count of months and a count of
     // days, or a count of business days". A tenor that breaks the rule
     // is one rejection, `tenor.invalid`.
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tenor");
+    let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR").join("tenor");
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("tenor.hgl");
     fs::write(
@@ -179,7 +178,7 @@ fn a_tenor_is_printed_with_the_counts_it_denotes() {
 fn source_that_is_not_utf8_is_rejected_not_unreadable() {
     // LEX-16: the bytes are source the language rejects, so the exit
     // status is 1, with one diagnostic at the first offending byte.
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("encoding");
+    let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR").join("encoding");
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("latin1.hgl");
     // `caf\xe9` is "café" in Latin-1: 0xE9 begins no UTF-8 character here.
@@ -212,7 +211,7 @@ fn source_that_is_not_utf8_is_rejected_not_unreadable() {
 #[test]
 fn a_leading_byte_order_mark_is_ignored() {
     // LEX-16: positions count from the first character after it.
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("encoding");
+    let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR").join("encoding");
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("marked.hgl");
     fs::write(&path, b"\xef\xbb\xbflet a = 1\n").unwrap();
@@ -235,7 +234,7 @@ fn every_line_break_form_gives_the_same_report() {
         .replace("\r\n", "\n");
 
     // Cargo gives integration tests a scratch directory under `target/`.
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("line-breaks");
+    let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR").join("line-breaks");
     fs::create_dir_all(&directory).unwrap();
 
     // Runs `hgl tokens` on the fixture rewritten with `line_break`. Returns
@@ -299,7 +298,7 @@ fn a_closed_pipe_preserves_the_exit_status() {
     let closed = |args: &[&str], status| {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .args(args)
             .env(common::PROGRESS, "off")
             .stdout(writer)

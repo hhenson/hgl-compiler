@@ -52,14 +52,17 @@ impl<'p> EqualityLookup<'p> {
         }
     }
 
-    /// OPS-2, OPS-12: whether two values select a program equality
-    /// candidate, directly or through core's `compare_` default.
-    pub fn has_declared_equality(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+    /// OPS-2, OPS-12, GEN-5: only a core selection permits ordinary
+    /// equality. A tie cannot fall back to structural equality either.
+    pub fn needs_equality_check(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+        let needs_check = |program| {
+            matches!(
+                part_equality(program, ty, scope),
+                PartEquality::Declared(_) | PartEquality::Unselected
+            )
+        };
         if self.program.equality(ty, scope).is_some() {
-            return matches!(
-                part_equality(self.program, ty, scope),
-                PartEquality::Declared(_)
-            );
+            return needs_check(self.program);
         }
         let Some((module, declaration)) = complement(self.program) else {
             return false;
@@ -82,10 +85,7 @@ impl<'p> EqualityLookup<'p> {
                 readers.scoped_reader(&unit.declarations[declaration], scope, &mut diagnostics);
             typer.note_equality(ty.clone());
         }
-        matches!(
-            part_equality(isolated, ty, scope),
-            PartEquality::Declared(_)
-        )
+        isolated.equality(ty, scope).is_some() && needs_check(isolated)
     }
 }
 
@@ -428,10 +428,10 @@ impl Typer<'_> {
                 // one no candidate takes: the equality that reached it
                 // keeps growing.
                 PartEquality::Unselected
-                    if !walk.active.is_empty()
+                    if !walk.path.active.is_empty()
                         && program.equality_past_size(&part, self.env.test_candidates) =>
                 {
-                    walk.past = walk.active.last().map(|(callee, _)| *callee);
+                    walk.past = walk.path.active.last().map(|(callee, _)| *callee);
                     return;
                 }
                 PartEquality::Unselected if whole(&part) && !walk.found.contains(&part) => {
@@ -451,8 +451,7 @@ impl Typer<'_> {
                     ..
                 }) => {
                     let callee = (module, declaration);
-                    let weight = crate::declared::weight(&part);
-                    if walk.keeps_growing(callee, weight) {
+                    if !walk.path.enter(callee, &part) {
                         walk.past = Some(callee);
                         return;
                     }
@@ -461,11 +460,10 @@ impl Typer<'_> {
                     } else {
                         self.pack_answers(callee, &generics, &type_packs)
                     };
-                    walk.active.push((callee, weight));
                     for compared in self.structural_roots(&answers) {
                         self.unselected_parts(&compared, walk);
                     }
-                    walk.active.pop();
+                    walk.path.active.pop();
                 }
                 _ => {}
             }
@@ -542,9 +540,8 @@ struct PartWalk {
     seen: Vec<Type>,
     /// The parts found with no one `==`, each once.
     found: Vec<Type>,
-    /// The declared equalities the walk is within, each as its declaration
-    /// and the weight of the part that reached it (GEN-13d).
-    active: Vec<((usize, usize), usize)>,
+    /// The declared equalities the walk is within (GEN-13d).
+    path: EqualityPath,
     /// The declared equality the walk went past the bound in, if any.
     past: Option<(usize, usize)>,
 }
@@ -555,7 +552,25 @@ struct PartWalk {
 /// repeats, so only one that keeps growing goes on.
 pub(super) const GROWING: usize = 8;
 
-impl PartWalk {
+/// GEN-13d: bounds on the current path through equality requirements
+/// or through the concrete descendants compared by an abstract type.
+#[derive(Clone, Default)]
+pub struct EqualityPath {
+    active: Vec<((usize, usize), usize)>,
+}
+
+impl EqualityPath {
+    /// Enter an application on this path if it stays within the bounds.
+    /// Clone the path for siblings so independent applications do not count.
+    pub fn enter(&mut self, owner: (usize, usize), ty: &Type) -> bool {
+        let weight = crate::declared::weight(ty);
+        if self.keeps_growing(owner, weight) {
+            return false;
+        }
+        self.active.push((owner, weight));
+        true
+    }
+
     /// True where reaching `callee` through a part of `weight` is past a
     /// bound (GEN-13d): the part is heavier than a type may be, `callee`
     /// is walked into [`REQUIRING`] times at once, or the last

@@ -1501,7 +1501,8 @@ impl MakingCall {
         self.at
     }
 
-    pub(in crate::values) fn new(
+    /// The call at `at`, with the instance of `callee` it makes.
+    pub(crate) fn new(
         program: &Program,
         callee: (usize, usize),
         generics: &[Argument],
@@ -1739,7 +1740,7 @@ fn written_type_reports(
 ) -> Diagnostics {
     let mut reports = Diagnostics::new();
     let (slotted, _) = made_arguments(&program.modules[made.callee.0].details[made.callee.1], made);
-    values::sizes::instance_sizes(program, made.callee, &slotted, &mut reports);
+    values::sizes::instance_sizes(program, made.callee, &slotted, &project, &mut reports);
     if !reports.has_errors() {
         values::instance_types::instance_types(
             program,

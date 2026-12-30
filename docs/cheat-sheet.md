@@ -57,7 +57,7 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | Declare | Call | Adaptor reads; assigns | Rule |
 | --- | --- | --- | --- |
 | `export feed`<br>`fee() -> i64` | `fee()` (a file-level declaration can continue across one line break after `feed`) | nothing; `fee = 5` | [SVC-4][svc] |
-| `export subscribe price(symbol: str) -> i64` | `price(symbol)` | `price.keys`; by key | [SVC-5][svc] |
+| `export subscribe price(symbol: str) -> i64` | `price(symbol)` | `price.keys` supplies keys one step later when a service output depends on them. The selected wiring decides | [SVC-5][svc], [SVC-23][svc] |
 | `export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>` | `approve(cost)`: a `response`, its `.request` and its `.outcome`, a `result` | `approve.requests`; a dictionary of results | [SVC-6][svc], [SVC-7][svc] |
 | `export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>` | `place(order)`: a struct is sent whole, as an `atomic` | `place.requests`; a dictionary of results | [SVC-42][svc], [TYPE-9][types] |
 | `export publish audit(event: Event)` | `audit(event)`, which gives nothing | `audit.event`, a dictionary by client; nothing | [SVC-9][svc] |
@@ -208,7 +208,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 | `for size in sizes { total += size }` | In value code, each member of a list or a set | [CTRL-12][ctrl] |
 | `for name, size in book { total += size }` | Of a dictionary, its key and value | [CTRL-12][ctrl] |
 | `for name in row { if T is i64 && name == "bid" { return row.bid } }` | The field name is constant in each pass. The instance checks only the branch selected for that field. | [CTRL-15][ctrl], [CTRL-16][ctrl], [GEN-7j][gen] |
-| `[for name in row: name]`, `[for name, value in row: value]` | A list in field order. Every pass must give the same entry type. | [EXPR-17][expr], [CTRL-12][ctrl] |
+| `[for name in row: name]`, `[for name, value in row: value]` | A list in field order. Every pass must give the same entry type. An empty struct needs a list context. A struct connection gives a fixed-size list. | [EXPR-17][expr], [EXPR-9][expr], [TYPE-10][types] |
+| `each T in field_types(S) { each F in field_types(T) { F != bytes } }` | A helper called on each field can rely on its own fields excluding `bytes`. | [GEN-10][gen], [GEN-7][gen] |
 | `for name in row { if name == Key { return row.bid } }` | Where `Key` is a generic value parameter of type `str`, the instance compares it with each field name and checks the selected branch. | [CTRL-16][ctrl], [GEN-7j][gen] |
 | `for k in arg_keys(Ps) { total += position<k>() }` | Each positional pack key is a constant `i64` that can supply a generic value argument. | [CTRL-16][ctrl], [GEN-8][gen], [GEN-17][gen] |
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
@@ -295,7 +296,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `err(error(message: "negative input", code: "lots.negative"))` | The failure of one. By itself it stops nothing | none | [ERR-2][err], [ERR-4][err] |
 | `is_err(seen.value)` | Whether it is a failure; `is_ok` is the other | none | [ERR-3][err] |
 | `let checked_value: i64 = checked(value, value)` | How a failure is raised: an `err` taken where its value is expected. There is no `raise` to write | `raise` | [ERR-5][err], [ERR-15][err] |
-| `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code | an `if` and a `raise` | [FN-20][fn] |
+| `expect lots > 0 raises "lots.negative"` | A check of each call, before the body, that raises this code. A call whose constants make it false is refused with the code where it is compiled | an `if` and a `raise` | [FN-20][fn] |
 | `errors { "lots.negative" }` | Declare a module's own codes here. Use `"impl.unmatched"`, `"graph.instance_limit"`, `"struct.unknown"` and `"mesh.circle"` directly in `error(...)`. Declaring any of them gives `name/error_code.duplicate` | none | [ERR-16][err], [GEN-42][gen], [TIME-9a][time], [MESH-10][mesh] |
 | `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |
 | `assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]` | In a test, one that is captured: its message and code are compared, its `.context` is not | `eval_node` | [ERR-4][err] |
@@ -401,11 +402,13 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
 | `requires posts == gaps + 1`, `list<i64, gaps + 1>`, `posts_for(widths)` | One size computed from another. In the body a `list<i64, posts>` is a `list<i64, gaps + 1>`. A call that gives only `gaps` binds `posts`; it does not work `gaps` out from `posts` | none | [GEN-3c][gen], [GEN-7][gen] |
 | `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind` | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
+| `list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>` | A pack-key test can select a constant size | none | [GEN-17][gen], [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `instantiate same<i64>`, `instantiate same<_>` | The concrete instance is made without a call. `_` keeps its slot open. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
 | `requires each arg in arg_keys(As) { As[arg] in {i64, str} }`, `requires any p in arg_keys(Ts) { n == p }` | `each` checks every entry. A positive `any` can bind a value parameter by equality. `first_key(7)` gives 0. The first matching key also gives `defaulted_key(7, 8)` the value 0 even though its default 1 also matches | `requires=` | [GEN-2d][gen], [GEN-10][gen], [GEN-10b][gen], [GEN-17b][gen] |
-| `tuple_keys((10,), 20)` | An unnamed entry to a named pack whose types come from a tuple has a positional key | `*args` | [GEN-17a][gen], [GEN-32][gen] |
-| `requires "a" in arg_keys(Us)`, `read_named_pack(rest, ...named)` | Forward a whole named pack and its keys to a function whose requirement uses them | `requires=` | [GEN-17a][gen], [GEN-17c][gen] |
+| `tuple_keys((10,), 20)` | The tuple supplies the type. The operator candidate sees the unnamed entry `20` under key `0` | `*args` | [GEN-17a][gen], [GEN-32][gen] |
+| `forward_named<...Us{1}>`, `requires "a" in arg_keys(Us)`, `read_named_pack(rest, ...named)` | The only key is `a`, so forwarding cannot supply `rest` twice | `requires=` | [GEN-17a][gen], [GEN-17c][gen] |
+| `forward_to_operator((10,), a: 20)`, `has_a(rest, ...named)` | Forward the single named entry to an operator whose candidate requires key `a` | `**kwargs` | [FN-19][fn], [GEN-32][gen] |
 | `requires associative(f) => folded(f, ...args)` | A function that gives its pack on states what the function it calls requires. Without the law, the call to `folded` rejects where it is written | `requires=` | [GEN-7c][gen], [GEN-18b][gen], [FN-19][fn] |
 | `increment_entry` with two `each` alternatives | A generic body can pass a reflected member to an integer-only function when both alternatives restrict every member to `i64` | none | [GEN-7c][gen], [GEN-10][gen], [GEN-17][gen] |
 | `requires any p in arg_keys(Ts) { n == p } && n != 0` | The first key must also pass the sibling test. `first_data_key("header", 7, 8)` skips 0 and returns 1 | `requires=` | [GEN-3c][gen], [GEN-10b][gen] |
@@ -414,7 +417,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` borrows the input or `out` itself. Both borrows are forbidden in `start`, and an endpoint parameter cannot be marked `const` | a C++ node | [NATIVE-1][native], [TYPE-12][types], [TIME-5][time], [TIME-7][time], [TIME-9][time] |
 | `native const fn trim(value: str) -> str` | [`hgl prepare`](architecture/cli.md#preparing-providers) writes the module's header and creates its source once. It refuses to write inside `HGL_LIBRARY_CACHE` even before the directory exists and reports errors looking for old headers | a C++ function | [NATIVE-4][native], [NATIVE-7][native] |
-| `native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U`, `native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}` | The part repeats the constraint. Generic positions match even when the names and the order of equality operands change. Omitting the constraint gives `native.signature` | checked only | [NATIVE-2][native], [GEN-3][gen], [GEN-8][gen] |
+| `native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V`, `native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64 requires C == B && B == A {}` | The part repeats the constraint. Generic positions match even when the names and the order of conjuncts and equality operands change. Omitting the constraint gives `native.signature` | checked only | [NATIVE-2][native], [GEN-3][gen], [GEN-8][gen] |
 | `(fn() -> duration => age(price))()` | A hook lambda passes the endpoint to `age` even before the first price arrives. This example is checked only: a provider for the hgraph target cannot declare a native function that borrows an endpoint. The generic `age<T>` above is refused as generic. The same hook over `native const fn age(input: endpoint<f64>) -> duration` also checks only, since a provider's header has no C++ type for an endpoint parameter | a callback | [FN-14][fn], [TIME-9][time], [TIME-1][time] |
 | `while left > 1 {` | In value code, a loop | `while` | [CTRL-12][ctrl] |
 | `while v == null { return "absent" }` | After the loop, an immutable `v: i64?` is refined to `i64` | `while` | [ERR-12][err] |
@@ -452,6 +455,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `status: channel_status`, `events: dict<requestor_id, Event>` | `.not_connected`, `.connecting`, `.connected` or `.failed`; the client that published. A `request_id` is one request | none | [CSVC-4][csvc], [CSVC-6][csvc] |
 | `struct Asked { key: tuple<requestor_id, request_id> }`, `one: Asked?` | The request may be null. A present request carries both IDs | none | [CSVC-6][csvc], [TYPE-14][types] |
 | `# expect-error(type, "for.sequence")` | The next line must be refused with this code, and the module still tests | none | [TST-12][tst] |
+| `# expect-error(constraint, "lots.negative")` | The same with the code of an `expect` line, which your `errors` block may declare | none | [TST-12][tst], [FN-20][fn] |
 | `null_sink(charge(x))` | Pass a result to a sink to keep the node. A bare `charge(x)` with no effect warns in a graph | none | [ERR-10][err], [FN-3][fn] |
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function | none | [ERR-10][err] |
 | `test {` | With no name: functions, types and tests that no program has | none | [TST-2][tst] |

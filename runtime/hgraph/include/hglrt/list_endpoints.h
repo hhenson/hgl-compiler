@@ -599,9 +599,6 @@ void withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const hgraph::
 /// given again before the writer's evaluation ends (TIME-7, END-5).
 void withdraw_tail(const hgraph::TSOutputView& list, std::size_t size);
 
-/// TIME-3, END-7, ERR-8: saves what was valid before changing a list.
-void remember_list_value(const hgraph::TSOutputView& list);
-
 /// Tells the enclosing list that `part`, a position dropped and given again in
 /// one evaluation, lost its earlier value when `withdraw_tail` cleared it
 /// (TIME-7, TYPE-16).
@@ -675,11 +672,16 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
             parts<S>::at(endpoint, path.front(), where, [&]<class Part>(i64 position, const Part& part) {
                 place.push_back(position);
                 if (part.present()) {
-                    // END-11, END-5: a later shrink must see the value
-                    // from before this invalidation, even several levels up.
-                    if constexpr (list_schema<S>::value && has_parts<schema_of<Part>>) {
-                        writing_position(endpoint.base(), static_cast<std::size_t>(position),
-                                         PositionWrite::Invalidate);
+                    // END-11, END-5: a later clear or shrink must see the
+                    // value before this invalidation, even several levels up.
+                    if constexpr (list_schema<S>::value) {
+                        if constexpr (list_schema<S>::growing) {
+                            remember_list_value(endpoint.base());
+                        }
+                        if constexpr (has_parts<schema_of<Part>>) {
+                            writing_position(endpoint.base(), static_cast<std::size_t>(position),
+                                             PositionWrite::Invalidate);
+                        }
                     }
                     invalidate_at(part.view(), path.subspan(1), place, where);
                 } else {
@@ -724,9 +726,9 @@ struct parts<hgraph::TSL<C, N>> {
 template <class O>
 void resized(const O& out, std::size_t size) {
     const std::size_t held = out.size();
-    if (held == 0 && size != 0) {
-        remember_list_value(out.base());
-    }
+    // END-4, END-5: whole and delta writes also come here when the size
+    // stays the same. Save validity before they change any positions.
+    remember_list_value(out.base());
     withdraw_tail(out.base(), size);
     out.resize(size);
     for (std::size_t index = held; index < size; ++index) {
@@ -916,6 +918,10 @@ auto out_position(const O& out, i64 index, std::source_location where = std::sou
         }
     }
     const auto position = detail::list_position(index, out.size(), where);
+    if constexpr (Shape::growing) {
+        // END-4: an in-place write can precede a clear in this evaluation.
+        detail::remember_list_value(out.base());
+    }
     return detail::written_position(out, position);
 }
 

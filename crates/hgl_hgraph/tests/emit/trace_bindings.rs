@@ -192,6 +192,95 @@ fn conditional_trace_is_refused_once_at_the_origin() {
     );
 }
 
+/// CTRL-10, TST-16, ERR-12: a missing arm leaves a nullable recording.
+/// Its checked read must happen before the call extracts publications.
+#[test]
+fn an_optional_recording_is_read_before_listing_publications() {
+    let cpp = written(
+        "const fn accept(x: any) -> bool => true
+test optional_binding {
+    let seen = eval pass([1])
+    let saved = if true { seen }
+    assert accept(saved)
+}",
+    );
+    assert!(
+        cpp.contains("::std::optional<::hglrt::testing::Recording<"),
+        "{cpp}"
+    );
+    assert!(
+        cpp.contains("::testing::publications(::hglrt::require_non_null(saved_hgl,"),
+        "{cpp}"
+    );
+}
+
+/// CTRL-10, TST-16, TYPE-9, TYPE-16: the optional and the run use
+/// identical recording arguments even when the cell loses a wrapper.
+#[test]
+fn optional_recordings_keep_atomic_and_delta_results() {
+    let cpp = written(
+        "fn batch(v: i64) -> atomic<list<i64>> { when { return [v, 9] } }
+fn changed(xs: list<i64>) -> delta<list<i64>> {
+    when modified(xs) { return delta_value(xs) }
+}
+const fn accept(x: any) -> bool => true
+test collections {
+    let seen = eval batch([1])
+    let saved = if true { seen }
+    let alias = saved
+    assert accept(alias)
+    let changes = if true { eval changed([[1]]) }
+    assert accept(changes)
+}",
+    );
+    for wrapper in ["atomic_trace", "list_delta"] {
+        let result = format!("::hglrt::{wrapper}<::hglrt::list<::hgraph::Int>>");
+        let optional = format!("::std::optional<::hglrt::testing::Recording<{result}>>");
+        assert!(
+            cpp.contains(&format!("testing::evaluate<{result}>(")),
+            "{cpp}"
+        );
+        assert!(cpp.contains(&optional), "{cpp}");
+    }
+    assert!(!cpp.contains("testing::Recording<::hglrt::list<"), "{cpp}");
+}
+
+/// CTRL-10, TYPE-11, TST-16: a window records the same arrival type
+/// as a scalar even though their run results differ.
+#[test]
+fn optional_window_and_scalar_share_recording_storage() {
+    let cpp = written(
+        "fn keep(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+const fn accept(x: any) -> bool => true
+test mixed {
+    let a = if true { eval keep([1]) }
+    let b = if true { eval pass([2]) }
+    let picked = if true { a } else { b }
+    assert accept(picked)
+}",
+    );
+    let storage = "::std::optional<::hglrt::testing::Recording<::hgraph::Int>>";
+    assert!(cpp.contains(&format!("{storage} picked_hgl = ")), "{cpp}");
+}
+
+/// CTRL-10, TYPE-16, TST-14, TST-16: a list and a list delta both
+/// publish list deltas, but their recordings store different whole values.
+#[test]
+fn incompatible_optional_recordings_are_refused_at_the_choice() {
+    refused_once(
+        "fn same(xs: list<i64>) -> list<i64> => xs
+fn changed(xs: list<i64>) -> delta<list<i64>> {
+    when modified(xs) { return delta_value(xs) }
+}
+test incompatible {
+    let a = if true { eval same([[1]]) }
+    let b = if true { eval changed([[1]]) }
+    let picked = if true { a } else { b }
+}",
+        "if true { a } else { b }",
+    );
+}
+
 /// CTRL-10, TST-4, TST-16: a block with just a tail preserves the
 /// trace binding and the harness's first-mismatch report.
 #[test]

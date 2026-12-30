@@ -119,10 +119,11 @@ use super::fit::{no_context, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
-pub(super) use super::operands::{pack_view, view_operands};
+pub(super) use super::operands::{conjoined_terms, pack_view, view_operands};
 use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
+use crate::constant::requirement_connective;
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_within, weight,
 };
@@ -3083,7 +3084,7 @@ type RequirementType<'a> = dyn Fn(&SourceUse) -> Option<Type> + 'a;
 /// The operator a constraint call names (GEN-16), through the binding
 /// `resolve` gave its callee. `None` for a predicate, which names no
 /// operator, and for a callee that binds no declaration.
-fn named_operator(program: &Program, call: &SourceUse) -> Option<OperatorRef> {
+pub(super) fn named_operator(program: &Program, call: &SourceUse) -> Option<OperatorRef> {
     let Binding::Declarations {
         module,
         declarations,
@@ -3528,22 +3529,6 @@ fn implied_terms(
         }
         _ if positive && take(node) => terms.push(node.clone()),
         _ => {}
-    }
-}
-
-/// Select terms only from the condition itself and the sides of `&&`.
-pub(super) fn conjoined_terms(
-    node: &SourceUse,
-    take: &dyn Fn(&SourceUse) -> bool,
-    terms: &mut Vec<SourceUse>,
-) {
-    let node = &node.condition_term();
-    if take(node) {
-        terms.push(node.clone());
-    } else if node.predicate() == Some(Predicate::And) {
-        for side in node.parts() {
-            conjoined_terms(&side, take, terms);
-        }
     }
 }
 
@@ -4866,9 +4851,10 @@ fn holds_subtree(
         return Some(true);
     }
     match node.predicate() {
-        Some(Predicate::Not) => {
-            holds_with_packs(&node.operand(Operand::Sole)?, of, scope, keys).map(|held| !held)
-        }
+        Some(Predicate::Not) => requirement_connective(Predicate::Not, |slot| {
+            node.operand(slot)
+                .map(|operand| holds_with_packs(&operand, of, scope, keys))
+        }),
         None if node.quantifier().is_some() => each_holds(node, of, scope?, keys),
         None if matches!(node.term(), Term::Ref(_)) => {
             let name = node.name()?;
@@ -4902,20 +4888,11 @@ fn holds_subtree(
             let mut sides = [Operand::Left, Operand::Right]
                 .into_iter()
                 .filter_map(|slot| node.operand(slot));
-            let left = holds_with_packs(&sides.next()?, of, scope, keys);
-            let both = node.predicate() == Some(Predicate::And);
-            if left == Some(!both) {
-                return left;
-            }
-            let right = holds_with_packs(&sides.next()?, of, scope, keys);
-            match (left, right) {
-                (Some(left), Some(right)) if both => Some(left && right),
-                (Some(left), Some(right)) => Some(left || right),
-                // One side settles it whatever the other is.
-                (Some(false), _) | (_, Some(false)) if both => Some(false),
-                (Some(true), _) | (_, Some(true)) if !both => Some(true),
-                _ => None,
-            }
+            requirement_connective(node.predicate()?, |_| {
+                sides
+                    .next()
+                    .map(|operand| holds_with_packs(&operand, of, scope, keys))
+            })
         }
         Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {
             // EXPR-1: grouping an operand changes nothing it names.

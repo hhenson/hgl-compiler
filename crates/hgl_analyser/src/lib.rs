@@ -110,6 +110,7 @@ mod cycles;
 mod declared;
 pub mod denied;
 mod documentation;
+mod expected_calls;
 pub mod formatting;
 mod forms;
 mod instance;
@@ -169,7 +170,7 @@ pub use values::dispatch::{
     DispatchArm, DispatchChoice, DispatchRound, dispatch_caller, dispatch_choices, dispatch_round,
     dispatch_selector,
 };
-pub use values::part_equalities::EqualityLookup;
+pub use values::part_equalities::{EqualityLookup, EqualityPath};
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
