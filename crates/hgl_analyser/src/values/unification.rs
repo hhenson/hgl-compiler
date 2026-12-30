@@ -41,6 +41,100 @@ pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
     }
 }
 
+/// GEN-2b.8: a position in a collection key decides even the absence
+/// of parts. A suffix on T supplies its own parts and leaves T plain.
+pub(super) fn key_mentions(pattern: &Type, at: Location) -> bool {
+    pattern.any_part(
+        &|part| match part {
+            Type::Set(key) | Type::Dict { key, .. } => key.any_part_within(
+                &|ty| matches!(ty, Type::Parameter { at: parameter, .. } if *parameter == at),
+                &|_| false,
+                &|ty| !matches!(ty, Type::Keyed(..) | Type::Named { .. }),
+            ),
+            _ => false,
+        },
+        &|_| false,
+    )
+}
+
+/// GEN-2b.8: a result such as list<Bond> fixes the value type, but
+/// set<T> can still supply the parts of Bond's key. Infer separately
+/// so a key never changes the underlying type or a fixed argument.
+pub(super) fn infer_key_parts(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    fixed: &[Location],
+    found: &mut [Option<Argument>],
+) {
+    if !actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+        return;
+    }
+    let mut keys = vec![None; generics.len()];
+    collect_key_bindings(pattern, actual, generics, &mut keys, false);
+    for (index, key) in keys.into_iter().enumerate() {
+        if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
+            && !fixed.contains(&generics[index].at)
+            && key_mentions(pattern, generics[index].at)
+            && key != *previous
+            && key.without_key_parts() == *previous
+        {
+            found[index] = Some(Argument::Type(key));
+        }
+    }
+}
+
+/// Visit matching positions without letting an ordinary occurrence
+/// bind the parameter before its collection key (GEN-2b.8).
+fn collect_key_bindings(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    in_key: bool,
+) {
+    match (pattern, actual) {
+        (Type::Set(key), Type::Set(given)) => {
+            collect_key_bindings(key, given, generics, found, true)
+        }
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: given,
+                value: other,
+            },
+        ) => {
+            collect_key_bindings(key, given, generics, found, true);
+            collect_key_bindings(value, other, generics, found, in_key);
+        }
+        (Type::Tuple(items), Type::Tuple(values)) if items.len() == values.len() => {
+            for (item, value) in items.iter().zip(values) {
+                collect_key_bindings(item, value, generics, found, in_key);
+            }
+        }
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: other,
+                error: fault,
+            },
+        ) => {
+            collect_key_bindings(value, other, generics, found, in_key);
+            collect_key_bindings(error, fault, generics, found, in_key);
+        }
+        (Type::List { element: item, .. }, Type::List { element: value, .. })
+        | (Type::Nullable(item), Type::Nullable(value))
+        | (Type::Atomic(item), Type::Atomic(value))
+        | (Type::Delta(item), Type::Delta(value)) => {
+            collect_key_bindings(item, value, generics, found, in_key)
+        }
+        (Type::Parameter { .. }, _) if in_key => {
+            infer_with_parts(pattern, actual, generics, found, &mut |_, _| {})
+        }
+        _ => {}
+    }
+}
+
 /// Finds what generic parameters stand for from a field's type,
 /// `pattern`, and the type of the value the field is given, `actual`:
 /// `T` is `i64` when `list<T>` is given a `list<i64>`, and `N` is 2
@@ -53,6 +147,9 @@ pub(super) fn infer(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    if actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+        collect_key_bindings(pattern, actual, generics, found, false);
+    }
     infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
 }
 
@@ -310,9 +407,19 @@ pub(super) fn infer_with_parts(
                 _ => {}
             }
         }
+        // TYPE-25.8: explicit parts constrain the key but do not bind T.
+        (Type::Keyed(pattern, wanted), Type::Keyed(actual, parts)) if wanted == parts => {
+            infer_with_parts(pattern, actual, generics, found, partial)
+        }
+        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_with_parts(
+            &pattern.without_key_parts(),
+            &actual.without_key_parts(),
+            generics,
+            found,
+            partial,
+        ),
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
-        | (Type::Atomic(pattern), Type::Atomic(actual))
         | (Type::Delta(pattern), Type::Delta(actual)) => {
             infer_with_parts(pattern, actual, generics, found, partial)
         }
@@ -333,7 +440,13 @@ pub(super) fn infer_with_parts(
         (Type::Atomic(pattern), actual)
             if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
         {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_with_parts(
+                &pattern.without_key_parts(),
+                actual,
+                generics,
+                found,
+                partial,
+            )
         }
         (
             Type::Dict { key, value },

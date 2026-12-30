@@ -25,6 +25,10 @@ test uncovered {
 # MESH-1, MESH-9. An ask in composition, checked only.
 mesh price(id: str) -> result<f64, error>
 fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
+# GEN-40, TYPE-25. Two values of one struct and one `id` ask for one member.
+mesh worth(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> => price(what.id)
+impl fn worth(what: atomic<Option>) -> result<f64, error> => worth(not_null(what.on))
+fn worth_of(share: atomic<Share>) -> result<f64, error> => worth(share)
 
 # MESH-8. A run that asks for the price must bind a provider of the rate.
 feed rate() -> f64
@@ -286,7 +290,7 @@ test scalar_calls_on_connections {
 }
 
 test an_operator_by_name {
-    assert eval lowered(sizes: [["a": 5]], by: [["a": 2]]) == [["a": 3]]
+    assert eval lowered(sizes: [{"a": 5}], by: [{"a": 2}]) == [{"a": 3}]
 }
 
 const day: date = @2026-07-24

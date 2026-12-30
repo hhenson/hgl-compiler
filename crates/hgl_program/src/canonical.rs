@@ -5,6 +5,8 @@
 //! it. It stands in for TYPE-3's structural type equality until the
 //! analyser has one (hgl-compiler#1041).
 
+use std::borrow::Cow;
+
 use crate::{Argument as GenericArgument, Constant, Program, Type};
 
 /// A type as text that no other type is written as: part of the key of
@@ -23,46 +25,56 @@ pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
 /// wrappers iteratively so deeply nested types (such as `list<list<...>>`)
 /// use O(1) stack frames and O(depth) string work (GEN-13, #2406).
 fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option<()> {
-    enum Suffix {
-        Static(&'static str),
-        Owned(String),
-    }
-
-    let mut suffixes = Vec::new();
+    let mut suffixes: Vec<Cow<'static, str>> = Vec::new();
     loop {
         match ty {
             Type::List { element, size } => {
                 out.push_str("list<");
                 match size {
                     Some(size) => {
-                        suffixes.push(Suffix::Owned(format!(", {}>", canonical_constant(size)?)));
+                        suffixes.push(Cow::Owned(format!(", {}>", canonical_constant(size)?)));
                     }
-                    None => suffixes.push(Suffix::Static(">")),
+                    None => suffixes.push(Cow::Borrowed(">")),
                 }
                 ty = element;
             }
             Type::Set(element) => {
                 out.push_str("set<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = element;
             }
             Type::Endpoint(target) => {
                 out.push_str("endpoint<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = target;
+            }
+            Type::Atomic(payload) | Type::Nullable(payload)
+                if matches!(**payload, Type::Keyed(..)) =>
+            {
+                let Type::Keyed(base, parts) = payload.as_ref() else {
+                    unreachable!()
+                };
+                suffixes.push(Cow::Owned(key_suffix(program, base, parts)));
+                if matches!(ty, Type::Atomic(_)) {
+                    out.push_str("atomic<");
+                    suffixes.push(Cow::Borrowed(">"));
+                } else {
+                    suffixes.push(Cow::Borrowed("?"));
+                }
+                ty = base;
             }
             Type::Atomic(payload) => {
                 out.push_str("atomic<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = payload;
             }
             Type::Delta(shape) => {
                 out.push_str("delta<");
-                suffixes.push(Suffix::Static(">"));
+                suffixes.push(Cow::Borrowed(">"));
                 ty = shape;
             }
             Type::Nullable(inner) => {
-                suffixes.push(Suffix::Static("?"));
+                suffixes.push(Cow::Borrowed("?"));
                 ty = inner;
             }
             Type::RollingWindow {
@@ -72,15 +84,14 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             } => {
                 out.push_str("rolling_window<");
                 match minimum {
-                    Some(minimum) => suffixes.push(Suffix::Owned(format!(
+                    Some(minimum) => suffixes.push(Cow::Owned(format!(
                         ", {}, {}>",
                         canonical_constant(maximum)?,
                         canonical_constant(minimum)?
                     ))),
-                    None => suffixes.push(Suffix::Owned(format!(
-                        ", {}>",
-                        canonical_constant(maximum)?
-                    ))),
+                    None => {
+                        suffixes.push(Cow::Owned(format!(", {}>", canonical_constant(maximum)?)))
+                    }
                 }
                 ty = value;
             }
@@ -106,12 +117,9 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             out.push_str(&unit.qualified_declaration_name(name, owner));
             if !arguments.is_empty() {
                 out.push('<');
-                for (index, argument) in arguments.iter().enumerate() {
-                    if index > 0 {
-                        out.push_str(", ");
-                    }
-                    write_canonical_argument(program, argument, out)?;
-                }
+                write_separated(arguments, out, |argument, out| {
+                    write_canonical_argument(program, argument, out)
+                })?;
                 out.push('>');
             }
             // GEN-10d: equal flat lists can describe different field types.
@@ -122,28 +130,23 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
         }
         Type::Tuple(elements) => {
             out.push_str("tuple<");
-            for (index, element) in elements.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                write_canonical(program, element, out)?;
-            }
+            write_separated(elements, out, |ty, out| write_canonical(program, ty, out))?;
             out.push('>');
         }
         Type::Dict { key, value } => {
             out.push_str("dict<");
-            write_canonical(program, key, out)?;
-            out.push_str(", ");
-            write_canonical(program, value, out)?;
+            write_separated([key, value], out, |ty, out| write_canonical(program, ty, out))?;
             out.push('>');
         }
         Type::Signal => out.push_str("signal"),
         Type::Result { value, error } => {
             out.push_str("result<");
-            write_canonical(program, value, out)?;
-            out.push_str(", ");
-            write_canonical(program, error, out)?;
+            write_separated([value, error], out, |ty, out| write_canonical(program, ty, out))?;
             out.push('>');
+        }
+        Type::Keyed(inner, parts) => {
+            write_canonical(program, inner, out)?;
+            out.push_str(&key_suffix(program, inner, parts));
         }
         Type::Error => out.push_str("error"),
         Type::ErrorContext => out.push_str("error context"),
@@ -167,10 +170,22 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
         | Type::Nullable(_) => unreachable!("peeled in the wrapper loop above"),
     }
     for suffix in suffixes.into_iter().rev() {
-        match suffix {
-            Suffix::Static(text) => out.push_str(text),
-            Suffix::Owned(text) => out.push_str(&text),
+        out.push_str(&suffix);
+    }
+    Some(())
+}
+
+/// Writes each of `items` with `write`, a comma between two.
+fn write_separated<T>(
+    items: impl IntoIterator<Item = T>,
+    out: &mut String,
+    mut write: impl FnMut(T, &mut String) -> Option<()>,
+) -> Option<()> {
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
         }
+        write(item, out)?;
     }
     Some(())
 }
@@ -209,10 +224,134 @@ fn canonical_constant(constant: &Constant) -> Option<String> {
     constant.value.key()
 }
 
+/// What prevents a selector from reaching a field.
+pub enum KeyPathError {
+    /// A selector traversed a non-struct.
+    Form,
+    /// The struct has no field of this name.
+    Missing(String),
+}
+
+/// TYPE-25.6,10. Use the same nullable traversal and member indices for
+/// validation and text. The caller supplies the field specialization.
+pub fn key_path(
+    program: &Program,
+    base: &Type,
+    path: &str,
+    order: &mut Vec<usize>,
+    mut member: impl FnMut(
+        &crate::StructType,
+        &[GenericArgument],
+        Option<&[usize]>,
+        usize,
+    ) -> Option<Type>,
+) -> Result<Option<Type>, KeyPathError> {
+    let mut current = base.clone();
+    let mut names = path.split('.').skip(1).peekable();
+    loop {
+        if let Type::Nullable(inner) = current {
+            current = *inner;
+        }
+        let Type::Named {
+            module,
+            declaration,
+            kind: crate::NamedKind::Struct,
+            ref arguments,
+            ref widths,
+            ..
+        } = current
+        else {
+            return match current {
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => Ok(None),
+                _ => Err(KeyPathError::Form),
+            };
+        };
+        let Some(name) = names.next() else {
+            return Ok(None);
+        };
+        let Some(crate::Detail::Struct(read)) = program.modules[module].details.get(declaration)
+        else {
+            return Ok(None);
+        };
+        let index = read
+            .members
+            .iter()
+            .position(|field| field.name == name)
+            .ok_or_else(|| KeyPathError::Missing(name.to_string()))?;
+        order.push(index);
+        let Some(field) = member(read, arguments, widths.as_deref(), index) else {
+            return Ok(None);
+        };
+        if names.peek().is_none() {
+            return Ok(Some(field));
+        }
+        current = field;
+    }
+}
+
+/// A type discriminator has no member indices, so it sorts first.
+/// The analyser supplies the indices after specializing every member.
+/// A type printed before validation can still use its declared fields.
+fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
+    let mut ordered = parts.to_vec();
+    let identity = base.identity();
+    ordered.sort_by_cached_key(|path| {
+        if let Some(identity) = &identity
+            && let Some(order) = program.key_order(identity, path)
+        {
+            return order;
+        }
+        let mut order = Vec::new();
+        let _ = key_path(program, base, path, &mut order, |read, _, _, index| {
+            Some(read.members[index].ty.clone())
+        });
+        order
+    });
+    format!(" with key {{{}}}", ordered.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Scalar;
+
+    // UNIT-2, TYPE-25: source text names the module of a key's struct too.
+    #[test]
+    fn a_key_with_parts_is_written_with_its_module_alias() {
+        let bond = Type::Named {
+            widths: None,
+            name: "Bond".into(),
+            module: 1,
+            declaration: 0,
+            arguments: Vec::new(),
+            kind: crate::NamedKind::Struct,
+        };
+        let keyed = |ty| Type::Keyed(Box::new(ty), vec!["type".into(), ".id".into()]);
+        let nullable = |ty| Type::Nullable(Box::new(ty));
+        for (ty, written) in [
+            (
+                Type::Set(Box::new(keyed(bond.clone()))),
+                "set<lib::Bond with key {type, .id}>",
+            ),
+            (
+                Type::Set(Box::new(nullable(keyed(bond.clone())))),
+                "set<lib::Bond? with key {type, .id}>",
+            ),
+            (
+                Type::Atomic(Box::new(keyed(bond.clone()))),
+                "atomic<lib::Bond> with key {type, .id}",
+            ),
+            (
+                Type::Atomic(Box::new(nullable(keyed(bond)))),
+                "atomic<lib::Bond?> with key {type, .id}",
+            ),
+        ] {
+            assert_eq!(ty.to_string(), written.replace("lib::", ""));
+            let alias = |module, _: &str| (module == 1).then_some("lib");
+            let argument = GenericArgument::Type(ty);
+            assert_eq!(argument.display_with_aliases(&alias).to_string(), written);
+        }
+    }
 
     // GEN-13: iterative wrapper peeling keeps canonical formatting O(1) stack
     // for deeply nested collection types (#2406).

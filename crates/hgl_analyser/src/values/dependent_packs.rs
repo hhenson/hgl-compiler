@@ -19,8 +19,8 @@ use super::{Candidate, Typer};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
 pub(crate) use crate::pack_types::{MemberFault, PackTypes};
 use crate::types::{
-    Argument as GenericArgument, ConstantValue, Detail, FunctionType, GenericParameter, Pack,
-    Signature, Type,
+    Argument as GenericArgument, ConstantValue, Detail, FunctionType, GenericKind,
+    GenericParameter, Pack, Signature, Type,
 };
 use crate::{Module, Program};
 use crate::{codes, error};
@@ -72,6 +72,40 @@ pub(super) fn pack_and_callback(
     signature: &Signature,
 ) -> Option<(usize, Option<usize>)> {
     dependent_slot(module, signature).map(|pack| (pack, callback_slot(module, signature, pack)))
+}
+
+/// GEN-8: the generic value parameter of `signature` that an entry a call
+/// writes under `name` gives, in braces where `brace`. FN-18: with
+/// `braces_only`, where a pack is declared for the callee's function, a name in
+/// the parentheses is that function's.
+pub(super) fn given_generic(
+    signature: &Signature,
+    (brace, name): (bool, &str),
+    braces_only: bool,
+) -> Option<usize> {
+    // EXPR-10: only braces give a configuration parameter.
+    let configures = brace
+        && (signature.parameters.iter())
+            .any(|parameter| parameter.configuration && parameter.name == name);
+    if configures || braces_only && !brace {
+        return None;
+    }
+    (signature.generics.iter())
+        .position(|generic| matches!(generic.kind, GenericKind::Value(_)) && generic.name == name)
+}
+
+/// What the entries that a call writes are given to (FN-18, FN-19b).
+pub(super) struct WrittenEntries {
+    /// The value written for each parameter of the callee.
+    pub(super) inputs: Vec<Option<SourceUse>>,
+    /// The entries with a name, and those with none, that are left for a pack.
+    /// Those bind before the entries of a pack that is given on (FN-19).
+    pub(super) named_left: Vec<(String, SourceUse)>,
+    pub(super) positional_left: Vec<SourceUse>,
+    /// Whether the parentheses give the function that the callee's pack is
+    /// declared for. All that follows, each entry of a pack that is given on
+    /// too, is then that function's.
+    pub(super) functions_own: bool,
 }
 
 /// Whether a declaration binds packs from its static function arguments.
@@ -587,6 +621,57 @@ impl<'a> Typer<'a> {
         (packs, rejected, (deferred, owned))
     }
 
+    /// Gives each entry the call `list` writes to its parameter of `signature`,
+    /// a declaration of `unit`: by its name, or in turn. Those are bound before
+    /// a pack's entries (FN-19b). FN-18: "every argument in the parentheses
+    /// after that function is the function's own". An entry that gives a generic
+    /// value parameter (GEN-8) is given to none.
+    pub(super) fn written_entries(
+        &self,
+        unit: &Module,
+        signature: &Signature,
+        list: &SourceUse,
+    ) -> WrittenEntries {
+        let dependent = pack_and_callback(unit, signature);
+        let function = dependent.and_then(|(_, function)| function);
+        let mut written = WrittenEntries {
+            inputs: vec![None; signature.parameters.len()],
+            named_left: Vec::new(),
+            positional_left: Vec::new(),
+            functions_own: false,
+        };
+        for (brace, name, value) in self.call_entries(list) {
+            let slot = match &name {
+                _ if written.functions_own && !brace => None,
+                Some(name) => {
+                    let name = name.text.as_ref();
+                    if given_generic(signature, (brace, name), dependent.is_some()).is_some() {
+                        continue;
+                    }
+                    signature.parameters.iter().position(|parameter| {
+                        parameter.pack.is_none()
+                            && (brace || !parameter.configuration)
+                            && parameter.name == name
+                    })
+                }
+                None => (signature.positional_parameters())
+                    .map(|(slot, _)| slot)
+                    .find(|&slot| written.inputs[slot].is_none()),
+            };
+            match slot {
+                Some(slot) => {
+                    written.inputs[slot] = Some(value);
+                    written.functions_own |= !brace && function == Some(slot);
+                }
+                None => match name {
+                    Some(name) => written.named_left.push((name.text.to_string(), value)),
+                    None => written.positional_left.push(value),
+                },
+            }
+        }
+        written
+    }
+
     /// The names of the parameters that a call giving on a pack leaves with
     /// nothing whatever the pack holds. FN-18: once the parentheses give the
     /// function, all that follows, the pack's entries among them, is the
@@ -602,34 +687,17 @@ impl<'a> Typer<'a> {
         let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
             return Vec::new();
         };
-        let Some((_, Some(function))) = pack_and_callback(unit, signature) else {
+        let written = self.written_entries(unit, signature, list);
+        if !written.functions_own {
             return Vec::new();
-        };
-        let parameters = &signature.parameters;
-        let mut filled = vec![false; parameters.len()];
-        for (brace, written, _) in self.call_entries(list) {
-            let slot = match &written {
-                Some(written) => parameters.iter().position(|parameter| {
-                    parameter.pack.is_none()
-                        && (brace || !parameter.configuration)
-                        && parameter.name == written.text.as_ref()
-                }),
-                None => signature
-                    .positional_parameters()
-                    .map(|(index, _)| index)
-                    .find(|&index| !filled[index]),
-            };
-            let Some(slot) = slot else { continue };
-            filled[slot] = true;
-            if !brace && slot == function {
-                return signature
-                    .positional_parameters()
-                    .filter(|&(index, parameter)| !filled[index] && must_be_given(parameter))
-                    .map(|(_, parameter)| parameter.name.as_str())
-                    .collect();
-            }
         }
-        Vec::new()
+        signature
+            .positional_parameters()
+            .filter(|&(index, parameter)| {
+                written.inputs[index].is_none() && must_be_given(parameter)
+            })
+            .map(|(_, parameter)| parameter.name.as_str())
+            .collect()
     }
 
     /// FN-17e condition 2: as [`Self::read_forwarded_functions`], for the

@@ -124,10 +124,10 @@ export fn saved(input: i64) -> i64 {
         r#"module m
 impl const fn convert(value: Rolling) -> i64 => 99
 test providers {
-    let book: dict<str, i64?> = ["held": null]
+    let book: dict<str, i64?> = {"held": null}
     let fallback: i64? = 7
     assert get(book, "held", fallback) == null
-    let expected: set<str> = ["held"]
+    let expected: set<str> = {"held",}
     assert keys_held(book) == expected
     assert rolling_code(Rolling.preceding) == 2
     debug_print("{:x} {label}", 15, label: "hex")

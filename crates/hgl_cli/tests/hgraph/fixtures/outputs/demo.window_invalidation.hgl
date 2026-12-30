@@ -89,7 +89,7 @@ fn rows(x: i64) -> list<Box, 2> {
     inject out
     when modified(x) {
         if x == 0 { invalidate(out) }
-        if x < 0 { return delta<list<Box, 2>>(removed: [0]) }
+        if x < 0 { return delta<list<Box, 2>>(removed: {0,}) }
         if x > 0 {
             return delta<list<Box, 2>>(updated: {0: delta<Box>(w: x), 1: delta<Box>(w: -x)})
         }
