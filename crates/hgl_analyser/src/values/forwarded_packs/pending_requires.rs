@@ -11,7 +11,7 @@ use crate::body::{Site, TokenSite};
 use crate::declared::names_parameter;
 use crate::hir::{Expr, PackKey, TypePackArgument};
 use crate::laws::Law;
-use crate::program::Role;
+use crate::program::{KeyReadings, Role};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, Pack, Signature, Type,
 };
@@ -229,12 +229,14 @@ impl Typer<'_> {
     /// it in a key where its signature does not. An instance reads the call with
     /// its own types, where a `list<K>` has the parts of the key `K` no longer
     /// ([`crate::Program::defer_keys`]).
-    /// Nothing it reports is kept: the call has read its arguments already.
+    /// Nothing it reports is kept. What the calls among its arguments say of
+    /// their own callees is, unless the call has `read` those for good.
     pub(in crate::values) fn record_deferred_keys(
         &mut self,
         callee: (usize, usize),
         list: &SourceUse,
         place: (Option<&CallArguments>, Option<&Type>),
+        read: bool,
     ) {
         let program = self.env.program;
         let unit = &program.modules[callee.0];
@@ -244,8 +246,7 @@ impl Typer<'_> {
         let Some(owner) = self.env.declaration.owner else {
             return;
         };
-        // An instance reads its own types, and says nothing of the declaration.
-        if self.env.signature.generics.is_empty() || !self.env.instance().is_empty() {
+        if !self.declares_keys() {
             return;
         }
         let slots: Vec<_> = (0..signature.generics.len())
@@ -255,13 +256,31 @@ impl Typer<'_> {
             })
             .collect();
         if slots.is_empty() {
+            if !read {
+                self.record_argument_keys(list);
+            }
             return;
         }
         let mark = self.mark();
         let entries = self.written_entries(unit, signature, list);
-        let inputs: Vec<_> = (entries.inputs.iter())
-            .map(|value| self.written_input(value.as_ref()?))
-            .collect();
+        let mut nested = KeyReadings::new();
+        let mut inputs = Vec::new();
+        for value in &entries.inputs {
+            inputs.push(value.as_ref().and_then(|value| {
+                let (input, keys) = self.read_input(value)?;
+                nested.extend(keys);
+                Some(input)
+            }));
+        }
+        // An entry left for a pack says nothing of `slots`, but holds calls too.
+        let named = entries.named_left.iter().map(|(_, value)| value);
+        for value in named.chain(&entries.positional_left).filter(|_| !read) {
+            nested.extend(
+                self.read_input(value)
+                    .into_iter()
+                    .flat_map(|(_, keys)| keys),
+            );
+        }
         let call = self.pending_arguments((callee, signature), list, (&entries, &inputs), place);
         self.take_back(mark, false);
         let found: Vec<_> = slots
@@ -273,9 +292,41 @@ impl Typer<'_> {
                 _ => None,
             })
             .collect();
+        if !read {
+            self.keep_keys(nested);
+        }
         // A reading that finds none is recorded too: a pass over another field
         // can give the callee a type that has no parameter.
         program.defer_keys(owner, list.at(), found);
+    }
+
+    /// TYPE-25.7, FN-19: records what the deferred calls among the arguments
+    /// `list` say of their callees, for a call that waits for a pack and is not
+    /// itself recorded. It reads its arguments only for a trial.
+    pub(in crate::values) fn record_argument_keys(&mut self, list: &SourceUse) {
+        if !self.declares_keys() {
+            return;
+        }
+        for (_, _, value) in self.call_entries(list) {
+            if let Some((_, keys)) = self.read_input(&value) {
+                self.keep_keys(keys);
+            }
+        }
+    }
+
+    /// Whether what a deferred call says of a key is the declaration's to record.
+    /// An instance reads its own types, and says nothing of the declaration.
+    fn declares_keys(&self) -> bool {
+        !self.env.signature.generics.is_empty() && self.env.instance().is_empty()
+    }
+
+    /// Records `keys` again, which a reading that was taken back made.
+    fn keep_keys(&self, keys: KeyReadings) {
+        if let Some(owner) = self.env.declaration.owner {
+            for (at, keys) in keys {
+                self.env.program.defer_keys(owner, at, keys);
+            }
+        }
     }
 
     /// GEN-7c: judges each conjunct by what it names. One of a parameter in
@@ -333,17 +384,27 @@ impl Typer<'_> {
     /// What `value`, written for a parameter, is. Nothing it reports is kept:
     /// the call has read its arguments already.
     fn written_input(&mut self, value: &SourceUse) -> Option<WrittenInput> {
+        self.read_input(value).map(|(input, _)| input)
+    }
+
+    /// [`Typer::written_input`], with what the deferred calls in `value` say of
+    /// the keys they pass on, which is taken back with the reading.
+    fn read_input(&mut self, value: &SourceUse) -> Option<(WrittenInput, KeyReadings)> {
         if let Some(local) = self.source_local(&value.ungrouped())
             && matches!(self.flow.locals()[local].ty, Type::Function(_))
             && (self.env.signature.parameters.get(local))
                 .is_some_and(|parameter| parameter.at == self.flow.locals()[local].at)
         {
-            return Some(WrittenInput::Own(local));
+            return Some((WrittenInput::Own(local), KeyReadings::new()));
         }
         let mark = self.mark();
+        let before = self.deferred_key_mark();
         let read = self.read_source(value, None);
+        let keys = (self.env.declaration.owner).map_or_else(KeyReadings::new, |owner| {
+            self.env.program.deferred_keys_since(owner, before)
+        });
         self.take_back(mark, false);
-        Some(WrittenInput::Value(Box::new(read)))
+        Some((WrittenInput::Value(Box::new(read)), keys))
     }
 
     /// GEN-18b: what is known of `law` of the function `input`.

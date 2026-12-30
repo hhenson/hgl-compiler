@@ -310,7 +310,7 @@ pub type KeyArguments = HashMap<Location, Vec<(Location, Type)>>;
 
 /// What each reading of a call says of the type parameters of its callee, in
 /// the order read ([`Program::defer_keys`]).
-pub(crate) type KeyReadings = Vec<(Location, Vec<(Location, Type)>)>;
+pub type KeyReadings = Vec<(Location, Vec<(Location, Type)>)>;
 
 type KeyOrders = HashMap<(String, String), Vec<usize>>;
 
@@ -629,6 +629,15 @@ impl Program {
     /// How many readings [`Program::defer_keys`] has recorded in `owner`.
     pub fn deferred_key_mark(&self, owner: OwnerId) -> usize {
         self.deferred_keys.borrow().get(&owner).map_or(0, Vec::len)
+    }
+
+    /// A copy of the readings recorded in `owner` after the first `mark`.
+    pub fn deferred_keys_since(&self, owner: OwnerId, mark: usize) -> KeyReadings {
+        let deferred = self.deferred_keys.borrow();
+        (deferred
+            .get(&owner)
+            .and_then(|readings| readings.get(mark..)))
+        .map_or_else(Vec::new, <[_]>::to_vec)
     }
 
     /// Discards the readings recorded in `owner` after the first `mark`: a
