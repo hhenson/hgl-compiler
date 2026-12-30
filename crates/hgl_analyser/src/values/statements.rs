@@ -848,14 +848,7 @@ impl<'a> Typer<'a> {
                     })
                 })
             });
-            match &annotation {
-                Some(annotation) => self.fit_storage(value, annotation, "the type written for it"),
-                None if boxed_trace(&value) => {
-                    self.trace_storage(value.at);
-                    Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at)
-                }
-                None => value,
-            }
+            self.fit_initializer(value, annotation.as_ref())
         });
         // ERR-14: an inferred `let` captures the selected endpoint.
         // Its initializer evaluates the receiver and index, and every
@@ -966,6 +959,19 @@ impl<'a> Typer<'a> {
                 || written.is_some_and(|source| self.reported_within(source)))
         {
             self.flow.record_rejected_local(local);
+        }
+    }
+
+    /// TST-3: an inferred binding can keep a trace directly. A trace
+    /// inside an inferred `any` escapes just as in a written one.
+    fn fit_initializer(&mut self, value: Expr, annotation: Option<&Type>) -> Expr {
+        match annotation {
+            Some(ty) => self.fit_storage(value, ty, "the type written for it"),
+            None if boxed_trace(&value) => {
+                self.trace_storage(value.at);
+                Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at)
+            }
+            None => value,
         }
     }
 

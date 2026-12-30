@@ -1,5 +1,6 @@
 module demo.trace_choices
 
+# eval-run: compiler, 3 tests: Check that the analyser inserts publication reads before boxing conditional arms as any.
 # TST-16, CTRL-10, TYPE-8: the selected recording is a publication list
 # before the value function receives it as any.
 fn pass(x: i64) -> i64 => x
