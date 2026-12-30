@@ -585,3 +585,14 @@ test reads_a_fill_side_member {
     assert side.is_buy
     assert getattr_(side, "is_buy")
 }
+
+# TYPE-16a: a count publishes its value, a set publishes its changes.
+struct Revision<T> { change: delta<T> }
+
+test records_a_count_and_a_change_of_symbols {
+    let count = Revision<i64>(change: 3)
+    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
+    assert count.change == 3
+    assert symbols.change.added == {"VOD.L",}
+    assert symbols.change.removed == {"BP.L",}
+}
