@@ -22,6 +22,7 @@
 #pragma once
 
 #include <hglrt/checked.h>
+#include <hglrt/collection_operations.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
@@ -367,6 +368,63 @@ class WindowArrival {
 template <window_view E>
 bool fn_valid(const WindowArrival<E>& arrival) {
     return arrival.pending().has_value() || fn_valid(arrival.published());
+}
+
+/// FN-12, TYPE-11: a list borrowed for one synchronous value call.
+/// TSWDataView indexes live samples oldest first, across wraparound and
+/// duration expiry. Never retain the view in a publication.
+template <class V>
+class window_samples {
+  public:
+    explicit window_samples(hgraph::TSWDataView data) : data_(std::move(data)), size_(data_.size()) {}
+
+    std::size_t size() const { return size_; }
+    decltype(auto) operator[](std::size_t index) const {
+        return data_.at(index).template checked_as<V>();
+    }
+
+    struct iterator {
+        const window_samples* samples;
+        std::size_t index;
+
+        decltype(auto) operator*() const { return (*samples)[index]; }
+        iterator& operator++() {
+            ++index;
+            return *this;
+        }
+        bool operator==(const iterator&) const = default;
+    };
+
+    iterator begin() const { return {this, 0}; }
+    iterator end() const { return {this, size_}; }
+
+  private:
+    hgraph::TSWDataView data_;
+    std::size_t size_;
+};
+
+/// EXPR-7: use the ordinary list bounds and negative index rules.
+template <class V>
+decltype(auto) item(const window_samples<V>& samples, i64 index,
+                    std::source_location where = std::source_location::current()) {
+    return samples[detail::list_position(index, samples.size(), where)];
+}
+
+/// COLL-1: a length read needs no member access.
+template <class V>
+i64 len_list_T_(const window_samples<V>& samples,
+                std::source_location where = std::source_location::current()) {
+    return detail::checked_length(samples.size(), where);
+}
+
+/// TYPE-11: the same minimum as an owning read, including in a hook.
+template <window_view E>
+window_samples<window_value_t<E>> borrow_window(
+    const E& window, std::source_location where = std::source_location::current()) {
+    if (!fn_all_valid(window)) {
+        unset_read("a window that is not all valid is read", where);
+    }
+    return window_samples<window_value_t<E>>{detail::viewed(window).data_view()};
 }
 
 /// A read of a window's value in a hook or for a lifted helper (TYPE-11,

@@ -40,7 +40,7 @@ fn first_pair(xs: atomic<list<Pairs>>) -> i64 {
 fn through_pairs(x: i64) -> i64 => first_pair(pairs(x))
 
 fn units(x: i64) -> atomic<dict<str, Unit>> {
-    when { return ["a": Unit(unit: (), size: x)] }
+    when { return {"a": Unit(unit: (), size: x)} }
 }
 fn unit_size(xs: atomic<dict<str, Unit>>) -> i64 {
     when { return xs["a"].size }
@@ -81,7 +81,7 @@ struct Asked {
     to: i64
 }
 fn asked(n: i64) -> atomic<list<Asked>> {
-    when modified(n) { return [Asked(keys: [(n, n)], to: n)] }
+    when modified(n) { return [Asked(keys: {(n, n),}, to: n)] }
 }
 fn first_asked(all: atomic<list<Asked>>) -> i64 {
     when modified(all) { for one in all { return one.to } }

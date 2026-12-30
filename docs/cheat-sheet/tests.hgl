@@ -81,6 +81,8 @@ test scalar_traces {
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
     assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]
+    # TST-4, TST-7: both values are 14, and the expected key is 1us earlier.
+    assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]
     assert eval{start: @2026-01-01T00:00Z, end: @2026-01-02T00:00Z} doubled(value: [7]) == [14]
 }
 

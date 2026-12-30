@@ -43,7 +43,7 @@ test empty_tuples_in_values {
     assert xs[0] == ()
     let nested: tuple<tuple<>> = ((),)
     assert nested[0] == ()
-    let by_key: dict<tuple<>, str> = [(): "u"]
+    let by_key: dict<tuple<>, str> = {(): "u"}
     assert by_key[()] == "u"
     let holder = Holder(payload: ())
     assert holder.payload == ()

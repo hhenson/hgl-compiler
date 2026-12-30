@@ -66,7 +66,7 @@ export struct Order {
 }
 
 /** The size of one lot of each instrument we trade. */
-const lots: dict<str, i64> = ["AAPL": 100, "MSFT": 50]
+const lots: dict<str, i64> = {"AAPL": 100, "MSFT": 50}
 ```
 
 The codes of the module's own refusals are declared in one `errors` block
@@ -478,7 +478,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./order_validation.hgl:86 const fn trial_size
+passed   rejection   ./order_validation.hgl const fn trial_size
 passed   executable  examples.order_validation::a_refusal_is_a_value
 passed   executable  examples.order_validation::outcomes_are_published_as_data
 passed   executable  examples.order_validation::a_nullable_read_publishes_null

@@ -172,7 +172,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Reads literal duration and datetime keys from the simulation start. Computed keys and instants before the start remain unsupported.
+- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Replay inputs must be at or after the start (CEVAL-2). Computed keys remain unsupported.
 
 ## TST-8
 

@@ -16,7 +16,7 @@
 //! A call in a generic body is judged there where it can be (GEN-7, D1), and
 //! else in each instance a call outside it makes (I2, I8), and is then
 //! reported at that outside call, as every fault of an instance is (GEN-7p).
-//! [`Check::faults`] finds the faults of an instance once.
+//! [`Check::instance_faults`] finds the faults of an instance once.
 //!
 //! A default that names a generic parameter is judged where a call leaves the
 //! argument out (UNIT-8), with that call's generic arguments.
