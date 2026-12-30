@@ -4444,6 +4444,82 @@ pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
     }
 }
 
+/// GEN-2: a missing size needs a constant placeholder. Substituting a
+/// type for it would leave the callee's value parameter in the result.
+pub(super) fn unknown_argument(kind: &GenericKind) -> &'static Argument {
+    // The map borrows these placeholders just as it borrows supplied arguments.
+    static VALUE: std::sync::LazyLock<Argument> =
+        std::sync::LazyLock::new(|| Argument::Constant(unsaid()));
+    static TYPE: Argument = Argument::Type(Type::Unknown);
+    match kind {
+        GenericKind::Value(_) => &VALUE,
+        _ => &TYPE,
+    }
+}
+
+/// GEN-2: substitute supplied arguments and leave a hole of the right
+/// kind for each parameter that inference has yet to settle.
+pub(super) fn partial_bindings<'a>(
+    generics: &[GenericParameter],
+    found: &'a [Option<Argument>],
+) -> Vec<(Location, &'a Argument)> {
+    generics
+        .iter()
+        .zip(found)
+        .map(|(generic, value)| {
+            (
+                generic.at,
+                value
+                    .as_ref()
+                    .unwrap_or_else(|| unknown_argument(&generic.kind)),
+            )
+        })
+        .collect()
+}
+
+/// GEN-2, TYPE-10: in list<T, N>, supplying T alone must erase N.
+#[test]
+fn partial_bindings_replace_an_open_count_with_an_unknown_constant() {
+    use hgl_source::{SourceMap, Span};
+    let file = SourceMap::new().add("m.hgl", "T N").unwrap();
+    let parameter = |name: &str, start, kind| GenericParameter {
+        name: name.into(),
+        at: Location::new(file, Span::new(start, start + 1)),
+        kind,
+        inferred_list_size: false,
+        stated_types: None,
+        result_only: false,
+        keyed_by_name: false,
+    };
+    let item = parameter("T", 0, GenericKind::Type);
+    let count = parameter("N", 2, GenericKind::Value(Type::Scalar(Scalar::I64)));
+    let list = Type::List {
+        element: Box::new(Type::Parameter {
+            name: item.name.clone(),
+            at: item.at,
+        }),
+        size: Some(Constant {
+            text: count.name.clone(),
+            value: ConstantValue::Parameter {
+                name: count.name.clone(),
+                at: count.at,
+            },
+        }),
+    };
+    let found = [Some(Argument::Type(Type::Scalar(Scalar::F64))), None];
+    let map = partial_bindings(&[item, count], &found);
+    let Type::List {
+        element,
+        size: Some(size),
+    } = substitute_within(&list, &map)
+    else {
+        panic!("the sized list shape must survive substitution");
+    };
+    assert_eq!(*element, Type::Scalar(Scalar::F64));
+    // Unknown constants have no equality proof, even against themselves.
+    assert!(super::unification::is_unsaid(&size), "{size:?}");
+}
+
 /// The constant that stands for a generic value nothing has said
 /// anything of, in an output requested in part: it agrees with any, and
 /// decides nothing.
