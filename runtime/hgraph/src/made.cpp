@@ -1,5 +1,4 @@
-// Sampling a connection made of parts (FN-16), and the children of
-// a growing list and of a dictionary made of connections
+// The children of a growing list and of a dictionary made of connections
 // (EXPR-9, EXPR-17), each in step with the connection it was given.
 // Indexed writes switch one child to the assigned connection (IDX-7).
 
@@ -8,64 +7,11 @@
 #include "map_entries.h"
 
 #include <hgraph/types/subgraph_wiring.h>
-#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
 #include <cstddef>
-#include <utility>
-#include <vector>
 
 namespace hglrt::detail {
-
-hgraph::TimeSeriesReference sample_parts(const hgraph::TimeSeriesReference& reference,
-                                         const hgraph::TSValueTypeMetaData* schema, hgraph::DateTime now) {
-    // CTRL-13: a selected bundle or fixed list can forward child by child
-    // even when the whole has a single output. Keep that output's identity
-    // when none of its children needs a different designation.
-    const auto sample_children = [&](auto part) -> hgraph::TimeSeriesReference {
-        const bool bundle = schema->kind == hgraph::TSTypeKind::TSB;
-        if (!bundle && (schema->kind != hgraph::TSTypeKind::TSL || schema->is_unbounded_tsl())) {
-            return reference;
-        }
-        const auto count = bundle ? schema->field_count() : schema->fixed_size();
-        std::vector<hgraph::TimeSeriesReference> children;
-        children.reserve(count);
-        bool changed = false;
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto* child = bundle ? schema->fields()[i].type : schema->element_ts();
-            const auto original = part(i);
-            children.push_back(sample_parts(original, child, now));
-            changed = changed || !(children.back() == original);
-        }
-        return changed ? hgraph::TimeSeriesReference{schema, std::move(children)} : reference;
-    };
-    if (reference.is_non_peered()) {
-        return sample_children([&](std::size_t i) { return reference[i]; });
-    }
-    if (!reference.is_peered()) {
-        return reference;
-    }
-    // FN-16: the ordinary view of a REF output forwards to its current
-    // endpoint. Save that endpoint even if it has yet to publish a value.
-    const auto target = reference.target_output().view(now);
-    if (!target.bound()) {
-        return hgraph::TimeSeriesReference::empty();
-    }
-    if (target.schema()->kind == hgraph::TSTypeKind::REF) {
-        return target.valid() ? sample_parts(target.value().checked_as<hgraph::TimeSeriesReference>(), schema, now)
-                              : hgraph::TimeSeriesReference::empty();
-    }
-    if (target.forwarding()) {
-        if (!target.forwarding_bound()) {
-            return hgraph::TimeSeriesReference::empty();
-        }
-        return sample_parts(hgraph::TimeSeriesReference{target.forwarding_target().view(now)}, schema, now);
-    }
-    return sample_children([&](std::size_t i) {
-        return hgraph::TimeSeriesReference{target.indexed_child_at(i)};
-    });
-}
-
 namespace {
 
 /// Whether `part` has something for its child: a change, the loss of its

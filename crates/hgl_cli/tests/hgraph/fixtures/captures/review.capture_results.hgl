@@ -179,8 +179,8 @@ struct Pair {
 }
 
 # ERR-7, EXPR-9, FN-16, TIME-10 (#4118): save each whole connection the
-# caller made. Each first part keeps the bid, each sibling stays at 5,
-# and the ordinary reader moves to the ask.
+# caller made. Each first part follows the quote to the ask, while each
+# sibling stays at 5. Only the whole designation was sampled.
 fn sample_whole<T>(take: bool, ref whole: T) -> ref T {
     when modified(take) { return whole }
 }
@@ -207,9 +207,9 @@ fn assembled_direct(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tu
 
 test saved_parts {
     assert eval assembled_direct([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
-        [_, (7, 5, 7, 5, 7, 5, 7), (8, 5, 8, 5, 8, 5, 11), (9, 5, 9, 5, 9, 5, 12)]
+        [_, (7, 5, 7, 5, 7, 5, 7), (11, 5, 11, 5, 11, 5, 11), (12, 5, 12, 5, 12, 5, 12)]
     assert eval assembled_capture([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
-        [_, (7, 5, 7, 5, 7, 5, 7), (8, 5, 8, 5, 8, 5, 11), (9, 5, 9, 5, 9, 5, 12)]
+        [_, (7, 5, 7, 5, 7, 5, 7), (11, 5, 11, 5, 11, 5, 11), (12, 5, 12, 5, 12, 5, 12)]
 }
 
 # EXPR-9, FN-16: the capture can also be inside a nested part.
@@ -223,16 +223,34 @@ fn nested_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<
     return read_nested(sample_whole(take, whole), seen.value)
 }
 
+# FN-16: sample the price itself before assembly to keep the bid until
+# the next take. The saved tuple follows the price sampler's output.
+fn sampled_price_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let seen = capture(quote, side, bid, ask)
+    let price = remember(take, seen.value)
+    let whole = (other, Pair(left: other, right: price))
+    return read_nested(sample_whole(take, whole), seen.value)
+}
+
+# ERR-8: the capture stops after designating the ask. Its own output
+# stays at 11, but the external ask still publishes 12 through the link.
+fn stopped_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let seen = capture{restart: false}(quote_then_fail, side, bid, ask)
+    let whole = (other, Pair(left: other, right: seen.value))
+    return read_nested(sample_whole(take, whole), seen.value)
+}
+
 test saved_nested_part {
     assert eval nested_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
-        [_, (7, 7), (8, 11), (9, 12)]
-    # FN-16: a second write samples the ask, then follows its publications.
-    assert eval nested_parts([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13], [_, true, _, true, _], [5]) ==
+        [_, (7, 7), (11, 11), (12, 12)]
+    assert eval sampled_price_parts([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13], [_, true, _, true, _], [5]) ==
         [_, (7, 7), (8, 11), (12, 12), (13, 13)]
+    assert eval stopped_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 7), (11, 11), (12, 11)]
 }
 
 # FN-16: the ordinary input follows a made pair. Saving a tuple containing
-# that result must still sample the quote inside the pair.
+# that result keeps the link to the quote inside the pair.
 fn follow_pair(probe: i64, pair: Pair) -> ref Pair {
     when modified(probe) && valid([]) { return pair }
 }
@@ -243,8 +261,8 @@ fn saved_follower(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tupl
     return read_nested(sample_whole(take, (other, pair)), price)
 }
 
-# CTRL-13, FN-16: the selected pair can forward each field separately.
-# Save it both directly and inside a tuple before the branch changes.
+# CTRL-13, FN-16: saving the selected pair directly keeps the first pair.
+# Saving a tuple that contains the selection keeps the link to the selection.
 fn read_selected(saved: Pair, nested: tuple<i64, Pair>, current: Pair) -> tuple<i64, i64, i64> {
     when valid(saved.right) && valid(nested[1].right) && valid(current.right) {
         return (saved.right, nested[1].right, current.right)
@@ -269,11 +287,11 @@ fn selected_list(on: bool, side: bool, a: list<i64, 2>, b: list<i64, 2>, take: b
 
 test saved_forwarded_parts {
     assert eval saved_follower([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
-        [_, (7, 7), (8, 11), (9, 12)]
+        [_, (7, 7), (11, 11), (12, 12)]
     assert eval selected_pair(
         [true, _, false, _], [Pair(left: 5, right: 7), _, _, delta<Pair>(right: 9)],
         [Pair(left: 5, right: 11)], [_, true, _, _], [5],
-    ) == [_, (7, 7, 7), (7, 7, 11), (9, 9, 11)]
+    ) == [_, (7, 7, 7), (7, 11, 11), (9, 11, 11)]
     assert eval selected_list(
         [true], [true, _, false, _], [[7, 5], _, _, delta<list<i64, 2>>(updated: {0: 9})],
         [[11, 5]], [_, true, _, _],

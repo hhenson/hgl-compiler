@@ -2014,26 +2014,14 @@ fn a_branch_takes_the_connections_of_a_capture() {
     );
 }
 
-/// The emitted graphs using the plain abstract struct Shape.
-fn given_graphs() -> &'static str {
-    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let source =
-        include_str!("../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.graphs.hgl");
-    emitted_once(&CPP, "given.graphs.hgl", source)
-}
-
-/// FN-16: returning a plain abstract struct samples its fields too.
-#[test]
-fn a_reference_to_an_abstract_struct_samples_its_parts() {
-    let body = namespace_body(given_graphs(), "namespace n_::pick_hgl\n");
-    assert_eq!(body.matches("::hglrt::sample_parts(").count(), 2, "{body}");
-}
-
 /// TIME-9a.1, ERR-7: branches that keep the struct a connection was given take
 /// a capture's connection too, in the order of their parameters.
 #[test]
 fn a_branch_takes_an_abstract_struct_beside_a_capture() {
-    let unit = given_graphs();
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let source =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.graphs.hgl");
+    let unit = emitted_once(&CPP, "given.graphs.hgl", source);
     let body = namespace_body(unit, "namespace n_::beside_a_capture_hgl\n");
     let (_, taken) = body
         .split_once("::hglrt::GivenBranches<")
