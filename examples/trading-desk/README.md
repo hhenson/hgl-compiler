@@ -640,21 +640,11 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.trading_desk::a_seed_gives_the_same_numbers_every_time
+...
 passed   executable  examples.trading_desk::the_market_walks_each_instrument_from_its_open
-passed   executable  examples.trading_desk::the_traders_are_seeded_too
-passed   executable  examples.trading_desk::each_limit_refuses_with_its_code
-passed   executable  examples.trading_desk::a_book_works_an_order_until_it_fills_or_expires
-passed   executable  examples.trading_desk::an_order_the_market_does_not_reach_expires
-passed   executable  examples.trading_desk::an_order_fills_when_the_quote_reaches_its_limit
-passed   executable  examples.trading_desk::a_refusal_leaves_the_working_order_alone
-passed   executable  examples.trading_desk::an_expiry_and_an_order_in_one_cycle_are_both_told
-passed   executable  examples.trading_desk::the_blotter_says_what_happened
-passed   executable  examples.trading_desk::the_names_are_kept_in_order_and_each_once
-passed   executable  examples.trading_desk::the_instruments_are_checked_before_the_desk_is_built
-passed   executable  examples.trading_desk::the_desk_view_is_a_table
-rejection cases: 0 passed, 0 failed
-executable cases: 13 passed, 0 failed, 0 not run
+...
 ```
 
 `--integration` adds a second of the desk on the host clock
@@ -662,22 +652,13 @@ executable cases: 13 passed, 0 failed, 0 not run
 
 ```console
 $ hgl test . --target hgraph --integration
+...
 passed   executable  examples.trading_desk::a_seed_gives_the_same_numbers_every_time
+...
 passed   executable  examples.trading_desk::the_market_walks_each_instrument_from_its_open
-passed   executable  examples.trading_desk::the_traders_are_seeded_too
-passed   executable  examples.trading_desk::each_limit_refuses_with_its_code
-passed   executable  examples.trading_desk::a_book_works_an_order_until_it_fills_or_expires
-passed   executable  examples.trading_desk::an_order_the_market_does_not_reach_expires
-passed   executable  examples.trading_desk::an_order_fills_when_the_quote_reaches_its_limit
-passed   executable  examples.trading_desk::a_refusal_leaves_the_working_order_alone
-passed   executable  examples.trading_desk::an_expiry_and_an_order_in_one_cycle_are_both_told
-passed   executable  examples.trading_desk::the_blotter_says_what_happened
-passed   executable  examples.trading_desk::the_names_are_kept_in_order_and_each_once
-passed   executable  examples.trading_desk::the_instruments_are_checked_before_the_desk_is_built
-passed   executable  examples.trading_desk::the_desk_view_is_a_table
+...
 passed   executable  examples.trading_desk::the_desk_runs_on_the_host_clock
-rejection cases: 0 passed, 0 failed
-executable cases: 14 passed, 0 failed, 0 not run
+...
 ```
 
 Run the backtest. Its output is the blotter, one line for each second in

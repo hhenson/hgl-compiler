@@ -106,6 +106,8 @@ mod lost_children;
 mod markdown;
 #[path = "hgraph/native_types.rs"]
 mod native_types;
+#[path = "hgraph/nullable_delta_expectations.rs"]
+mod nullable_delta_expectations;
 #[path = "hgraph/nullable_dict.rs"]
 mod nullable_dict;
 #[path = "hgraph/nullable_struct_fields.rs"]

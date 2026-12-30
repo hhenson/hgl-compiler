@@ -98,11 +98,11 @@ From this directory, run the assertions and replay the trades on hgraph.
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.settlement_dates::settlement_skips_holidays_and_weekends
+...
 passed   executable  examples.settlement_dates::coupons_roll_within_their_month
-passed   executable  examples.settlement_dates::settlement_follows_trade_dates
-rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+...
 $ hgl run .
 1970-01-01T00:00:01.000001Z  @2026-12-29
 1970-01-01T00:00:02.000001Z  @2026-12-30

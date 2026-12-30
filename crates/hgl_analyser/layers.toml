@@ -64,7 +64,7 @@ reason = "R2: a function call whose types a graph left open is chosen once they 
 [[doors]]
 from = "values/lifting"
 function = "record_with"
-to = "values/operators"
+to = "values/attribute_reads"
 call = "Typer::settle_operator"
 uses = 1
 reason = "R2: an operator call left open is chosen once its operands settle (FN-3)"
@@ -253,6 +253,7 @@ results_writers = 1
 "obligations" = 14
 "store_keys" = 14
 "values/instance_checks" = 14
+"values/forwarding_walk" = 14
 # 15 Whole-program checks
 "call_inputs" = 15
 "cycles" = 15
@@ -289,33 +290,18 @@ results_writers = 1
 [exceptions."values/callback_evidence"]
 "values/callback_targets" = 1
 
-[exceptions."values/callback_phases"]
-"instance" = 1
-"values" = 1
-
-[exceptions."values/endpoints"]
-"values/control" = 1
-"values/node" = 2
-
 [exceptions."values/expressions"]
-"instance" = 2
-"values/control" = 10
+"values/control" = 4
 "values/evals" = 2
-"values/node" = 1
-
-[exceptions."values/forwarded_packs"]
-"const_inputs" = 3
-"instance" = 1
-"store_keys" = 2
 
 [exceptions."values/instance_requests"]
 "instance" = 1
 
 [exceptions."values/lifting"]
 "values/arguments" = 1
+"values/attribute_reads" = 1
 "values/calls" = 1
 "values/members" = 1
-"values/operators" = 1
 "values/symbols" = 1
 
 [exceptions."values/operands"]
@@ -323,9 +309,6 @@ results_writers = 1
 
 [exceptions."values/operator_defaults"]
 "instance" = 1
-
-[exceptions."values/operators"]
-"values/attribute_reads" = 1
 
 [exceptions."values/requirements"]
 "const_inputs" = 2

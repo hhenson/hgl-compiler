@@ -1097,42 +1097,11 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   rejection   ./generic_stats.hgl const fn mixed_currencies
+...
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
-passed   executable  examples.generic_stats::summary_runs_for_numbers
-passed   executable  examples.generic_stats::summary_runs_for_money
-passed   executable  examples.generic_stats::mean_of_fixed_size_lists
-passed   executable  examples.generic_stats::totals_of_nonempty_batches
-passed   executable  examples.generic_stats::batch_totals_accept_missing_readings
-passed   executable  examples.generic_stats::changed_fields_compares_each_field_by_name
-passed   executable  examples.generic_stats::an_audit_row_is_held_in_a_struct
-passed   executable  examples.generic_stats::audit_rows_are_published_for_each_change
-passed   executable  examples.generic_stats::movement_from_the_first_reading
-passed   executable  examples.generic_stats::amounts_carry_their_currency
-passed   executable  examples.generic_stats::a_pair_of_readings_has_its_own_candidate
-passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
-passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
-passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
-passed   executable  examples.generic_stats::the_larger_trade_keeps_its_own_type
-passed   executable  examples.generic_stats::forward_trades_go_to_the_forwards_desk
-passed   executable  examples.generic_stats::a_forward_trade_alone_has_months
-passed   executable  examples.generic_stats::only_positive_fills_have_a_count
-passed   executable  examples.generic_stats::reverse_active_fills
-passed   executable  examples.generic_stats::begins_batches_with_the_first_reading
-passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
-passed   executable  examples.generic_stats::keys_check_the_concrete_quote
-passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
-passed   executable  examples.generic_stats::publishes_the_named_field
-passed   executable  examples.generic_stats::a_pair_fixes_the_type_of_its_totals
-passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
-passed   executable  examples.generic_stats::a_batch_size_is_computed_from_the_venues
-passed   executable  examples.generic_stats::an_audit_row_is_led_by_its_first_name
-passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
-passed   executable  examples.generic_stats::reads_a_fill_side_member
-passed   executable  examples.generic_stats::audit_headings_follow_the_update_key
-passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
-rejection cases: 1 passed, 0 failed
-executable cases: 33 passed, 0 failed, 0 not run
+...
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
