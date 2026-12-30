@@ -442,6 +442,14 @@ fn listing_deadline(now: Instant, limit: Duration, discovery_end: Instant) -> In
     now + limit.min(discovery_end.saturating_duration_since(now))
 }
 
+/// Read the same comparison as Rust test discovery, including its no-base fallback.
+pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
+    match Plan::read(tree)? {
+        Plan::NoBase => Ok(None),
+        Plan::Compared { .. } => Ok(Some(fs::read(tree.join(CHANGED_PATHS))?)),
+    }
+}
+
 /// Run exact cases from the plan and report the cases deferred at the deadline.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     let plan = match Plan::read(&root.join("tree"))? {
@@ -598,6 +606,7 @@ mod tests {
         let pack = pack_without_harnesses();
         Plan::NoBase.write(&tree)?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
+        assert_eq!(super::super::fixtures::run(&tree)?, 0);
         assert_eq!(run(root.path(), &pack)?, 0);
         Ok(())
     }
@@ -608,9 +617,11 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
-        let paths = b"README.md\0";
+        // HGL paths survive even when no Rust file needs hunk discovery.
+        let paths = b"README.md\0crates/hgl_build_tool/tests/fixtures/changed/main.hgl\0";
         let files = changed_files(paths, root.path(), |_| unreachable!())?;
         pack_cases_for_diff(&tree, root.path(), &pack, paths, &files)?;
+        assert_eq!(fixture_paths(&tree)?.as_deref(), Some(paths.as_slice()));
         assert_eq!(
             Plan::read(&tree)?,
             Plan::Compared {

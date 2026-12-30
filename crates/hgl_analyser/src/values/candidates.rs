@@ -1870,43 +1870,6 @@ impl<'a> Typer<'a> {
         ) == literals::TypeCondition::Fails
     }
 
-    /// [`Typer::public_arguments`], with the operator's type packs: each
-    /// one a tuple captures, moved into its own sequence, and each one a
-    /// variadic parameter takes. GEN-10: a pack is a sequence, so in
-    /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
-    /// into the enclosing tuple; it is never one tuple-valued type.
-    pub(super) fn public_bindings(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        taken: (&Signature, PackPlaces<'_>),
-        asked: (Option<&Type>, Option<&[Option<Argument>]>),
-        given: &[Given],
-    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let (found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
-        let (arguments, _) = self.public_arguments(operator, public, &packs, found);
-        let (arguments, captured) = self.public_packs(public, arguments);
-        self.add_captured_packs(operator, public, taken, given, (captured, &mut packs));
-        (arguments, packs)
-    }
-
-    /// `arguments` for the operator's generic parameters, with each type
-    /// pack a tuple captures moved into its own sequence (GEN-10).
-    pub(super) fn public_packs(
-        &self,
-        public: &Signature,
-        arguments: Vec<Argument>,
-    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let mut found: Vec<Option<Argument>> = arguments.into_iter().map(Some).collect();
-        let packs = super::inference::tuple_pack_bindings(
-            &public.generics,
-            &mut found,
-            &self.env.signature.generics,
-        );
-        // Every slot was filled above; `flatten` only unwraps them.
-        (found.into_iter().flatten().collect(), packs)
-    }
-
     /// The operator's generic arguments at a call that takes a candidate
     /// as `taken` (GEN-2, GEN-4), before a requirement or default adds any.
     fn public_inputs_at_call(

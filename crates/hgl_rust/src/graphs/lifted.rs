@@ -1,0 +1,327 @@
+//! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
+use super::{STR, Writer, natives, place};
+use crate::nodes;
+use hgl_lower::code::FormatPart;
+use hgl_lower::wire::Lifted;
+use std::fmt::Write as _;
+
+#[derive(Default)]
+struct Ports {
+    types: String,
+    names: String,
+    views: String,
+    wires: String,
+    endpoints: String,
+    guards: Vec<String>,
+    bindings: String,
+    fields: String,
+    settings: String,
+    keys: String,
+    shape: String,
+    arguments: Vec<String>,
+}
+
+impl Writer<'_> {
+    pub(super) fn value_call(&mut self, lifted: &Lifted, id: (usize, usize), name: &str) -> String {
+        let call = &lifted.call;
+        let at = lifted.at;
+        let instance = call.instance.and_then(|i| self.lowered.instances.at(i));
+        let suffix = instance.map(|i| i.suffix.as_str());
+        let Some(function) = self.lowered.functions.get(id, suffix) else {
+            self.decline(at, format!("the lifted call of `{name}`"));
+            return String::new();
+        };
+
+        let types = function
+            .locals
+            .iter()
+            .take(function.parameters)
+            .map(|l| &l.ty)
+            .collect::<Vec<_>>();
+        let Some(ports) = self.ports(lifted, name, &types) else {
+            return String::new();
+        };
+        let result = function.result.as_ref().map(|ty| self.scalar(ty, at));
+        self.piece
+            .reach
+            .uses
+            .insert((id.0, id.1, function.of.instance.clone()));
+        let path = self.names.path(self.module, id, instance);
+        let key = format!(
+            "{}:{}:{}",
+            id.0,
+            self.names.function(id, instance),
+            ports.shape
+        );
+        let args = ports.arguments.join(", ");
+        self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
+    }
+
+    /// FMT-6, FN-11. A lifted call of the native `format` is a node that writes
+    /// the text each time an argument ticks. `None` for any other call.
+    pub(super) fn format_call(&mut self, lifted: &Lifted, name: &str) -> Option<String> {
+        let (mut locals, value) = lifted.formatted(self.lowered)?;
+        // The entries of one pack have one name (FN-8), and Rust needs several.
+        for (index, local) in locals.iter_mut().enumerate() {
+            local.name = format!("argument{index}");
+        }
+        // The locals are in the order of evaluation, and the ports in that of
+        // the parameters.
+        let order = lifted.call.evaluation_order();
+        let slots: Vec<usize> = order.into_iter().map(|(slot, _)| slot).collect();
+        let types: Vec<_> = (0..slots.len())
+            .filter_map(|slot| {
+                let local = slots.iter().position(|&at| at == slot)?;
+                locals.get(local).map(|local| &local.ty)
+            })
+            .collect();
+        let Some(ports) = self.ports(lifted, name, &types) else {
+            return Some(String::new());
+        };
+        let mut body = String::from("{ ");
+        for (slot, local) in slots.iter().zip(&locals) {
+            let _ = write!(body, "let {} = {}; ", local.name, ports.arguments[*slot]);
+        }
+        let text = nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+        body.push_str(&self.piece.expression(text));
+        body.push_str(" }");
+        // FN-3. Two calls are one node only where the same port fills each place.
+        // The order of the places says so. That of the arguments does not, as a
+        // name may stand anywhere among them (FMT-2).
+        let plan = value.format.as_ref()?;
+        let filled: Vec<_> = plan
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                FormatPart::Field { argument, .. } => {
+                    Some(slots[plan.arguments[*argument].written].to_string())
+                }
+                FormatPart::Text(_) | FormatPart::Clock(_) => None,
+            })
+            .collect();
+        let key = format!(
+            "format:{:?}:{}:{}",
+            plan.pattern,
+            filled.join(","),
+            ports.shape
+        );
+        Some(self.adapt(ports, name, &key, lifted.at, Some(STR), &body))
+    }
+
+    /// OPS-5. Each expanded operand participates in admission before reduction.
+    pub(super) fn boolean_pack(
+        &mut self,
+        lifted: &Lifted,
+        native: &natives::Native,
+        row: usize,
+    ) -> String {
+        let boolean = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool);
+        let types = vec![&boolean; lifted.call.inputs.len()];
+        let Some(ports) = self.ports(lifted, native.name, &types) else {
+            return String::new();
+        };
+        let key = format!("boolean:{row}:{}", ports.shape);
+        let body = format!(
+            "{{ let values = &[{}]; {} }}",
+            ports.arguments.join(", "),
+            native.rust
+        );
+        self.piece.rules = true;
+        self.adapt(ports, native.name, &key, lifted.at, Some("bool"), &body)
+    }
+
+    /// NUM-4, NUM-11. Use the same checked comparison as an ordinary call.
+    pub(super) fn numeric_equality(
+        &mut self,
+        lifted: &Lifted,
+        signature: &hgl_analyser::Signature,
+        native: &natives::Native,
+        row: usize,
+    ) -> String {
+        let types = signature
+            .parameters
+            .iter()
+            .map(|p| &p.ty)
+            .collect::<Vec<_>>();
+        let Some(ports) = self.ports(lifted, "eq_", &types) else {
+            return String::new();
+        };
+        let args = hgl_lower::operations::provider_order(signature, true)
+            .map(|(i, _)| ports.arguments[i].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let key = format!("numeric:{row}:{}", ports.shape);
+        self.piece.rules = true;
+        let body = format!(
+            "{}({args}).map_err(|fault| Fault::new(fault.code(), Self::DESC.at))?",
+            native.tolerance_body()
+        );
+        self.adapt(ports, "eq_", &key, lifted.at, Some("bool"), &body)
+    }
+
+    fn ports(
+        &mut self,
+        lifted: &Lifted,
+        name: &str,
+        types: &[&hgl_analyser::Type],
+    ) -> Option<Ports> {
+        let at = lifted.at;
+        let call = &lifted.call;
+        if call.inputs.len() != types.len() || !call.publishes.is_empty() {
+            self.decline(at, format!("the lifted signature of `{name}`"));
+            return None;
+        }
+        let mut ports = Ports::default();
+        // EXPR-2, ERR-9. Diagnose and evaluate in written order, but bind
+        // the wires, settings and arguments in the signature's order.
+        let mut ordered = Vec::new();
+        for (slot, input) in call.evaluation_order() {
+            let from = match &input.from {
+                Ok(from) => self.operand(from, at),
+                Err(error) => {
+                    self.refuse(error);
+                    return None;
+                }
+            };
+            let ty = self.scalar(types[slot], at);
+            let admission = input
+                .written
+                .and_then(|i| lifted.admits.get(i))
+                .and_then(Option::as_ref);
+            let wire = if let Some(admit) = admission {
+                let wire_ty = self.scalar(&admit.input, at);
+                if admit.holds_back
+                    || admit.entries.is_some()
+                    || !input.reads.is_empty()
+                    || !(wire_ty == ty || (wire_ty == "i64" && ty == "f64"))
+                {
+                    self.decline(at, format!("the reader of `{name}`"));
+                    return None;
+                }
+                let fallback = admit
+                    .fallback
+                    .as_ref()
+                    .map(|operand| self.fallback(operand, at, Some(ty)));
+                let port = format!("p{slot}");
+                let mut value = format!("{port}.value().cloned()");
+                if wire_ty != ty {
+                    value.push_str(".map(|v| v as f64)");
+                }
+                if let Some(default) = fallback {
+                    // FN-11. Check every required input before evaluating a fallback.
+                    let _ = writeln!(
+                        ports.bindings,
+                        "let {port} = match {value} {{ Some(value) => value, None => {default} }};"
+                    );
+                } else {
+                    ports.guards.push(format!("let Some({port}) = {value}"));
+                }
+                Some(wire_ty)
+            } else {
+                None
+            };
+            ordered.push((slot, input, from, ty, wire));
+        }
+        ordered.sort_by_key(|entry| entry.0);
+        for (slot, input, from, ty, wire) in ordered {
+            let port = format!("p{slot}");
+            if let Some(wire_ty) = wire {
+                let _ = write!(ports.types, "{wire_ty}, ");
+                let _ = write!(ports.views, "In<'_, {wire_ty}>, ");
+                let _ = write!(ports.names, "{port}, ");
+                let _ = write!(ports.wires, "{from}, ");
+                let _ = write!(ports.endpoints, "{from}.node(), ");
+                ports.shape.push('w');
+                ports.arguments.push(port);
+            } else {
+                ports.shape.push('c');
+                let _ = write!(ports.fields, "{port}: {ty}, ");
+                let from = if ty == "f64"
+                    && input
+                        .configuration_source()
+                        .is_some_and(|(given, _, _)| super::scalar_type(given) == Some("i64"))
+                {
+                    format!("({from} as f64)")
+                } else {
+                    from
+                };
+                let _ = write!(ports.settings, "{port}: {from}, ");
+                let key = if ty == STR {
+                    format!("settings_value.{port}.clone()")
+                } else {
+                    format!("::hgl_engine::Wiring::setting_bits(settings_value.{port})")
+                };
+                let _ = write!(ports.keys, "{key}, ");
+                ports.arguments.push(format!("settings.{port}.clone()"));
+            }
+        }
+        if ports.shape.matches('c').count() > 12 {
+            self.decline(at, "a lifted function with more than twelve settings");
+            return None;
+        }
+        if !(1..=12).contains(&ports.shape.matches('w').count()) {
+            self.decline(at, "a lifted function outside the supported input count");
+            return None;
+        }
+        Some(ports)
+    }
+
+    /// FN-6. Define the engine piece in the graph or test that wires it.
+    fn adapt(
+        &mut self,
+        ports: Ports,
+        name: &str,
+        key: &str,
+        at: hgl_diagnostics::Location,
+        result: Option<&str>,
+        body: &str,
+    ) -> String {
+        let sink = if result.is_none() {
+            "const SINK: bool = true;"
+        } else {
+            ""
+        };
+        let result = result.unwrap_or("()");
+        self.piece.engine.extend(natives::ENGINE);
+        let at = place(self.lowered, self.module, at);
+        let n = self.node_count;
+        self.node_count += 1;
+        let Ports {
+            types,
+            views,
+            names,
+            wires,
+            endpoints,
+            guards,
+            bindings,
+            fields,
+            settings,
+            keys,
+            ..
+        } = ports;
+        let valid = if guards.is_empty() {
+            "true".to_owned()
+        } else {
+            guards.join(" && ")
+        };
+        let _ = writeln!(self.nodes, "    stored! {{ struct Value{n} {{}} }}
+    stored! {{ struct Settings{n} {{ {fields} }} }}
+    impl Piece for Value{n} {{
+        const DESC: &'static NodeDesc = &NodeDesc {{ name: {name:?}, at: {at} }};
+        {sink}
+        type Consts = Settings{n};
+        type In = ({types});
+        type Out = {result};
+        fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
+        fn run(&mut self, settings: &Self::Consts, ({names}): ({views}), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+            if {valid} {{
+                {bindings}out.write({body});
+            }}
+            Ok(())
+        }}
+    }}");
+        format!(
+            "{{ let settings_value = Settings{n} {{ {settings} }}; let settings_key = ({keys}); wiring.value_call::<Value{n}, _, _>({key:?}, settings_value, ({wires}), [{endpoints}], settings_key) }}"
+        )
+    }
+}

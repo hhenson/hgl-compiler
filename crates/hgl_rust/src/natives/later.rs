@@ -1,4 +1,5 @@
-//! Core natives waiting for engine or emitter work beyond the four value families.
+//! Core natives with no Rust body in the table: they wait for engine or emitter
+//! work beyond the four value families, or are written from a plan of lowering.
 
 use super::Native;
 
@@ -16,7 +17,9 @@ const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
 #[cfg(test)]
 const ACTIVITY: &str = "Input activity emission (2c.3)";
 #[cfg(test)]
-const FORMAT: &str = "Formatting and argument packs (2b)";
+const FORMAT: &str = "Written from the plan of each call (`nodes::format`)";
+#[cfg(test)]
+const LIVE_FORMAT: &str = "Text of endpoints and the cycle time (3c)";
 #[cfg(test)]
 const MAP: &str = "Dynamic child graphs (4b)";
 #[cfg(test)]
@@ -32,7 +35,7 @@ const TYPES: &str = "Enum and Type representation (3c)";
 #[cfg(test)]
 const SERVICES: &str = "Service IDs (6b)";
 
-/// The declarations waiting for Rust bodies.
+/// The declarations with no Rust body in the table.
 #[cfg(test)]
 #[rustfmt::skip]
 pub(super) const DEFERRED: &[super::Deferred] = &[
@@ -92,7 +95,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     (r#"native const fn _format<...As, ...Ks>{
     const not_valid: str = "<not valid>",
     const ticked: str = "*",
-}(const fmt_str: str, engine_time: Clock, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> str"#, FORMAT),
+}(const fmt_str: str, engine_time: Clock, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> str"#, LIVE_FORMAT),
     ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
     ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
     ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),

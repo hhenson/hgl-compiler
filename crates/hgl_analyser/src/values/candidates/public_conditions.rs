@@ -20,9 +20,46 @@ struct PublicTrial<'a> {
 }
 
 impl<'a> Typer<'a> {
+    /// [`Typer::public_arguments`], with the operator's type packs: each
+    /// one a tuple captures, moved into its own sequence, and each one a
+    /// variadic parameter takes. GEN-10: a pack is a sequence, so in
+    /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
+    /// into the enclosing tuple; it is never one tuple-valued type.
+    pub(in crate::values) fn public_bindings(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        asked: (Option<&Type>, Option<&[Option<Argument>]>),
+        given: &[Given],
+    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
+        let (found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
+        let (arguments, _) = self.public_arguments(operator, public, &packs, found);
+        let (arguments, captured) = self.public_packs(public, arguments);
+        self.add_captured_packs(operator, public, taken, given, (captured, &mut packs));
+        (arguments, packs)
+    }
+
+    /// `arguments` for the operator's generic parameters, with each type
+    /// pack a tuple captures moved into its own sequence (GEN-10).
+    pub(in crate::values) fn public_packs(
+        &self,
+        public: &Signature,
+        arguments: Vec<Argument>,
+    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
+        let mut found: Vec<Option<Argument>> = arguments.into_iter().map(Some).collect();
+        let packs = crate::values::inference::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &self.env.signature.generics,
+        );
+        // Every slot was filled above; `flatten` only unwraps them.
+        (found.into_iter().flatten().collect(), packs)
+    }
+
     /// GEN-4: the same public inputs and packs serve inference and the
     /// check of the condition once the candidate is complete.
-    pub(super) fn public_evidence(
+    fn public_evidence(
         &self,
         operator: OperatorRef,
         public: &Signature,
@@ -65,7 +102,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-32: adds to `packs` those that only an equality gave, which take
     /// their keys from the call here.
-    pub(super) fn add_captured_packs(
+    fn add_captured_packs(
         &self,
         operator: OperatorRef,
         public: &Signature,

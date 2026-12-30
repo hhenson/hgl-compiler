@@ -92,6 +92,7 @@ parser: done
 analyser: partial
 
 - In `requires`, equality and inequality can compare a concrete value parameter with a boxed constant or compare an integer with a float (GEN-3c, GEN-13, TYPE-8, OPS-2). The parameter keeps its declared type. Defaults and binding offers still have to fit that type.
+- A Boolean generic argument comparing two optional boxes can wait for calls to supply their values. Each enclosing `!` stays in the instance key and negates the result when the parameter is read (EXPR-6, GEN-8, GEN-13, TYPE-14, #4363). Tested in `analyser_generic_instances` and `audit.pany_values`.
 - When binding a callback or forwarding a pack selects a call whose `requires` fails, the analyser reports that rejection at the making call and skips the rejected instance's body (FN-4, FN-19, ERR-9). Test in `forwarding_walk`.
 - An explicit `instantiate` request checks `requires` before checking collection keys in the instance's body, including those in a selected pack loop branch (GEN-8, ERR-9, TYPE-1).
 - An equality or a membership of a computed or grouped operand, `n + 1 == 3`, `n == m * 2`, `(T) == i64` or a pack's key in a set, is worked out with the call's arguments in place by the constant reader (`constant::equal`). A condition not told though every generic argument is known, `s == F` with `F` a constant it does not work out, is `requires.unmet`, "not known to hold"; one rejected where it is written is not reported again at a call. A struct's `requires` reads the types that an application, written or inferred, gives its type pack; one that gives it a parameter of the body as one type is proved by what the body states (GEN-7c.5), and where it spreads a pack of the body, each condition that reads what the pack fills is judged in each instance (GEN-10, #2101). A struct with such a condition whose fields add to its pack without end, `next: Grow<...Ts, i64>?`, is `generic.instance_limit` (GEN-13). For multiple inferred packs each condition reads the pack the constructor supplied (#4100). A written application with an ambiguous split still leaves those packs unresolved.
@@ -179,6 +180,15 @@ analyser: partial
   connection as the S or the list that lifting passes (GEN-5d, GEN-5l, #2328).
 - A nullable conditional can supply its payload to an operator (ERR-12).
   R3 still counts the integer literals in its arms (CTRL-10, GEN-5h).
+- An inferred constructor or generic call with a type of its own still
+  contributes literals to R3. A failed type condition excludes the integer
+  reading even when the public guard fails first (GEN-5h, GEN-5i, GEN-5j).
+  R7 follows the expected result through a generic call to compare its
+  written arguments (GEN-2b, GEN-5h.4, #4490). Candidates must agree on
+  result-only generics and omitted parameter types. A fixed operand such
+  as `id(n)` leaves the literal in `id(n) + 1` to decide the tie.
+  Tests in `aggregate_candidates`
+  and `public_requirements`.
 - R3 follows inferred constructors through block results, conditional arms
   and dictionary entries written as a sequence of pairs (CTRL-10, EXPR-9).
   It counts only the literals the candidate widens. Settling an empty list
@@ -815,9 +825,12 @@ lowering: partial
 - What only one program can choose holds a sink in that program alone (FN-3). Work of a candidate that wiring does once counts where the call stands after a returning selection (GEN-39e, CTRL-5).
 - See a service that only a candidate calls (SVC-11, #4005).
 
-hgraph: planned
+hgraph: partial
 
-- Run the plan by the concrete struct and fail with `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, #3848). Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
+- A concrete selector wires a plain call. A wider parameter uses ordinary atomic widening (TYPE-3). A narrower parameter follows a reference to the selector itself (GEN-39e.4). An abstract selector switches on the implementation number in the running program's plan. Each call has its own children. Loss stops the selected child. An unknown struct takes the block or raises `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, CTRL-13). Tests in `emit/dispatch.rs` and the `full/atomic` SDK fixtures.
+- Each program wires its own plan through callers, so a test's extra types and sinks stay in that test. Wiring composes each reachable child once before the run (GEN-39e.7, TST-14, FN-3, FN-9). A candidate can supply the plain value of a nullable or fallible result. A nullable success wraps the whole value before widening. An incomplete value gives no success (GEN-6, GEN-39b, ERR-15). Tests in `emit/dispatch.rs`, `emit/services.rs`, `dispatch_tests.cpp` and `structs_tests.cpp`.
+- A switch that takes or returns a plain abstract connection still needs its concrete source facts (TIME-9a.1). The writer reports this case.
+- Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
 
 ## GEN-40
 
@@ -852,4 +865,4 @@ analyser: done
 
 diagnostics: partial
 
-- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. The failures in a run remain (#3848, #3849).
+- The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. HGraph emits `impl.unmatched`. The layout bound and `graph.instance_limit` remain (#3849).

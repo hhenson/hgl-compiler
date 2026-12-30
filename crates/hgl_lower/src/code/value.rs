@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Lower, Reads, Source};
+use super::{Block, Call, Calls, Format, Lower, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -38,6 +38,8 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
+    /// FMT-2. What a typed call of `format` evaluates and writes.
+    pub format: Option<Box<Format>>,
 }
 
 impl Value {
@@ -151,6 +153,11 @@ impl Value {
             K::Do(block, tail, Flow::Returning(_)) => {
                 block.leaves() || tail.as_deref().is_some_and(Self::leaves)
             }
+            // EXPR-2: a call of `format` evaluates each, as any call does.
+            K::Typed(_) => self.format.as_ref().is_some_and(|format| {
+                let mut arguments = format.arguments.iter();
+                arguments.any(|argument| argument.value.leaves())
+            }),
             _ => false,
         }
     }
@@ -194,6 +201,18 @@ pub enum Constant {
 }
 
 impl Constant {
+    /// UNIT-13. Expose only decoded literals whose initializer cannot fail.
+    pub fn literal(program: &Program, module: usize, declaration: usize) -> Option<&Literal> {
+        if !Self::simple_initializer(program, module, declaration) {
+            return None;
+        }
+        let constant = program.modules[module].constants[declaration].as_ref()?;
+        match &constant.value.kind {
+            ExprKind::Literal(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// UNIT-13, LEX-12. Is the named initializer itself a literal
     /// requiring no run-time check?
     pub fn simple_initializer(program: &Program, module: usize, declaration: usize) -> bool {
@@ -326,7 +345,14 @@ impl Lower<'_> {
 impl Values<'_> {
     /// Lower a value, retaining one typed leaf where lowering stops.
     pub fn value(&self, expr: &Expr) -> Value {
-        self.lower(expr).unwrap_or_else(|| self.typed(expr))
+        self.lower(expr).unwrap_or_else(|| {
+            // Not in `typed`, which ends a default that calls itself (UNIT-8).
+            let format = self.format(expr).map(Box::new);
+            Value {
+                format,
+                ..self.typed(expr)
+            }
+        })
     }
 
     /// `expr` as a typed leaf.
@@ -371,6 +397,7 @@ impl Values<'_> {
             fails: self.reads.may_fail_here(expr),
             changes,
             kind,
+            format: None,
         }
     }
 

@@ -94,7 +94,10 @@ export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
-export fn fills_batch(count: i64?) -> bool => count != null && count >= 3
+export fn fills_batch(count: i64?) -> bool => count != null && ({
+    let lot_count = count
+    lot_count >= 3
+})
 
 /** The code of an error, or `"uncoded"` where none was set. */
 const fn code_of(refusal: error) -> str {
@@ -140,6 +143,19 @@ fn until_refusal(order: atomic<Order>) -> i64 {
 export fn refusals(order: atomic<Order>) -> str {
     let gate = capture(accepted, order)
     return code_of(gate.error)
+}
+
+# ERR-8.5: the desk stops accepting orders but still sees the market.
+fn select_market(order: atomic<Order>, market: f64) -> ref f64 {
+    when modified(order) && valid(order) {
+        let count: i64 = checked(order)
+        if count > 0 { return market }
+    }
+}
+
+fn watched_market(order: atomic<Order>, market: f64) -> f64 {
+    let gate = capture{restart: false}(select_market, order, market)
+    return gate.value
 }
 
 /** The lots of each accepted order; a refusal is dropped. */
@@ -307,6 +323,11 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
+    assert eval watched_market(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        _,
+    ], market: [2.0, _, 2.2]) == [2.0, _, 2.2]
     assert eval until_refusal(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),

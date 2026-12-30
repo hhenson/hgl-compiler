@@ -803,7 +803,7 @@ impl ConstantValue {
 
     /// [`ConstantValue::names_one_of`] of the parameters `named` holds of,
     /// each told by where it is declared.
-    fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
+    pub fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
         match self {
             ConstantValue::Parameter { at, .. } => named(*at),
             ConstantValue::Boxed(ty, value, _) => {
@@ -900,7 +900,7 @@ pub fn mentions_any(ty: &Type) -> bool {
 
 /// [`mentions`] of the parameters `named` holds of, each told by where it
 /// is declared.
-fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
+pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
     ty.any_part(
         &|part| match part {
             Type::Parameter { at, .. } => named(*at),

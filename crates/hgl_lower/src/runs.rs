@@ -54,6 +54,8 @@ pub type Planned = (Location, Result<RunPlan, Unwritten>);
 /// writing a loop or a branch. Only the lists give execution order.
 #[derive(Default)]
 pub struct TestPlan {
+    /// Local names and types for blocks inside ordinary assertions (TST-4).
+    pub locals: Vec<crate::nodes::Local>,
     /// TST-3, SVC-11: bindings first, then the body. Look each place up
     /// with [`Self::statement`], as for the body of [`TestStatement::Raises`].
     pub statements: Vec<Location>,
@@ -571,7 +573,10 @@ impl Runs {
                 let pending = Pending::default();
                 let values =
                     Values::settled(program, body, instances, operations, &copies, &pending);
-                let mut plan = TestPlan::default();
+                let mut plan = TestPlan {
+                    locals: crate::code::locals(body),
+                    ..TestPlan::default()
+                };
                 // SVC-11: the analyser keeps bindings outside the body.
                 for bind in unit.binds.iter().filter(|bind| bind.test == Some(test)) {
                     plan.statements.push(bind.at);

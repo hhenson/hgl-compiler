@@ -445,14 +445,16 @@ fn same_constraints(
     part: (&Declaration, &Signature),
 ) -> Option<bool> {
     let constants = Constants::default();
-    let left: Vec<_> = read(program, public.0)
+    let mut left: Vec<_> = read(program, public.0)
         .into_iter()
         .filter_map(|relation| constraint(program, public, relation, &constants))
         .collect();
-    let right: Vec<_> = read(program, part.0)
+    let mut right: Vec<_> = read(program, part.0)
         .into_iter()
         .filter_map(|relation| constraint(program, part, relation, &constants))
         .collect();
+    normalize_types(&mut left, public.1);
+    normalize_types(&mut right, part.1);
     let renamed = generic_renaming(public.1, part.1);
     let map: Vec<_> = renamed
         .iter()
@@ -461,6 +463,58 @@ fn same_constraints(
     same_set(&left, &right, SetKind::Conjuncts, |public, part| {
         public.compare(part, &map)
     })
+}
+
+/// NATIVE-2, GEN-3: a successful equality or singleton membership
+/// fixes a type for the other tests. Keep each predicate intact as only
+/// equality offers a binding. Each further pass settles at least one slot.
+fn normalize_types(constraints: &mut [Constraint], signature: &Signature) {
+    let mut fixed: Vec<Option<Argument>> = vec![None; signature.generics.len()];
+    loop {
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(&fixed)
+            .filter_map(|(parameter, argument)| Some((parameter.at, argument.as_ref()?)))
+            .collect();
+        for atom in constraints.iter_mut() {
+            let Constraint::Types(_, members, _) = atom else {
+                continue;
+            };
+            for member in members {
+                let resolved = substitute_within(member, &map);
+                if let Some(ty) = crate::substitution::without_strip_null(resolved, true) {
+                    *member = ty;
+                }
+            }
+        }
+        let mut changed = false;
+        for atom in constraints.iter() {
+            match atom {
+                Constraint::Types(slot, types, Predicate::Equal | Predicate::Membership)
+                    if fixed[*slot].is_none()
+                        && let Some(ty) = types.first()
+                        && ty.identity().is_some()
+                        && types.iter().all(|other| same_type(ty, other) == Some(true)) =>
+                {
+                    fixed[*slot] = Some(Argument::Type(ty.clone()));
+                    changed = true;
+                }
+                Constraint::Pair(a, b, true) => {
+                    for (to, from) in [(*a, *b), (*b, *a)] {
+                        if fixed[to].is_none() && fixed[from].is_some() {
+                            fixed[to] = fixed[from].clone();
+                            changed = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Order and repeated members do not change a GEN-3 set. A missing
@@ -510,10 +564,10 @@ enum SetKind {
 }
 
 /// A GEN-3 conjunct. Generic slots are compared by position (GEN-8).
-enum Constraint<'a> {
+enum Constraint {
     False,
     Pair(usize, usize, bool),
-    Types(usize, Vec<&'a Type>, Predicate),
+    Types(usize, Vec<Type>, Predicate),
     Value(usize, Box<ValueConstraint>, Predicate),
     Written(Shape, Vec<ConstraintToken>),
 }
@@ -572,7 +626,7 @@ enum ConstraintToken {
     KnownType(Box<Type>),
 }
 
-impl Constraint<'_> {
+impl Constraint {
     fn compare(&self, other: &Self, map: &[(Location, &Argument)]) -> Option<bool> {
         use Constraint::*;
         match (self, other) {
@@ -617,7 +671,6 @@ impl Constraint<'_> {
                     return Some(false);
                 }
                 let right: Vec<_> = other.iter().map(|ty| substitute_within(ty, map)).collect();
-                let right: Vec<_> = right.iter().collect();
                 same_set(types, &right, SetKind::Members, |left, right| {
                     same_type(left, right)
                 })
@@ -663,12 +716,12 @@ fn compare_written(left: &[ConstraintToken], right: &[ConstraintToken]) -> Optio
 
 /// Read a conjunct without resolving its generic parameters (GEN-3c).
 /// No atom is needed for a condition that is always true.
-fn constraint<'a>(
-    program: &'a Program,
+fn constraint(
+    program: &Program,
     (declaration, signature): (&Declaration, &Signature),
     relation: Relation,
     constants: &Constants,
-) -> Option<Constraint<'a>> {
+) -> Option<Constraint> {
     let owner = declaration.owner?;
     let body = program.body_tree.owner(owner);
     let position = |at| {
@@ -692,7 +745,7 @@ fn constraint<'a>(
     };
     let ty = |operand| {
         let ty = &program.written_of(owner, operand)?.ty;
-        comparable_constraint_member(ty).then_some(ty)
+        comparable_constraint_member(ty).then(|| ty.clone())
     };
     let parameter = |at| match &signature.generics[position(at)?].kind {
         GenericKind::Value(ty) => Some(ty.clone()),
