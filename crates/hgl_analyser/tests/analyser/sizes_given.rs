@@ -839,6 +839,7 @@ fn a_size_can_test_for_a_pack_key() {
         "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
         "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
         "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    let pair: tuple<list<i64, WIDTHS[FIRST in arg_keys(Ps)]>?, i64> = (row, 0)\n",
         "    return 0\n}\n",
         "fn windows<...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], WIDTHS[FIRST in arg_keys(Ps)]> {\n",
         "    when { return 1 }\n}\n",

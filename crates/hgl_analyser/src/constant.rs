@@ -682,7 +682,8 @@ pub(crate) fn fit(
         }
         // A sequence read without a set or dictionary type cannot give
         // a value of that type afterwards (`sequence`).
-        (ConstantValue::List(_), Type::Set(_) | Type::Dict { .. }) => {
+        // A typed slot already fixes the container, even for an empty list.
+        (ConstantValue::List(_), Type::Set(_) | Type::Dict { .. }) if read.ty.is_none() => {
             return Ok(ConstantValue::Unevaluated);
         }
         _ => read,
@@ -945,9 +946,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => parts::part(at, scope),
         WrittenForm::Call => constructed_member(at, scope),
-        WrittenForm::PackKeyMembership if !scope.type_packs.is_empty() => {
-            pack_key_membership(at, scope)
-        }
+        WrittenForm::PackKeyMembership => pack_key_membership(at, scope),
         WrittenForm::Unary => unary(at, expected, scope),
         WrittenForm::Binary => binary(at, expected, scope),
         WrittenForm::Sequence => sequence(at, expected, scope),
@@ -1273,22 +1272,32 @@ fn pack_key_membership(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let Binding::Local { at: declared, .. } = binding else {
         return Err(Fault::NotConstant);
     };
-    let (_, pack) = scope
-        .type_packs
-        .iter()
-        .find(|(each, _)| each == declared)
-        .ok_or(Fault::NotConstant)?;
-    let key = name(key, scope)?;
-    if pack.forwarded_from.is_some()
-        || pack.infer_from_arguments
-        || !matches!(key.value, ConstantValue::Int(_) | ConstantValue::Str(_))
+    let given = scope.type_packs.iter().find(|(each, _)| each == declared);
+    if given.is_none()
+        && !crate::constant_terms::generic_forms(at.body)
+            .iter()
+            .any(|(_, name, form)| {
+                matches!(form, crate::constant_terms::Form::Pack(..))
+                    && Location::new(scope.file, name.span) == *declared
+            })
     {
-        return Ok(Typed::unevaluated(Some(Type::Scalar(Scalar::Bool))));
+        return Err(Fault::NotConstant);
     }
-    Ok(Typed::scalar(
-        ConstantValue::Bool(pack.member(&key.value).is_some()),
-        Scalar::Bool,
-    ))
+    let key = name(key, scope)?.value;
+    let value = match given {
+        Some((_, pack))
+            if pack.forwarded_from.is_none()
+                && !pack.infer_from_arguments
+                && matches!(key, ConstantValue::Int(_) | ConstantValue::Str(_)) =>
+        {
+            ConstantValue::Bool(pack.member(&key).is_some())
+        }
+        _ => ConstantValue::PackKeyMembership {
+            pack: *declared,
+            key: Box::new(key),
+        },
+    };
+    Ok(Typed::scalar(value, Scalar::Bool))
 }
 
 /// A name: a generic value parameter, or a constant of a module. A
@@ -2050,6 +2059,7 @@ pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<
 /// constant. `None` where the constant does not say.
 pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Type> {
     Some(match value {
+        ConstantValue::PackKeyMembership { .. } => Type::Scalar(Scalar::Bool),
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
         ConstantValue::Tuple(values) => Type::Tuple(
             values
@@ -3164,6 +3174,7 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
         (
             _,
             V::Parameter { .. }
+            | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
             | V::Unary(..)
@@ -3937,6 +3948,10 @@ impl ConstantValue {
         match self {
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
+            ConstantValue::PackKeyMembership { pack, key } => ConstantValue::PackKeyMembership {
+                pack: *pack,
+                key: Box::new(part(key)),
+            },
             ConstantValue::Unary(operator, operand) => {
                 let operand = part(operand);
                 let value = negated_or_not(*operator, &operand);

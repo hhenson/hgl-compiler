@@ -620,6 +620,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
             sum(&mut parts.iter().map(constant_weight))
         }
         ConstantValue::Constructed { from: part, .. }
+        | ConstantValue::PackKeyMembership { key: part, .. }
         | ConstantValue::Field(part, _)
         | ConstantValue::Octets { read: part, .. }
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
@@ -1207,6 +1208,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
         match value {
             ConstantValue::Unary(_, part)
             | ConstantValue::Field(part, _)
+            | ConstantValue::PackKeyMembership { key: part, .. }
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
             ConstantValue::Binary(_, first, second)
             | ConstantValue::Entry(first, second)
@@ -1432,6 +1434,12 @@ fn with_simplest_parts(
                 ConstantValue::RangeLength(boxed(lower), boxed(upper))
             } else {
                 folded
+            })
+        }
+        ConstantValue::PackKeyMembership { pack, key } => {
+            simplest_within(key, rules, room)?.map(|key| ConstantValue::PackKeyMembership {
+                pack: *pack,
+                key: Box::new(key),
             })
         }
         ConstantValue::Field(of, name) => {

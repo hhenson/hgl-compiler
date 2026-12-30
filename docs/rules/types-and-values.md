@@ -52,13 +52,14 @@ analyser: partial
 - A temporal constant is the value it denotes: two `datetime`s are one where they are one UTC instant (UNIT-13: "`@2026-09-03T09:30Z` and `@2026-09-03T10:30+01:00`, one instant"), and two `zoned_datetime`s where they are one instant in one zone ("zone aliases are distinct names"); a `zoned_time` is its parts. A `zoned_datetime` written without its offset has no value here (LEX-12)
 - Left: The cold reader can leave a date computed through a call unevaluated.
   Calendar arithmetic checks its result's domain when it executes (#240).
-- Left: the date and clock properties (IDX-8, #2499).
+- The six types with date or clock properties have those of their row of the table and no other member, each an `i64`: of a value, a part, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (#2499). One of a constant is a constant: of a `datetime` in UTC, of a `zoned_datetime` on its own clock. None is known of one written without its offset (LEX-12). Tests: `date_parts`.
 
 hgraph: partial
 
 - Writes temporal scalar domains as distinct SDK value types, including civil time and
   zoned values, with provider-backed zone lookup. A supplied `timezone` or
   `zoned_time` connection replays and records as the value it is (#957).
+- A date or clock property is `hglrt::year_of` and its like (`temporal.h`, #2499). Tests: `date_parts`, `demo.date_parts`.
 - A `zoned_datetime`'s text keeps non-zero offset seconds (`-04:56:02`) and writes
   whole-minute offsets as `±HH:MM` (#2563).
 - Left: Unsupported
@@ -430,7 +431,7 @@ analyser: partial
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
 - A list written out in a call gives the size `N` of a parameter's `list<T, N>` the number of its entries, at any depth of lists and tuples written out, for a function, a struct and an operator's candidate alike (`values::inference::counted`, EXPR-9, GEN-2). A list by name, of type `list<T>`, gives none
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
-- A call or a construction written in a size, `list<i64, double(2)>`, is `list.size` at the size (UNIT-13, `read::writes_call`). A constant may hold what the call gives, `const D: i64 = double(2)` and `list<i64, D>`. A size can use `key in arg_keys(Ps)` as a predicate (GEN-17). A call inside `type(e)` is unevaluated (TYPE-18)
+- A call or a construction written in a size, `list<i64, double(2)>`, is `list.size` at the size (UNIT-13, `read::writes_call`). A constant may hold what the call gives, `const D: i64 = double(2)` and `list<i64, D>`. A size can use `key in arg_keys(Ps)` as a predicate (GEN-17). The constant reader retains the predicate's pack binding and key while the pack is open, so repeated reads give the same size. A call inside `type(e)` is unevaluated (TYPE-18)
 - Failed arithmetic in a size such as `list<i64, 10 // 0>` reports `constant.failure` at the size. This also covers a missing entry such as `XS[2]` for a one-element list. When generic arguments cause the failure, including through a field of a named constant, the report points to the call or struct application that supplies them (ERR-9, GEN-7l, GEN-7p).
 - A size written in a generic callable's body, a local's `list<i64, N - 3>`, is held in each instance, and one that does not hold is `list.size` at the call written outside every generic body that makes it, naming each instance on the way (GEN-7, `values::sizes::instance_sizes`)
 - A literal for `list<T, N>` in a generic body needs a requirement that establishes its length, such as `requires N == 2` for two entries. Otherwise the literal gets `type.mismatch` at declaration (GEN-7 D1). A dependent parameter or field default is checked at the call or construction that omits it (UNIT-8).
@@ -656,6 +657,9 @@ hgraph: partial
   #1234, #1228).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
+- Widens a struct or its nullable to a recursive abstract parent's nullable
+  in value call arguments, preserving null and evaluating each argument once
+  (TYPE-3, TYPE-6, EXPR-2). Test `audit.recursive_parent_conversions`.
 - An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
   The two are compared as the delta's nullable, on either side: a null `i64?` is no published null (OPS-2).
 - Writes a nullable tuple — including `tuple<>?` and nested empty tuple
