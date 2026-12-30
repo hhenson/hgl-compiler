@@ -1497,7 +1497,7 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
             concat!(
                 "module m\n",
                 "native const fn always() -> i64 requires !(1 + 2 == 4)\n",
-                "native const fn never() -> i64 requires 1 + 2 == 4\n",
+                "native const fn closed_false() -> i64 requires 1 + 2 == 4\n",
                 "native const fn rounded<const N: f64>() -> i64 ",
                 "requires N == 9007199254740992 + 1 - 9007199254740992\n",
                 "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
@@ -1507,7 +1507,7 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "requires T in {Ps[KEY], i64} && T in {i64, str}\n",
                 "const I: any = 1\n",
                 "const F: any = 1.0\n",
-                "native const fn boxed<const N: i64>() -> i64 requires N == I\n",
+                "native const fn boxed<const N: any>() -> i64 requires N == I\n",
             ),
         ),
         (
@@ -1515,13 +1515,13 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
             concat!(
                 "module m part provider\n",
                 "native const fn always() -> i64 {}\n",
-                "native const fn never() -> i64 requires 2 == 2 {}\n",
+                "native const fn closed_false() -> i64 requires 2 == 2 {}\n",
                 "native const fn rounded<const N: f64>() -> i64 requires N == 0.0 {}\n",
                 "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == str } && T == str {}\n",
                 "native const fn member<T, ...Ps>(value: T, f: const fn(...{Ps}) -> i64) -> i64 ",
                 "requires T in {Ps[KEY], i64} && T in {i64, bool} {}\n",
-                "native const fn boxed<const N: i64>() -> i64 requires N == F {}\n",
+                "native const fn boxed<const N: any>() -> i64 requires N == F {}\n",
             ),
         ),
     ]);
@@ -1552,8 +1552,9 @@ fn native_parts_compare_offers_and_existential_types() {
                 "native const fn nonzero<const N: f64>() -> i64 requires N != 0.0\n",
                 "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == i64 }\n",
-                "const ONE: i64 = 1\n",
+                "const ONE: f64 = 1.0\n",
                 "native const fn named<const N: f64>() -> i64 requires N == ONE\n",
+                "native const fn named_match<const N: f64>() -> i64 requires N == ONE\n",
             ),
         ),
         (
@@ -1564,7 +1565,8 @@ fn native_parts_compare_offers_and_existential_types() {
                 "native const fn nonzero<const N: f64>() -> i64 requires N != -0.0 {}\n",
                 "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == str } {}\n",
-                "native const fn named<const N: f64>() -> i64 requires N == 1 {}\n",
+                "native const fn named<const N: f64>() -> i64 requires N == 2.0 {}\n",
+                "native const fn named_match<const N: f64>() -> i64 requires 1.0 == N {}\n",
             ),
         ),
     ]);
