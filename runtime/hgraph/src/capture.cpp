@@ -150,7 +150,7 @@ struct CaptureResult {
             static_cast<void>(output.begin_mutation(now).copy_value_from(value.view()));
             attempt.replacement.reset();
         } else {
-            forward_change(output, source);
+            hglrt::detail::forward_change(output, source);
         }
     }
 
@@ -186,7 +186,7 @@ struct CaptureResult {
         if (value.valid() && value.modified()) {
             if (value.schema()->kind == hgraph::TSTypeKind::TS ||
                 value.schema()->kind == hgraph::TSTypeKind::REF) {
-                forward_change(held, value);
+                hglrt::detail::forward_change(held, value);
             } else if (state.following) {
                 keyed_detail::forward_map_entry(held, value);
             } else {
