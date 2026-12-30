@@ -64,6 +64,7 @@ sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 # the release paths from `[release]` of tests.toml; `paths` has each of them (#4046).
 [[step]]
 name = "check-release-notes"
+compile = "check"
 on = ["pull-request"]
 paths = ["Cargo.toml", "Cargo.lock", "docs/releases/**", "docs/release-note-corrections.txt", "crates/hgl_release_notes/**", "tests.toml"]
 env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
@@ -134,6 +135,7 @@ needs = ["tool:cargo"]
 # Only the builder has the base. The step has the `on` and `paths` of that test.
 [[step]]
 name = "analyser-layers-base"
+compile = "build"
 on = ["pull-request"]
 paths = ["crates/hgl_analyser/**", "crates/hgl_program/**"]
 # Only the base's layers.toml is read, so a pass follows the base's tree (hgl-ai#2932).
@@ -215,6 +217,7 @@ needs = ["tool:cargo", "tool:git", "tool:tar"]
 # carries the launcher for the Linux train's standalone SDK suites.
 [[step]]
 name = "hgraph-sdk"
+compile = "build"
 run = '''
 set -eu
 tag=${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}
@@ -250,6 +253,7 @@ needs = ["sdk:hgraph-sdks", "tool:tar"]
 # builds (2026-12-03 to 12-22).
 [[step]]
 name = "runtime-plain"
+compile = "build"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
@@ -281,6 +285,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 
 [[step]]
 name = "runtime-sanitize"
+compile = "build"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
@@ -313,6 +318,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 
 [[step]]
 name = "macos-runtime-plain"
+compile = "build"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
@@ -344,6 +350,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 
 [[step]]
 name = "macos-runtime-sanitize"
+compile = "build"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
