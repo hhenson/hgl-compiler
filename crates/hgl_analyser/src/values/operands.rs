@@ -193,9 +193,7 @@ fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
     let left = left.ungrouped();
     let right = right.ungrouped();
     let names_type = |node: &SourceUse| {
-        node.is_name()
-            || node.named_type()
-            || matches!(node.term(), Term::Ref(NameKey::Builtin(_)))
+        node.is_name() || node.named_type() || matches!(node.term(), Term::Ref(NameKey::Builtin(_)))
     };
     if left.bare_name() == Some(bound) && names_type(&right) {
         Some(right.used)
