@@ -412,13 +412,17 @@ impl<'a> Site<'a> {
         format!("{prefix}#{}", target.anchor)
     }
 
-    fn link(&self, source: &Source<'_>, page: &str, name: &str) -> Option<String> {
+    fn links(&self, source: &Source<'_>, page: &str, name: &str) -> Vec<String> {
         let context = LinkContext {
             module: source.module,
             at: source.at,
         };
-        let target = links::resolve(self.program, context, name)?;
-        Some(self.destination(self.targets.get(&target)?, page))
+        links::resolve(self.program, context, name)
+            .into_iter()
+            .flatten()
+            .filter_map(|at| self.targets.get(&at))
+            .map(|target| self.destination(target, page))
+            .collect()
     }
 
     fn signature(&self, declaration: &Declaration<'_>, page: &str) -> String {
@@ -490,8 +494,9 @@ impl<'a> Site<'a> {
                 Some(&declaration.interface),
             );
         } else {
-            generic_table(output, &declaration.interface, level + 1, &[], |_| None);
-            parameter_tables(output, &declaration.interface, level + 1, &[], |_| None);
+            let no_links = |_: &str| Vec::new();
+            generic_table(output, &declaration.interface, level + 1, &[], no_links);
+            parameter_tables(output, &declaration.interface, level + 1, &[], no_links);
         }
         for (label, nested) in [
             ("Candidates", &declaration.candidates),
@@ -516,7 +521,7 @@ impl<'a> Site<'a> {
         level: usize,
         interface: Option<&Interface<'_>>,
     ) {
-        let link = |name: &str| self.link(source, page, name);
+        let link = |name: &str| self.links(source, page, name);
 
         render(output, &comment.summary, level, link);
         let section_level = level + 1;
@@ -681,7 +686,7 @@ fn generic_table(
     interface: &Interface<'_>,
     level: usize,
     sections: &[Section],
-    link: impl Fn(&str) -> Option<String> + Copy,
+    link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     table(
         output,
@@ -707,7 +712,7 @@ fn parameter_tables(
     interface: &Interface<'_>,
     level: usize,
     sections: &[Section],
-    link: impl Fn(&str) -> Option<String> + Copy,
+    link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     for (heading, parameters) in [
         ("Arguments", &interface.parameters),
@@ -753,7 +758,7 @@ fn table<'a>(
     rows: impl ExactSizeIterator<Item = Row<'a>>,
     sections: &[Section],
     section_heading: &str,
-    link: impl Fn(&str) -> Option<String> + Copy,
+    link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     if rows.len() == 0 {
         return;

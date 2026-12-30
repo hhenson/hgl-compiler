@@ -40,7 +40,7 @@ fn nullable_probe_discards_a_rejected_result_read() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:64 type/type.mismatch EXPR-5"],
+        ["m.hgl:6:43 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -1792,6 +1792,7 @@ fn deferred_operators_replay_both_operands_under_capture() {
             program,
             hgl_analyser::CallableLimits {
                 size: 200_000,
+                total: 2_000_000,
                 depth: 512,
                 growth: 64,
             },

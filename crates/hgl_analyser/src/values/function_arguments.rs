@@ -23,13 +23,14 @@ use super::call_terms::{
 };
 use super::candidates::{Chosen, Given, Key, in_instance};
 use super::dependent_packs::PackTypes;
+use super::held::{marks_omission, null_is_omission};
 use super::inference::{
     ReferenceBindings, infer_equations, mentions, reference_equations, tuple_pack_bindings,
 };
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
-use super::slots::{Slot, Takes, marks_omission, null_is_omission, takes_any_size};
+use super::slots::{Slot, Takes, takes_any_size};
 use super::unification::{infer, infer_whole_packs, revisit_tuple_inputs, type_pack};
 use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
@@ -123,7 +124,7 @@ impl<'a> Typer<'a> {
         // member type another argument supplies to the same generic.
         if let Some(given) = given.filter(|read| read.projected)
             && let Some(argument) = given.given.iter().find(|argument| {
-                callback_parameter(signature, &argument.key).is_some_and(|slot| {
+                argument.key.input_parameter(signature).is_some_and(|slot| {
                     known.as_ref().is_some_and(|shape| {
                         mentions(&signature.parameters[slot].ty, &shape.unresolved)
                     }) && !self.admits(&taken.parameters[slot].ty, argument.ty())
@@ -663,7 +664,14 @@ impl<'a> Typer<'a> {
                 .kind
                 .role()
                 == Some(Role::Value);
-            let actual = operator_callback_type(public, taken, value);
+            let mut actual = operator_callback_type(public, taken, value);
+            let role = if value { Role::Value } else { Role::Temporal };
+            if let Some(requested) = &template.result
+                && let Some(result) =
+                    super::candidates::callback_result(public, taken, role, requested)
+            {
+                actual.result = Some(result);
+            }
             let site = self
                 .results
                 .reports()
@@ -1006,13 +1014,18 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut origins = super::reports::ResultOrigins::default();
-        let among = self.result_intersection(
+        let Ok(among) = self.result_intersection(
             operator,
             public,
             &map,
             &own,
             self.results.reports().map(|_| &mut origins),
-        );
+        ) else {
+            self.results
+                .diagnostics
+                .emit(crate::key_types::storage_limit(node.at()));
+            return None;
+        };
         let fixed = &bindings.explicit.fixed;
         let written_result = self.results.reports().and_then(|_| {
             origins
@@ -1049,7 +1062,7 @@ impl<'a> Typer<'a> {
                 let source = anonymous_entries
                     .iter()
                     .find(|source| source.at() == argument.value.at)?;
-                Some((*source, callback_parameter(signature, &argument.key)?))
+                Some((*source, argument.key.input_parameter(signature)?))
             })
             .collect();
         if !anonymous_slots.is_empty() {
@@ -1283,7 +1296,7 @@ impl<'a> Typer<'a> {
                 written_out: None,
                 type_pack: None,
                 listed: template.value,
-                omits_null: !template.value && marks_omission(input.ty()),
+                omits_null: !template.value && marks_omission(self.env.program, input.ty()),
                 any_size: takes_any_size(input.ty()),
             })
             .collect();
@@ -1463,7 +1476,7 @@ impl<'a> Typer<'a> {
                     written_out: bounds.1,
                     type_pack,
                     listed: value,
-                    omits_null: null_is_omission(parameter),
+                    omits_null: null_is_omission(self.env.program, parameter),
                 }
             })
             .collect();
@@ -1630,7 +1643,7 @@ fn infer_from_template(
     // point. A split nothing decides stays open.
     let mut equations = reference_equations(signature, template);
     equations.extend(given.iter().filter_map(|given| {
-        let index = callback_parameter(signature, &given.key)?;
+        let index = given.key.input_parameter(signature)?;
         Some((&signature.parameters[index].ty, given.inference_type()))
     }));
     // GEN-2b, item 4: a result known in part leaves a pack to an input
@@ -1807,7 +1820,10 @@ fn reflected_arguments<'a>(
         .collect();
     let parameters: Vec<_> = supplied
         .iter()
-        .map(|(key, _)| callback_parameter(public, key).map(|slot| &public.parameters[slot].ty))
+        .map(|(key, _)| {
+            key.input_parameter(public)
+                .map(|slot| &public.parameters[slot].ty)
+        })
         .collect();
     let result_shapes: Vec<_> = inputs
         .known_result_shapes(template, node.bare_function() || written_shape.is_some())
@@ -2127,21 +2143,6 @@ fn callback_operand(position: usize, node: &SourceUse, at: Location, ty: Type) -
             widened: false,
         },
     )
-}
-
-/// FN-8 and GEN-2: a homogeneous pack's entries each supply evidence
-/// for its element type.
-fn callback_parameter(signature: &Signature, key: &Key) -> Option<usize> {
-    key.public_parameter(signature).or_else(|| {
-        let kind = match key {
-            Key::Position(_) => Pack::Positional,
-            Key::Name(_) => Pack::Named,
-            _ => return None,
-        };
-        signature.parameters.iter().position(|parameter| {
-            parameter.pack == Some(kind) && type_pack(parameter, &signature.generics).is_none()
-        })
-    })
 }
 
 /// FN-17: fixed inputs are plain. GEN-17 reflects the other inputs as

@@ -89,9 +89,9 @@ pub use hgl_program::{
     InstanceId, InstanceKey, InstanceSet, InstanceState, InstantiationRequest, InterfaceKind,
     LocalKind, MAKE_BUFFER_POOL, Member, MemberOf, Module, ModuleFile, NameUse, NamedKind,
     NativeType, OperatorRef, Pack, Parameter, PartEquality, Phase, PreludeName, Program,
-    REQUEST_TIMEOUT, RESULT_FORMS, RUN_CONFIG, ReflectedPack, Role, Scalar, Signature, StructType,
-    Test, TestCandidateScope, TraceStyle, Type, WrittenType, canonical, codes, hir, instance_set,
-    octets, selections,
+    REQUEST_TIMEOUT, RESULT_FORMS, RUN_CONFIG, ReflectedPack, Role, Scalar, ScalarProperty,
+    Signature, StructType, Test, TestCandidateScope, TraceStyle, Type, WrittenType, canonical,
+    codes, hir, instance_set, octets, selections,
 };
 use hgl_program::{
     FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
@@ -169,10 +169,11 @@ pub use values::dispatch::{
     DispatchArm, DispatchChoice, DispatchRound, dispatch_caller, dispatch_choices, dispatch_round,
     dispatch_selector,
 };
+pub use values::part_equalities::EqualityLookup;
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };
 pub use values::{
     dispatch_signature, entry_name, held_type, infer_struct_from_parent, interface_signature,
-    interface_value, response_reply,
+    interface_value, omission_removed, response_reply,
 };

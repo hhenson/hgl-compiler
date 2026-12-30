@@ -31,7 +31,7 @@ fn paired(value: i64) -> i64 {
 fn booked(value: i64) -> i64 {
     inject global_state
     when {
-        let given: dict<str, i64> = ["a": value]
+        let given: dict<str, i64> = {"a": value}
         put(global_state, "book", given)
         let book: dict<str, i64> = get<dict<str, i64>>(global_state, "book")
         let found: i64? = get(book, "a")
@@ -43,7 +43,7 @@ fn booked(value: i64) -> i64 {
 fn counted_members(value: i64) -> i64 {
     inject global_state
     when {
-        let members: set<i64> = [value, value + 1]
+        let members: set<i64> = {value, value + 1}
         put(global_state, "members", members)
         var n = 0
         for member in get<set<i64>>(global_state, "members") { n += member }
@@ -54,7 +54,7 @@ fn counted_members(value: i64) -> i64 {
 fn changed(value: i64) -> i64 {
     inject global_state
     when {
-        put(global_state, "change", delta<set<i64>>(added: [value]))
+        put(global_state, "change", delta<set<i64>>(added: {value,}))
         var n = 0
         for member in get<delta<set<i64>>>(global_state, "change").added { n += member }
         return n

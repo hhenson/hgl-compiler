@@ -235,7 +235,7 @@ impl TestPlan {
             }
         };
         match source {
-            Node::Expression(value) => visit(value),
+            Node::Expression(value) => visit(trace_tail(value)),
             Node::Statement(statement) => {
                 hgl_analyser::hir::walk_statements(std::slice::from_ref(statement), &mut visit)
             }
@@ -369,13 +369,10 @@ pub enum Side {
 }
 
 impl Side {
-    fn of(value: &Expr) -> Option<Self> {
+    /// Classify a typed expression that supplies a trace (TST-4, TST-16).
+    pub fn of(value: &Expr) -> Option<Self> {
+        let value = trace_tail(value);
         match &value.kind {
-            // CTRL-10: an empty value block only supplies its tail.
-            ExprKind::Block {
-                statements,
-                value: Some(inner),
-            } if statements.is_empty() => Self::of(inner),
             ExprKind::Eval { .. } => Some(Self::Eval(value.at)),
             ExprKind::Trace(cells) => Some(Self::Cells {
                 at: value.at,
@@ -385,6 +382,20 @@ impl Side {
             _ => value.local_read().map(Self::Local),
         }
     }
+}
+
+/// CTRL-10: empty blocks supply their tail. Use the same expression when
+/// classifying a trace and finding its eval in an unrolled pass (CTRL-12).
+fn trace_tail(mut value: &Expr) -> &Expr {
+    while let ExprKind::Block {
+        statements,
+        value: Some(inner),
+    } = &value.kind
+        && statements.is_empty()
+    {
+        value = inner;
+    }
+    value
 }
 
 impl TestStatement {
@@ -719,6 +730,8 @@ pub struct Replayed {
     pub replay: Result<CoreCall, Unwritten>,
     /// What is replayed.
     pub trace: Trace,
+    /// TYPE-14: wrap each recorded delta for a nullable replay input.
+    pub nullable_widening: bool,
 }
 
 /// The trace a `replay` is given.
@@ -1037,11 +1050,17 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 value: held(&argument.value),
             }),
         };
+        let nullable_widening = matches!(trace, Trace::Value(_))
+            && matches!(
+                (ty, argument.value.ty.trace_payload()),
+                (Type::Nullable(payload), Some(actual)) if **payload == actual
+            );
         given.push(Given::Replayed(Replayed {
             at,
             ty: ty.clone(),
             replay: core(site, "replay", ty, at),
             trace,
+            nullable_widening,
         }));
         positions.push(position);
         lifted.push((position, Some(ty.clone())));

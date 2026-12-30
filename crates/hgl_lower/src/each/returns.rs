@@ -13,7 +13,7 @@ use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::positions;
-use crate::graphs::{always_returns, nested_return, temporal_return};
+use crate::graphs::{always_returns, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
 
@@ -44,45 +44,42 @@ pub(crate) fn expand_returning_loops<'a>(
         remaining: pass_budget,
         loops: Vec::new(),
         passes: HashMap::new(),
-        refused: HashMap::new(),
-        unexpanded: None,
+        refused: None,
     };
     expansion.run(&mut body.statements);
     let Expansion {
         loops,
         passes,
         refused,
-        unexpanded,
         ..
     } = expansion;
+    let limit = |at| Unwritten {
+        at,
+        reason: &reasons::PASS_EXPANSION_LIMIT,
+    };
+    // A refused range has no passes to count, and what they would do to the
+    // loops around it is not known: it is the one named (#1591).
+    if let Some(at) = refused {
+        return Err(limit(at));
+    }
     // A pass in a continuing arm is written again in each arm that reaches
     // its end, so guarded passes can double what follows them (#1503).
     // Charge each pass for every copy written, adding the loops in the
-    // order they were met to name the first that exceeds the budget. A
-    // refused loop counts as the passes it stands for.
+    // order they were met to name the first that exceeds the budget.
     let fits = |upto: &usize| {
         Written {
             program,
             passes: &passes,
-            refused: &refused,
             upto: *upto,
         }
         .run(&body.statements)
         .fixed
             <= pass_budget
     };
-    let copied = (!fits(&loops.len())).then(|| {
+    if !fits(&loops.len()) {
         // The count only grows with `upto`, so a binary search finds the loop.
         let counted: Vec<usize> = (1..=loops.len()).collect();
-        counted.partition_point(fits)
-    });
-    // Whichever comes first: a loop whose range alone was past the budget,
-    // or the loop whose written copies first exceed it.
-    if let Some(first) = copied.into_iter().chain(unexpanded).min() {
-        return Err(Unwritten {
-            at: loops[first],
-            reason: &reasons::PASS_EXPANSION_LIMIT,
-        });
+        return Err(limit(loops[counted.partition_point(fits)]));
     }
     Ok(Cow::Owned(body))
 }
@@ -92,16 +89,13 @@ struct Expansion<'a> {
     locals: &'a mut Vec<Local>,
     known: Vec<(LocalId, Rc<Expr>)>,
     remaining: usize,
-    /// Where each loop that was expanded or refused is, in the order it was met.
+    /// Where each loop that was expanded is, in the order it was met.
     loops: Vec<Location>,
     /// The item local that starts each pass, and the index of its loop.
     passes: HashMap<LocalId, usize>,
-    /// Each loop whose range alone was past the remaining budget, by its
-    /// item: its index and pass count. It is left unexpanded, so no pass of
-    /// it is allocated, and is counted as the passes it stands for.
-    refused: HashMap<LocalId, (usize, usize)>,
-    /// The first of those loops.
-    unexpanded: Option<usize>,
+    /// The first loop met whose range alone was past the remaining budget. It
+    /// is left unexpanded, so no pass of it is allocated.
+    refused: Option<Location>,
 }
 
 /// Passes written by a run of statements as a function of those written by
@@ -134,20 +128,6 @@ impl Affine {
             per: self.per.saturating_add(other.per),
         }
     }
-
-    /// `count` copies of `self`, one after another, by repeated squaring:
-    /// a refused range can be as long as `i64` allows.
-    fn repeated(mut self, mut count: usize) -> Self {
-        let mut all = Self::AFTER;
-        while count > 0 {
-            if count & 1 == 1 {
-                all = all.then(self);
-            }
-            self = self.then(self);
-            count >>= 1;
-        }
-        all
-    }
 }
 
 /// How many passes selection lowering writes for a run of statements,
@@ -156,8 +136,6 @@ impl Affine {
 struct Written<'a> {
     program: &'a Program,
     passes: &'a HashMap<LocalId, usize>,
-    /// Each loop left unexpanded, by its item: its index and pass count.
-    refused: &'a HashMap<LocalId, (usize, usize)>,
     upto: usize,
 }
 
@@ -172,63 +150,8 @@ impl Written<'_> {
             })
     }
 
-    /// CTRL-5, CTRL-14: a loop left to stand for its passes whose expanded
-    /// passes would put a returning selection directly in the enclosing arm,
-    /// as `nested_return` sees it there. Its body is already expanded, so a
-    /// nested range with no passes contributes nothing. A nested loop over
-    /// a range read from a local the pass binds would be expanded in each
-    /// pass: its returning body counts as well, though how many passes it
-    /// has is not known.
-    fn returning_passes(&self, statement: &Stmt) -> bool {
-        let (Some((body, _, _)), Stmt::For { names, .. }) = (self.refused(statement), statement)
-        else {
-            return false;
-        };
-        let mut bound = names.clone();
-        walk_statement_nodes(body, &mut |node| {
-            if let Node::Statement(Stmt::Declare { local, .. }) = node {
-                bound.push(*local);
-            }
-        });
-        let per_pass = |inner: &Stmt| match inner {
-            Stmt::For { sequence, body, .. } if nested_return(self.program, body) => {
-                let mut reads = false;
-                sequence.walk_nodes(&mut |node| {
-                    if let Node::Expression(Expr {
-                        kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
-                        ..
-                    }) = node
-                    {
-                        reads |= bound.contains(local);
-                    }
-                });
-                reads
-            }
-            _ => false,
-        };
-        nested_return(self.program, body)
-            || body
-                .iter()
-                .any(|inner| self.returning_passes(inner) || per_pass(inner))
-    }
-
-    /// A loop left to stand for its passes, and how many they are.
-    fn refused<'s>(&self, statement: &'s Stmt) -> Option<(&'s [Stmt], usize, usize)> {
-        match statement {
-            Stmt::For { names, body, .. } => {
-                let [item] = names.as_slice() else {
-                    return None;
-                };
-                let &(index, count) = self.refused.get(item)?;
-                Some((body, index, count))
-            }
-            _ => None,
-        }
-    }
-
     fn statement(&self, statement: &Stmt) -> Affine {
-        let returning = |statement: &Stmt| self.returning_passes(statement);
-        if let Some(arms) = continuation_arms(self.program, statement, &returning) {
+        if let Some(arms) = continuation_arms(self.program, statement) {
             return arms.iter().fold(Affine { fixed: 0, per: 0 }, |sum, arm| {
                 let mut arm_written = self.run(arm);
                 if always_returns(self.program, arm) {
@@ -236,15 +159,6 @@ impl Written<'_> {
                 }
                 sum.plus(arm_written)
             });
-        }
-        // A refused range is counted as the passes it stands for, without
-        // allocating them: each pass is its item and a copy of the body.
-        if let Some((body, index, count)) = self.refused(statement) {
-            let item = Affine {
-                fixed: usize::from(index < self.upto),
-                per: 1,
-            };
-            return item.then(self.run(body)).repeated(count);
         }
         // The writer goes on past a direct `return` (`Statement::ends` is
         // false), so what follows one is written and counted too.
@@ -407,13 +321,10 @@ impl Expansion<'_> {
         };
         // Each copy can put another selection on the continuation's call stack.
         // Charge the complete range before allocating or visiting its first pass.
-        // A range past the budget stays a loop; the caller reports it unless an
-        // earlier loop already writes too many copies.
+        // A range past the budget stays a loop, and the caller reports it.
         let count = values.size_hint().0;
         let Some(remaining) = self.remaining.checked_sub(count) else {
-            self.unexpanded.get_or_insert(self.loops.len());
-            self.refused.insert(item, (self.loops.len(), count));
-            self.loops.push(at);
+            self.refused.get_or_insert(at);
             return false;
         };
         self.remaining = remaining;

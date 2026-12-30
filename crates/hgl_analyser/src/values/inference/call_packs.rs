@@ -169,7 +169,7 @@ impl<'a> Typer<'a> {
             let mark = self.mark();
             let value = if matches!(places.patterns[index], Type::Trace { .. }) {
                 let slot = Slot {
-                    ty: trace_input_type(Type::Unknown),
+                    ty: trace_input_type(self.env.program, Type::Unknown),
                     ..*slot
                 };
                 let place = Some((&slot, true));

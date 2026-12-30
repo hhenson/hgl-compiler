@@ -185,6 +185,15 @@ test mean_of_fixed_size_lists {
     assert bin_edges(trio, counts)[2] == 6.0
 }
 
+/** Sum a nonempty batch of fill quantities. */
+fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
+    requires N != 0 => reduce(add_, fills)
+
+# GEN-7b, RED-3: the nonempty size requirement admits the reduction without a seed.
+test totals_of_nonempty_batches {
+    assert eval fill_total<3>(fills: [[2, 3, 4]]) == [9]
+}
+
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
@@ -296,9 +305,21 @@ operator batch_kind<T>(values: T) -> str
 impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
 impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 
+/** The opening and closing readings of a batch. */
+struct ReadingBounds<A, B> {
+    opening: A
+    closing: B
+}
+
+operator closing_reading<T>(bounds: T) -> f64
+impl const fn closing_reading(bounds: ReadingBounds<f64, i64>) -> f64 => 0.0
+impl const fn closing_reading(bounds: ReadingBounds<f64, f64>) -> f64 => bounds.closing
+
 test a_pair_of_readings_has_its_own_candidate {
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
+    # GEN-5h. The second candidate widens the differing literal in closing.
+    assert closing_reading(ReadingBounds(opening: 2, closing: 5)) == 5.0
 }
 
 /** A price as one venue quotes it. */
@@ -426,11 +447,33 @@ test a_forward_trade_alone_has_months {
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
 }
 
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
 operator active_batch<T>(batch: T) -> bool
 impl const fn active_batch<T>(batch: T) -> bool => true
 impl fn active_batch(batch: i64) -> bool { when { return batch > 0 } }
 
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
+
+const fn positive_fills(fills: i64) -> i64? {
+    let count = transform(fn(n) {
+        if n > 0 { return n }
+        return null
+    }, fills)
+    return count
+}
+
+test only_positive_fills_have_a_count {
+    assert positive_fills(3) == 3
+    assert positive_fills(0) == null
+}
 
 fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
     let lots = if active_batch(batch) { fills }
@@ -438,6 +481,16 @@ fn reverse_fills<T>(const batch: T, const fills: i64) -> i64 {
 }
 
 test reverse_active_fills {
+    assert read_lots(signed_lots, 5) == -5
+    # GEN-14. Each pair of type arguments belongs to one fill.
+    let reversed = [
+        transform<i64, i64>(neg_, 5), transform<i64, i64>(neg_, 2),
+        transform<i64, i64>(neg_, 7), transform<i64, i64>(neg_, 1),
+        transform<i64, i64>(neg_, 6), transform<i64, i64>(neg_, 4),
+        transform<i64, i64>(neg_, 8), transform<i64, i64>(neg_, 3),
+        transform<i64, i64>(neg_, 9),
+    ]
+    assert reversed == [-5, -2, -7, -1, -6, -4, -8, -3, -9]
     assert eval reverse_fills(batch: 1, fills: 5) == [-5]
 }
 
@@ -445,6 +498,13 @@ test reverse_active_fills {
 const fn bin_edges<const Edges: i64, const Bins: i64>(
     edges: list<f64, Edges>, counts: list<i64, Bins>
 ) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
+
+/** Start a batch of the same type as its first reading (GEN-7d). */
+const fn start_batch<Batch, T>(reading: T) -> Batch requires Batch == list<T> => [reading]
+
+test begins_batches_with_the_first_reading {
+    assert start_batch<list<f64>, f64>(2.5) == [2.5]
+}
 
 /** The width of the first batch that has more than one reading. */
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
@@ -504,6 +564,32 @@ test audits_only_the_chosen_amount_field {
     assert !amount_field_changed<"currency">(before, after)
 }
 
+/** How many readings a batch holds for so many venues, two from each. */
+const fn readings_for(venues: i64) -> i64 => venues * 2
+
+const VENUES: i64 = 2
+
+/** A batch of one size that repeats a quiet market's reading. */
+const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
+
+test a_batch_size_is_computed_from_the_venues {
+    let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
+    assert mean(quiet) == 2.5
+}
+
+/** The leading label of an audit row: the name of its first value. */
+export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
+    requires any key in arg_keys(Ts) { label == key } => label
+
+/** The position of the first value given without a name. */
+const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
+    requires any key in arg_keys(Ts) { position == key } => position
+
+test an_audit_row_is_led_by_its_first_name {
+    assert audit_label(currency: "GBP", minor: 500) == "currency"
+    assert first_position(7) == 0
+}
+
 /** Whether the cells of an audit row are filled in, whatever their types. */
 operator complete<...Ts>(cells: tuple<...Ts>) -> bool
 impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
@@ -530,4 +616,15 @@ test reads_a_fill_side_member {
     let side = FillSide.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+
+# TYPE-16a: a count publishes its value, a set publishes its changes.
+struct Revision<T> { change: delta<T> }
+
+test records_a_count_and_a_change_of_symbols {
+    let count = Revision<i64>(change: 3)
+    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
+    assert count.change == 3
+    assert symbols.change.added == {"VOD.L",}
+    assert symbols.change.removed == {"BP.L",}
 }

@@ -51,7 +51,7 @@ fn a_named_pack_of_function_parameters_and_call_exclusions_are_bound() {
     // the independent argument pack bind to different generic parameters.
     // An exclusion may supply a single name or a set.
     let checked = module(
-        r#"operator pass<R, ...Ps, ...As, const key: str = "key", const given: set<str> = []>(
+        r#"operator pass<R, ...Ps, ...As, const key: str = "key", const given: set<str> = {,}>(
     f: fn(fixed: i64, ...{Ps}{1:*}) -> R,
     args: ...{As for f without key, given},
 ) -> R"#,
@@ -287,7 +287,7 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
         "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
         ") -> i64 => args[\"depth\"] + args[\"charge\"]\n",
         "const fn unexpected() -> i64 {\n",
-        "    return depth_of{hold: [\"face\"]}(blast, 9, 1, true, 5)\n",
+        "    return depth_of{hold: {\"face\",}}(blast, 9, 1, true, 5)\n",
         "}\n",
         "fn unknown(x: i64) -> i64 {\n",
         "    return sum(blast, x, nope: 1)\n",
@@ -303,7 +303,7 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:10:56 type/argument.unexpected FN-8",
+            "m.hgl:10:57 type/argument.unexpected FN-8",
             "m.hgl:13:26 name/argument.unknown FN-8",
             "m.hgl:16:33 name/argument.duplicate EXPR-2",
             "m.hgl:19:12 operator/operator.no_candidate OPS-1",
@@ -702,7 +702,7 @@ const fn used() -> i64 => relay(leaf, 5, 2)"#,
     assert_eq!(found.rule, "GEN-5");
 }
 
-/// GEN-8, EXPR-5: a written type fixes the public input before checking
+/// GEN-2b, GEN-5, GEN-8: a written type fixes the public input before checking
 /// whether the spread call can omit another input.
 #[test]
 fn a_spread_operator_call_checks_written_input_types_before_selection() {
@@ -720,7 +720,7 @@ const fn used() -> i64 => relay(5, 2)"#,
     let [found] = checked.findings.as_slice() else {
         panic!("{}", checked.report);
     };
-    assert_eq!(found.code, "type/type.mismatch");
+    assert_eq!(found.code, "operator/operator.no_candidate");
 }
 
 /// EXPR-10, FN-18: the braces give a parameter the declaration writes

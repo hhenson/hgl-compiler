@@ -444,6 +444,7 @@ fn literal_text(literal: &Literal) -> String {
         Literal::Tenor(text) => format!("tenor({text:?})"),
         Literal::Temporal(text) => format!("temporal({text:?})"),
         Literal::Member(text) => format!("member({text:?})"),
+        Literal::KeyPart(text, _) => format!("key_part({text:?})"),
         Literal::Absent => "absent".to_string(),
         Literal::Unbounded => "unbounded".to_string(),
         Literal::Category(text) => format!("category({text:?})"),
@@ -495,12 +496,14 @@ fn primitive_text(primitive: Primitive) -> String {
                 TypeConstructor::Result => "Result",
                 TypeConstructor::Delta => "Delta",
                 TypeConstructor::Nullable => "Nullable",
+                TypeConstructor::Keyed => "Keyed",
                 TypeConstructor::StripNull => "StripNull",
                 TypeConstructor::PackMember => "PackMember",
                 TypeConstructor::Pack => "Pack",
                 TypeConstructor::Function(_) => "Function",
             }
         ),
+        Primitive::Entries => "entries".to_string(),
         Primitive::Specialize => "specialize".to_string(),
         Primitive::TypeQuery => "type_query".to_string(),
         Primitive::Predicate(predicate) => format!(

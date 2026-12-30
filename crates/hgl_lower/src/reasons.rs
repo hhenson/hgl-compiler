@@ -171,14 +171,6 @@ pub const LIFT_CALL: Reason = Reason {
     issue: None,
 };
 
-/// EXPR-6: a nullable payload read guarded by a composed `{}`.
-pub const LIFT_GUARD: Reason = Reason {
-    name: "LIFT_GUARD",
-    text: "a nullable payload read guarded by a composed `{}`",
-    rule: Some("EXPR-6"),
-    issue: None,
-};
-
 /// FN-8: a lifted call that leaves out a pack.
 pub const LIFT_PACK: Reason = Reason {
     name: "LIFT_PACK",
@@ -467,7 +459,6 @@ pub const RUNS: &[&Reason] = &[
 /// Refusals for wiring a graph in lowering.
 pub const WIRE: &[&Reason] = &[
     &LIFT_CALL,
-    &LIFT_GUARD,
     &LIFT_PACK,
     &LIFT_INSTANCE,
     &CAPTURE_FORM,

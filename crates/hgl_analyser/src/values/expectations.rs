@@ -97,20 +97,22 @@ impl Typer<'_> {
     /// Declares the parameters as the body's reading does, parameters
     /// first. FN-20: "A parameter is its value there, in a node and a
     /// graph as in a value function"; in a graph a temporal one is a
-    /// connection, which the condition cannot read (FN-1).
+    /// connection, which the condition cannot read (FN-1). Even a
+    /// parameter declared `var` is read-only in the condition.
     fn declare_parameters(&mut self, graph: bool) {
         let signature = self.env.signature;
         for parameter in &signature.parameters {
             let ty = match parameter.pack {
                 Some(_) => Type::Unknown,
-                None => parameter.ty.clone(),
+                None => parameter.ty.without_declared_key(),
             };
-            let kind = if parameter.var {
-                LocalKind::Var
-            } else {
-                LocalKind::Parameter
-            };
-            let local = self.declare(&parameter.name, parameter.at, kind, ty, true);
+            let local = self.declare(
+                &parameter.name,
+                parameter.at,
+                LocalKind::Parameter,
+                ty,
+                true,
+            );
             if graph && !parameter.constant && !matches!(parameter.ty, Type::Function(_)) {
                 self.flow.settle_category(local, ValueCategory::Connection);
             }
@@ -129,6 +131,8 @@ impl Typer<'_> {
                 let selected = self.results.selections_recorded();
                 let direct = self.results.direct_bodies();
                 let value = self.expression(&condition, Some(&BOOL));
+                // Each line starts on its own path, even after a rejected return.
+                self.flow.begin_path();
                 let value = self.boolean_condition(value);
                 self.fixed_condition(&value, reported);
                 // GEN-7: what each instance selects and what the selected
@@ -394,7 +398,8 @@ impl Typer<'_> {
         else {
             return;
         };
-        // A part not known has been reported.
+        // A part not known has been reported. One that stays open is judged
+        // in each instance ([`has_dependent_failure`]).
         let undecided = may_be_error(failure)
             || failure.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
         if undecided || **failure == Type::Error {
@@ -415,6 +420,26 @@ impl Typer<'_> {
             .with_note("a value function with an `expect` gives a `result<U, error>` or a U"),
         );
     }
+}
+
+/// FN-20, GEN-7: whether `declaration`, a value function that gives a
+/// `result<U, E>`, has an E that is an `error` in some instances only.
+/// Each instance judges its lines against its own E
+/// (`result.propagation_type`).
+pub(crate) fn has_dependent_failure(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> bool {
+    let unit = &program.modules[module];
+    let Some(crate::Detail::Callable(signature)) = unit.details.get(declaration) else {
+        return false;
+    };
+    unit.declarations[declaration].kind.role() == Some(crate::program::Role::Value)
+        && matches!(
+            &signature.result,
+            Some(Type::Result { error: failure, .. })
+                if **failure != Type::Error && may_be_error(failure)
+        )
 }
 
 /// True when `inner` lies inside `outer`, in the same file.

@@ -242,7 +242,8 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Field(..)
                 | ConstantValue::Entry(..)
                 | ConstantValue::Unary(..)
-                | ConstantValue::Binary(..) => {
+                | ConstantValue::Binary(..)
+                | ConstantValue::Choice(..) => {
                     // FN-17d: the template may still supply a size used
                     // as a key, even when the pack is already complete.
                     return template.then_some(Type::Unknown);
@@ -259,7 +260,6 @@ impl<'p> PackTypes<'p> {
                 return Some(Vec::new());
             }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
-            let types = pack.types.clone();
             if pack.forwarded_from.is_some() && !pack.holds_its_source() {
                 // GEN-17: the pack a callback reflects is its types and then
                 // the pack the callback forwards, which stands as its own
@@ -270,7 +270,7 @@ impl<'p> PackTypes<'p> {
                         .as_ref()
                         .and_then(|reflected| reflected.forwarded.clone()),
                 ) {
-                    let mut types = types;
+                    let mut types = pack.types.clone();
                     types.push(Type::Expansion {
                         pack: source,
                         pattern: Box::new(Type::Parameter { name, at: source }),
@@ -282,22 +282,7 @@ impl<'p> PackTypes<'p> {
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
-            // GEN-30 (proposed): a pack the caller passes on stands among
-            // the types as its own expansion, so that a pattern written
-            // for it stays an expansion of it.
-            let types = types
-                .into_iter()
-                .map(|ty| match ty {
-                    Type::Parameter { at, .. } if pack.tuple_sources.contains(&at) => {
-                        Type::Expansion {
-                            pack: at,
-                            pattern: Box::new(ty),
-                        }
-                    }
-                    other => other,
-                })
-                .collect();
-            Some(types)
+            Some(pack.expanded_types())
         };
         // Only a tuple expansion spends the sequence's combined weight;
         // a lookup of one reflected member keeps its existing bound.
@@ -445,7 +430,7 @@ pub(crate) fn normalize_type_pack_members(
     lookup: &dyn Fn(Location) -> Option<(bool, Option<usize>)>,
 ) {
     for_each_part(ty, &mut |part| match part {
-        TypePart::Type(inner) => normalize_type_pack_members(inner, lookup),
+        TypePart::Type(inner) | TypePart::Key(inner) => normalize_type_pack_members(inner, lookup),
         TypePart::Constant(constant) => {
             normalize_constant_pack_members(&mut constant.value, lookup);
         }

@@ -302,7 +302,7 @@ export fn close_update(reference: tuple<f64, str>) -> f64? {
 test a_withdrawn_close_is_told_from_one_left_alone {
     assert eval close_update(reference: [(100.0, "XNYS"),
                                          delta<tuple<f64, str>>(updated: (null, "XLON")),
-                                         delta<tuple<f64, str>>(removed: [0])]) == [100.0, _, null]
+                                         delta<tuple<f64, str>>(removed: {0,})]) == [100.0, _, null]
 }
 ```
 
@@ -313,13 +313,24 @@ latest mark each time it changes ([EXPR-7][expressions]).
 export fn latest_mark(marks: list<f64, 2>) -> f64 => marks[-1]
 ```
 
+Where the marks come from two feeds, a display that is switched on starts
+with the marks already held ([CTRL-2][sources]).
+
+```hgl
+/** The latest of two marks fed one by one, while `shown`. */
+export fn shown_mark(shown: bool, previous: f64, latest: f64) -> f64 {
+    let marks: list<f64, 2> = [previous, latest]
+    if shown { latest_mark(marks) }
+}
+```
+
 The feed can update a mark and set the displayed depth in one delta.
 An update at or beyond that depth fails with `value.index_out_of_range`
 ([TYPE-16][types]).
 
 ```hgl
 fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
-    when { return delta<list<f64>>(updated: [slot: mark], size_modified: depth) }
+    when { return delta<list<f64>>(updated: {slot: mark}, size_modified: depth) }
 }
 ```
 
@@ -394,6 +405,7 @@ passed   executable  examples.pricing::an_unknown_reference_is_told_from_a_known
 passed   executable  examples.pricing::an_update_to_the_reference_pair_is_recognised
 passed   executable  examples.pricing::a_withdrawn_close_is_told_from_one_left_alone
 passed   executable  examples.pricing::the_latest_mark_is_the_last_in_the_pair
+passed   executable  examples.pricing::marks_fed_one_by_one_are_shown_from_the_one_held
 passed   executable  examples.pricing::mark_updates_respect_the_published_depth
 passed   executable  examples.pricing::the_displayed_mark_follows_the_selection_and_the_depth
 passed   executable  examples.pricing::a_feed_quotes_whole_ticks
@@ -401,7 +413,7 @@ passed   executable  examples.pricing::trades_and_indications_share_a_feed
 passed   executable  examples.pricing::shifted#example-1
 passed   executable  examples.pricing.gated_ticks::only_open_market_prices_publish
 rejection cases: 0 passed, 0 failed
-executable cases: 17 passed, 0 failed, 0 not run
+executable cases: 18 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result

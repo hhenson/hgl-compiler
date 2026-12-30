@@ -4,7 +4,7 @@
 
 ## SDOC-1
 
-parser: partial
+parser: done
 
 - A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
@@ -12,7 +12,7 @@ parser: partial
 - A mesh takes a comment on its declaration (MESH-1).
 - An interface, an adaptor and a native adaptor (SVC-2, SVC-10, SVC-30) take the comment before them
 - A dispatch takes the comment before it (`examples.documented_choice`, GEN-39a).
-- Left: a comment before an `application` line is `doc.unattached` (#2373).
+- A comment before an `application` line documents the file (UNIT-14, TST-19). Repeated comments are diagnosed at the earlier comment.
 
 docs: done
 
@@ -92,14 +92,14 @@ docs: done
 
 ## SDOC-8
 
-docs: partial
+docs: done
 
 - HTML links a code span found in its comment's scope to the named declaration, when present in the site
 - A code span stays plain code when a parameter of the documented declaration hides its name or import qualifier (UNIT-10, UNIT-12).
 - A longer visible module path without the named subject leaves a shorter path available for a field or member link. An FN-4 pair occupies its name and prevents that fallback (#3483).
 - A named test's comment and its declarations' comments link to names in that test's scope, including fields reached through their owner (TST-1, #2302).
 - Declaration links use the declared name, with a suffix for repeated names. Module filenames use the module name, including when the name needs a shorter filename.
-- Left: a code span naming both declarations of an FN-4 pair has no links (#2373).
+- A code span naming an FN-4 pair links to each visible declaration, including through selective imports and aliases.
 
 ## SDOC-9
 

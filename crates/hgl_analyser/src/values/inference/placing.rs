@@ -16,15 +16,37 @@ use crate::types::{
     Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Type,
 };
 use crate::values::dependent_packs::PackTypes;
-use crate::values::fit::{display_sized_type, placed, whole};
-use crate::values::held::{publications, takes_ticks, trace_input_type};
+use crate::values::fit::{NullReturns, display_sized_type, not_null, placed, whole};
+use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
 use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
-use crate::values::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
+use crate::values::slots::{Assigned, Slot, Takes, takes_any_size};
 use crate::values::unification::{has_tuple_equation, tuple_pack_bindings};
 use crate::values::{SourceUse, Typer};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
+use std::collections::HashSet;
+
+/// FN-17c: distinguish a null result from a missing context inside
+/// another expression in the callback, such as a tuple entry.
+fn null_result_at(value: &Expr, at: Location) -> bool {
+    let ExprKind::StaticCallable(callee) = &value.kind else {
+        return false;
+    };
+    let hir::Callee::Anonymous(function) = callee.as_ref() else {
+        return false;
+    };
+    let mut nulls = NullReturns::default();
+    hir::walk_statement_nodes(&function.body.statements, &mut |node| {
+        if let hir::Node::Statement(hir::Stmt::Return {
+            value: Some(value), ..
+        }) = node
+        {
+            nulls.record(value);
+        }
+    });
+    nulls.site() == Some(at)
+}
 
 impl<'a> Typer<'a> {
     /// GEN-2b: settles the packs whose tuples leave part of them open, as
@@ -120,6 +142,7 @@ impl<'a> Typer<'a> {
             missing_pack_context: Vec::new(),
         };
         let mut kept = 0;
+        let mut missing_results = HashSet::new();
         for (position, assigned) in given.assigned.iter().enumerate() {
             let contextual = placed.contextual.len();
             let value = given.values[position].take();
@@ -129,7 +152,23 @@ impl<'a> Typer<'a> {
                     // readings to repeat. Keep a literal that reported a
                     // fault even when its place has since been resolved.
                     let read = (value, given.unfitted[position]);
-                    self.place_argument(&placing, (position, index), read, &mut placed)
+                    let reported = self.results.diagnostics.len();
+                    let argument =
+                        self.place_argument(&placing, (position, index), read, &mut placed);
+                    // FN-17c, ERR-9: two null-only callbacks that share
+                    // one unresolved result expose the same missing type.
+                    if let Type::Function(template) = places.patterns[index]
+                        && let Some(Type::Parameter { at, .. }) = not_null(template.result.as_ref())
+                        && placing.unfound.contains(at)
+                        && let [fault] = &self.results.diagnostics.as_slice()[reported..]
+                        && fault.code.as_str() == codes::NULL_CONTEXT
+                        && let Some(argument) = &argument
+                        && null_result_at(&argument.value, fault.primary)
+                        && !missing_results.insert(*at)
+                    {
+                        self.results.drop_diagnostics(reported);
+                    }
+                    argument
                 }
                 (None, Some(value)) => Some(hir::Argument {
                     parameter: None,
@@ -191,8 +230,11 @@ impl<'a> Typer<'a> {
         let written_here = places
             .written_pack
             .is_some_and(|(written, _)| declared.type_pack == Some(written));
-        let any_size =
-            declared.any_size || written_here && written_type.as_ref().is_some_and(takes_any_size);
+        // FN-17: a callback's declared inputs supply leading pack types.
+        // Keep their unsized list admission in value and const parameters.
+        let any_size = declared.any_size
+            || (written_here || declared.listed || declared.constant)
+                && written_type.as_ref().is_some_and(takes_any_size);
         let slot = Slot {
             ty,
             any_size,
@@ -389,6 +431,7 @@ impl<'a> Typer<'a> {
         let Assigned {
             pack, value: node, ..
         } = &placing.assigned[position];
+        let program = self.env.program;
         let mut resolved_type = |ty| {
             let ty = placing
                 .pack_types
@@ -415,16 +458,22 @@ impl<'a> Typer<'a> {
             }
             (None, _) => (resolved_type(pattern), false),
         };
+        // GEN-2b, TYPE-16: a plain value gives a bare delta pattern no
+        // type argument, since several types can publish the same value.
+        let ty = if matches!((&ty, pattern), (Type::Delta(of), Type::Delta(parameter))
+            if **of == Type::Unknown && matches!(**parameter, Type::Parameter { .. }))
+        {
+            Type::Unknown
+        } else {
+            ty
+        };
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).
-        if may_omit
-            && whole(&ty)
-            && (marks_omission(&ty) || ty.trace_payload().as_ref().is_some_and(marks_omission))
-        {
+        if may_omit && whole(&ty) && input_marks_omission(program, &ty) {
             return None;
         }
-        let ty = if form_trace { trace_input_type(ty) } else { ty };
+        let ty = settled_input_type(program, ty, form_trace);
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body
@@ -583,13 +632,6 @@ impl<'a> Typer<'a> {
             pack: None,
             value,
         };
-        // GEN-7l: a retained input will bypass argument() below.
-        if let Some(value) = &value
-            && !unfitted
-            && forwarded.is_none()
-        {
-            self.check_constant_input(node, value, slot, takes);
-        }
         match value {
             Some(value) if forwarded.is_some() => {
                 given(self.fit_argument(value, slot, traced, takes))

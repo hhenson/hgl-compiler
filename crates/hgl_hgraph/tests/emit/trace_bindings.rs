@@ -50,6 +50,46 @@ test fields {
     }
 }
 
+/// CTRL-12, TYPE-18, TST-4, TST-5: a block-wrapped eval in a value
+/// comparison must use the result type of the current field's pass.
+#[test]
+fn field_passes_use_their_own_delta_result_in_value_comparisons() {
+    let cpp = module(
+        "module m
+fn echo<T>(value: T) -> T {
+    when { return value }
+}
+struct Changes {
+    numbers: delta<list<i64>>
+    words: delta<list<str>>
+}
+test fields {
+    let changes = Changes(
+        numbers: delta<list<i64>>(updated: [0: 1]),
+        words: delta<list<str>>(updated: [0: \"one\"]),
+    )
+    for name, val in changes {
+        let same = { eval echo([val]) } == [val]
+        assert same
+    }
+}",
+    );
+    let (_, fields) = cpp.split_once("void fields_hgl()").unwrap();
+    for scalar in ["Int", "Str"] {
+        let delta = format!("::hglrt::list_delta<::hglrt::list<::hgraph::{scalar}>>");
+        let recording = format!("testing::evaluate<{delta}>(");
+        let expectation = format!("testing::Dense<{delta}>{{");
+        assert!(fields.contains(&recording), "{fields}");
+        assert!(
+            fields
+                .lines()
+                .any(|line| line.contains("const auto right_") && line.contains(&expectation)),
+            "{fields}"
+        );
+    }
+    assert_eq!(fields.matches("testing::same(").count(), 2, "{fields}");
+}
+
 /// UNIT-12, TST-3: only storage precedes the switch. Its case
 /// evaluates the trace exactly once, after the argument is bound.
 #[test]
@@ -217,4 +257,18 @@ fn a_test_keeps_a_snapshot_across_a_mutation() {
     );
     assert!(cpp.contains("> saved_hgl = items_hgl;"), "{cpp}");
     assert!(cpp.contains(">& view_hgl = items_hgl;"), "{cpp}");
+}
+
+/// TYPE-14, TST-5: widen the recorded publications at the replay boundary.
+#[test]
+fn a_recorded_trace_replays_at_a_nullable_input() {
+    let cpp = written(
+        "fn nullable(x: i64?) -> i64? { when { return x } }
+test widened {
+    let seen = eval pass([1, _, 2])
+    assert eval nullable(seen) == [1, _, 2]
+}",
+    );
+    assert!(cpp.contains("::testing::replay_items_as<"), "{cpp}");
+    assert!(cpp.contains(">(seen_hgl, start_)"), "{cpp}");
 }

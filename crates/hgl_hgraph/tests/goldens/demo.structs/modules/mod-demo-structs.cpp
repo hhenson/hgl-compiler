@@ -246,6 +246,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> pair_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> out_)
     {
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::ticked(pair_hgl)))) return;
         // when, line 78 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl))
         {
@@ -304,6 +305,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"outer", ::hgraph::NativeTSB<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>> outer_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(outer_hgl) && ::hglrt::ticked(outer_hgl)))) return;
         // when, line 105 (TIME-3)
         if (::hglrt::fn_all_valid(outer_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(outer_hgl)))
         {
@@ -396,6 +398,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"quote", ::hgraph::NominalTSB<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl, ::hgraph::Field<"bid", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"note", ::hgraph::TS<::hgraph::Optional<::hgraph::Str>>>>> quote_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> out_)
     {
+        if (!((::hglrt::fn_is_active(quote_hgl) && ::hglrt::ticked(quote_hgl)))) return;
         // when, line 133 (TIME-3)
         {
             ::hglrt::publish_nullable(out_, (::hglrt::fn_delta_value(quote_hgl)).bid_hgl);
@@ -655,6 +658,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> pair_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::ticked(pair_hgl)))) return;
         // when, line 214 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl))
         {
@@ -735,6 +739,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"wrapped", ::hgraph::NominalTSB<::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl, ::hgraph::Field<"noted", ::hgraph::NominalTSB<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl, ::hgraph::Field<"bid", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"note", ::hgraph::TS<::hgraph::Optional<::hgraph::Str>>>>>, ::hgraph::Field<"count", ::hgraph::TS<::hgraph::Int>>>> wrapped_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(wrapped_hgl) && ::hglrt::ticked(wrapped_hgl)))) return;
         // when, line 235 (TIME-3)
         if (::hglrt::fn_all_valid(wrapped_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(wrapped_hgl)))
         {
@@ -1004,6 +1009,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"holding", ::hgraph::NominalTSB<::hgl::demo_hgl::structs_hgl::m_::Holding_hgl, ::hgraph::Field<"quote", ::hgraph::TS<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>>, ::hgraph::Field<"count", ::hgraph::TS<::hgraph::Int>>>> holding_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(holding_hgl) && ::hglrt::ticked(holding_hgl)))) return;
         // when, line 320 (TIME-3)
         if (::hglrt::fn_all_valid(holding_hgl))
         {
@@ -1032,6 +1038,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::NativeTSB<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> pair_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::ticked(pair_hgl)))) return;
         // when, line 345 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair_hgl)))
         {
@@ -1059,6 +1066,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> pair_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::ticked(pair_hgl)))) return;
         // when, line 349 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair_hgl)))
         {
@@ -1106,12 +1114,14 @@ void a_tuple_is_valid_once_one_position_is_and_all_valid_once_both_are_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Bool, ::hgraph::Bool>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Bool, ::hgraph::Bool>>(now_, ::std::move(whole_));
             }
@@ -1146,12 +1156,14 @@ void a_struct_with_an_optional_field_is_all_valid_and_read_whole_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Bool, ::hgraph::Bool, ::hgraph::Bool>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Bool, ::hgraph::Bool, ::hgraph::Bool>>(now_, ::std::move(whole_));
             }
@@ -1181,12 +1193,14 @@ void a_whole_tuple_is_a_trace_cell_hgl()
                     return;
                 }
                 ::std::optional<::std::tuple<::hgraph::Int, ::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::tuple<::hgraph::Int, ::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -1230,12 +1244,14 @@ void a_nested_struct_delta_is_recorded_hgl()
                     return;
                 }
                 ::std::optional<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::whole_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hgl::demo_hgl::structs_hgl::m_::Outer_hgl>(now_, ::std::move(whole_));
             }
@@ -1265,12 +1281,14 @@ void a_struct_delta_reads_the_field_that_changed_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1300,12 +1318,14 @@ void a_published_null_has_a_delta_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1356,12 +1376,14 @@ void last_modified_follows_the_last_publication_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::DateTime>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::DateTime>>(now_, ::std::move(whole_));
             }
@@ -1448,12 +1470,14 @@ void an_atomic_struct_is_a_trace_cell_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>>(now_, ::std::move(whole_));
             }
@@ -1521,12 +1545,14 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl>>(now_, ::std::move(whole_));
             }
@@ -1562,12 +1588,14 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Str>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::nullable_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Str>>(now_, ::std::move(whole_));
             }
@@ -1593,12 +1621,14 @@ void an_atomic_struct_with_an_optional_field_is_one_endpoint_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl>>(now_, ::std::move(whole_));
             }
@@ -1642,12 +1672,14 @@ void an_atomic_eval_kept_in_a_let_is_compared_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_value(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::atomic_trace<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>>(now_, ::std::move(whole_));
             }

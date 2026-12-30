@@ -25,7 +25,7 @@ use crate::constant::{
     Constants, Fault, QueryType, Refused, Scope, Typed, has_deferred_type_query,
     type_has_deferred_query,
 };
-use crate::declared::substitute_within;
+use crate::declared::{substitute_within, symbolic_argument};
 use crate::hir::LocalId;
 use crate::program::{Binding, LocalKind, Served};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind};
@@ -289,21 +289,7 @@ fn query_type_with_bindings_inner(
 
 /// Capture a generic parameter until a cold operand selects its concrete result.
 fn query_binding(g: &crate::GenericParameter) -> (Location, Argument) {
-    let arg = if matches!(g.kind, GenericKind::Value(_)) {
-        Argument::Constant(Constant {
-            text: g.name.clone(),
-            value: ConstantValue::Parameter {
-                name: g.name.clone(),
-                at: g.at,
-            },
-        })
-    } else {
-        Argument::Type(Type::Parameter {
-            name: g.name.clone(),
-            at: g.at,
-        })
-    };
-    (g.at, arg)
+    (g.at, symbolic_argument(g))
 }
 
 /// TYPE-18, GEN-7: mark a provisional local for replay. A local is
@@ -1146,6 +1132,8 @@ fn evaluate_deferred_declared(
     };
     let should_report = final_pass && pass.diagnosed.insert(expr_at);
     let constants = Constants::default();
+    let test = (module.declarations.get(declaration)).is_some_and(|declared| declared.test_only);
+    constants.see(crate::TestCandidateScope::of(program, module, test));
     let mut depends_on_instance = false;
     let mut queries = Vec::new();
     outermost_type_queries(&node, &mut queries);
@@ -1200,7 +1188,7 @@ fn evaluate_deferred_declared(
         _ if !final_pass => pending,
         Ok(_) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
-                let why = Refused::unvalued(program, (node.owner, node.used), failed);
+                let why = Refused::unvalued(program, (node.owner, node.used), failed, &constants);
                 sink.emit(why.report(expr_at, place));
             }
             ConstantValue::Unknown

@@ -128,10 +128,12 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
         | Type::Named {
             kind: NamedKind::Struct,
             ..
-        } => emitter
-            .temporal_schema_of(ty)
-            .is_some_and(|schema| bundle(&schema)),
-        Type::Atomic(_) | Type::Set(_) | Type::Dict { .. } => {
+        }
+        | Type::Atomic(_)
+        | Type::Set(_)
+        | Type::Dict { .. } => {
+            // TYPE-9: a struct or tuple schema is a bundle even when
+            // the emitter names it through a C++ alias.
             emitter.temporal_schema_of(ty).is_some()
         }
         _ => match shape(ty) {
@@ -139,18 +141,6 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
             None => false,
         },
     }
-}
-
-/// True where `schema` is hgraph's bundle, a struct's or a tuple's form
-/// (`structs`): `NativeTSB`, `NominalTSB` or `UnNamedTSB`.
-fn bundle(schema: &str) -> bool {
-    [
-        "::hgraph::NativeTSB<",
-        "::hgraph::NominalTSB<",
-        "::hgraph::UnNamedTSB<",
-    ]
-    .iter()
-    .any(|form| schema.starts_with(form))
 }
 
 /// The library's function of the operation `operation` on an endpoint,
@@ -546,6 +536,7 @@ impl Emitter<'_> {
         };
         let namespace = runtime::NAMESPACE;
         let shape = shape(&base.ty)?;
+        let site = self.index_location(index);
         match shape {
             // IDX-2, EXPR-2: C++ leaves argument order open. Hold the
             // selector written first whenever evaluation can be observed.
@@ -569,12 +560,12 @@ impl Emitter<'_> {
                     (parent, key)
                 };
                 Some(format!(
-                    "[&]() {{ {first} {second} return ::{namespace}::child({held}, {at}); }}()"
+                    "[&]() {{ {first} {second} return ::{namespace}::child({held}, {at}{site}); }}()"
                 ))
             }
             Shape::Growing(_) | Shape::Fixed(..) => {
                 let index = self.expression(scope, index);
-                Some(format!("::{namespace}::child({parent}, {index})"))
+                Some(format!("::{namespace}::child({parent}, {index}{site})"))
             }
         }
     }

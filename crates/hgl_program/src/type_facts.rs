@@ -13,7 +13,9 @@
 use hgl_diagnostics::Location;
 
 use crate::hir::{CalendarDate, ClockTime, Temporal, Tenor};
-use crate::types::{Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type,
+};
 
 // ---- Temporal values ----
 
@@ -76,6 +78,7 @@ pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) ->
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right)
         | ConstantValue::RangeLength(left, right) => nested(left) || nested(right),
+        ConstantValue::Choice(parts) => parts.iter().any(nested),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(nested),
         _ => matches(value),
     }
@@ -205,6 +208,8 @@ impl ConstantValue {
             {
                 alike(operand.compared(other_operand, floats))
             }
+            // The same guard over the same two values is one value.
+            (V::Choice(parts), V::Choice(other)) => alike(all(&parts[..], &other[..])),
             (
                 V::Binary(operator, left, right),
                 V::Binary(other_operator, other_left, other_right),
@@ -292,6 +297,7 @@ impl ConstantValue {
                 | V::Constructed { .. }
                 | V::Unary(..)
                 | V::Binary(..)
+                | V::Choice(..)
                 | V::Field(..)
                 | V::Entry(..)
                 | V::Octets { .. }
@@ -311,6 +317,7 @@ pub fn symbolic(value: &ConstantValue) -> bool {
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
             symbolic(left) || symbolic(right)
         }
+        ConstantValue::Choice(parts) => parts.iter().any(symbolic),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
         _ => false,
     }
@@ -354,6 +361,36 @@ pub fn same_temporal(left: &Temporal, right: &Temporal) -> Option<bool> {
 }
 
 impl Temporal {
+    /// The date or clock property `property` of this value (TYPE-2, core's
+    /// IDX-8): of a `datetime` in UTC, and of any other as it is written,
+    /// which for a `zoned_datetime` is its own zone's clock. `None` for a
+    /// property its type has not, and for every one of a `zoned_datetime`
+    /// that leaves out its offset, whose value is not known here (LEX-12).
+    pub fn property(&self, property: ScalarProperty) -> Option<i64> {
+        let ty = temporal_type(self);
+        if self.leaves_out_offset() || !ty.properties().contains(&property) {
+            return None;
+        }
+        let utc;
+        let parts = if ty == Scalar::Datetime {
+            utc = from_instant(instant(self)?);
+            &utc
+        } else {
+            self
+        };
+        let (date, time) = (parts.date, parts.time);
+        match property {
+            ScalarProperty::IsContiguous => None,
+            ScalarProperty::Year => date.map(|date| date.year.into()),
+            ScalarProperty::Month => date.map(|date| date.month.into()),
+            ScalarProperty::Day => date.map(|date| date.day.into()),
+            ScalarProperty::Hour => time.map(|time| time.hour.into()),
+            ScalarProperty::Minute => time.map(|time| time.minute.into()),
+            ScalarProperty::Second => time.map(|time| time.second.into()),
+            ScalarProperty::Microsecond => time.map(|time| time.microsecond.into()),
+        }
+    }
+
     /// A datetime literal's instant in microseconds from 1970-01-01T00:00Z
     /// (TYPE-2, LEX-11). The offset is part of the literal.
     pub fn epoch_micros(&self) -> Option<i64> {
@@ -454,6 +491,7 @@ impl ConstantValue {
             | V::Constructed { .. }
             | V::Unary(..)
             | V::Binary(..)
+            | V::Choice(..)
             | V::Field(..)
             | V::Entry(..)
             | V::Octets { .. }
@@ -601,6 +639,7 @@ impl ConstantValue {
             | ConstantValue::RangeLength(left, right) => {
                 left.names_where(named) || right.names_where(named)
             }
+            ConstantValue::Choice(parts) => parts.iter().any(|value| value.names_where(named)),
             ConstantValue::List(values) | ConstantValue::Tuple(values) => {
                 values.iter().any(|value| value.names_where(named))
             }
@@ -815,6 +854,11 @@ impl Type {
                     _ => format!("rolling_window<{}, {maximum_text}>", one(value)),
                 }
             }
+            Type::Atomic(payload) | Type::Nullable(payload)
+                if matches!(**payload, Type::Keyed(..)) =>
+            {
+                self.to_string()
+            }
             Type::Atomic(payload) => {
                 let normalized = Type::atomic((**payload).clone());
                 if &normalized != self {
@@ -881,6 +925,9 @@ impl Type {
                 }
                 Some(size) => format!("list<{},{}>", one(element)?, size.value.key()?),
             },
+            Type::Keyed(inner, parts) => {
+                format!("{} with key {{{}}}", one(inner)?, parts.join(","))
+            }
             Type::Set(element) => format!("set<{}>", one(element)?),
             Type::Dict { key, value } => format!("dict<{},{}>", one(key)?, one(value)?),
             Type::RollingWindow {

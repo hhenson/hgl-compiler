@@ -1550,7 +1550,7 @@ fn dotted_links_try_the_owner_after_a_missing_module_subject() {
 }
 
 /// SDOC-8, FN-4: the pair in the imported module occupies the name.
-/// Its pending dual links (#2373) must never point at the enum member.
+/// Both links go to the longer module. The alias selects the enum member.
 #[test]
 fn dotted_module_pair_does_not_link_to_an_enum_member() {
     let root = tempdir().unwrap();
@@ -1580,10 +1580,16 @@ export const price: i64 = 1
     .unwrap();
     let site = write_site(root.path(), &source, &[]);
     let page = fs::read_to_string(site.join("modules/mod-guide.api.html")).unwrap();
-    assert!(
-        page.contains("See <code>guide.types.Side.sell</code> and "),
-        "{page}"
+    assert_eq!(
+        page.matches("<code>guide.types.Side.sell</code>").count(),
+        2
     );
+    for anchor in ["decl-sell", "decl-sell-2"] {
+        let link = format!(
+            r#"<a href="mod-guide.types.~53ide.html#{anchor}"><code>guide.types.Side.sell</code></a>"#
+        );
+        assert!(page.contains(&link), "{page}");
+    }
     assert!(page.contains("href=\"mod-guide.types.html#decl-sell\"><code>types::Side.sell</code>"));
 }
 

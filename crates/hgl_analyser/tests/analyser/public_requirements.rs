@@ -938,3 +938,92 @@ fn a_candidate_of_a_length_the_operator_refuses_is_outside_its_requires() {
     );
     assert!(written(2).findings.is_empty(), "{}", written(2).report);
 }
+
+/// GEN-6b, GEN-7g, GEN-16c, TYPE-9, TYPE-16: neither widening an entire
+/// container nor normalizing a nested wrapper determines its type parameter.
+#[test]
+fn no_arrow_defers_a_widened_or_normalized_input() {
+    let checked = module(
+        "struct Quote { price: i64 }
+struct Box<X> { value: X }
+operator label_of<V>(items: list<V>) -> tuple<V, i64>
+impl const fn label_of(items: any) -> tuple<any, i64> => (items, 0)
+const fn label<T>(v: list<T>) -> tuple<any, i64>
+    requires label_of(list<T>) => label_of(v)
+operator unpack<V>(b: Box<delta<V>>) -> V
+impl const fn unpack(b: Box<delta<set<i64>>>) -> delta<set<i64>> => b.value
+const fn change<T>(b: Box<delta<T>>) -> delta<set<i64>>
+    requires unpack(Box<delta<T>>) => unpack(b)
+operator changes<V>(b: Box<delta<V>>) -> list<V>
+impl const fn changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator checked_changes<V>(b: Box<delta<V>>) -> result<list<V>, error>
+impl const fn checked_changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator unwrap_item<V>(xs: list<atomic<V>>) -> V
+impl fn unwrap_item(xs: list<atomic<Quote>>) -> Quote => Quote(price: 1)
+fn item<T>(xs: list<atomic<T>>) -> Quote
+    requires unwrap_item(list<atomic<T>>) => unwrap_item(xs)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-3 and GEN-8: an undecidable reflected requirement must not hide
+/// the result parameter the call leaves unresolved.
+#[test]
+fn an_unbound_reflected_result_is_reported_before_an_undecidable_requirement() {
+    let checked = module(
+        r#"operator ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] || As[arg] == dict<K, Ps[arg]> }
+native impl fn ek<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> dict<K, R>
+fn handled(order: f64) -> f64 => order
+fn probe(orders: dict<str, f64>) -> i64 {
+    let p = ek(handled, orders)
+    return 1
+}"#,
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/generic.unresolved");
+    assert_eq!(finding.primary, "ek");
+    assert!(finding.message.contains("`K`"), "{}", checked.report);
+}
+
+/// GEN-3: reflected callback packs and ordinary calls report the same
+/// selection failure when the operator's public requirement is false.
+#[test]
+fn a_false_public_requirement_reports_only_the_operator_name() {
+    let declarations = r#"operator app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each arg in arg_keys(As) { As[arg] == Ps[arg] }
+native impl fn app<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
+fn scaled(price: f64, factor: f64) -> f64 => price * factor
+operator same<A, B>(a: A, b: B) -> i64 requires A == B
+impl const fn same<A, B>(a: A, b: B) -> i64 => 1
+"#;
+    for (source, primary) in [
+        (
+            "fn probe(prices: dict<str, f64>, two: f64) -> f64 => app(scaled, prices, two)",
+            "app",
+        ),
+        ("const fn probe() -> i64 => same(1, true)", "same"),
+    ] {
+        let checked = module(&format!("{declarations}{source}"));
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, primary);
+        assert!(finding.message.contains("takes"), "{}", checked.report);
+        if primary == "app" {
+            assert!(
+                finding.message.contains("dict<str, f64>"),
+                "{}",
+                checked.report
+            );
+            assert!(
+                checked.report.contains("the condition that does not hold"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}

@@ -457,7 +457,10 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         for (const std::size_t index : view.removed_positions()) {
-            change.removed.insert(static_cast<i64>(index));
+            // A list made of separate connections is given position by position.
+            if (index >= view.size() || !detail::newly_given_child(view, index)) {
+                change.removed.insert(static_cast<i64>(index));
+            }
         }
         // TIME-7, END-5: a nested delta can lose the last value without
         // clearing the child. Conversely a clear can undo a transient write.
@@ -1021,11 +1024,11 @@ struct FixedElement {
 
     static void eval(hgraph::In<"values", hgraph::TSL<C, N>, hgraph::InputValidity::Unchecked> values,
                      hgraph::In<"index", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> index,
-                     hgraph::Out<hgraph::REF<C>> out) {
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<hgraph::REF<C>> out) {
         hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
         if (index.valid()) {
             const auto position = detail::list_position(index.value(), static_cast<std::size_t>(N),
-                                                        std::source_location::current());
+                                                        site.value().where);
             const hgraph::TSLInputView& list = values;
             reference = list.at(position).reference();
         }
@@ -1094,8 +1097,10 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 
 template <class C, auto N>
     requires(!detail::list_schema<hgraph::TSL<C, N>>::growing)
 hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
-                             const hgraph::Port<hgraph::TS<i64>>& index) {
-    auto element = hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index).template as<C>();
+                             const hgraph::Port<hgraph::TS<i64>>& index,
+                             std::source_location where = std::source_location::current()) {
+    auto element =
+        hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index, Caller{where}).template as<C>();
     if constexpr (detail::plain_abstract<C>) {
         detail::SelectedStruct selected{hgraph::schema_descriptor<C>::ts_meta()};
         for (std::size_t at = 0; at < static_cast<std::size_t>(N); ++at) {

@@ -68,7 +68,7 @@ pub(crate) fn render(
     output: &mut Markup,
     markdown: &Markdown,
     parent_level: usize,
-    link: impl Fn(&str) -> Option<String>,
+    link: impl Fn(&str) -> Vec<String>,
 ) {
     render_fragment(output, &markdown.text, &markdown.fences, parent_level, link);
 }
@@ -78,7 +78,7 @@ pub(crate) fn render_heading(
     output: &mut Markup,
     title: &str,
     parent_level: usize,
-    link: impl Fn(&str) -> Option<String>,
+    link: impl Fn(&str) -> Vec<String>,
 ) {
     render_fragment(output, &format!("# {title} #"), &[], parent_level, link);
 }
@@ -88,7 +88,7 @@ fn render_fragment(
     text: &str,
     fences: &[Fence],
     parent_level: usize,
-    link: impl Fn(&str) -> Option<String>,
+    link: impl Fn(&str) -> Vec<String>,
 ) {
     let mut source = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
     let mut events = Vec::new();
@@ -213,17 +213,21 @@ fn render_fragment(
             }
             // An authored label may contain code, but adding an anchor
             // inside that label can make a nested link.
-            Event::Code(name) if labels.is_empty() => match link(&name) {
-                Some(href) => Event::InlineHtml(
-                    format!(
-                        "<a href=\"{}\"><code>{}</code></a>",
-                        escaped(&href),
-                        escaped(&name)
-                    )
-                    .into(),
-                ),
-                None => Event::Code(name),
-            },
+            Event::Code(name) if labels.is_empty() => {
+                let destinations = link(&name);
+                if destinations.is_empty() {
+                    Event::Code(name)
+                } else {
+                    let label = escaped(&name);
+                    let anchors = destinations
+                        .iter()
+                        .map(|href| {
+                            format!("<a href=\"{}\"><code>{label}</code></a>", escaped(href))
+                        })
+                        .collect::<Vec<_>>();
+                    Event::InlineHtml(anchors.join(", ").into())
+                }
+            }
             event => event,
         };
         events.push(event);

@@ -171,6 +171,9 @@ impl Emitter<'_> {
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
             K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
+                if !self.check_boxed_equality(&of.ty, of.at) {
+                    return "0".to_string();
+                }
                 // GEN-8, TYPE-8: a specialized null has the parameter's
                 // nullable type. Template deduction cannot recover it
                 // from std::nullopt alone.
@@ -383,7 +386,7 @@ impl Emitter<'_> {
             // EXPR-18: use the target bound after evaluating the right
             // operand. Looking up a list element can fail (EXPR-7).
             scope.read = true;
-            if reads_an_element(place) {
+            if reads_an_element(place) || place.has_nullable_receiver() {
                 scope.acted = true;
             }
             return written.clone();
@@ -517,6 +520,7 @@ impl Emitter<'_> {
                     let Some(ty) = self.written_type(&value.ty, value.at) else {
                         return "0".to_string();
                     };
+                    let site = self.index_location(index);
                     let held = if self.refers(base) && !changes(index) {
                         "const auto&"
                     } else {
@@ -528,7 +532,7 @@ impl Emitter<'_> {
                     let list = names::temporary("list", self.temporary());
                     let at = names::temporary("index", self.temporary());
                     format!(
-                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return {}({list}, {at}); }}()",
+                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return {}({list}, {at}{site}); }}()",
                         element_read(of)
                     )
                 }
@@ -536,10 +540,11 @@ impl Emitter<'_> {
                     if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
                         return "0".to_string();
                     }
+                    let site = self.index_location(index);
                     let base = self.expression(scope, base);
                     let index = self.expression(scope, index);
                     scope.acted = true;
-                    format!("{}({base}, {index})", element_read(of))
+                    format!("{}({base}, {index}{site})", element_read(of))
                 }
                 // ERR-6: a dictionary's value for a key (`composites`).
                 Type::Dict { .. } => self.dict_read(scope, value, base, index),
@@ -721,8 +726,11 @@ impl Emitter<'_> {
         if let Flow::Returning(outside) = flow {
             return self.hoisted(scope, value, outside, expected);
         }
+        // CTRL-10: "With no `else` its value is a `T?`, null where the
+        // condition does not hold", at any depth: a path that gives no value
+        // reaches the end of the lambda.
         let complete = value.complete();
-        if !complete && expected == &value.ty {
+        if !complete && !matches!(expected, Type::Nullable(_)) {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
         let Some(ty) = self.written_type(expected, value.at) else {
@@ -845,6 +853,47 @@ impl Emitter<'_> {
             _ => {
                 let place = self.source_location(at);
                 format!("::{library}::require_non_null<{ty}>({value}, {place})")
+            }
+        }
+    }
+
+    /// ERR-17.3: an index can be on a different line from its base.
+    pub(super) fn index_location(&mut self, index: &Expr) -> String {
+        self.location_argument(index.at)
+    }
+
+    /// An optional location for runtime operations with a default site.
+    pub(super) fn location_argument(&mut self, at: Location) -> String {
+        if self.position.is_some() {
+            format!(", {}", self.source_location(at))
+        } else {
+            String::new()
+        }
+    }
+
+    /// ERR-17.3-5. Enter the operation only when it is evaluated. Core
+    /// inherits the external call, including across nested core calls.
+    pub(super) fn located_call(&mut self, at: Location, call: String) -> String {
+        if self.position.is_none() || self.program.core() == Some(self.module) {
+            return call;
+        }
+        let Some(line) = self.line_directive(at) else {
+            return call;
+        };
+        format!(
+            "[&]() -> decltype(auto) {{\n{line}const ::hglrt::CallSite call_site_{{::std::source_location::current()}}; return {call};\n{}\n}}()",
+            super::RESTORE
+        )
+    }
+
+    /// GEN-20g, ERR-12: check the receiver at lookup and keep its payload writable.
+    pub(super) fn nullable_place(&mut self, raise: Raise, place: &str, at: Location) -> String {
+        let library = runtime::NAMESPACE;
+        match raise {
+            Raise::Return => format!("::{library}::propagate_non_null_place({place})"),
+            _ => {
+                let at = self.source_location(at);
+                format!("::{library}::non_null_place({place}, {at})")
             }
         }
     }
@@ -1000,7 +1049,7 @@ impl Emitter<'_> {
             );
             return false;
         }
-        true
+        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(value_ty, at)
     }
 
     /// `left == right` or `left != right` where at least one operand is
@@ -1025,6 +1074,8 @@ impl Emitter<'_> {
         // unsupported operand refuses cleanly without a duplicate diagnostic.
         if self.written_type(&left.ty, left.at).is_none()
             || self.written_type(&right.ty, right.at).is_none()
+            || !self.check_boxed_equality(&left.ty, left.at)
+            || !self.check_boxed_equality(&right.ty, right.at)
         {
             return Some("0".to_string());
         }

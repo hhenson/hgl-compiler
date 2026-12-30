@@ -694,8 +694,10 @@ impl<'a> Typer<'a> {
                 .filter_map(|(&at, arg)| Some((at, arg.as_ref()?)))
                 .collect();
             let mut origins = ResultOrigins::default();
-            let among = self.result_intersection(operator, public, &map, &own, Some(&mut origins));
-            if origins.destination(fixed, among.as_deref()).is_some() {
+            let listed = self.result_intersection(operator, public, &map, &own, Some(&mut origins));
+            if let Ok(among) = listed
+                && origins.destination(fixed, among.as_deref()).is_some()
+            {
                 return None;
             }
         }
@@ -782,4 +784,26 @@ impl<'a> Typer<'a> {
             members: Vec::new(),
         }
     }
+}
+
+/// GEN-8: report the generic parameters a call leaves unresolved.
+pub(super) fn unresolved_call<'n>(
+    name: &str,
+    at: Location,
+    unresolved: impl IntoIterator<Item = &'n str>,
+) -> hgl_diagnostics::Diagnostic {
+    let names: Vec<_> = unresolved
+        .into_iter()
+        .map(|name| format!("`{name}`"))
+        .collect();
+    crate::error(
+        hgl_diagnostics::Category::Type,
+        crate::codes::GENERIC_UNRESOLVED,
+        at,
+        format!(
+            "this call of `{name}` leaves {} unresolved: no argument and no expected type says what it is",
+            names.join(", ")
+        ),
+        "GEN-8",
+    )
 }

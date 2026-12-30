@@ -6,10 +6,15 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "../../hgl_analyser/tests/analyser/common/mod.rs"]
+mod spec_examples;
+
 #[path = "hgraph/application_candidates.rs"]
 mod application_candidates;
 #[path = "hgraph/application_output.rs"]
 mod application_output;
+#[path = "hgraph/assignment_through.rs"]
+mod assignment_through;
 #[path = "hgraph/atomic_collection_fields.rs"]
 mod atomic_collection_fields;
 #[cfg(unix)]
@@ -177,7 +182,7 @@ const FLAGS: &str = concat!(
     "}\n",
     "\n",
     "test evaluates {\n",
-    "    assert eval pass(value: [[[true]]]) == [[[true]]]\n",
+    "    assert eval pass(value: [{{true,},}]) == [{{true,},}]\n",
     "}\n",
 );
 
@@ -1200,9 +1205,9 @@ fn endpoint_read_forms_run_on_the_sdk() {
         )
         .and_then(|(_, tail)| tail.lines().next());
     assert!(
-        failure.is_some_and(|report| report.contains(&format!(
-            "value.unset_read: the child read has no complete value, raised at {file}:{line}"
-        ))),
+        failure.is_some_and(|report| report
+            .contains("value.unset_read: the child read has no complete value")
+            && report.ends_with(&format!(", raised at {file}:{line}"))),
         "{stdout}"
     );
     let child_line = fixture
@@ -1212,9 +1217,7 @@ fn endpoint_read_forms_run_on_the_sdk() {
         + 1;
     assert!(
         stdout.contains("FAILED   executable  demo.endpoint_read_forms::unset_child_diagnostic_names_the_child\n")
-            && stdout.contains(&format!(
-                "value.unset_read: the child read has no complete value, raised at {file}:{child_line}"
-            )),
+            && stdout.contains(&format!(", raised at {file}:{child_line}")),
         "{stdout}"
     );
     for (case, marker) in [
@@ -1238,9 +1241,9 @@ fn endpoint_read_forms_run_on_the_sdk() {
             ))
             .and_then(|(_, tail)| tail.lines().next());
         assert!(
-            failure.is_some_and(|report| report.contains(&format!(
-                "value.unset_read: the child read has no complete value, raised at {file}:{line}"
-            ))),
+            failure.is_some_and(|report| report
+                .contains("value.unset_read: the child read has no complete value")
+                && report.ends_with(&format!(", raised at {file}:{line}"))),
             "{case}: {stdout}"
         );
     }
@@ -1253,6 +1256,104 @@ fn endpoint_read_forms_run_on_the_sdk() {
             .and_then(|(_, tail)| tail.lines().next())
             .is_some_and(|report| report.contains("value.unset_read: the child read has no complete value")),
         "{stdout}"
+    );
+}
+
+/// ERR-4, ERR-17. Inspect the report, including the site that survives
+/// capture, and allow either member to be the first to fail.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn first_failure_places_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("failure-places");
+    // ERR-17.1-2: run the pinned rank example without catching the failures.
+    let example = spec_examples::example_modules()
+        .into_iter()
+        .find(|sample| {
+            sample
+                .text
+                .trim_start()
+                .starts_with("module examples.first_failure\n")
+        })
+        .expect("the first failure example")
+        .text;
+    let rank =
+        &example[example.find("fn pass(").unwrap()..example.find("test first_failure").unwrap()];
+    let fixture = include_str!("fixtures/audit.failure_places.hgl")
+        .replace("# Insert the rank example here.", rank);
+    let file = write(&root, "src/audit.failure_places.hgl", &fixture);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    let report = |case: &str| {
+        stdout
+            .split_once(&format!(
+                "FAILED   executable  audit.failure_places::{case}\n"
+            ))
+            .and_then(|(_, tail)| tail.lines().next())
+            .unwrap_or_else(|| panic!("{case}: {stdout}"))
+    };
+    let place = |marker: &str| {
+        let line = fixture
+            .lines()
+            .position(|row| match marker {
+                "gate" => row.trim_start().starts_with("fn gate("),
+                "grow" => row.contains("return big * x"),
+                _ => row.ends_with(&format!("# site {marker}")),
+            })
+            .unwrap()
+            + 1;
+        format!(", raised at {file}:{line}")
+    };
+    let overflow = "numeric.out_of_range";
+    let zero = "numeric.division_by_zero";
+    for (case, code, marker) in [
+        ("in_value_code", overflow, "multiply"),
+        ("through_core", overflow, "scale"),
+        ("bad_index", "value.index_out_of_range", "index"),
+        ("no_label", "switch.unmatched", "switch"),
+        ("in_a_node", overflow, "multiply"),
+        ("raised_again", overflow, "multiply"),
+        ("raised_data", "ordinary", "read"),
+        ("no_label_in_a_node", "switch.unmatched", "switch"),
+        ("in_a_source", zero, "tick"),
+        ("two_equal_calls", zero, "first"),
+        ("after_clear", "value.write_after_invalidate", "write"),
+        ("in_stop", zero, "stop"),
+        ("bounds", "run.bounds", "bounds"),
+        ("branch", overflow, "grow"),
+        ("outside_branch", zero, "gate"),
+        ("live_position", "value.index_out_of_range", "live"),
+        ("empty_atomic", "value.index_out_of_range", "atomic"),
+        ("configuration", "value.index_out_of_range", "configured"),
+        ("hook_position", "value.index_out_of_range", "hook"),
+        ("temporal_operator", overflow, "temporal"),
+        ("node_data", "node data", "result"),
+        ("source_data", "source data", "pending"),
+    ] {
+        let line = report(case);
+        assert!(
+            line.contains(code) && line.ends_with(&place(marker)),
+            "{case}: {line}"
+        );
+    }
+    assert!(report("raised_again").contains("::lines_node@"), "{stdout}");
+    assert!(
+        !report("two_equal_calls").contains(&place("second")),
+        "{stdout}"
+    );
+    let member = report("two_members");
+    assert!(
+        (member.contains(zero) && member.ends_with(&place("zero")))
+            || (member.contains(overflow) && member.ends_with(&place("large"))),
+        "{member}"
     );
 }
 
@@ -1325,10 +1426,10 @@ fn a_source_yields_whole_values_and_deltas_on_the_sdk() {
 
 fn mixed(const step: duration) -> list<i64> {
     yield step: [1, 2]
-    yield step: delta<list<i64>>(updated: [2: 3])
+    yield step: delta<list<i64>>(updated: {2: 3})
     yield step: delta<list<i64>>()
     yield step: [8]
-    yield step: delta<list<i64>>(updated: [1: 9])
+    yield step: delta<list<i64>>(updated: {1: 9})
 }
 
 fn read(items: list<i64>) -> i64 {
@@ -1456,6 +1557,34 @@ fn explicitly_supplied_core_examples_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// SDOC-1 and SDOC-9: an application header's example is a runnable test.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_application_header_example_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("application-header-example");
+    let file = write(
+        &root,
+        "app.hgl",
+        concat!(
+            "/** Runs once.\n\nExamples:\n    ~~~hgl\n    assert one() == 1\n    ~~~\n*/\n",
+            "application demo.app\n",
+            "const fn one() -> i64 => 1\n",
+            "fn started() -> i64 => one()\n",
+            "eval started()\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.contains("passed   executable  demo.app::[module]#example-1"),
         "{stdout}"
     );
 }
@@ -1929,7 +2058,7 @@ fn a_loop_form_in_an_entry_argument_reads_a_snapshot_on_the_sdk() {
                     "use demo.apps::{{ticks, overwrite}}\n",
                     "inject run_config{{length: 10s}}\n",
                     "eval ticks(values: {{\n",
-                    "    var book: dict<i64, i64> = [0: 10]\n",
+                    "    var book: dict<i64, i64> = {{0: 10}}\n",
                     "    let seen = [for k, v in book: {{\n",
                     "        {change}\n",
                     "        v\n",
@@ -2159,15 +2288,15 @@ fn add_bonus(member: i64, catalog: dict<str, i64>) -> i64 {
 fn add_two(member: i64, bonus: i64) -> i64 => member + bonus
 
 export fn inline_catalog(items: dict<str, i64>) -> dict<str, i64> =>
-    map(add_bonus, items, ["bonus": 5])
+    map(add_bonus, items, {"bonus": 5})
 
 export fn typed_catalog(items: dict<str, i64>) -> dict<str, i64> {
-    let catalog: dict<str, i64> = ["bonus": 5]
+    let catalog: dict<str, i64> = {"bonus": 5}
     return map(add_bonus, items, catalog)
 }
 
 export fn split_literal(bonus: i64) -> dict<str, i64> =>
-    map(add_two, ["a": 1, "b": 2], bonus)
+    map(add_two, {"a": 1, "b": 2}, bonus)
 "#,
     );
     let out = root.join("out");
@@ -2555,9 +2684,9 @@ fn keyed_output_observers_of_scalar_dictionaries_write_directly() {
 export fn observes_all_valid(step: i64) -> dict<i64, i64> {
     inject out
     when {
-        if step == 1 { return [5: 1] }
-        out = delta<dict<i64, i64>>(updated: [8: step])
-        if all_valid(out) { out = delta<dict<i64, i64>>(removed: [8]) }
+        if step == 1 { return {5: 1} }
+        out = delta<dict<i64, i64>>(updated: {8: step})
+        if all_valid(out) { out = delta<dict<i64, i64>>(removed: {8,}) }
     }
 }
 "#,
@@ -2595,10 +2724,10 @@ fn keyed_invalidation_keeps_staging_for_multiple_writes() {
 export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
-        if step == 1 { return [1: [10]] }
+        if step == 1 { return {1: {10,}} }
         if step == 2 {
-            out = delta<dict<i64, set<i64>>>(removed: [1])
-            out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [12])])
+            out = delta<dict<i64, set<i64>>>(removed: {1,})
+            out = delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {12,})})
         }
         if step == 99 { invalidate(out) }
     }
@@ -2607,26 +2736,26 @@ export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
 export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
     inject out
     when {
-        if step == 0 { return ["a": [1, 2], "z": [8]] }
+        if step == 0 { return {"a": {1, 2}, "z": {8,}} }
         if step == 1 { invalidate(out) }
-        return ["a": [1, 2], "z": [9]]
+        return {"a": {1, 2}, "z": {9,}}
     }
 }
 
 export fn staged_invalidate_inside_return_literal(step: i64) -> dict<str, set<i64>> {
     inject out
     when {
-        return ["a": [1, 2], "z": [if step > 0 {
+        return {"a": {1, 2}, "z": {if step > 0 {
             invalidate(out)
             9
-        } else { 8 }]]
+        } else { 8 },}}
     }
 }
 
 export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
-        if step == 1 { return [1: [10]] }
+        if step == 1 { return {1: {10,}} }
         if step == 99 { invalidate(out) }
     }
 }
@@ -2634,7 +2763,7 @@ export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
 export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
     inject out
     when {
-        if step == 1 { out = [1: [10]] }
+        if step == 1 { out = {1: {10,}} }
         else { invalidate(out) }
     }
 }
@@ -2678,21 +2807,21 @@ fn keyed_cancelling_shapes_stage_their_writes() {
 export fn two_handlers(step: i64) -> dict<i64, i64> {
     inject out
     when {
-        if step == 1 { return [5: 1] }
-        if step == 2 { out = delta<dict<i64, i64>>(updated: [8: 1]) }
+        if step == 1 { return {5: 1} }
+        if step == 2 { out = delta<dict<i64, i64>>(updated: {8: 1}) }
     }
     when {
-        if step == 2 { out = delta<dict<i64, i64>>(removed: [8]) }
+        if step == 2 { out = delta<dict<i64, i64>>(removed: {8,}) }
     }
 }
 
 export fn looped(step: i64) -> set<i64> {
     inject out
     when {
-        if step == 1 { return [5] }
+        if step == 1 { return {5,} }
         for member in [8] {
-            out = delta<set<i64>>(added: [member])
-            out = delta<set<i64>>(removed: [member])
+            out = delta<set<i64>>(added: {member,})
+            out = delta<set<i64>>(removed: {member,})
         }
     }
 }
@@ -2700,11 +2829,11 @@ export fn looped(step: i64) -> set<i64> {
 export fn sequenced(step: i64) -> set<i64> {
     inject out
     when {
-        if step == 1 { return [5] }
+        if step == 1 { return {5,} }
         if step == 2 {
-            out = delta<set<i64>>(removed: [8])
-            out = delta<set<i64>>(added: [8])
-            out = delta<set<i64>>(removed: [8])
+            out = delta<set<i64>>(removed: {8,})
+            out = delta<set<i64>>(added: {8,})
+            out = delta<set<i64>>(removed: {8,})
         }
     }
 }
@@ -2740,8 +2869,8 @@ fn single_keyed_write_needs_no_staging() {
 export fn selected(step: i64) -> set<i64> {
     inject out
     when {
-        if step == 1 { out = delta<set<i64>>(added: [5]) }
-        else { out = delta<set<i64>>(removed: [5]) }
+        if step == 1 { out = delta<set<i64>>(added: {5,}) }
+        else { out = delta<set<i64>>(removed: {5,}) }
     }
 }
 "#,
@@ -3415,6 +3544,14 @@ fn an_application_runs_on_the_sdk() {
             last.starts_with(&format!("hgl: {application} failed: {code}: ")),
             "{said}"
         );
+        if code == "run.end_and_length" {
+            // ERR-17.5: bounds fail at the eval, after the injected configuration.
+            let file = root.join("both.hgl");
+            assert!(
+                last.ends_with(&format!(", raised at {}:6", file.display())),
+                "{said}"
+            );
+        }
     }
 
     // CRUN-2: the run's own start, and an end that is exclusive; a field

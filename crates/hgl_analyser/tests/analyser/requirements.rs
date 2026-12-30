@@ -196,6 +196,32 @@ fn tuple_growth_in_a_requirement_reports_the_instance_limit() {
     assert_eq!(checked.findings[0].code, "type/generic.instance_limit");
 }
 
+/// GEN-13d, GEN-16: the field doubles the argument past the bound.
+/// The written Wide application and both calls that need the requirement
+/// report the limit. Neither polarity can use exhaustion as proof.
+#[test]
+fn a_listed_field_past_the_bound_leaves_both_requirements_unknown() {
+    let label = "x".repeat(hgl_analyser::instance_set::ARGUMENTS / 2);
+    let checked = module(&format!(
+        "struct Labels<const A: str, const B: str> {{ value: i64 }}\n\
+         struct Wide<const S: str> {{ field: Labels<S, S> }}\n\
+         operator pick<T, O>(x: T) -> O requires O in {{Wide<\"{label}\">, T}}\n\
+         impl const fn pick<T>(x: T) -> T => x\n\
+         const fn positive<T>(x: T) -> T requires pick(T) -> T => x\n\
+         const fn negative<T>(x: T) -> T requires !pick(T) -> T => x\n\
+         const fn yes() -> i64 => positive(1)\n\
+         const fn no() -> i64 => negative(1)\n"
+    ));
+    assert_eq!(
+        checked.judged(),
+        [
+            "m.hgl:4:47 type/generic.instance_limit GEN-13",
+            "m.hgl:8:26 type/generic.instance_limit GEN-13",
+            "m.hgl:9:25 type/generic.instance_limit GEN-13",
+        ]
+    );
+}
+
 /// GEN-16: answers found while probing a public requirement belong to that probe.
 #[test]
 fn solver_rollback_discards_public_requirement_answers() {
@@ -5041,34 +5067,37 @@ fn an_any_on_the_operator_declaration_binds_k() {
     assert_eq!(locals(&checked, "two_types")[2..], ["out: dict<str, f64>"]);
 }
 
-/// GEN-10: the two deliberate rejections of the fragment, each as
-/// "does not hold", not as "not known to hold": with both arguments an
-/// `f64` the `any` holds for no argument; with `by_id` a
-/// `dict<i64, f64>` the `each` rejects it, K being `str` from `prices`.
+/// GEN-3 and GEN-10: a false public requirement excludes all candidates.
+/// The existential fails for two scalars, and the universal fails for
+/// dictionaries with different keys, whichever argument binds K first.
 #[test]
-fn the_equality_fragment_rejections_are_unmet_not_untold() {
-    let checked = module(
-        &(keyed_equality()
-            + "fn both(one: f64, two: f64) -> dict<str, f64> =>\n"
-            + "    keyed(scaled, one, two)\n"
-            + "fn by_id(prices: dict<str, f64>, by_id: dict<i64, f64>) -> dict<str, f64> =>\n"
-            + "    keyed(scaled, prices, by_id)\n"),
-    );
-    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
-    for finding in &checked.findings {
-        assert_eq!(finding.code, "constraint/requires.unmet");
-        assert_eq!(finding.rule, "GEN-3");
+fn a_false_reflected_public_requirement_excludes_all_candidates() {
+    let declared = keyed_equality();
+    for (parameters, arguments) in [
+        ("one: f64, two: f64", "one, two"),
+        (
+            "prices: dict<str, f64>, by_id: dict<i64, f64>",
+            "prices, by_id",
+        ),
+        (
+            "prices: dict<str, f64>, by_id: dict<i64, f64>",
+            "by_id, prices",
+        ),
+    ] {
+        let checked = module(&format!(
+            "{declared}fn probe({parameters}) -> dict<str, f64> => keyed(scaled, {arguments})"
+        ));
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, "keyed");
+        assert!(
+            checked.report.contains("does not hold"),
+            "{}",
+            checked.report
+        );
     }
-    assert!(
-        checked.report.contains("does not hold"),
-        "{}",
-        checked.report
-    );
-    assert!(
-        !checked.report.contains("not known to hold"),
-        "{}",
-        checked.report
-    );
 }
 
 /// GEN-10: the operator declaration's `any` binds without a candidate
@@ -6528,8 +6557,8 @@ fn a_candidates_condition_the_body_states_holds() {
 #[test]
 fn a_second_application_not_told_for_a_constant_makes_no_instance() {
     let gate = concat!(
-        "const fn two() -> f64 => 2.0\n",
-        "const C: f64 = two()\n",
+        "const fn two<T>(x: T) -> T => x\n",
+        "const C: f64 = two(2.0)\n",
         "struct Gate<T, const N: f64> requires T != i64 && N != C { value: delta<T>? }\n",
     );
     for (annotations, expected) in [

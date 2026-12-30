@@ -18,7 +18,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::constants::INTEGER;
 use super::fit::{not_null, open};
-use super::forms::{atomic_payload, indexed_payload, is_row};
+use super::forms::{atomic_payload, indexed_payload, is_row, owns_slice};
 use super::members::Projection;
 use super::pack_lengths::{exact_tuple_length, tuple_element};
 use super::slice_constants::{ConstantFor, Part};
@@ -63,11 +63,12 @@ impl<'a> Typer<'a> {
             self.defer_slice(written.node);
             return (ExprKind::Unread, expected.cloned().unwrap_or(Type::Unknown));
         }
-        if open(&base.ty) && !is_row(indexed_payload(&base.ty)) {
+        let core_row = owns_slice(&base.ty);
+        if open(&base.ty) && !core_row {
             self.read_parts(&written);
             return unread;
         }
-        if !is_row(indexed_payload(&base.ty)) {
+        if !core_row {
             // GEN-19f, condition 3: a program's own type.
             if !self.slices_stand(&base, node.at()) {
                 return unread;
@@ -94,7 +95,7 @@ impl<'a> Typer<'a> {
         let ty = row_slice(&base.ty);
         let sized = matches!(atomic_payload(&base.ty), Type::List { size: Some(_), .. });
         let stands = self.slices_stand(&base, node.at());
-        let Some(given) = self.row_operands(&written, base) else {
+        let Some(mut given) = self.row_operands(&written, base) else {
             return unread;
         };
         if sized && given.iter().any(|part| part.value.ty == Type::Unknown) {
@@ -107,6 +108,9 @@ impl<'a> Typer<'a> {
         // GEN-21h: the row's value is what is sliced, and the table above
         // says its type, which binds the call as a written place does.
         let place = matches!(given[0].value.ty, Type::Atomic(_)).then(|| ty.clone());
+        let receiver = &mut given[0].value;
+        let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, receiver.at);
+        *receiver = self.slice_payload(std::mem::replace(receiver, unread));
         self.call_of_slice(node.at(), given, ty, place.as_ref())
     }
 
@@ -154,7 +158,7 @@ impl<'a> Typer<'a> {
             self.defer_slice(call);
         }
         let sliced = indexed_payload(sliced);
-        if !is_row(sliced) {
+        if !owns_slice(sliced) {
             self.take_back(mark, false);
             return None;
         }
@@ -1007,7 +1011,7 @@ fn before_row(written: &WrittenSlice<'_>, part: Written<'_>) -> bool {
 
 /// EXPR-35's table: the type of the slice of a `ty` that is no tuple.
 fn row_slice(ty: &Type) -> Type {
-    match atomic_payload(ty) {
+    match super::places::owner_shape(ty) {
         Type::List { element, .. } => Type::list(element.as_ref().clone(), None),
         // TYPE-11: a window's value is read as its list.
         Type::RollingWindow { value, .. } => Type::list(value.as_ref().clone(), None),

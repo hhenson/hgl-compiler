@@ -59,7 +59,7 @@ fn settled_pack_keeps_fields_beside_contextual_aggregates() {
     for (ty, value) in [
         ("list<tuple<...Ps>?>", "[null]"),
         ("list<tuple<...Ps>?>", "[]"),
-        ("dict<str, tuple<...Ps>?>", "[\"k\": null]"),
+        ("dict<str, tuple<...Ps>?>", "{\"k\": null}"),
         ("result<tuple<...Ps>?, error>", "ok(null)"),
     ] {
         let good = paired_fields("\"ok\"", ty, value);
@@ -951,23 +951,31 @@ fn partial_pack_checks_its_bounds_once_decided() {
 /// GEN-10c: so for a constructor, once, whichever entries lack a type.
 #[test]
 fn partial_pack_of_a_constructor_checks_its_bounds_once_decided() {
-    const CARDINALITY: &str = "type/pack.cardinality";
+    const ARGUMENT_COUNT: &str = "type/generic.argument_count";
     let bounded = |bounds: &str| TWO_FIELDS.replace("S<...Ps>", &format!("S<...Ps{bounds}>"));
     let three = [
         (
             "1",
             "a: (chosen, .buy), b: (chosen, Side.buy)",
-            &[CARDINALITY][..],
+            &[ARGUMENT_COUNT][..],
         ),
-        ("(1, Side.buy)", "a: (1, .buy), b: chosen", &[CARDINALITY]),
-        ("(1, 2)", "a: chosen, b: chosen", &[CARDINALITY]),
-        ("1", "a: (chosen, 1), b: (chosen, 1)", &[CARDINALITY]),
+        (
+            "(1, Side.buy)",
+            "a: (1, .buy), b: chosen",
+            &[ARGUMENT_COUNT],
+        ),
+        ("(1, 2)", "a: chosen, b: chosen", &[ARGUMENT_COUNT]),
+        ("1", "a: (chosen, 1), b: (chosen, 1)", &[ARGUMENT_COUNT]),
         (
             "1",
             "a: (chosen, null), b: (chosen, 1)",
-            &[CARDINALITY, MISMATCH],
+            &[ARGUMENT_COUNT, MISMATCH],
         ),
-        ("1", "a: (chosen, null), b: (chosen, null)", &[CARDINALITY]),
+        (
+            "1",
+            "a: (chosen, null), b: (chosen, null)",
+            &[ARGUMENT_COUNT],
+        ),
         ("1", "a: (chosen, .buy, 1), b: (chosen, Side.buy, 1)", &[]),
     ];
     for (chosen, fields, codes) in three {
@@ -978,7 +986,7 @@ fn partial_pack_of_a_constructor_checks_its_bounds_once_decided() {
     let beside = "struct S<U, ...Ps{3}> { u: U\n a: tuple<...Ps> }";
     check_both_codes(
         beside,
-        &[("1", &constructed("u: chosen, a: (1, 2)"), &[CARDINALITY])],
+        &[("1", &constructed("u: chosen, a: (1, 2)"), &[ARGUMENT_COUNT])],
     );
 }
 
@@ -1033,10 +1041,9 @@ fn partial_pack_reports_where_it_is_declared() {
             &[MISMATCH],
         ),
         (set, "f({(chosen, null),})", &[NULL]),
-        (set, "f([(chosen, [])])", &[EMPTY]),
+        (set, "f({(chosen, []),})", &[EMPTY]),
         (set, "f({(chosen, 1),})", &[]),
         (dict, "f({1: (chosen, null)})", &[NULL]),
-        (dict, "f([1: (chosen, null)])", &[NULL]),
         (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
         (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
         (keys, "f({(chosen, null): 1})", &[NULL]),
@@ -1073,6 +1080,7 @@ fn partial_pack_reads_a_field_as_an_argument() {
         ("[null]", "1", MISMATCH),
         // TYPE-7: the decided type names the member's enum.
         ("{1: .bad}", "{1: Side.buy}", "name/member.unknown"),
+        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
         // ERR-2: so does it say what an `ok` or an `err` is.
         ("ok(1)", "1", "type/result.context_type"),
         ("err(1)", "1", "type/result.context_type"),
@@ -1080,7 +1088,6 @@ fn partial_pack_reads_a_field_as_an_argument() {
         ("[1: .buy]", "{(1, Side.buy),}", MISMATCH),
         ("{1: .buy}", "{(1, Side.buy),}", MISMATCH),
         ("{.buy,}", "[Side.buy]", EMPTY),
-        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
     ] {
         for first in [first.to_owned(), some_if(first), left_if(first)] {
             let fields = format!("a: (chosen, {first}), b: (chosen, {second})");
@@ -1090,8 +1097,8 @@ fn partial_pack_reads_a_field_as_an_argument() {
         }
     }
     for (first, second) in [
-        ("[1: .buy]", "{1: Side.buy}"),
         ("{1: .buy}", "{1: Side.buy}"),
+        ("[1: .buy]", "{1: Side.buy}"),
         ("[.buy]", "{Side.buy,}"),
         ("null", "if true { 1 }"),
     ] {
@@ -2257,7 +2264,11 @@ fn partial_pack_takes_its_width_from_the_whole_tuple() {
         (function.clone(), call, &[MISMATCH][..]),
         (bounded(&function), call, &[CARDINALITY, MISMATCH]),
         (TWO_FIELDS.to_owned(), &fields, &[MISMATCH]),
-        (bounded(TWO_FIELDS), &fields, &[CARDINALITY, MISMATCH]),
+        (
+            bounded(TWO_FIELDS),
+            &fields,
+            &["type/generic.argument_count", MISMATCH],
+        ),
     ] {
         check_both_codes(&declaration, &[("1", call, codes)]);
         let late = late_pack_call(&declaration, "1", call);
@@ -2417,4 +2428,36 @@ fn a_requires_compares_a_pack_key_with_any_constant() {
             checked.report
         );
     }
+}
+
+/// GEN-7 and GEN-32: the instance call keeps the written pack key as
+/// the related location of the fault inside its body.
+#[test]
+fn a_late_tuple_pack_reports_the_excess_key() {
+    let checked = late_pack_call(
+        "const fn f<...Ps>(tag: tuple<...Ps>, named: ...{Ps}) -> bool => true",
+        "(1, 2)",
+        "f(chosen, first: 1, second: 2, excess: 3)",
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/pack.cardinality");
+    assert_eq!(finding.primary, "wrapper(1)");
+    let lines: Vec<_> = checked.report.lines().collect();
+    let label = lines
+        .iter()
+        .position(|line| {
+            line.contains("this destination in the generic graph is checked for this instance")
+        })
+        .expect(&checked.report);
+    let (_, source) = lines[label - 1].split_once("│ ").expect(&checked.report);
+    let (_, underline) = lines[label].split_once("│ ").expect(&checked.report);
+    let column = source.find("excess:").expect(&checked.report);
+    assert_eq!(underline.find('-'), Some(column), "{}", checked.report);
+    assert!(
+        underline[column..].starts_with("------ "),
+        "{}",
+        checked.report
+    );
 }

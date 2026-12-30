@@ -368,7 +368,8 @@ struct schema_value<hgraph::UnNamedTSB<F...>> {
 /// struct or a tuple (TIME-1: "A child of a collection ... a field ... is an
 /// endpoint whether or not it is valid"): hgraph's view of that child, of
 /// the field's schema, which the natives of endpoints.h take as they take
-/// any endpoint.
+/// any endpoint. A writer takes a part of its output here before it writes to
+/// it, so this is where a scalar part with no value is noted as such (END-3).
 template <std::size_t I, class E>
 auto child(const E& view) {
     using S = schema_of<E>;
@@ -381,7 +382,13 @@ auto child(const E& view) {
         }
         return Child<V>{view.view().template field<name>()};
     } else {
-        return view.template field<name>();
+        auto part = view.template field<name>();
+        if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
+            if (!part.valid()) {
+                detail::remember_vacant(part);
+            }
+        }
+        return part;
     }
 }
 
@@ -560,7 +567,7 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
                     if (detail::has_update(part)) {
                         change.*std::get<I>(detail::members_of<delta_type>) =
                             endpoint_read<schema_of<decltype(part)>>::delta(part);
-                    } else if (detail::lost(part)) {
+                    } else if (detail::lost(view, part, I)) {
                         change.removed_.emplace(detail::field_name<I, delta_type>);
                     }
                 }(),
@@ -641,7 +648,7 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
                         // TYPE-11: a window can tick with no arrival.
                         if (detail::has_update(part)) {
                             std::get<I>(change.updated) = endpoint_read<schema_of<decltype(part)>>::delta(part);
-                        } else if (detail::lost(part)) {
+                        } else if (detail::lost(view, part, I)) {
                             change.removed.insert(static_cast<i64>(I));
                         }
                     }(),
@@ -1346,9 +1353,11 @@ struct AtomicElement {
     static constexpr auto name = "hgl.atomic_element";
 
     static void eval(hgraph::In<"whole", hgraph::TS<L>> whole, hgraph::Scalar<"index", hgraph::Int> index,
-                     hgraph::Out<Element> out) {
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<Element> out) {
         const L value = checked_value(whole);
-        detail::publish_part(out, item(value, index.value()), std::source_location::current());
+        // ERR-17.3: a growing list's bounds are known only when it ticks.
+        const auto where = site.value().where;
+        detail::publish_part(out, item(value, index.value(), where), where);
     }
 };
 
@@ -1361,7 +1370,7 @@ hgraph::Port<Element> atomic_element(hgraph::Wiring& wiring, const hgraph::Port<
     if constexpr (detail::is_fixed_list<L>::value) {
         static_cast<void>(detail::list_position(index, std::tuple_size_v<L>, where));
     }
-    return hgraph::wire<AtomicElement<L, Element>>(wiring, whole, index);
+    return hgraph::wire<AtomicElement<L, Element>>(wiring, whole, index, Caller{where});
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and

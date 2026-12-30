@@ -113,9 +113,9 @@ pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
 /// records it on the value (`Expr::widened`), so that a later stage
 /// compares no types. The `?` that only marks an input that may be left
-/// out is no nullable (`Type::omission_removed`).
-pub(super) fn mark_widened(value: &mut Expr, expected: &Type) {
-    if let Type::Nullable(payload) = expected.omission_removed()
+/// out is no nullable, also where the fields of a struct say so (TYPE-12).
+pub(super) fn mark_widened(program: &Program, value: &mut Expr, expected: &Type) {
+    if let Type::Nullable(payload) = super::held::omission_removed(program, expected)
         && !matches!(value.ty, Type::Nullable(_))
         && **payload == value.ty
     {
@@ -124,8 +124,8 @@ pub(super) fn mark_widened(value: &mut Expr, expected: &Type) {
 }
 
 /// [`mark_widened`] of a value taken by its owner.
-fn mark_widened_value(mut value: Expr, expected: &Type) -> Expr {
-    mark_widened(&mut value, expected);
+fn mark_widened_value(program: &Program, mut value: Expr, expected: &Type) -> Expr {
+    mark_widened(program, &mut value, expected);
     value
 }
 
@@ -287,8 +287,11 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
             // TYPE-14: the `f64` it becomes may itself be taken by an `f64?`.
-            mark_widened(&mut widened, expected);
+            mark_widened(self.env.program, &mut widened, expected);
             return widened;
+        }
+        if self.fits_as_published(&value, expected) {
+            return value;
         }
         // GEN-7d.2: the literal is an `f64` for one listed type and an `i64`
         // for another. Each instance widens its own.
@@ -334,11 +337,18 @@ impl<'a> Typer<'a> {
             return value;
         }
         let mut value = as_tuple_delta(value, expected);
-        mark_widened(&mut value, expected);
+        mark_widened(self.env.program, &mut value, expected);
         if let Some(report) = self.conformance_fault(&value.ty, expected, value.at, what) {
             self.report_conversion_failure(report, [&value.ty, written_place]);
         }
         value
+    }
+
+    /// TYPE-14: a connection whose `?` marks omission publishes no null, so
+    /// no place that takes what is under it reads one.
+    fn fits_as_published(&self, value: &Expr, expected: &Type) -> bool {
+        let published = super::held::omission_removed(self.env.program, &value.ty);
+        *published != value.ty && self.composes(value) && self.admits(expected, published)
     }
 
     /// ERR-14: true for a checked temporal read, which takes the null of a
@@ -387,7 +397,8 @@ impl<'a> Typer<'a> {
     }
 
     /// END-3, TYPE-16: the type published by an endpoint in this cycle.
-    /// Signals, also when omissible, have no delta.
+    /// Signals, also when omissible, have no delta. A `?` of `of` is one that
+    /// is published: the caller removes a mark of omission (TYPE-14, TYPE-16a).
     pub(super) fn endpoint_delta_type(&mut self, of: &Type, at: Location) -> Option<Type> {
         if matches!(not_null(Some(of)), Some(Type::Signal)) {
             self.results.diagnostics.emit(
@@ -472,6 +483,17 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// Whether a temporal place of `expected` takes a connection of `given`
+    /// (`signals::crosses`), a `?` that marks omission being no part of
+    /// either. The fields of a struct may say that it does (TYPE-12, TYPE-14).
+    pub(super) fn crosses(&self, expected: &Type, given: &Type) -> bool {
+        crate::signals::crosses(
+            super::held::omission_removed(self.env.program, expected),
+            super::held::omission_removed(self.env.program, given),
+            &|expected, given| self.admits(expected, given),
+        )
+    }
+
     /// [`Self::fit`], for a function's argument or a graph's result. In
     /// composition a connection is taken there by a `signal`, and where
     /// the `?` of an input that may be left out is no part of it
@@ -479,12 +501,8 @@ impl<'a> Typer<'a> {
     /// input constraint with no readable payload". A `ref` parameter of
     /// T takes a connection of T as any parameter of T does (FN-16).
     pub(super) fn fit_input(&mut self, value: Expr, expected: &Type, what: &str) -> Expr {
-        if self.composes(&value)
-            && crate::signals::crosses(expected, &value.ty, &|expected, ty| {
-                self.admits(expected, ty)
-            })
-        {
-            return mark_widened_value(value, expected);
+        if self.composes(&value) && self.crosses(expected, &value.ty) {
+            return mark_widened_value(self.env.program, value, expected);
         }
         self.fit(value, expected, what)
     }
@@ -505,7 +523,7 @@ impl<'a> Typer<'a> {
         value: &Expr,
         takes: Takes,
     ) -> bool {
-        let given = value.ty.omission_removed();
+        let given = super::held::omission_removed(self.env.program, &value.ty);
         let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
         takes == Takes::Parameters
             && listed
@@ -685,6 +703,17 @@ impl<'a> Typer<'a> {
     /// inherits from is expected; or a generic parameter that the `requires`
     /// says is such a struct (GEN-7d).
     pub(super) fn admits(&self, expected: &Type, ty: &Type) -> bool {
+        // SVC-42, GEN-40: the declaration has the key's parts. A client
+        // supplies the ordinary payload, or the `result` that is its own
+        // atomic (TYPE-9), without those parts.
+        if matches!(expected, Type::Atomic(_) | Type::Result { .. })
+            && expected.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+        {
+            let plain = expected.without_declared_key();
+            if plain != *expected {
+                return self.admits(&plain, ty);
+            }
+        }
         // TYPE-8, EXPR-5: boxing widens in one direction only. An any?
         // must first be read at an any place (ERR-12). A different
         // nullable can itself be the exact contained type (GEN-5k).
@@ -778,9 +807,8 @@ impl<'a> Typer<'a> {
     /// EXPR-5, GEN-7d.2: whether an integer literal is a value of `expected`
     /// with each type that the `requires` leaves, widened or not.
     fn literal_fits_as_listed(&self, expected: &Type) -> bool {
-        self.holds_as_listed([expected, expected], |map| {
-            let expected = substitute_within(expected, map);
-            accepts_float(&expected) || self.admits(&expected, &Type::Scalar(Scalar::I64))
+        self.holds_as_listed([expected, expected], |ty, _| {
+            accepts_float(ty) || self.admits(ty, &Type::Scalar(Scalar::I64))
         })
     }
 
@@ -788,11 +816,8 @@ impl<'a> Typer<'a> {
     /// type that the `requires` leaves written for the parameters the two
     /// name. Each instance then fits its own (GEN-7e, I1).
     fn converts_as_listed(&self, expected: &Type, ty: &Type) -> bool {
-        self.holds_as_listed([expected, ty], |map| {
-            self.admits(
-                &substitute_within(expected, map),
-                &substitute_within(ty, map),
-            )
+        self.holds_as_listed([expected, ty], |expected, actual| {
+            self.admits(expected, actual)
         })
     }
 
@@ -804,37 +829,70 @@ impl<'a> Typer<'a> {
         }
         let of = |function: &FunctionType| Type::Function(Box::new(function.clone()));
         let (expected, actual) = (of(expected), of(actual));
-        self.holds_as_listed([&expected, &actual], |map| {
+        self.holds_as_listed([&expected, &actual], |expected, actual| {
             matches!(
-                (substitute_within(&expected, map), substitute_within(&actual, map)),
+                (expected, actual),
                 (Type::Function(expected), Type::Function(actual))
-                    if matches_template(self.env.program, &expected, &actual)
+                    if matches_template(self.env.program, expected, actual)
             )
         })
     }
 
-    /// Whether `holds` with each combination that the `requires` leaves for
-    /// the parameters of the declaration that `types` name. Where it does, the
-    /// body is read again in an instance.
-    fn holds_as_listed(
+    /// GEN-7d.1: a written equality can supply a literal's context even
+    /// when the type on its other side still names an open parameter.
+    pub(super) fn symbolic_conversion_type(&self, ty: &Type) -> Option<Type> {
+        let bindings = self.flow.conversion_types();
+        if !bindings.iter().any(|(at, _)| mentions(ty, &[*at])) {
+            return None;
+        }
+        let map: Vec<_> = bindings
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some(substitute_within(ty, &map))
+    }
+
+    /// GEN-7d: check each admitted finite trial with the exact type
+    /// relationships in place. The relationships may introduce parameters
+    /// that the original types did not name. A successful proof is revisited
+    /// on concrete instances (GEN-7e).
+    pub(super) fn holds_as_listed(
         &self,
         types: [&Type; 2],
-        holds: impl Fn(&[(Location, &Argument)]) -> bool,
+        holds: impl Fn(&Type, &Type) -> bool,
     ) -> bool {
+        let [left, right] = types;
+        let projected = types.map(|ty| self.symbolic_conversion_type(ty));
+        let symbolic = projected.iter().any(Option::is_some);
+        let [equated_left, equated_right] =
+            std::array::from_fn(|side| projected[side].as_ref().unwrap_or(types[side]));
         let mut named = self.env.generic_locations();
         // GEN-10h: a selected field participates like a type parameter.
         named.extend(self.flow.fields().iter().map(|field| field.at));
-        named.retain(|at| types.iter().any(|ty| mentions(ty, &[*at])));
-        let holds = self.flow.stated_trials(&named).is_some_and(|trials| {
-            trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
-                holds(&map)
-            })
+        named.retain(|at| {
+            [left, right, equated_left, equated_right]
+                .into_iter()
+                .any(|ty| mentions(ty, &[*at]))
         });
-        if holds {
+        let holds_symbolically = |map: &[(Location, &Argument)]| {
+            let left = substitute_within(equated_left, map);
+            let right = substitute_within(equated_right, map);
+            whole(&left) && whole(&right) && holds(&left, &right)
+        };
+        let proven = match self.flow.stated_trials(&named) {
+            Some(trials) => trials.iter().all(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
+                holds(
+                    &substitute_within(left, &map),
+                    &substitute_within(right, &map),
+                ) || symbolic && holds_symbolically(&map)
+            }),
+            None => symbolic && holds_symbolically(&[]),
+        };
+        if proven {
             self.results.defer_type_fit();
         }
-        holds
+        proven
     }
 
     /// True when the struct type `ty` inherits from `expected`, through
@@ -1512,9 +1570,9 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
 /// and an optional `atomic<V>?` field holds `V?`.
 pub(super) fn field_value_type(ty: &Type) -> Type {
     match ty {
-        Type::Atomic(payload) => payload.as_ref().clone(),
+        Type::Atomic(payload) => payload.without_key_parts(),
         Type::Nullable(inner) => match inner.as_ref() {
-            Type::Atomic(payload) => nullable(payload.as_ref().clone()),
+            Type::Atomic(payload) => nullable(payload.without_key_parts()),
             _ => ty.clone(),
         },
         _ => ty.clone(),
@@ -1579,6 +1637,79 @@ fn reads_delta(value: &Expr) -> bool {
             ..
         }
     )
+}
+
+/// FN-17c, CTRL-10: a nullable place with an unknown payload supplies
+/// no evidence for T. TYPE-14: point to the literal when one is written.
+pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
+    /// A returning branch contributes no value. Stop at any other value.
+    fn only_null(value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
+        match &value.kind {
+            ExprKind::Literal(Value::Null) => {
+                at.get_or_insert(value.at);
+                true
+            }
+            ExprKind::Block { value, .. } => value
+                .as_deref()
+                .is_none_or(|tail| only_null(tail, implicit, at)),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                if !only_null(then, implicit, at) {
+                    return false;
+                }
+                if let Some(otherwise) = otherwise {
+                    return only_null(otherwise, implicit, at);
+                }
+                if implicit {
+                    at.get_or_insert(value.at);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    if not_null(Some(&value.ty)) != Some(&Type::Unknown) {
+        return None;
+    }
+    let mut at = None;
+    only_null(value, implicit, &mut at).then_some(at).flatten()
+}
+
+/// CTRL-10: in an explicit `return if ...`, a returning branch gives
+/// no value and the missing else gives null on the false path.
+pub(super) fn null_alone(value: &Expr) -> Option<Location> {
+    null_site(value, true)
+}
+
+/// FN-17c, TYPE-14: the null returns of one callback. The walk visits
+/// an outer return before its branches, so compare literal positions
+/// within the body and use an implicit null only as a fallback.
+#[derive(Default)]
+pub(super) struct NullReturns {
+    literal: Option<Location>,
+    fallback: Option<Location>,
+}
+
+impl NullReturns {
+    /// Record a return that gives only null and say whether it did.
+    pub(super) fn record(&mut self, value: &Expr) -> bool {
+        let Some(at) = null_alone(value) else {
+            return false;
+        };
+        self.fallback.get_or_insert(at);
+        if let Some(literal) = null_site(value, false)
+            && self.literal.is_none_or(|first| literal.span < first.span)
+        {
+            self.literal = Some(literal);
+        }
+        true
+    }
+
+    /// The site to report if these returns supply no payload type.
+    pub(super) fn site(&self) -> Option<Location> {
+        self.literal.or(self.fallback)
+    }
 }
 
 /// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.
@@ -2087,11 +2218,11 @@ impl<'a> Typer<'a> {
             return any;
         }
         if first == any && second == nullable(any.clone()) {
-            widen_tail(then, &second);
+            widen_tail(self.env.program, then, &second);
             return second;
         }
         if second == any && first == nullable(any) {
-            widen_tail(other, &first);
+            widen_tail(self.env.program, other, &first);
             return first;
         }
         if open(&first) || open(&second) {
@@ -2108,14 +2239,16 @@ impl<'a> Typer<'a> {
             return second;
         }
         if agree(&first, &second) || self.admits(&first, &second) {
-            widen_tail(other, &first);
+            widen_tail(self.env.program, other, &first);
             return first;
         }
         if self.admits(&second, &first) {
-            widen_tail(then, &second);
+            widen_tail(self.env.program, then, &second);
             return second;
         }
-        if let Some(ty) = fit_float_arms(then, other).or_else(|| fit_float_arms(other, then)) {
+        if let Some(ty) = fit_float_arms(self.env.program, then, other)
+            .or_else(|| fit_float_arms(self.env.program, other, then))
+        {
             return ty;
         }
         self.results.diagnostics.emit(error(
@@ -2144,42 +2277,42 @@ impl<'a> Typer<'a> {
 ///
 /// Each block on the way is marked too: a selection reads a branch
 /// through one block less than the branch is written in.
-pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
+pub(super) fn widen_tail(program: &Program, branch: &mut Expr, ty: &Type) {
     // TYPE-16d: a tuple beside the delta it widens to becomes that delta.
     if let Some(delta) = tuple_delta(ty, &branch.ty) {
         if let ExprKind::Block {
             value: Some(tail), ..
         } = &mut branch.kind
         {
-            widen_tail(tail, ty);
+            widen_tail(program, tail, ty);
             branch.ty = delta;
         } else {
             *branch = as_tuple_delta(branch.clone(), ty);
         }
     }
-    mark_widened(branch, ty);
+    mark_widened(program, branch, ty);
     if let ExprKind::Block {
         value: Some(tail), ..
     } = &mut branch.kind
     {
-        widen_tail(tail, ty);
+        widen_tail(program, tail, ty);
     }
 }
 
 /// CTRL-10, EXPR-5: reconcile a float arm with integer literal tails,
 /// keeping the common type nullable if either arm can be null.
-fn fit_float_arms(float: &mut Expr, integer: &mut Expr) -> Option<Type> {
+fn fit_float_arms(program: &Program, float: &mut Expr, integer: &mut Expr) -> Option<Type> {
     if not_null(Some(&float.ty)) != Some(&Type::Scalar(Scalar::F64)) {
         return None;
     }
-    let mut widened = float_branch(integer)?;
+    let mut widened = float_branch(program, integer)?;
     let ty = if matches!(widened.ty, Type::Nullable(_)) {
         widened.ty.clone()
     } else {
         float.ty.clone()
     };
-    widen_tail(float, &ty);
-    widen_tail(&mut widened, &ty);
+    widen_tail(program, float, &ty);
+    widen_tail(program, &mut widened, &ty);
     *integer = widened;
     Some(ty)
 }
@@ -2214,12 +2347,12 @@ pub(super) fn may_be_float(branch: &Expr) -> bool {
 /// CTRL-10, EXPR-5: widen the integer literals at a branch's value
 /// tails. Build a replacement only when all value paths can widen
 /// ([`may_be_float`]).
-fn float_branch(branch: &Expr) -> Option<Expr> {
-    may_be_float(branch).then(|| widened_branch(branch))
+fn float_branch(program: &Program, branch: &Expr) -> Option<Expr> {
+    may_be_float(branch).then(|| widened_branch(program, branch))
 }
 
 /// `branch`, which [`may_be_float`], with its value tails widened.
-fn widened_branch(branch: &Expr) -> Expr {
+fn widened_branch(program: &Program, branch: &Expr) -> Expr {
     let float = Type::Scalar(Scalar::F64);
     let ty = if matches!(branch.ty, Type::Nullable(_)) {
         nullable(float)
@@ -2227,8 +2360,8 @@ fn widened_branch(branch: &Expr) -> Expr {
         float
     };
     let widen_arm = |arm: &Expr| {
-        let mut widened = widened_branch(arm);
-        widen_tail(&mut widened, &ty);
+        let mut widened = widened_branch(program, arm);
+        widen_tail(program, &mut widened, &ty);
         Box::new(widened)
     };
     let kind = match &branch.kind {
@@ -2237,7 +2370,7 @@ fn widened_branch(branch: &Expr) -> Expr {
             value: Some(value),
         } => ExprKind::Block {
             statements: statements.clone(),
-            value: Some(Box::new(widened_branch(value))),
+            value: Some(Box::new(widened_branch(program, value))),
         },
         ExprKind::If {
             condition,
@@ -2412,7 +2545,7 @@ pub(super) fn lifted_template<'t>(
     }
     let mut lifted = template.clone();
     for input in &mut lifted.parameters {
-        let given = input.ty().omission_removed();
+        let given = super::held::omission_removed(program, input.ty());
         *input.ty_mut() = super::held::held_type(program, given);
     }
     Cow::Owned(lifted)
@@ -2461,7 +2594,7 @@ fn template_agrees(
         if expected.value || !actual.value {
             return false;
         }
-        let given = input.ty().omission_removed();
+        let given = super::held::omission_removed(program, input.ty());
         let read = super::held::held_type(program, given);
         read != *given && fits(&read, parameter.ty())
     };
@@ -2589,7 +2722,12 @@ pub(super) fn function_type(signature: &Signature, value: bool) -> FunctionType 
             .parameters
             .iter()
             .cloned()
-            .map(FunctionParameter::Declared)
+            .map(|mut parameter| {
+                // SVC-42: clients supply the payload, the declaration
+                // alone chooses the subscription's sharing key.
+                parameter.ty = parameter.ty.without_declared_key();
+                FunctionParameter::Declared(parameter)
+            })
             .collect(),
         named_pack: None,
         result: signature.result.clone(),
