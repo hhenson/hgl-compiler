@@ -1,4 +1,3 @@
-# eval-run: compiler, 1 test: literal precision in tagged field overload selection
 module demo.tagged_field
 
 # GEN-5h.2, ERR-2 (#4443): the result payload takes its literal place

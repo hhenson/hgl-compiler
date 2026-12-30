@@ -1,4 +1,3 @@
-# eval-run: compiler, 1 test: literal precision in tagged bounds overload selection
 module demo.tagged_bounds
 
 # GEN-5h.2, ERR-2 (#4443): the result payload takes its literal place
@@ -9,7 +8,7 @@ struct Bounds<L, H> {
 }
 
 operator classify<T>(item: T) -> str
-impl const fn classify<T>(item: T) -> str => "other"
+impl const fn classify(item: result<Bounds<i64, i64>, error>) -> str => "other"
 impl const fn classify(item: result<Bounds<f64, f64>, error>) -> str => "real"
 
 operator decimal_only<T>(item: T) -> str

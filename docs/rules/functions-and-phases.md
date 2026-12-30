@@ -462,6 +462,9 @@ hgraph: partial
   `*_refs_` form returning the value and designation; a caller holding the designation
   calls it whatever its own use of the result (CTRL-1, CTRL-5, ERR-7, FN-20, #2105).
   An anonymous function has one call, and is written in the form that call needs (#2120).
+  A graph that gives a parameter to a reference input and to an ordinary reader, and
+  projects nothing, has no second form: a caller with both routes gives it one port
+  with the value's ticks, which leads to the designation (`hglrt::CrossedPort`, #2111).
 - Preserves the designation of an argument given whole to a `map`, and of a connection
   captured by the callback of a `map` or an ordered `reduce`, with a value port beside it
   where the callback projects it (MAP-2, RED-5, FN-14, #2052, #2120).

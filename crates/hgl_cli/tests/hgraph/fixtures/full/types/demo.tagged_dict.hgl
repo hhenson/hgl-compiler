@@ -1,4 +1,3 @@
-# eval-run: compiler, 1 test: literal precision in tagged dict overload selection
 module demo.tagged_dict
 
 # GEN-5h.2, ERR-2 (#4443): the result payload takes its literal place

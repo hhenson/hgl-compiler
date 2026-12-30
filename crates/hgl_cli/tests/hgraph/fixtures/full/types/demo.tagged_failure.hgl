@@ -1,4 +1,3 @@
-# eval-run: compiler, 1 test: literal precision in tagged failure overload selection
 module demo.tagged_failure
 
 # GEN-5h.2, ERR-2 (#4443): the result payload takes its literal place
@@ -9,7 +8,7 @@ struct Bounds<L, H> {
 }
 
 operator classify<T>(item: T) -> str
-impl const fn classify<T>(item: T) -> str => "other"
+impl const fn classify(item: result<str, Bounds<i64, i64>>) -> str => "other"
 impl const fn classify(item: result<str, Bounds<f64, f64>>) -> str => "real"
 
 test selects_by_payload_precision {

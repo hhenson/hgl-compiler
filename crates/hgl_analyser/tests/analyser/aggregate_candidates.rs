@@ -295,6 +295,41 @@ const fn calls(c: bool) {
     assert_eq!(selected(&checked, "calls"), ["classify(list<any>)"; 4]);
 }
 
+/// GEN-5h.2, ERR-2 (#4443): R3 sees inferred fields beneath a tag, and
+/// it also sees a tagged literal in a collection entry.
+#[test]
+fn r3_follows_tagged_payloads() {
+    let checked = module(
+        r#"struct Bounds<L, H> {
+    low: L
+    high: H
+}
+operator classify<T>(item: T) -> str
+impl const fn classify(item: result<Bounds<i64, i64>, error>) -> str => "whole"
+impl const fn classify(item: result<Bounds<f64, f64>, error>) -> str => "real"
+impl const fn classify(item: list<result<str, i64>>) -> str => "whole"
+impl const fn classify(item: list<result<str, f64>>) -> str => "real"
+
+const fn calls() {
+    let a = classify(ok(Bounds(low: 1, high: 2)))
+    let b = classify(ok(Bounds(low: 1.0, high: 2.0)))
+    let c = classify([err(1)])
+    let d = classify([err(1.0)])
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        [
+            "classify(result<Bounds<i64, i64>, error>)",
+            "classify(result<Bounds<f64, f64>, error>)",
+            "classify(list<result<str, i64>>)",
+            "classify(list<result<str, f64>>)",
+        ]
+    );
+}
+
 /// GEN-5h.2, EXPR-9, CTRL-10 (#4394): fitting square brackets to a
 /// dictionary changes how the pair is stored, but its value still
 /// needs a widening for the float candidate.
