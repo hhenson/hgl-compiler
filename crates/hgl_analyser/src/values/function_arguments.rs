@@ -1007,13 +1007,18 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut origins = super::reports::ResultOrigins::default();
-        let among = self.result_intersection(
+        let Ok(among) = self.result_intersection(
             operator,
             public,
             &map,
             &own,
             self.results.reports().map(|_| &mut origins),
-        );
+        ) else {
+            self.results
+                .diagnostics
+                .emit(crate::key_types::storage_limit(node.at()));
+            return None;
+        };
         let fixed = &bindings.explicit.fixed;
         let written_result = self.results.reports().and_then(|_| {
             origins

@@ -451,7 +451,7 @@ fn recursive_abstract_parent_conversions_emit_cleanly() {
             "    holder.next = Ended()\n",
             "    holder.next = e\n",
             "    let xs: list<Chain?> = [Ended(), e, m]\n",
-            "    let kv: dict<str, Chain?> = [\"a\": Ended(), \"b\": e]\n",
+            "    let kv: dict<str, Chain?> = {\"a\": Ended(), \"b\": e}\n",
             "    let tup: tuple<Chain?, Chain?> = (e, m)\n",
             "    let picked: Chain? = if flag { a } else { e }\n",
             "    return a == e && a != m && b == e && c == m && picked != null && xs[0] != null && kv[\"a\"] != null && tup[0] == e && d == e\n",

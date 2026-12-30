@@ -17,7 +17,7 @@ fn pick(entries: list<f64, 2>, position: i64) -> f64 => entries[position]
 fn last_of_connection(entries: list<f64, 2>) -> f64 => entries[-1]
 
 fn update_pair(slot: i64, entry: i64) -> list<i64, 2> {
-    when { return delta<list<i64, 2>>(updated: [slot: entry]) }
+    when { return delta<list<i64, 2>>(updated: {slot: entry}) }
 }
 
 fn first_updated(slot: i64, entry: i64) -> i64 => update_pair(slot, entry)[0]

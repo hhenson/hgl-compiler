@@ -31,7 +31,7 @@ test exact_types {
     let number: i64 = 7
     let maybe: i64? = 7
     let circle = Round(id: 1, radius: 1.5)
-    let changes = delta<set<i64>>(added: [1])
+    let changes = delta<set<i64>>(added: {1,})
     let maybe_changes = delta<set<i64>?>(value: changes)
     assert pick(number) == 1
     assert pick(maybe) == 2
