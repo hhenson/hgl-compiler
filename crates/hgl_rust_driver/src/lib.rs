@@ -247,6 +247,7 @@ fn run_tests(
                 directory: &workspace.directory,
                 // One executable has the tests of every module.
                 executable: &|_| built.executable.clone(),
+                enforces_time_limits: false,
                 libraries: None,
                 jobs: jobs.as_deref(),
                 written: &|_| {},
