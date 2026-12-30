@@ -90,6 +90,9 @@ impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
 export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
+# EXPR-6, ERR-12: compare a lot count in the branch where it is present.
+export fn fills_batch(count: i64?) -> bool => count != null && count >= 3
+
 /** The code of an error, or `"uncoded"` where none was set. */
 const fn code_of(refusal: error) -> str {
     let code = refusal.code
@@ -285,6 +288,7 @@ test a_policy_combines_two_checks {
     assert !worthwhile(small)
     assert worthwhile{lenient: true}(small)
     assert !worthwhile{lenient: true}(small_and_cheap)
+    assert eval fills_batch(count: [null, 3, 2]) == [false, true, false]
 }
 
 test a_capture_keeps_the_stream_alive {

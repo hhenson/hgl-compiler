@@ -38,7 +38,7 @@ use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_driver::{EXIT_FAILED, outln};
 use hgl_lower::Lowered;
-use hgl_runner::{Case, CaseKind, Report, Selection};
+use hgl_runner::{Case, Report, Selection};
 use hgl_rust::{CALLABLE_LIMITS, Output, RETURNING_PASSES, TARGET};
 use hgl_source::SourceMap;
 
@@ -260,37 +260,25 @@ fn run_tests(
 
 /// What a run needs to know of `case`.
 fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
-    let not_run = |reason: String| Action::Checked(CaseOutcome::NotRun(reason));
-    let test = || {
-        let mut tests = output.tests.iter();
-        tests.find(|test| test.identity() == case.identity)
-    };
-    let action = match case.kind {
-        CaseKind::Rejection => Action::Checked(CaseOutcome::from_runner(&case.outcome, sources)),
-        CaseKind::Executable => match test() {
-            None => not_run("the target wrote no such test".to_string()),
-            Some(test) => match &test.blocked {
-                Some(blocked) => Action::Checked(CaseOutcome::blocked(blocked, sources)),
-                None => Action::Run(NativeTest {
-                    module: test.module.clone(),
-                    // A module's tests are launched together. The path names
-                    // their results files, which are numbered.
-                    stem: test.module.clone(),
-                    timeout: test.limit(),
-                    // ERR-1, TST-3: the host numbers statements from one,
-                    // including those sharing an HGL source line.
-                    statements: (1..)
-                        .zip(test.statements.iter().map(|at| place(sources, *at)))
-                        .collect(),
-                }),
-            },
-        },
-    };
-    TestCase {
-        identity: case.identity.clone(),
-        site: case.site.clone(),
-        kind: case.kind,
-        selection: case.selection,
-        action,
-    }
+    TestCase::from_runner(case, sources, || {
+        let test = output
+            .tests
+            .iter()
+            .find(|test| test.identity() == case.identity)?;
+        Some(match &test.blocked {
+            Some(blocked) => Action::Checked(CaseOutcome::blocked(blocked, sources)),
+            None => Action::Run(NativeTest {
+                module: test.module.clone(),
+                // A module's tests are launched together. The path names
+                // their results files, which are numbered.
+                stem: test.module.clone(),
+                timeout: test.limit(),
+                // ERR-1, TST-3: the host numbers statements from one,
+                // including those sharing an HGL source line.
+                statements: (1..)
+                    .zip(test.statements.iter().map(|at| place(sources, *at)))
+                    .collect(),
+            }),
+        })
+    })
 }
