@@ -1023,7 +1023,7 @@ pub(in crate::values) fn instances_hold(
                 // the candidate this instance's caller answers it with
                 // (GEN-16); any other has the instance's arguments and
                 // answers in place.
-                let (callee, generics, mut type_packs, answers) = match call.required {
+                let (callee, mut generics, mut type_packs, answers) = match call.required {
                     Some(position) => match made.answers.get(position) {
                         Some(hir::Answer::Candidate {
                             module,
@@ -1042,13 +1042,15 @@ pub(in crate::values) fn instances_hold(
                     },
                     None => {
                         let failures = crate::declared::size_failures();
-                        let place = |argument: &Argument| {
-                            if let Argument::Type(ty) = argument
-                                && let Some(ty) = project_members(ty, &map, &enclosing_packs)
-                            {
-                                return Argument::Type(placed(ty, &declared));
+                        let place = |argument: &Argument| match argument {
+                            Argument::Type(ty) => {
+                                Argument::Type(enclosing_packs.place_argument(ty, &map, |ty| {
+                                    let ty = project_members(ty, &map, &enclosing_packs)
+                                        .unwrap_or_else(|| program.specialize_type(ty, &map));
+                                    placed(ty, &declared)
+                                }))
                             }
-                            given_in(program, argument, &map, &declared)
+                            _ => given_in(program, argument, &map, &declared),
                         };
                         let judged = judging.contains(&call.callee);
                         let packs = (&map[..], &enclosing_packs);
@@ -1117,6 +1119,11 @@ pub(in crate::values) fn instances_hold(
                     Some(Detail::Struct(_))
                 ) {
                     place_packs(&mut type_packs, &map, &declared, &enclosing_packs);
+                }
+                // TYPE-25.8: a service keeps no part of a key that it does not
+                // use, as where the call is placed in the instance's body.
+                if crate::services::parameter_kind(program, callee).is_some() {
+                    program.normalize_service_arguments(callee, &mut generics, &mut type_packs);
                 }
                 calls.push(Resolved {
                     rejected: call.rejected,
@@ -2785,9 +2792,11 @@ fn place_packs(
 ) {
     for pack in packs {
         pack.place_types(|ty| {
-            let ty =
-                project_members(ty, map, enclosing).unwrap_or_else(|| substitute_within(ty, map));
-            placed(ty, declared)
+            enclosing.place_argument(ty, map, |ty| {
+                let ty = project_members(ty, map, enclosing)
+                    .unwrap_or_else(|| substitute_within(ty, map));
+                placed(ty, declared)
+            })
         });
         enclosing.place_forwarded(pack);
     }
@@ -2903,6 +2912,7 @@ fn judging_structs(
 }
 
 /// GEN-10d: keep the expanded pack boundaries on a nested construction.
+/// TYPE-25.8: a struct keeps only the parts of a key that its declaration uses.
 fn spread_call(
     program: &Program,
     call: &Made,
@@ -2911,18 +2921,23 @@ fn spread_call(
     place: impl Fn(&Argument) -> Argument,
 ) -> Option<(Vec<Argument>, Vec<hir::TypePackArgument>)> {
     let generics = &call.generics;
-    let split = match program.modules[call.callee.0].details.get(call.callee.1) {
-        Some(Detail::Struct(read)) => read.pack_widths(&call.type_packs),
-        _ => None,
+    let (is_struct, split) = match program.modules[call.callee.0].details.get(call.callee.1) {
+        Some(Detail::Struct(read)) => (true, read.pack_widths(&call.type_packs)),
+        _ => (false, None),
+    };
+    let normalize = |arguments: &mut [Argument], widths: Option<&[usize]>| {
+        if is_struct {
+            let (module, declaration) = call.callee;
+            program.normalize_key_arguments(module, declaration, arguments, widths);
+        }
     };
     if !judged && split.is_none() {
-        return Some((
-            generics.iter().map(place).collect(),
-            call.type_packs.clone(),
-        ));
+        let mut arguments: Vec<_> = generics.iter().map(place).collect();
+        normalize(&mut arguments, None);
+        return Some((arguments, call.type_packs.clone()));
     }
     let mut lengths = Vec::new();
-    let arguments = spread_arguments(
+    let mut arguments = spread_arguments(
         generics,
         packs,
         place,
@@ -2931,6 +2946,7 @@ fn spread_call(
     let packs = match split {
         Some(split) => {
             let widths = split.expanded(lengths.into_iter(), &arguments);
+            normalize(&mut arguments, widths.as_deref());
             crate::key_types::construction_packs(
                 program,
                 call.callee,
@@ -2939,7 +2955,10 @@ fn spread_call(
                 true,
             )
         }
-        None => call.type_packs.clone(),
+        None => {
+            normalize(&mut arguments, None);
+            call.type_packs.clone()
+        }
     };
     Some((arguments, packs))
 }
@@ -2993,8 +3012,11 @@ fn spread_types(
     if !packs.any(|(at, _)| crate::declared::spreads(&list, *at)) {
         return None;
     }
-    match enclosing.project(&list, map) {
-        Ok(Type::Tuple(types)) => Some(types),
+    let spread = enclosing.place_argument(&list, map, |list| {
+        enclosing.project(list, map).unwrap_or(Type::Unknown)
+    });
+    match spread {
+        Type::Tuple(types) => Some(types),
         _ => None,
     }
 }
@@ -3682,7 +3704,14 @@ fn answered_in(
                 declaration: *declaration,
                 generics: generics
                     .iter()
-                    .map(|argument| given_in(program, argument, map, declared))
+                    .map(|argument| match argument {
+                        Argument::Type(ty) => {
+                            Argument::Type(enclosing_packs.place_argument(ty, map, |ty| {
+                                placed(program.specialize_type(ty, map), declared)
+                            }))
+                        }
+                        _ => given_in(program, argument, map, declared),
+                    })
                     .collect(),
                 type_packs,
                 requirements: requirements

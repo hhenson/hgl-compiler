@@ -1392,9 +1392,11 @@ fn in_instance<R>(
         })
         .collect();
     let settled_results = settled_results(program, (module, declaration), map);
+    let settled_keys = settled_keys(program, (module, declaration), (map, &pack_types), project);
     let env = Env {
         inputs: InstanceInputs {
             settled_results: Some(&settled_results),
+            settled_keys: Some(&settled_keys),
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
             absent_type_uses: Some(&projected.absent_type_uses),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
@@ -1488,6 +1490,72 @@ fn settled_results(
             let parameter = callee.generics[index].at;
             settled.insert(call.at, (parameter, (*ty).clone()));
         }
+    });
+    settled
+}
+
+/// TYPE-25.7, GEN-7: the types with the parts of a key that the body and the
+/// `expect` lines of a declaration give the type parameters of each function
+/// they call, in the instance of `map` and `packs`: by the call, the callee's
+/// parameter and its type. The declaration passes `K` on in a `list<K>`. In
+/// the instance that list has no parts, so the instance takes the answer the
+/// declaration has.
+fn settled_keys(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    (map, packs): (&[(Location, &crate::Argument)], &PackTypes<'_>),
+    project: &dyn Fn(&Type) -> Type,
+) -> crate::program::KeyArguments {
+    let mut settled = crate::program::KeyArguments::new();
+    if !packs.brings_key_parts(map) {
+        return settled;
+    }
+    let in_instance = |parameter: Location, ty: &Type| {
+        if !crate::type_facts::names_parameter(ty) {
+            return None;
+        }
+        let ty = packs.place_argument(ty, map, project);
+        (fit::whole(&ty) && ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false))
+            .then_some((parameter, ty))
+    };
+    // FN-19: a call that was put off until its pack is known. The body keeps no
+    // argument of one, so a call inside another is found here alone. The entry
+    // is copied: placing a type can read a query, which may write the table.
+    let owner = program.modules[module].declarations[declaration].owner;
+    let deferred = owner.and_then(|owner| program.deferred_keys.borrow().get(&owner).cloned());
+    for (at, given) in deferred.iter().flatten() {
+        let given = given.iter();
+        let found = given.filter_map(|(parameter, ty)| in_instance(*parameter, ty));
+        settled.insert(*at, found.collect());
+    }
+    walk_declared_calls(&program.modules[module], declaration, &mut |call| {
+        let hir::ExprKind::Call {
+            callee:
+                hir::Callee::Function {
+                    module,
+                    declaration,
+                    generics,
+                    ..
+                },
+            ..
+        } = &call.kind
+        else {
+            return;
+        };
+        let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
+            return;
+        };
+        let found: Vec<_> = (callee.generics.iter().zip(generics))
+            .filter_map(|(generic, argument)| match argument {
+                crate::Argument::Type(ty) => in_instance(generic.at, ty),
+                _ => None,
+            })
+            .collect();
+        // A body can hold several readings of one call. They have to agree.
+        settled
+            .entry(call.at)
+            .and_modify(|known| known.retain(|one| found.contains(one)))
+            .or_insert(found);
     });
     settled
 }

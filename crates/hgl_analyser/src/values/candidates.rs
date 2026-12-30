@@ -3361,9 +3361,14 @@ impl<'a> Typer<'a> {
         let in_place = |ty: &Type| resolve(project(ty));
         let mut values = values.map(Vec::into_iter);
         let instance: Vec<_> = arguments.iter().map(|(at, value)| (*at, value)).collect();
-        let argument_in_place = |value: &Argument| match crate::instance::placed(value, &instance) {
-            Argument::Type(ty) => Argument::Type(in_place(&ty)),
-            value => value,
+        // TYPE-25.7: a type argument can stand in a key of the candidate.
+        // `project` has the packs.
+        let no_packs = PackTypes::new(&[], &[]);
+        let argument_in_place = |value: &Argument| match value {
+            Argument::Type(ty) => Argument::Type(no_packs.place_argument(ty, &instance, |ty| {
+                in_place(&substitute_within(ty, &instance))
+            })),
+            value => crate::instance::placed(value, &instance),
         };
         let mut given: Vec<Given> = selecting
             .arguments

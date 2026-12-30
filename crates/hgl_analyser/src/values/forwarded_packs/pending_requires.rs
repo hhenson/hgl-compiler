@@ -27,7 +27,7 @@ use crate::values::quantifiers::positive_anys;
 use crate::values::requirements::{LawAnswer, conjoined_terms, only_names, without_empty};
 use crate::values::shared_packs::waiting_for_part;
 use crate::values::slots::Takes;
-use crate::values::unification::{infer, infer_from_place, type_pack};
+use crate::values::unification::{infer, infer_from_place, key_mentions, type_pack};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
@@ -221,6 +221,64 @@ impl Typer<'_> {
             self.judge_pending(&asked, (&call.generics, &call.type_packs, &call.open), &[]);
         } else {
             self.judge_witnessed(&asked, &call);
+        }
+    }
+
+    /// TYPE-25.7, FN-19: records what a call whose arguments `list` give a pack
+    /// of the body on says of each type parameter that `callee` has in a key.
+    /// An instance reads the call with its own types, where a `list<K>` has the
+    /// parts of the key `K` no longer ([`crate::Program::deferred_keys`]).
+    /// Nothing it reports is kept: the call has read its arguments already.
+    pub(in crate::values) fn record_deferred_keys(
+        &mut self,
+        callee: (usize, usize),
+        list: &SourceUse,
+        place: (Option<&CallArguments>, Option<&Type>),
+    ) {
+        let program = self.env.program;
+        let unit = &program.modules[callee.0];
+        let Detail::Callable(signature) = &unit.details[callee.1] else {
+            return;
+        };
+        let Some(owner) = self.env.declaration.owner else {
+            return;
+        };
+        if self.env.signature.generics.is_empty() {
+            return;
+        }
+        let in_key = |at: Location| {
+            (signature.parameters.iter().map(|one| &one.ty))
+                .chain(&signature.result)
+                .any(|ty| key_mentions(program, ty, at))
+        };
+        let slots: Vec<_> = (0..signature.generics.len())
+            .filter(|&slot| {
+                let generic = &signature.generics[slot];
+                !matches!(generic.kind, GenericKind::Pack { .. }) && in_key(generic.at)
+            })
+            .collect();
+        if slots.is_empty() {
+            return;
+        }
+        let mark = self.mark();
+        let entries = self.written_entries(unit, signature, list);
+        let inputs: Vec<_> = (entries.inputs.iter())
+            .map(|value| self.written_input(value.as_ref()?))
+            .collect();
+        let call = self.pending_arguments((callee, signature), list, (&entries, &inputs), place);
+        self.take_back(mark, false);
+        let found: Vec<_> = slots
+            .into_iter()
+            .filter_map(|slot| match &call.found[slot] {
+                Some(Argument::Type(ty)) if names_parameter(ty) => {
+                    Some((signature.generics[slot].at, ty.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if !found.is_empty() {
+            let mut deferred = program.deferred_keys.borrow_mut();
+            deferred.entry(owner).or_default().insert(list.at(), found);
         }
     }
 

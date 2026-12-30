@@ -358,6 +358,7 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
             let place = (given, expected);
             self.pending_call_requires(name, (module, declaration), list, place);
+            self.record_deferred_keys((module, declaration), list, place);
         }
         Some(call)
     }

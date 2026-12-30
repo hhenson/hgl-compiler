@@ -175,6 +175,7 @@ impl Program {
             private_operator_uses,
             reported_parts,
             declared_tests,
+            deferred_keys,
             judged_branches,
             skipped_branches,
             selected_store_routes,
@@ -229,6 +230,7 @@ impl Program {
                 Saved::of(private_operator_uses),
                 Saved::of(reported_parts),
                 Saved::of(declared_tests),
+                Saved::of(deferred_keys),
                 Saved::of(judged_branches),
                 Saved::of(skipped_branches),
                 Saved::of(selected_store_routes),
@@ -301,6 +303,10 @@ impl DispatchTable {
         found
     }
 }
+
+/// The types that calls give type parameters of their callees: by the call,
+/// each parameter and its type (TYPE-25.7).
+pub type KeyArguments = HashMap<Location, Vec<(Location, Type)>>;
 
 type KeyOrders = HashMap<(String, String), Vec<usize>>;
 
@@ -427,6 +433,10 @@ pub struct Program {
     /// is declared, for its instances, which read both types with their own
     /// arguments (EXPR-34, conditions 3 and 5).
     pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, Naming>>,
+    /// What each call that waits for a pack of the body says, where it is
+    /// declared, of the type parameters that its callee has in a key, by the
+    /// declaration it is written in (FN-19, TYPE-25.7).
+    pub deferred_keys: std::cell::RefCell<HashMap<OwnerId, KeyArguments>>,
     /// The branches of an `if` on a test of a type that the declaration
     /// itself reads: its condition names no generic parameter and selects
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
