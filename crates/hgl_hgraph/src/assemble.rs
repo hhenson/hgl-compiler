@@ -71,7 +71,7 @@ pub(crate) fn check_entry_boxes(
     }
 
     let shared = hgl_analyser::TestCandidateScope::shared(program);
-    let instance_leaves = equality.has_instance_leaves();
+    let check_declarations = equality.needs_root_check(written);
     for (index, unit) in program.modules.iter().enumerate() {
         let pieces = &*written;
         let module = &pieces[index];
@@ -98,19 +98,29 @@ pub(crate) fn check_entry_boxes(
                 &mut reached,
                 |used| selected_piece(pieces, used).map(|piece| &piece.reach),
             );
-            let view = crate::emit::equality::View {
-                scope,
-                module: index,
-                test,
-                reached: Some(&reached),
-            };
-            if let Some(report) = std::iter::once(root)
+            // A constructor and the conversion to any can be in different
+            // helpers. Gather the entry's leaves before checking either.
+            let selected: Vec<_> = std::iter::once(root)
                 .chain(
                     reached
                         .iter()
                         .filter_map(|used| selected_piece(pieces, used))
                         .filter(|piece| !std::ptr::eq(*piece, root)),
                 )
+                .collect();
+            let constructed: Vec<_> = selected
+                .iter()
+                .flat_map(|piece| piece.constructed_leaves.values())
+                .collect();
+            let view = crate::emit::equality::View {
+                scope,
+                module: index,
+                test,
+                reached: Some(&reached),
+                constructed: &constructed,
+            };
+            if let Some(report) = selected
+                .iter()
                 .find_map(|piece| equality.refusal(piece, view))
             {
                 refusals.push((kind, report));
@@ -123,9 +133,8 @@ pub(crate) fn check_entry_boxes(
             check(Root::Application, root);
         }
         // Shared definitions already saw module candidates at emission.
-        // Only a concrete leaf from a selected instance can change that
-        // result outside an application or test.
-        if instance_leaves || unit.application {
+        // A selected definition can supply additional concrete leaves.
+        if check_declarations || unit.application {
             for (of, declared) in unit.declarations.iter().enumerate() {
                 if !declared.test_only && project_root(declared.at, library) {
                     check(Root::Declaration(of), &module.declarations[of]);

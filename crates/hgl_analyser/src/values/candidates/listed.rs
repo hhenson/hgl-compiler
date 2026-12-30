@@ -131,13 +131,13 @@ impl<'a> Typer<'a> {
             said: reading.wanted.said,
             callback: None,
         };
-        answer.ruled_out |= !self.fits_call(
+        answer.ruled_out |= self.fits_call(
             (tried.module, tried.candidate, tried.signature, &signature),
             (reading.operator, reading.public),
             &type_packs,
             (&tried.given, &tried.bound, &wanted),
             (reading.widening, reading.converting(), false),
-        );
+        ) == Ok(false);
     }
 }
 

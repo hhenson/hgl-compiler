@@ -314,6 +314,8 @@ esac
     fn checks_only_live_test_sources_and_keeps_siblings_together() -> Result<()> {
         let pack = pack()?;
         let tree = pack.path();
+        // UNIT-1: the changed module imports an unchanged sibling.
+        // TST-13: the annotated mismatch must pass the packed check.
         write(
             tree,
             "crates/hgl_cli/tests/fixtures/good.hgl",
@@ -322,25 +324,24 @@ esac
         write(
             tree,
             "crates/hgl_cli/tests/fixtures/expected.hgl",
-            "module expected\n# expect-error(type, \"type.mismatch\")\nconst n: i64 = true",
+            include_str!("../../tests/fixtures/changed/expected.hgl"),
         )?;
         write(
             tree,
             "runtime/rust/tests/suite/main.hgl",
-            "module main\nuse library::{n}",
+            include_str!("../../tests/fixtures/changed/main.hgl"),
         )?;
         write(
             tree,
             "runtime/rust/tests/suite/library.hgl",
-            "module library\nexport const n: i64 = 1",
+            include_str!("../../tests/fixtures/changed/library.hgl"),
         )?;
         write(tree, "crates/sample/src/tests/outside.hgl", "invalid")?;
         let diff = b"crates/hgl_cli/tests/fixtures/good.hgl\0\
                      crates/hgl_cli/tests/fixtures/expected.hgl\0\
                      crates/hgl_cli/tests/fixtures/deleted.hgl\0\
                      crates/sample/src/tests/outside.hgl\0\
-                     runtime/rust/tests/suite/main.hgl\0\
-                     runtime/rust/tests/suite/library.hgl\0";
+                     runtime/rust/tests/suite/main.hgl\0";
         assert_eq!(run_diff(tree, diff)?, 0);
         let roots = programs(tree, diff);
         assert_eq!(

@@ -3,26 +3,135 @@
 //! constants (CTRL-15). And `getitem_(x, k)` of a list, a dictionary or a
 //! tuple: the index read `x[k]` (GEN-19d, GEN-19e). Part of the typing
 //! pass ([`super`]); the member or the element itself is read as
-//! [`super::members`] reads `x.name` or `x[k]`.
+//! [`super::members`] reads `x.name` or `x[k]`. Deferred operators
+//! are replayed here once their arguments settle (FN-3, GEN-7).
 
 use super::Written;
 use crate::body::TokenSite;
 use crate::values::operands::SourceOperands;
 
 use super::Typer;
+use super::fit::whole;
 use super::forms::{index_collection, read_source};
 use super::held::held_type;
 use super::member_calls::MemberName;
+use super::modes::Modes;
+use super::operands::Read;
+use super::operators::{OperatorRead, ReplayedCall};
 use super::places::owner_shape;
 use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
-use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
+use crate::hir::{
+    self, Callee, DeferredOperator, Expr, ExprKind, Form, Local, Stmt, ValueCategory,
+};
 use crate::program::LocalKind;
 use crate::types::{Argument, CallArguments, Constant, ConstantValue, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
 impl<'a> Typer<'a> {
+    /// GEN-5 and GEN-7: reapply named selection to the original written
+    /// call with the types and categories of its settled arguments.
+    pub(super) fn settle_operator(&mut self, call: &Expr) -> Option<(ExprKind, Type)> {
+        let ExprKind::Call {
+            callee: Callee::DeferredOperator(deferred),
+            arguments,
+            form,
+            ..
+        } = &call.kind
+        else {
+            return None;
+        };
+        let ready = arguments
+            .iter()
+            .zip(&deferred.contextual)
+            .all(|(argument, contextual)| {
+                if *contextual {
+                    !self.contextual_operator_argument_pending(&argument.value, true)
+                } else {
+                    whole(&argument.value.ty)
+                        && self.category(&argument.value) != ValueCategory::Unsettled
+                }
+            });
+        if !ready {
+            return None;
+        }
+        if *form != Form::Named {
+            let node = self.retained_operand(Read::Logic, deferred.list)?.retain();
+            return self.settle_logic(*form, deferred.identity, &node, arguments);
+        }
+        // EXPR-2: a deferred named call records the list, even for ().
+        let application = self
+            .retained_operand(Read::Operator, deferred.list)?
+            .retain();
+        // GEN-7, GEN-14: an undecided run that has no constructor arm has no
+        // separate unqualified name for replay.
+        let list = application.construction();
+        if !deferred.captured
+            && matches!(list.term(), crate::body::Term::Select { .. })
+            && !list.qualified()
+        {
+            return None;
+        }
+        let callable = if deferred.captured {
+            Some(super::operands::arguments_of(&list).into_iter().next()?.1)
+        } else {
+            None
+        };
+        let named = callable
+            .clone()
+            .or_else(|| list.callee())
+            .unwrap_or_else(|| list.clone());
+        let name = named.name()?;
+        let map: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        let expected = deferred
+            .expected
+            .as_ref()
+            .map(|ty| substitute_within(ty, &map));
+        let written = deferred.generics.as_ref().map(|given| CallArguments {
+            at: given.at,
+            arguments: given
+                .arguments
+                .iter()
+                .map(|(at, argument)| (*at, crate::instance::placed(argument, &map)))
+                .collect(),
+            declined: given.declined.clone(),
+        });
+        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
+        // this call a member or index read before candidate selection.
+        if callable.is_none()
+            && let Some(read) =
+                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
+        {
+            return Some(read);
+        }
+        self.index_instance_locals();
+        let captured = callable.as_ref().map(|node| node.site());
+        let lifted = deferred.lifted.then(|| list.at());
+        let selected = self.with_position(Modes::CALLABLE, captured, |typer| {
+            typer.with_position(Modes::LIFTED_CALL, lifted, |typer| {
+                typer.call_operator_with(
+                    &name,
+                    &list,
+                    deferred.identity,
+                    expected.as_ref(),
+                    written.as_ref(),
+                    OperatorRead::Replay(ReplayedCall {
+                        arguments,
+                        contextual: &deferred.contextual,
+                        source_expected: deferred.expected.as_ref(),
+                    }),
+                )
+            })
+        });
+        Some(selected)
+    }
+
     /// GEN-19: "`getattr_(x, name)` written with a name that is a
     /// constant (CTRL-15) is the read `x.name` and binds as that read
     /// does." The call names core's `getattr_` with its two arguments, and

@@ -395,6 +395,7 @@ impl Workspace {
         roots: &[SourcePath],
         cache: &Path,
         debug: bool,
+        optimisation: hgl_driver::target::Optimisation,
     ) -> Result<Workspace, String> {
         let directory = match keep {
             Some(directory) => std::path::absolute(directory).map_err(|error| {
@@ -407,6 +408,7 @@ impl Workspace {
                         .unwrap_or_else(|_| root.path.clone())
                         .hash(&mut hash);
                 }
+                optimisation.hash(&mut hash);
                 cache
                     .join(if debug { "debug-programs" } else { "programs" })
                     .join(format!("{:016x}", hash.finish()))
@@ -1380,7 +1382,14 @@ mod tests {
     fn the_second_inventory_refuses_aliases_and_foreign_files() {
         let directory = tempdir().unwrap();
         let root = directory.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let child = root.join(".hgl-tests");
         std::os::unix::fs::symlink(root, &child).unwrap();
         assert!(workspace.other(true, true).is_err());
@@ -1416,17 +1425,29 @@ mod tests {
         for name in crate::hgraph::stamp::STAMP_FILES {
             let stamp = root.join(name);
             fs::hard_link(&source, &stamp).unwrap();
-            let opened = Workspace::open(Some(root), &inputs, root, false)
-                .unwrap()
-                .protect(&inputs);
+            let opened = Workspace::open(
+                Some(root),
+                &inputs,
+                root,
+                false,
+                hgl_driver::target::Optimisation::None,
+            )
+            .unwrap()
+            .protect(&inputs);
             assert!(matches!(opened, Err(reason) if reason.contains("would overwrite input")));
             assert_eq!(fs::read(&stamp).unwrap(), b"module demo");
             fs::remove_file(stamp).unwrap();
         }
-        Workspace::open(Some(root), &inputs, root, false)
-            .unwrap()
-            .protect(&inputs)
-            .unwrap();
+        Workspace::open(
+            Some(root),
+            &inputs,
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap()
+        .protect(&inputs)
+        .unwrap();
     }
 
     /// #3476: an alias used for discovery can change even after indexing.
@@ -1440,7 +1461,14 @@ mod tests {
         fs::write(&stamp, b"module demo").unwrap();
         fs::hard_link(&stamp, &alias).unwrap();
         let roots = [alias.clone(), stamp.clone()].map(super::SourcePath::given);
-        let workspace = Workspace::open(Some(root), &roots, root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &roots,
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         fs::remove_file(&alias).unwrap();
         fs::write(&alias, b"module other").unwrap();
         let opened = workspace.protect(&roots[..1]);
@@ -1456,10 +1484,16 @@ mod tests {
         let source = root.join("source.hgl");
         fs::write(&source, "module demo").unwrap();
         let inputs = [super::SourcePath::given(source.clone())];
-        let workspace = Workspace::open(Some(root), &inputs, root, false)
-            .unwrap()
-            .protect(&inputs)
-            .unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &inputs,
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap()
+        .protect(&inputs)
+        .unwrap();
         let stamp = root.join(".hgl-built.json");
         fs::write(&stamp, "module edited").unwrap();
         fs::remove_file(&source).unwrap();
@@ -1505,10 +1539,16 @@ mod tests {
             let source = objects.join(name);
             fs::write(&source, "module demo").unwrap();
             let inputs = [super::SourcePath::given(source.clone())];
-            let workspace = Workspace::open(Some(root), &inputs, root, false)
-                .unwrap()
-                .protect(&inputs)
-                .unwrap();
+            let workspace = Workspace::open(
+                Some(root),
+                &inputs,
+                root,
+                false,
+                hgl_driver::target::Optimisation::None,
+            )
+            .unwrap()
+            .protect(&inputs)
+            .unwrap();
             let error = workspace
                 .build(
                     &root.join("missing-ninja"),
@@ -1573,7 +1613,14 @@ mod tests {
     fn failed_manifest_keeps_debug_copy_digests_for_clean() {
         let directory = tempdir().unwrap();
         let root = directory.path();
-        let workspace = Workspace::open(Some(root), &[], root, true).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            true,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let original = "debug-sources/core.hgl.source";
         let edited = "debug-sources/calendar.hgl.source";
         // A generated child makes the manifest destination a directory
@@ -1690,7 +1737,14 @@ mod tests {
     fn generated_test_leaf_headers_are_workspace_outputs() {
         let directory = tempdir().unwrap();
         let root = directory.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         fs::create_dir(root.join("modules")).unwrap();
         let generated = std::path::Path::new("modules/test-leaves-suite.h");
         let handwritten = std::path::Path::new("modules/test-leaves-local.h");
@@ -1723,7 +1777,14 @@ mod tests {
     fn records_only_written_outputs_of_planned_objects() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         fs::create_dir_all(root.join("obj/modules")).unwrap();
         // Pre-existing user files: directly under obj/, colliding prefix+suffix
         // for a module that is not in this build, and an untouched file sharing

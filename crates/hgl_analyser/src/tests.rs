@@ -486,7 +486,7 @@ fn types_and_calls_read_only_the_published_term_bindings() {
         module.written.clear();
         module.call_arguments.clear();
     }
-    crate::read::read(&mut program, &mut diagnostics);
+    let _ = crate::read::read(&mut program, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let reread = program.module("z").expect("the consumer");
     assert_eq!(reread.written, written);

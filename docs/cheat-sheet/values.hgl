@@ -215,6 +215,12 @@ test a_removed_part {
 
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
+
+struct RecentPrices { prices: rolling_window<i64, 2> }
+# TYPE-9, TYPE-12: a window in a field outside a delta argument makes the payload non-ordinary.
+# expect-error(type, "type.not_ordinary")
+native fn whole_recent(recent: atomic<RecentPrices>)
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 

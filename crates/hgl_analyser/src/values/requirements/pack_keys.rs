@@ -1,4 +1,4 @@
-//! Whether a type pack has a key, `1 in arg_keys(Ts)` (GEN-17c). Part of
+//! Key membership and quantifiers over `arg_keys(Ts)` (GEN-17c, GEN-10a). Part of
 //! the `requires` checks ([`super`]): what is known of the keys of a pack
 //! that holds a pack of the caller's, by its bounds and by what the
 //! caller's own `requires` states (GEN-7c, GEN-10).
