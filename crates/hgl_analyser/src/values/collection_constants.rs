@@ -84,22 +84,19 @@ fn projected_leaf(of: &ConstantValue) -> ConstantValue {
             });
             ConstantValue::List(values)
         }
+        // NUM-5: `-0.0 == 0.0`. A projected key is compared by its text, in
+        // which the two constants differ (UNIT-13).
+        ConstantValue::Float(0.0) => ConstantValue::Float(0.0),
         _ => of.clone(),
     }
 }
 
-/// EXPR-9: the set of `values` as a part of a key: in one order, and with one
-/// of those that the language's `==` holds equal, as `-0.0` and `0.0` are
-/// (NUM-5). Two such constants are written apart, and need not be neighbours.
+/// EXPR-9: the set of `values`, each projected, as a part of a key: in one
+/// order, and each of them once.
 fn projected_set(mut values: Vec<ConstantValue>) -> ConstantValue {
     values.sort_by_cached_key(ConstantValue::key);
-    let mut kept: Vec<ConstantValue> = Vec::new();
-    for value in values {
-        if !kept.iter().any(|kept| kept.equals(&value) == Some(true)) {
-            kept.push(value);
-        }
-    }
-    ConstantValue::List(kept)
+    values.dedup_by(|a, b| a.equals(b) == Some(true));
+    ConstantValue::List(values)
 }
 
 /// TYPE-8: whether a folded constant of type `ty` still says what each `any`

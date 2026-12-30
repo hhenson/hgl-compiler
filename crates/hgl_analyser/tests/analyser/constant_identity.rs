@@ -846,29 +846,52 @@ fn folded_and_explicit_braces_have_one_key() {
     );
 }
 
-/// TYPE-25, NUM-5: the two zeros are one member of a set in a key, from a
-/// default and written out, and where another member stands between them. A
-/// key takes no `set<f64>` (TYPE-1), and a `set<any>` that holds them.
+/// TYPE-25, NUM-5: the two zeros are one value in a key, however it holds
+/// them: in a set, from a default or written out, alone or with another member
+/// between them, and in a field, a tuple, a struct or a dictionary. TYPE-1: a
+/// key takes no `set<f64>`. An `f64` in an `any` fails when the program runs.
 #[test]
-fn both_zeros_are_one_member_of_a_set_in_a_key() {
-    expect(
-        concat!(
-            "struct Boxes { of: set<any> = {-0.0, 0.0}\n far: set<any> = {-0.0, -1.0, 0.0} }\n",
-            "const fn a() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {0.0, -0.0})}\n",
-            "const fn b() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {-0.0,})}\n",
-            "const fn c() -> set<Boxes with key {.far}> => {Boxes(), Boxes(far: {-1.0, -0.0})}\n",
-            "const fn d() -> set<Boxes with key {.of}> => {Boxes(), Boxes(of: {-0.0, 1.0})}\n",
-        ),
-        &[
-            "4 set.duplicate_member",
-            "5 set.duplicate_member",
-            "6 set.duplicate_member",
-        ],
+fn the_two_zeros_are_one_value_in_a_key() {
+    let shared = concat!(
+        "struct Inner { v: any }\n",
+        "struct Held { of: set<any> = {-0.0, 0.0}\n far: set<any> = {-0.0, -1.0, 0.0}\n one: any = -0.0\n",
+        " two: tuple<any, i64> = (-0.0, 1)\n deep: set<Inner> = {Inner(v: -0.0),}\n by: dict<str, any> = {\"a\": -0.0}\n",
+        " keys: dict<any, i64> = {-0.0: 1} }\n",
     );
+    for (field, value, repeated) in [
+        ("of", "{0.0, -0.0}", true),
+        ("of", "{-0.0,}", true),
+        ("of", "{0.0,}", true),
+        ("of", "{0.0, 1.0}", false),
+        ("of", "{0,}", false),
+        ("far", "{-1.0, -0.0}", true),
+        ("far", "{-1.0, 0.0}", true),
+        ("far", "{0.0,}", false),
+        ("one", "0.0", true),
+        ("one", "0", false),
+        ("two", "(0.0, 1)", true),
+        ("two", "(0.0, 2)", false),
+        ("deep", "{Inner(v: 0.0),}", true),
+        ("deep", "{Inner(v: 1.0),}", false),
+        ("by", "{\"a\": 0.0}", true),
+        ("keys", "{0.0: 1}", true),
+        ("keys", "{0.0: 2}", false),
+    ] {
+        let source = format!(
+            "{shared}const fn f() -> set<Held with key {{.{field}}}> => \
+             {{Held(), Held({field}: {value})}}\n"
+        );
+        let expected: &[&str] = if repeated {
+            &["10 set.duplicate_member"]
+        } else {
+            &[]
+        };
+        expect(&source, expected);
+    }
     expect(
         concat!(
             "struct Rates { of: set<f64> = {-0.0, 0.0} }\n",
-            "const fn a() -> set<Rates with key {.of}> => {Rates(), Rates(of: {0.0, -0.0})}\n",
+            "const fn a() -> set<Rates with key {.of}> => {Rates(), Rates(of: {0.0,})}\n",
         ),
         &["2 key.unstable", "3 key.unstable", "3 set.duplicate_member"],
     );
