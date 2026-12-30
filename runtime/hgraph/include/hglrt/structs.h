@@ -1186,7 +1186,12 @@ struct endpoint_read<hgraph::TS<hgraph::Optional<T>>> {
         if (!held.has_value()) {
             return std::nullopt;
         }
-        return held.value().template checked_as<T>();
+        if constexpr (detail::native_struct<T>) {
+            // GEN-39e.4: widening a selector preserves its underlying bundle.
+            return held.value().concrete().template checked_as<T>();
+        } else {
+            return held.value().template checked_as<T>();
+        }
     }
 
     template <class E>

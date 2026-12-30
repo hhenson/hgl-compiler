@@ -297,8 +297,9 @@ struct DispatchResult {
     static constexpr auto name = "hgl.dispatch_result";
 
     static void eval(hgraph::In<"value", Own, hgraph::InputValidity::Unchecked> input, hgraph::Out<Public> out) {
-        if (fn_valid(input)) {
-            hglrt::publish(out, schema_value_t<Public>{checked_whole(input)}, std::source_location::current());
+        // ERR-15: a composite may be valid before it has a whole value.
+        if (auto held = whole_if_held(input)) {
+            hglrt::publish(out, schema_value_t<Public>{std::move(*held)}, std::source_location::current());
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -416,6 +417,16 @@ auto switch_(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector
 // ---- A deferred child's owned result (FN-9) ------------------------------
 
 namespace detail {
+// GEN-39e.4: a child can return the selector itself. The source still
+// holds a polymorphic bundle, so the owned terminal must read its leaf
+// before publishing it in the concrete layout (also through TYPE-14).
+template <class S>
+inline constexpr bool reads_leaf = false;
+template <native_struct T>
+inline constexpr bool reads_leaf<hgraph::TS<T>> = true;
+template <native_struct T>
+inline constexpr bool reads_leaf<hgraph::TS<hgraph::Optional<T>>> = true;
+
 /// Publishes a deferred child's result from a node of its own. hgraph cannot
 /// defer a child whose terminal passes a boundary input through, or one whose
 /// forwarding terminal is not preserved. This node gives either result shape
@@ -434,8 +445,12 @@ struct SelectedChildForward {
             }
         }();
         if (source.valid()) {
-            withdraw_lost(output, source.base());
-            forward_change(output, source.base());
+            if constexpr (reads_leaf<S>) {
+                publisher<S>::whole(out, checked_whole(source), std::source_location::current());
+            } else {
+                withdraw_lost(output, source.base());
+                forward_change(output, source.base());
+            }
         } else if (output.valid()) {
             static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());
         }

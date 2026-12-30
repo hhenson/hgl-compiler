@@ -179,7 +179,17 @@ impl Emitter<'_> {
                         if self.struct_widening(inner, ty, at) {
                             return None;
                         }
-                        format!("({invoke}).as<{schema}>()")
+                        // GEN-6: T -> result<T, error>? needs a success
+                        // before TYPE-14 can widen the resulting port.
+                        let payload = if let Type::Result { .. } = inner.as_ref()
+                            && inner.as_ref() != own
+                        {
+                            let success = self.temporal_schema(inner, at)?;
+                            format!("::hglrt::dispatch_result<{success}>(wiring_, {invoke})")
+                        } else {
+                            invoke
+                        };
+                        format!("({payload}).as<{schema}>()")
                     }
                     _ => format!("::hglrt::dispatch_result<{schema}>(wiring_, {invoke})"),
                 }

@@ -216,14 +216,25 @@ abstract struct Instrument { id: str }
 struct Share : Instrument {}
 dispatch quote(what: atomic<Instrument>) -> result<i64, error>
 impl fn quote(what: atomic<Share>) -> i64 => 1
+dispatch maybe(what: atomic<Instrument>) -> result<i64, error>?
+impl fn maybe(what: atomic<Share>) -> i64 => 2
 test shapes {
+    let optional = eval maybe([Share(id: "b")])
     let success = eval quote([Share(id: "a")])
 }
 "#,
     );
     assert_eq!(
-        code.matches("::hglrt::dispatch_result<").count(),
-        1,
+        code.matches("::hglrt::dispatch_result<::hgraph::TS<::hglrt::result<::hgraph::Int>>>")
+            .count(),
+        2,
         "{code}"
+    );
+    super::in_order(
+        &code,
+        &[
+            "::hglrt::selected_child_result(wiring_, (::hglrt::dispatch_result<",
+            ").as<::hgraph::TS<::hgraph::Optional<::hglrt::result<::hgraph::Int>>>>()",
+        ],
     );
 }

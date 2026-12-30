@@ -813,7 +813,7 @@ lowering: partial
 hgraph: partial
 
 - A concrete selector wires a plain call. An abstract selector switches on the implementation number in the running program's plan. Each call has its own children. Loss stops the selected child. An unknown struct takes the block or raises `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, CTRL-13). Tests in `emit/dispatch.rs` and the `full/atomic` SDK fixtures.
-- Each program wires its own plan through callers, so a test's extra types, sink and deferred branches stay in that test (GEN-39e.7, TST-14, FN-3, FN-9). A candidate can supply the plain value of a nullable or fallible result (GEN-6, GEN-39b). Tests in `emit/dispatch.rs` and `emit/services.rs`.
+- Each program wires its own plan through callers, so a test's extra types, sink and deferred branches stay in that test (GEN-39e.7, TST-14, FN-3, FN-9). A candidate can supply the plain value of a nullable or fallible result. A nullable success wraps the whole value before widening. An incomplete value gives no success (GEN-6, GEN-39b, ERR-15). Tests in `emit/dispatch.rs`, `emit/services.rs`, `dispatch_tests.cpp` and `structs_tests.cpp`.
 - A switch that takes or returns a plain abstract connection still needs its concrete source facts (TIME-9a.1). The writer reports this case.
 - Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
 
