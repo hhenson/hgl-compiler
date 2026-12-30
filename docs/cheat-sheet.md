@@ -198,7 +198,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
 | `fn has_quote(q: Quote?) -> bool => q != null` | A graph publishes whether each nullable quote is present | [ERR-12][err], [TYPE-14][types] |
-| `x != null && x > 3`<br><code>x == null &#124;&#124; x > 3</code> | In a graph, each null test selects whether to compare the payload or publish the short-circuit value | [EXPR-6][expr], [ERR-12][err] |
+| `x != null && x > 3`<br><code>x == null &#124;&#124; x > 3</code><br>`q != null && ({ let current = q`<br>`current.bid > 3 })` | In a graph, a null test guards the remaining comparisons, including a field read through a block's `let` | [EXPR-6][expr], [ERR-12][err] |
 | `(if gate { null } else { null }) == null` | In value code, evaluates the condition and tests the selected null. No payload type is needed | [ERR-12][err], [TYPE-14][types], [CTRL-10][ctrl] |
 | `let leg = what.leg`<br>`if leg != null { return worth(leg, spot) }` | The guard narrows `atomic<Leg?>` to `atomic<Leg>` in the call. The graph takes the fallback on a null publication | [ERR-12][err], [TYPE-9][types] |
 | `not_null(what.leg)` | Keeps the `atomic<Leg>` connection and skips null publications | [FILT-5][filt], [TYPE-9][types] |
