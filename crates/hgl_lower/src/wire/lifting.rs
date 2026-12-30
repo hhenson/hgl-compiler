@@ -15,7 +15,7 @@ use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId,
-    Node, Stmt, Value, ValueCategory,
+    Node, Stmt, UnaryOperator, Value, ValueCategory,
 };
 use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
 use hgl_diagnostics::Location;
@@ -493,11 +493,13 @@ pub(super) fn guarded_logic(site: &Site, value: &Expr) -> Result<Option<Expr>, U
         let mut writes = false;
         operand.walk_nodes(&mut |node| match node {
             Node::Expression(expr) => {
-                if let Some(local) = payload_local(expr)
-                    && let Some(&(index, test)) = tests.get(&local)
-                {
-                    needed.insert(index, test);
-                }
+                // FN-15: a call can write a place through a var parameter.
+                writes |= crate::copies::call_assigns(site.program, site.locals, expr, |_| true);
+                payload_locals(expr, &mut |local| {
+                    if let Some(&(index, test)) = tests.get(&local) {
+                        needed.insert(index, test);
+                    }
+                });
             }
             Node::Statement(Stmt::Assign { .. } | Stmt::AssignPlace { .. }) => writes = true,
             _ => {}
@@ -508,7 +510,7 @@ pub(super) fn guarded_logic(site: &Site, value: &Expr) -> Result<Option<Expr>, U
         }
         guards.push(needed.into_values().collect::<Vec<_>>());
         assigns |= writes;
-        if let Some((tested, equal)) = null_test(operand)
+        if let Some((tested, equal)) = logic_null_test(site.program, operand)
             && equal == stop
             && let Some(local) = nullable_connection_local(tested)
             && site.locals[local].kind != LocalKind::Var
@@ -637,12 +639,61 @@ fn logic_arguments<'a>(
     }
 }
 
+/// EXPR-6, EXPR-20: only an unconfigured core negation reverses a guard.
+fn logic_null_test<'a>(program: &Program, mut expr: &'a Expr) -> Option<(&'a Expr, bool)> {
+    let mut negated = false;
+    while let ExprKind::Call {
+        callee: Callee::Candidate { module, .. },
+        form: Form::Unary(UnaryOperator::Not),
+        arguments,
+        braced,
+        lifted: true,
+        ..
+    } = &expr.kind
+        && Some(*module) == program.core()
+        && braced.is_empty()
+        && let [argument] = arguments.as_slice()
+    {
+        negated = !negated;
+        expr = &argument.value;
+    }
+    let (tested, equal) = null_test(expr)?;
+    Some((tested, equal != negated))
+}
+
 /// ERR-12: the analyser can record a contextual read or a refined local.
-fn payload_local(expr: &Expr) -> Option<LocalId> {
+fn payload_locals(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
     match &expr.kind {
-        ExprKind::NullRead { value, .. } => nullable_connection_local(value),
-        ExprKind::Narrowed(local) if expr.is_connection() => Some(*local),
-        _ => None,
+        ExprKind::NullRead { value, .. } => nullable_sources(value, visit),
+        ExprKind::Narrowed(local) if expr.is_connection() => visit(*local),
+        _ => {}
+    }
+}
+
+/// CTRL-10, CTRL-13: a projection may read the whole block or conditional.
+/// Only the tail or the selected arm supplies that read. The outer walk
+/// visits statements and selectors for their own reads and writes.
+fn nullable_sources(value: &Expr, visit: &mut impl FnMut(LocalId)) {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail), ..
+        }
+        | ExprKind::Widen(tail) => {
+            nullable_sources(tail, visit);
+        }
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            nullable_sources(then, visit);
+            if let Some(other) = otherwise {
+                nullable_sources(other, visit);
+            }
+        }
+        _ => {
+            if let Some(local) = nullable_connection_local(value) {
+                visit(local);
+            }
+        }
     }
 }
 

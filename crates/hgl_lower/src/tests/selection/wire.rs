@@ -1188,6 +1188,11 @@ fn nested_payload_reads_select_a_child_graph() {
 struct Quote { bid: i64 }
 const fn positive(p: tuple<i64, i64>) -> bool => p[0] > 0
 fn field(q: Quote?) -> bool => q != null && q.bid > 3
+fn block_base(q: Quote?) -> bool => q != null && ({ q }).bid > 3
+fn chosen_base(q: Quote?, r: Quote?, c: bool) -> bool =>
+    q != null && (if c { r } else { q }).bid > 3
+fn negated(q: Quote?) -> bool => !(q == null) && q.bid > 3
+fn reversed(q: Quote?) -> bool => !(q != null) || q.bid > 3
 fn pair(x: i64?) -> bool => x != null && positive((x, 1))
 fn arm(x: i64?, c: bool) -> bool => x == null || (if c { x > 3 } else { false })
 fn inside(x: i64?) -> bool => x != null && ({
@@ -1196,7 +1201,16 @@ fn inside(x: i64?) -> bool => x != null && ({
 })
 "#,
     )]);
-    for name in ["field", "pair", "arm", "inside"] {
+    for name in [
+        "field",
+        "pair",
+        "arm",
+        "inside",
+        "block_base",
+        "chosen_base",
+        "negated",
+        "reversed",
+    ] {
         let at = At::new(&program, name, 0);
         let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
         assert!(
