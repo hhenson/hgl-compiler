@@ -706,7 +706,7 @@ fn named_collection_defaults_keep_their_entry_types() {
             "const INDEX: dict<i64, i64> = {1: 2}\n",
             "const MISSING: dict<str, any?> = {\"a\": null}\n",
             "const fn members<const S: set<any> = NUMBERS>() -> i64 => 1\n",
-            "const fn keys<const D: dict<any, i64> = INDEX>() -> i64 => 1\n",
+            "const fn boxed_keys<const D: dict<any, i64> = INDEX>() -> i64 => 1\n",
             "const fn values<const D: dict<str, any> = MISSING>() -> i64 => 1\n",
         ),
         &["5 type.mismatch", "6 type.mismatch", "7 type.mismatch"],
@@ -714,7 +714,7 @@ fn named_collection_defaults_keep_their_entry_types() {
     expect(
         concat!(
             "const fn members<const S: set<any> = {1,}>() -> i64 => 1\n",
-            "const fn keys<const D: dict<any, i64> = {1: 2}>() -> i64 => 1\n",
+            "const fn boxed_keys<const D: dict<any, i64> = {1: 2}>() -> i64 => 1\n",
             "const fn values<const D: dict<str, any> = {\"a\": 2}>() -> i64 => 1\n",
         ),
         &[],
