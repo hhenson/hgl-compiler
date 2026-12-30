@@ -1500,7 +1500,7 @@ impl<'a> Typer<'a> {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
-                hook_payload_type(&ty)
+                hook_payload_type(super::held::omission_removed(self.env.program, &ty))
             } else {
                 held_type(self.env.program, self.omission_removed(&ty))
             }
@@ -2630,7 +2630,10 @@ impl<'a> Typer<'a> {
         }
         let ty = self.written_type_at(node.owner, node.used)?.into_owned();
         let properties = match &ty {
-            Type::Delta(of) => self.env.program.delta_properties(of),
+            Type::Delta(of) => {
+                self.defer_optional_delta(of, Some((node.owner, node.used)), node.at());
+                self.env.program.delta_properties(of)
+            }
             _ => None,
         };
         let Some(properties) = properties else {

@@ -2054,7 +2054,7 @@ fn an_enum_construction_takes_an_integer_or_a_string() {
 /// each instance. Where the body states nothing, or a membership with a
 /// member the callee does not admit, it rejects where it is declared.
 /// "Not told" is never "holds": a constant this compiler does not work
-/// out is rejected.
+/// out, by a generic function's call, is rejected.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn a_requires_is_told_where_a_passed_on_parameter_is_given() {
@@ -2065,8 +2065,8 @@ fn a_requires_is_told_where_a_passed_on_parameter_is_given() {
         "fn temporal_outer<const Y: f64>(v: f64) -> f64 requires Y == 1.0 => one_only<Y>(v)\n",
         "const fn int_only<const X: i64>(v: i64) -> i64 requires X == 1 => v * X\n",
         "const fn int_outer<const Y: i64>(v: i64) -> i64 requires Y in {1} => int_only<Y>(v)\n",
-        "const fn two() -> f64 => 2.0\n",
-        "const C: f64 = two()\n",
+        "const fn two<T>(x: T) -> T => x\n",
+        "const C: f64 = two(2.0)\n",
         "struct FBox<const X: f64> { v: i64 }\n",
         "const fn not_two<T>(x: T) -> i64 requires !(T == FBox<2.0>) => 1\n",
         "const fn wrap<const X: f64>(fb: FBox<X>) -> i64 requires X in {1.0, 3.0} => not_two(fb)\n",
@@ -3266,4 +3266,66 @@ fn parameter_types(checked: &Checked, name: &str) -> Vec<Type> {
             .collect(),
         other => panic!("{name} is {other:?}"),
     }
+}
+
+/// UNIT-13, GEN-8c, EXPR-9: braces hold what a value function computes, and a
+/// function or an `if` gives them. An instance in which two members are then
+/// the same is rejected, also where nothing reads the set (EXPR-2), and one
+/// whose guard does not take those braces is not (CTRL-10).
+#[test]
+fn computed_braces_are_checked_in_each_instance() {
+    let shared = "const fn double(x: i64) -> i64 => x * 2\n\
+         const fn pair(x: i64) -> set<i64> => {x, 1}\n\
+         const fn trio(x: i64) -> set<i64> => {x, 2, 3}\n\
+         const fn ignore(x: set<i64>) -> i64 => 1\n\
+         const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
+         const fn book<const D: dict<i64, i64>>() -> i64 => len(D)\n\
+         const fn size<const N: i64>() -> i64 => N\n\
+         const fn called<const M: i64>() -> i64 => bag<pair(M)>()\n\
+         const fn inside<const M: i64>() -> i64 => bag<{double(M), 2}>()\n\
+         const fn keyed<const M: i64>() -> i64 => book<{double(M): 1, 2: 1}>()\n\
+         const fn either<const N: i64, const M: i64>() -> i64 => \
+         bag<(if N > 0 { pair(M) } else { trio(M) })>()\n\
+         const fn half<const N: i64>() -> i64 => either<N, 1>()\n\
+         const fn unread<const M: i64>() -> i64 => size<ignore({M, 1})>()\n";
+    // The cases start on line 15.
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => called<2>() + inside<2>() + keyed<2>() + unread<2>()\n\
+             const fn b() -> i64 => either<1, 3>() + either<0, 1>() + half<0>()\n\
+             const fn c() -> i64 => bag<pair(2)>() + bag<{{double(1), 1}}>()\n\
+             const fn d() -> i64 => bag<(if true {{ {{1, 2}} }} else {{ {{3,}} }})>()\n"
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn a() -> i64 => called<1>()\n\
+             const fn b() -> i64 => inside<1>()\n\
+             const fn c() -> i64 => keyed<1>()\n\
+             const fn d() -> i64 => either<1, 1>()\n\
+             const fn e() -> i64 => either<0, 3>()\n\
+             const fn f() -> i64 => half<1>()\n\
+             const fn g() -> i64 => unread<1>()\n\
+             const fn h() -> i64 => bag<pair(1)>()\n\
+             const fn i() -> i64 => bag<{{double(1), 2}}>()\n\
+             const fn j() -> i64 => size<ignore(pair(1))>()\n\
+             const P: set<i64> = pair(1)\n\
+             const fn l() -> i64 => size<ignore({{1, 1}})>()\n"
+        ),
+        &[
+            "15 set.duplicate_member",
+            "16 set.duplicate_member",
+            "17 dict.duplicate_key",
+            "18 set.duplicate_member",
+            "19 set.duplicate_member",
+            "20 set.duplicate_member",
+            "21 constant.failure",
+            "22 constant.failure",
+            "23 set.duplicate_member",
+            "24 constant.failure",
+            "25 constant.failure",
+            "26 constant.failure",
+        ],
+    );
 }

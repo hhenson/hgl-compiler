@@ -3535,6 +3535,19 @@ fn a_documentation_comment_that_documents_nothing_is_rejected() {
     assert_eq!(codes, ["doc.repeated", "doc.unattached"]);
 }
 
+/// SDOC-1: an application header takes the nearest documentation comment.
+#[test]
+fn application_headers_take_documentation_comments() {
+    let application = "application m\nfn f() -> i64 => 1\neval f()\n";
+    let documented = format!("/** Runs one thing. */\n{application}");
+    assert!(run(Entry::SourceFile, &documented).findings.is_empty());
+    let repeated = format!("/** Earlier. */\n{documented}");
+    let outcome = run(Entry::SourceFile, &repeated);
+    assert_eq!(outcome.findings.len(), 1);
+    assert_eq!(outcome.findings[0].code, "doc.repeated");
+    assert_eq!(outcome.findings[0].at, "1:1");
+}
+
 #[test]
 fn native_property_comments_require_whitespace_and_a_property() {
     // SDOC-1: only whitespace may intervene. Repeated or unattached

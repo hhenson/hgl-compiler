@@ -876,11 +876,14 @@ impl Type {
             // for a published null"; where V is none, "the `?` marks an
             // argument or a field that may be left out, and is no part
             // of what is published".
-            Type::Nullable(inner) => match *inner {
-                inner @ (Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal) => {
-                    Type::delta(inner)
+            // An `atomic<T>` waits for its T, which can make it an ordinary
+            // value (TYPE-9). A wrapper deeper in V is not looked for here: an
+            // input's own delta asks the analyser (`values::omission_removed`).
+            Type::Nullable(ref inner) => match of.omission_removed() {
+                published @ (Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal) => {
+                    Type::delta(published.clone())
                 }
-                inner => Type::Delta(Box::new(Type::Nullable(Box::new(inner)))),
+                _ => Type::Delta(Box::new(Type::Nullable(inner.clone()))),
             },
             // A type of its own; one not yet known; and one that has no
             // delta, a `signal`, which is reported where it is written
@@ -1065,9 +1068,8 @@ pub enum ConstantValue {
         at: Location,
     },
     /// A constant of a module (UNIT-13) whose value this compiler does
-    /// not work out: one its expression computes by calling a `const
-    /// fn`, or one at the end of a chain of constants longer than is
-    /// followed. It is the same as itself, and not known beside any
+    /// not work out: a struct or a dictionary, or what its expression
+    /// computes by a call that is not followed. It is the same as itself, and not known beside any
     /// other.
     Named {
         /// The position of its module in `Program::modules`.
@@ -1103,6 +1105,11 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// An `if` whose guard names a generic value parameter: the guard, the
+    /// value where it holds and the value where it does not. An instance
+    /// gives the guard its value and takes the one that selects (GEN-7,
+    /// GEN-8c); what the other comes to is not evaluated (CTRL-10).
+    Choice(Box<[ConstantValue; 3]>),
     /// A field of a struct that has no value here: of a generic value
     /// parameter, `N.width`, or of a constant that a call computes
     /// (FN-1). It is one constant with the same field of the same.
