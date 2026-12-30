@@ -216,6 +216,8 @@ class GivenBranches {
         using parameters = typename hgraph::StaticGraphSignature<G>::param_types;
         Open made{std::make_unique<hgraph::Wiring>(wiring_.child_wiring()), {}, {}, {}, takes_key,
                   std::string{hgraph::static_node_detail::diagnostic_name<G>()}};
+        // No spare room: ASan reports it as overflow once hgraph, not instrumented, appends there.
+        made.schemas.reserve(detail::ports_before<parameters, std::tuple_size_v<parameters>>());
         const auto values = std::forward_as_tuple(scalars...);
         const auto parameter = [&]<std::size_t I>() {
             using P = std::remove_cvref_t<std::tuple_element_t<I, parameters>>;
@@ -313,6 +315,8 @@ class GivenBranches {
         }
         auto child = wiring_.child_wiring();
         std::vector<const detail::SchemaMeta*> schemas;
+        // No spare room, as in `compose`: hgraph appends to it.
+        schemas.reserve(shaped_.sources.size());
         for (const auto& input : shaped_.sources) {
             schemas.push_back(input.schema);
         }

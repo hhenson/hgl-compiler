@@ -145,6 +145,19 @@ export fn refusals(order: atomic<Order>) -> str {
     return code_of(gate.error)
 }
 
+# ERR-8.5: the desk stops accepting orders but still sees the market.
+fn select_market(order: atomic<Order>, market: f64) -> ref f64 {
+    when modified(order) && valid(order) {
+        let count: i64 = checked(order)
+        if count > 0 { return market }
+    }
+}
+
+fn watched_market(order: atomic<Order>, market: f64) -> f64 {
+    let gate = capture{restart: false}(select_market, order, market)
+    return gate.value
+}
+
 /** The lots of each accepted order; a refusal is dropped. */
 export fn accepted_only(order: atomic<Order>) -> i64 => ok_value(outcomes(order))
 
@@ -310,6 +323,11 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
+    assert eval watched_market(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        _,
+    ], market: [2.0, _, 2.2]) == [2.0, _, 2.2]
     assert eval until_refusal(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),

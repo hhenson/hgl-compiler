@@ -30,6 +30,16 @@ namespace {
 
 constexpr const char* selector_name = "hgl.capture_key";
 
+/// ERR-8.5: what the result designated as its part ended. A reference made of
+/// separate ones (EXPR-9) can name outside and local endpoints together, so
+/// each position has an entry of its own in `parts`.
+struct EndedEndpoint {
+    bool outside = false;
+    // Whether the endpoint held a value then. No designation is none.
+    bool valued = false;
+    std::vector<EndedEndpoint> parts;
+};
+
 struct Attempt {
     hgraph::DateTime ended_at{};
     // When the part last started with a sample of its inputs: a restart, or a
@@ -49,6 +59,8 @@ struct Attempt {
     // returned a designation, the part's reader of it and its holder here.
     std::optional<hgraph::TimeSeriesReference> designation;
     bool designated = false;
+    // The final designation, read while the part still owns its nodes.
+    EndedEndpoint end;
     std::optional<hgraph::NodePtr> reader;
     std::optional<hgraph::NodePtr> holder;
     std::optional<error> replacement;
@@ -100,6 +112,24 @@ struct Attempt {
     }
 };
 
+bool produced_inside(hgraph::NodeView producer, const void* graph_data);
+
+/// Read `reference` before the graph at `graph_data` stops.
+EndedEndpoint ended_endpoint(const hgraph::TimeSeriesReference& reference, const void* graph_data,
+                             hgraph::DateTime now) {
+    EndedEndpoint end;
+    if (reference.is_non_peered()) {
+        for (const auto& item : reference.items()) {
+            end.parts.push_back(ended_endpoint(item, graph_data, now));
+        }
+    } else if (reference.is_peered()) {
+        const auto target = reference.target_output().view(now);
+        end.outside = target.bound() && !produced_inside(target.owner_node(), graph_data);
+        end.valued = target.valid();
+    }
+    return end;
+}
+
 void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
     // ERR-8, ERR-17: context describes the original error, not the phase
     // raising it now. Keep the exception across every enclosing SDK catch.
@@ -135,7 +165,13 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         if (attempt.reader && attempt.holder) {
             const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
             const auto held = hgraph::NodeView{*attempt.holder}.output(now);
+            attempt.end = EndedEndpoint{};
             if (returned.valid()) {
+                // ERR-8.5: a withdrawal must clear the copy (END-4). Losing a
+                // local target at teardown must leave the copy intact.
+                const auto value = returned.value();
+                attempt.end = ended_endpoint(value.checked_as<hgraph::TimeSeriesReference>(),
+                                             part->view().data(), now);
                 if (returned.modified()) {
                     hgraph::forward_delta(held, returned);
                     attempt.designated = true;
@@ -174,12 +210,37 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
 
 constexpr const char* result_name = capture_result_name;
 
+/// ERR-8.5: bring `held` in step with `observed`, the endpoint of a part that
+/// ended as `end` says. One outside the part goes on. One of the part's own
+/// counts only in the `failing` pass, whose writes and withdrawals stand
+/// (ERR-8.1, END-4). After it, that endpoint is gone and `held` stays.
+void follow_ended(const hgraph::TSOutputView& held, const hgraph::TSInputView& observed,
+                  const EndedEndpoint& end, bool failing) {
+    if (!end.parts.empty()) {
+        for (std::size_t i = 0; i < end.parts.size(); ++i) {
+            follow_ended(held.indexed_child_at(i), observed.indexed_child_at(i), end.parts[i], failing);
+        }
+        return;
+    }
+    if (!end.outside && !failing) {
+        return;
+    }
+    if (observed.valid() ? observed.modified() : (end.outside || !end.valued)) {
+        keyed_detail::forward_map_entry(held, observed);
+    } else if (end.outside && keyed_detail::holds_dictionary(*observed.schema())) {
+        // SET-1: a map member can enter without publishing.
+        keyed_detail::forward_silent_keys(held, observed);
+    }
+}
+
 /// A switch withdraws its old result when the next branch is empty
 /// (CTRL-13). ERR-8 instead keeps each field until it has a replacement.
 /// Use the same whole-sample and subsequent delta operations as a map
 /// member, including dictionary key removal and window history.
 struct CaptureResult {
     bool following = false;
+    // A successor that fails before publishing leaves this observation intact.
+    EndedEndpoint end;
     // The part held a value as this started, which is still to be published.
     bool starting = false;
 
@@ -215,21 +276,19 @@ struct CaptureResult {
         const auto key = inputs.indexed_child_at(1);
         const auto selector = key.bound_output().owner_node();
         auto& attempt = Attempt::of(selector);
-        // Once the initial part has stopped, its host is never a source
-        // again, even when a later input wakes the old SDK boundary.
-        if (attempt.initial && attempt.ended && attempt.ended_at != now) {
-            return;
-        }
+        // A stopped host can still wake. Only the endpoint held outside
+        // the part can supply a change after its last cycle (ERR-8.5).
+        const bool stopped = attempt.ended && attempt.ended_at != now;
         const auto source = inputs.indexed_child_at(attempt.initial ? 0 : 2);
         const auto output = node.output(now);
         if (output.schema()->kind == hgraph::TSTypeKind::TS) {
-            if (source.valid() && source.modified()) {
+            if (!stopped && source.valid() && source.modified()) {
                 publish_error(output, source, key, now);
             }
             return;
         }
         const auto failure = source.indexed_child_at(1);
-        const bool failed = failure.valid() && failure.modified();
+        const bool failed = !stopped && failure.valid() && failure.modified();
         if (failed) {
             publish_error(output.indexed_child_at(1), failure, key, now);
         }
@@ -238,6 +297,22 @@ struct CaptureResult {
         }
         const auto value = source.indexed_child_at(0);
         const auto held = output.indexed_child_at(0);
+        // ERR-8.5, CTRL-13: after failure, follow the held endpoint
+        // until a successor publishes. Prefer the host's own sample when
+        // both routes tick, including in the cycle of the failure.
+        const bool waiting = !attempt.initial && !state.following;
+        const bool publishing = value.valid() && (starting || value.modified());
+        if (failed && (!waiting || publishing)) {
+            state.end = attempt.end;
+        }
+        if (stopped || (attempt.holder && (failed || waiting) && !publishing)) {
+            if (attempt.holder) {
+                const auto observed = inputs.indexed_child_at(inputs.schema()->field_count() - 2);
+                follow_ended(held, observed, state.end, failed && !waiting);
+            }
+            state.following = false;
+            return;
+        }
         if (value.valid() && !value.modified() && starting) {
             keyed_detail::publish_map_entry(held, value);
             state.following = true;
@@ -631,7 +706,7 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
                                      hgraph::WiringPortRef branch, const hgraph::Port<CaptureKey>& key,
                                      const hgraph::WiringPortRef* moved,
                                      const hgraph::TSValueTypeMetaData* output,
-                                     const hgraph::WiringPortRef* designation) {
+                                     const CaptureReferencePorts* references) {
     std::vector<hgraph::WiringPortRef> inputs{std::move(initial), key.erased(), std::move(branch)};
     auto& types = hgraph::TypeRegistry::instance();
     const auto* schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
@@ -641,22 +716,26 @@ hgraph::WiringPortRef capture_result(hgraph::Wiring& wiring, hgraph::WiringPortR
         schema = types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                      {"branch", inputs[2].schema}, {"keys", inputs[3].schema}});
     }
-    const std::size_t active = inputs.size();
-    if (designation) {
-        // Not read here: a `ref` input given `.value` finds its source
-        // through this one (`captured_designation`).
-        inputs.push_back(*designation);
+    if (references) {
+        // ERR-8.5: observe the endpoint in the enclosing graph. Keep the
+        // raw REF last for `ref` readers (captured_designation).
+        const auto* value = output->fields()[0].type;
+        inputs.push_back(hgraph::graph_wiring_detail::adapt_source_for_input(wiring, value, references->observed));
+        inputs.push_back(references->designation);
         schema = moved ? types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
                                              {"branch", inputs[2].schema}, {"keys", inputs[3].schema},
-                                             {"designation", inputs[4].schema}})
+                                             {"observed", value}, {"designation", inputs[5].schema}})
                        : types.un_named_tsb({{"initial", inputs[0].schema}, {"key", inputs[1].schema},
-                                             {"branch", inputs[2].schema}, {"designation", inputs[3].schema}});
+                                             {"branch", inputs[2].schema}, {"observed", value},
+                                             {"designation", inputs[4].schema}});
     }
+    const auto active = inputs.size() - (references ? 1 : 0);
     auto descriptor = cached_compute<CaptureResult>(result_name, schema, output, active);
     descriptor.callbacks.start = &CaptureResult::start;
+    auto builder = hgraph::NodeBuilder::from_descriptor(std::move(descriptor));
+    builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(schema, inputs));
     return hgraph::graph_wiring_detail::add_concrete_node(
-        wiring, typeid(CaptureResult), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)),
-        inputs, hgraph::Value{});
+        wiring, typeid(CaptureResult), std::move(builder), inputs, hgraph::Value{});
 }
 
 const hgraph::WiringInstance* capture_host(const hgraph::WiringInstance* result, bool successor) {
