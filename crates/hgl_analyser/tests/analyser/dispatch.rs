@@ -1059,3 +1059,31 @@ test both {
         [hgl_analyser::instance_set::GenericArg::Type(expected)]
     );
 }
+
+/// GEN-13, GEN-39g: an option past the text budget has no value. The call that
+/// gives it is still told from one whose option is not known, in either order.
+#[test]
+fn an_option_past_the_budget_is_not_an_unknown_one() {
+    let long = format!("quote{{first: \"{}\"}}(x)", "a".repeat((1 << 16) + 1));
+    let unknown = "relay(\"a\", x)";
+    for (left, right) in [(long.as_str(), unknown), (unknown, long.as_str())] {
+        let checked = module(&format!(
+            "abstract struct Item {{}}
+struct Leaf : Item {{}}
+const fn shown(const pattern: str) -> i64 {{
+    let text = format(pattern)
+    if text == \"none\" {{ return 0 }}
+    return 1
+}}
+dispatch quote{{const first: str = \"first\"}}(x: atomic<Item>) -> i64
+impl fn quote{{const first: str}}(x: atomic<Leaf>) -> i64 => shown(first)
+fn relay(const pattern: str, x: atomic<Item>) -> i64 => quote{{first: pattern}}(x)
+fn both(x: atomic<Item>) -> i64 => {left} + {right}
+test sum {{ assert eval both(x: [Leaf()]) == [2] }}
+"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|found| &*found.code).collect();
+        assert_eq!(codes, ["type/generic.instance_limit"]);
+        assert_eq!(checked.findings[0].primary, "both");
+    }
+}
