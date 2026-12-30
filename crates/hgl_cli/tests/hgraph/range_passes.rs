@@ -60,6 +60,29 @@ test passes_run {
 }
 "#;
 
+/// CTRL-16, EXPR-7 (#4491): past the pass limit the runtime guard keeps
+/// every read of the two-element list in bounds.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_guarded_index_runs_past_the_pass_limit() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("guarded-index");
+    let file = write(
+        &root,
+        "m.hgl",
+        include_str!("fixtures/collections/guarded_index.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("passed   executable  m::prefix\n"),
+        "{stdout}{stderr}"
+    );
+}
+
 /// CTRL-16, EXPR-7, EXPR-17, GEN-7j, FN-19: each pass composes the branch, the
 /// element, the instance and the pack entry that its value of the name selects.
 #[test]
