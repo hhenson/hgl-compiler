@@ -477,6 +477,9 @@ impl<'a> Writer<'a> {
         let program = self.lowered.program;
         let declared = &program.modules[module].declarations[declaration];
         let name = &declared.name;
+        if let Some(made) = self.format_call(lifted, name) {
+            return made;
+        }
         if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
             let selected = self.lowered.operations.get(module, declaration);
             if selected.is_some_and(|id| {

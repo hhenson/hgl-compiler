@@ -314,6 +314,9 @@ hgraph: partial
   descendants constructed in value and graph callbacks, specialized
   defaults and `expect` conditions in its selected definitions
   (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, TYPE-5, #2083, #4393, #4467).
+- Compares two `any?` constants that a compile-time argument leaves to the run by the
+  box's own equality. Declines it for each test or application that sees a declared
+  equality for `any` or `any?` (TYPE-8, GEN-8, TST-1, UNIT-14, #4510).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -1931,6 +1934,11 @@ hgraph: partial
 - A width or a precision has at most ten digits, zeros before it among them, as fmt reads it; one with more rejects with `format.specifier`.
 - Left: the alternate `#` form of an `f64` with neither a letter nor a precision, and width or precision combined with `?`. Where an `f` precision asks for more than 767 digits, counted from the first that is not zero, the text has too few of them, and so with `#` and `g` for a number below 1: fmt 12.1 makes 767 at most.
 
+hgl-rust: partial
+
+- The compiler reads each specifier with `hgl_value_rules` and gives the program a constant. A program parses no pattern. This holds for `i64`, `f64`, `bool`, `str`, `date`, `time`, `datetime` and `duration`.
+- Left: a width or a precision beside `?`, which is reported by name.
+
 ## FMT-5
 
 analyser: partial
@@ -1957,6 +1965,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine writes scalar, nullable, list and tuple text, quoting nested strings and preserving the singleton comma. Its civil datetime literal and concrete struct text are engine output only.
+- `format` in value code writes the default text of the FMT-4 types, and `null` for a `?` of one that is absent. Any other type is reported by name.
 - Generated composite conversions, sets, dictionaries and deltas remain to be implemented.
 
 ## FMT-6
@@ -1969,6 +1978,11 @@ hgraph: partial
 - A call with no arguments, no trigger and neither `sample` nor `require_valid` is all-scalar (FN-6): its constant text publishes once at graph start (FN-3).
 - A call with no arguments that gives `sample` or `require_valid` selects Core's start candidate. With a `sample` of 1, the default, the node writes once, as the graph starts, with that cycle's `{engine_time}`. With a larger one it writes nothing (FMT-8).
 - Left: `{engine_time}` in an all-scalar call with neither option nor trigger is declined by the C++ target, and the other argument types (#434). The lifted value candidate binds `null` for a nullable argument that is not valid and writes that value, rather than withholding text until the argument is valid as FMT-6 requires.
+
+hgl-rust: partial
+
+- A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns are equal (FN-3).
+- Left: Core's graph candidates, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, a `?` connection, and `{engine_time}`.
 
 ## FMT-7
 
