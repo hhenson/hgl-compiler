@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -68,6 +69,14 @@ struct InputRecord {
     bool active{false};
     /// The failure count for detecting skipped evaluations.
     std::uint64_t failures{failures_interrupting_evaluation()};
+};
+
+/// The state of a lifted call's node that asks what woke it (FN-11, TIME-3).
+struct InputRecords {
+    /// The cycle the node started in (CTRL-2).
+    hgraph::DateTime started{};
+    /// One for each input that the call runs without.
+    std::vector<InputRecord> of{};
 };
 
 /// Whether an active input lost its value in this evaluation (TIME-3,
@@ -196,3 +205,11 @@ class [[nodiscard]] Lending {
 };
 
 } // namespace hglrt
+
+template <>
+struct hgraph::scalar_descriptor<hglrt::InputRecords> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return TypeRegistry::instance().register_scalar<hglrt::InputRecords>("hglrt.input_records");
+    }
+};

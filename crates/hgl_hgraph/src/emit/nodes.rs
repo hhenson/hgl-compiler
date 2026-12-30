@@ -85,7 +85,7 @@ const START_TIME: &str = "start_time_";
 /// The `::hgraph::DateTime` hook parameter carrying the current cycle's
 /// evaluation time into `start()`, and into `eval()` for
 /// [`REF_START_PENDING`], to be kept in or compared with [`START_TIME`].
-const START_NOW: &str = "start_now_";
+pub(super) const START_NOW: &str = "start_now_";
 /// The `eval()` local, written by [`ref_start_designation`], that holds
 /// whether the node's start cycle has an active `ref` parameter's initial
 /// designation (TIME-3, TIME-10, FN-20). What woke the node (TIME-11), the
@@ -1094,13 +1094,15 @@ impl Emitter<'_> {
         // A growing list or dictionary can also stay valid through a resize
         // inside a row or entry.
         // Such an input needs a wake test even where it needs no loss record.
+        // So does the validity asked after it, also ahead of a handler that
+        // asks for its wake itself.
         // A node following a designation asked in `designation_prologue`.
-        let needs_wake = runs_unasked
-            && !designated.holds()
+        let runs_quiet = runs_unasked
             && (!context.loses.is_empty()
                 || waking
                     .iter()
                     .any(|&local| needs_wake_check(program, &physical.parameters[local].ty)));
+        let needs_wake = !designated.holds() && (runs_quiet || !vacant.is_empty());
         if !watched.is_empty() || needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));

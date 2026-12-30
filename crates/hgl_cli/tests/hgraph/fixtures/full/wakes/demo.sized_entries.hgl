@@ -1,5 +1,5 @@
 module demo.sized_entries
-# eval-run: compiler, 21 tests: how the runtime reads hgraph's added and removed keys, whose slots can hold only the size of a list (#4518)
+# eval-run: compiler, 23 tests: how the runtime reads hgraph's added and removed keys, whose slots can hold only the size of a list (#4518)
 
 # TYPE-16: a list can have a size and hold no value. hgraph keeps a slot for
 # it, and lists the key of that slot as added or removed.
@@ -292,6 +292,32 @@ test a_vacant_dictionary_is_not_read {
         {"a": [1]},
         delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(removed: {0,})}),
     ]) == [1, _]
+}
+
+# TIME-3, FN-11: a key with only a size runs neither while "a" holds a value.
+# The loss of an input with a default runs the call.
+fn asked_wake(book: dict<str, Sides>) -> bool { when valid(book) && modified(book) { return true } }
+test a_handler_that_asks_for_its_wake {
+    assert eval asked_wake(book: [
+        {"a": Sides(bid: [], ask: [10])},
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))}),
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: delta<list<i64>>(updated: {0: 1}))}),
+    ]) == [true, _, true]
+}
+const fn row_count_by(rows: dict<str, list<i64>>, by: i64 = 5) -> i64 => len(rows) * by
+fn lent(step: i64) -> i64 {
+    inject out
+    when {
+        if step == 0 { return 2 }
+        invalidate(out)
+    }
+}
+fn lifted_count_by(rows: dict<str, list<i64>>, step: i64) -> i64 => row_count_by(rows, lent(step))
+test a_lifted_call_runs_for_a_wake {
+    let sized = delta<dict<str, list<i64>>>(updated: {"b": delta<list<i64>>(size_modified: 2)})
+    let filled = delta<dict<str, list<i64>>>(updated: {"c": delta<list<i64>>(updated: {0: 3})})
+    assert eval lifted_count(rows: [{"a": [1]}, sized, filled]) == [1, _, 2]
+    assert eval lifted_count_by(rows: [{"a": [1]}, sized, _, filled], step: [0, _, 1, _]) == [2, _, 5, 10]
 }
 
 # TIME-3: a row or a key that the cycle did not write has no part in the wake,

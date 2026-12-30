@@ -74,8 +74,13 @@ bool holds_value(const hgraph::TSDataView& data) {
                 return true;
             }
         }
-        for (const auto& entry : entries.values()) {
-            if (holds_value(entry)) {
+        // Then each other one. The slots come in the same order here and above.
+        auto asked = entries.next_modified_slot();
+        const auto capacity = entries.slot_capacity();
+        for (std::size_t slot = 0; slot < capacity; ++slot) {
+            if (slot == asked) {
+                asked = entries.next_modified_slot(slot);
+            } else if (entries.slot_live(slot) && holds_value(entries.at_slot(slot))) {
                 return true;
             }
         }
