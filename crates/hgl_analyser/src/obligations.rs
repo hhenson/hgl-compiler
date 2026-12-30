@@ -40,7 +40,7 @@ use hgl_diagnostics::Location;
 
 use crate::Program;
 use crate::body::{OwnerId, Slot};
-use crate::instance::InstanceInputs;
+use crate::instance::{InstanceInputs, never_nullable};
 use crate::types::{Argument, Signature};
 
 pub use crate::program_tables::{Entry, Need, Obligation};
@@ -75,6 +75,14 @@ impl Obligation {
             Need::Functions => given.functions,
             Need::NoResult => given.generics.contains(&Argument::NoResult),
             Need::Signal => crate::signals::binds_signal(given.generics, given.inputs.type_packs),
+            Need::Omission => given.generics.iter().any(
+                |argument| matches!(argument, Argument::Type(ty) if never_nullable(program, ty)),
+            ) || given
+                .inputs
+                .type_packs
+                .iter()
+                .flat_map(|pack| &pack.types)
+                .any(|ty| never_nullable(program, ty)),
             Need::PackEntries => given.pack_entries,
             Need::Constants => !given.inputs.constants.is_empty(),
             Need::Generics => !given.generics.is_empty(),
@@ -128,6 +136,23 @@ impl Program {
             .of(declaration)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Whether `declaration` leaves its instances a use that its admission
+    /// deferred, or a part of an `expect` line that only an instance
+    /// settles (FN-20): each instance is then read, and says what it finds.
+    pub(crate) fn leaves_uses(&self, (module, declaration): (usize, usize)) -> bool {
+        let unit = &self.modules[module];
+        let owner = unit.declarations[declaration].typing_owner();
+        !self.deferred_in(owner).is_empty()
+            || unit
+                .expectations
+                .get(declaration)
+                .is_some_and(|lines| !lines.lines.is_empty())
+                && self
+                    .obligations((module, declaration))
+                    .iter()
+                    .any(|obligation| obligation.need == Need::Lines)
     }
 
     /// [`Program::obligations`], read from the typed declaration.
@@ -216,6 +241,44 @@ impl Program {
             Entry::ValueCheck,
             Need::Generics,
         );
+        if generic {
+            let left = line_entries(self, key);
+            found.extend(left.into_iter().map(|entry| Obligation {
+                origin: (owner, None),
+                entry,
+                at,
+                need: Need::Lines,
+            }));
+        }
         found
     }
+}
+
+/// What the `expect` lines of a generic `declaration` leave to its
+/// instances beside the calls each selects (FN-20): I5, an index a
+/// generic argument decides (GEN-21); and I8, a check that reads a
+/// constant one gives, a `switch` label (CTRL-6) or a pattern (FMT-3),
+/// or whether the declaration's failure is an `error`. A pack's entries
+/// are read by the forwarding walk (FN-19).
+fn line_entries(program: &Program, (module, declaration): (usize, usize)) -> Vec<Entry> {
+    let key = (module, declaration);
+    let Some(lines) = program.modules[module]
+        .expectations
+        .get(declaration)
+        .filter(|lines| !lines.lines.is_empty())
+    else {
+        return Vec::new();
+    };
+    let lines = lines.as_body();
+    let mut found = Vec::new();
+    if crate::values::has_dependent_index(program, key, &lines) {
+        found.push(Entry::ConstantIndex);
+    }
+    if crate::values::has_generic_value_label(&lines)
+        || crate::formatting::has_dependent_lines(program, key, &lines)
+        || crate::values::has_dependent_failure(program, key)
+    {
+        found.push(Entry::ValueCheck);
+    }
+    found
 }

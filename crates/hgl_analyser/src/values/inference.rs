@@ -483,13 +483,13 @@ impl<'a> Typer<'a> {
             let pattern = callable_value_pattern(self.env.program, signature, index);
             let expected = pattern.as_ref().filter(|ty| !names_parameter(ty));
             self.remember_type_queries_in(&value);
-            let mut read = self.source_constant(&value, expected);
+            let mut read = self.computed_constant(&value, expected);
             if expected.is_none()
                 && pattern
                     .as_ref()
                     .is_some_and(|ty| inferred_value_place(signature, index, ty))
                 && self
-                    .typed_value(value.view(), None)
+                    .computed_value(value.view(), None)
                     .is_ok_and(|read| read.evaluation_failed())
             {
                 read = Ok(ConstantValue::Unevaluated);
@@ -504,6 +504,48 @@ impl<'a> Typer<'a> {
             named.push((index, value));
         }
         named
+    }
+
+    /// CTRL-10, EXPR-2: whether `node`, which value functions or an `if`
+    /// compute (UNIT-13) and a call writes for the generic value parameter
+    /// `slot` of `signature`, is a value of its type as an ordinary
+    /// expression is: the constant reader reads only what is evaluated.
+    /// What is wrong is reported. One whose place names another parameter, or
+    /// is a struct's, is read when that is known ([`Self::generic_values`]).
+    /// Where nothing gives the parameter a type, the expression has its own.
+    fn computed_argument_fits(
+        &mut self,
+        node: Written<'_>,
+        constant: &Constant,
+        (signature, slot): (&Signature, usize),
+    ) -> bool {
+        if matches!(
+            constant.value,
+            ConstantValue::Unknown | ConstantValue::Unevaluated
+        ) {
+            return true;
+        }
+        // GEN-13: a parameter written without a type, which nothing in the
+        // signature places, says none.
+        let ty = callable_value_pattern(self.env.program, signature, slot).unwrap_or(Type::Unknown);
+        if names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
+            return true;
+        }
+        let ty = if whole(&ty) { ty } else { Type::Unknown };
+        let node = node.retain();
+        if !matches!(
+            self.source_constant(&node, Some(&ty)),
+            Err(Fault::NotConstant)
+        ) {
+            return true;
+        }
+        let reported = self.results.diagnostics.len();
+        let value = self.read_source(&node, Some(&ty));
+        if ty != Type::Unknown {
+            let name = &signature.generics[slot].name;
+            self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
+        }
+        self.results.diagnostics.len() == reported
     }
 
     /// GEN-8, GEN-13a: retain sources whose expected types need call checking.
@@ -695,18 +737,19 @@ impl<'a> Typer<'a> {
             }
             // Store the constant in its fitted type (EXPR-5).
             if whole(&expected) {
-                let value = if inferred_value_place(signature, *index, pattern)
-                    && self.results.diagnostics.len() == reported
-                {
-                    self.resolve_deferred_constant(
-                        node.at(),
-                        Some(node.view()),
-                        Some(&expected),
-                        Some(&place),
-                    )
-                } else {
-                    self.source_constant(node, Some(&expected))
-                        .unwrap_or(ConstantValue::Unknown)
+                let value = match self.computed_constant(node, Some(&expected)) {
+                    Ok(value) if crate::constant::worked_out(&value) => value,
+                    _ if inferred_value_place(signature, *index, pattern)
+                        && self.results.diagnostics.len() == reported =>
+                    {
+                        self.resolve_deferred_constant(
+                            node.at(),
+                            Some(node.view()),
+                            Some(&expected),
+                            Some(&place),
+                        )
+                    }
+                    read => read.unwrap_or(ConstantValue::Unknown),
                 };
                 found[*index] = Some(Argument::Constant(Constant {
                     text: constant_text(node),
@@ -739,6 +782,7 @@ impl<'a> Typer<'a> {
                 crate::constant::binary_type(*operator, infer(left).as_ref(), infer(right).as_ref())
             }
             ConstantValue::RangeLength(..) => Some(Type::Scalar(Scalar::I64)),
+            ConstantValue::Choice(parts) => infer(&parts[1]),
             ConstantValue::Constructed { of, .. } => {
                 Some(crate::constant::enum_type(self.env.program, of.declared))
             }
@@ -1790,6 +1834,12 @@ impl<'a> Typer<'a> {
                             let report = why.report(*at, &format!("`{}`", generic.name));
                             self.results.diagnostics.emit(report);
                         }
+                        if let Argument::Constant(constant) = argument
+                            && let Some(node) = sources[position]
+                        {
+                            let slot = (signature, slots[position]);
+                            faulty |= !self.computed_argument_fits(node, constant, slot);
+                        }
                         found[position] = Some(match argument {
                             Argument::Type(ty) => {
                                 let ty = self.resolve_deferred_in_type(*at, ty);
@@ -1853,7 +1903,7 @@ impl<'a> Typer<'a> {
             && self.may_reread()
         {
             let typed = Slot {
-                ty: trace_input_type(ty.clone()),
+                ty: trace_input_type(self.env.program, ty.clone()),
                 ..*slot
             };
             self.take_back(mark, false);

@@ -939,6 +939,33 @@ fn a_candidate_of_a_length_the_operator_refuses_is_outside_its_requires() {
     assert!(written(2).findings.is_empty(), "{}", written(2).report);
 }
 
+/// GEN-6b, GEN-7g, GEN-16c, TYPE-9, TYPE-16: neither widening an entire
+/// container nor normalizing a nested wrapper determines its type parameter.
+#[test]
+fn no_arrow_defers_a_widened_or_normalized_input() {
+    let checked = module(
+        "struct Quote { price: i64 }
+struct Box<X> { value: X }
+operator label_of<V>(items: list<V>) -> tuple<V, i64>
+impl const fn label_of(items: any) -> tuple<any, i64> => (items, 0)
+const fn label<T>(v: list<T>) -> tuple<any, i64>
+    requires label_of(list<T>) => label_of(v)
+operator unpack<V>(b: Box<delta<V>>) -> V
+impl const fn unpack(b: Box<delta<set<i64>>>) -> delta<set<i64>> => b.value
+const fn change<T>(b: Box<delta<T>>) -> delta<set<i64>>
+    requires unpack(Box<delta<T>>) => unpack(b)
+operator changes<V>(b: Box<delta<V>>) -> list<V>
+impl const fn changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator checked_changes<V>(b: Box<delta<V>>) -> result<list<V>, error>
+impl const fn checked_changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator unwrap_item<V>(xs: list<atomic<V>>) -> V
+impl fn unwrap_item(xs: list<atomic<Quote>>) -> Quote => Quote(price: 1)
+fn item<T>(xs: list<atomic<T>>) -> Quote
+    requires unwrap_item(list<atomic<T>>) => unwrap_item(xs)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// GEN-3 and GEN-8: an undecidable reflected requirement must not hide
 /// the result parameter the call leaves unresolved.
 #[test]

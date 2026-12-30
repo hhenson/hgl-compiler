@@ -6557,8 +6557,8 @@ fn a_candidates_condition_the_body_states_holds() {
 #[test]
 fn a_second_application_not_told_for_a_constant_makes_no_instance() {
     let gate = concat!(
-        "const fn two() -> f64 => 2.0\n",
-        "const C: f64 = two()\n",
+        "const fn two<T>(x: T) -> T => x\n",
+        "const C: f64 = two(2.0)\n",
         "struct Gate<T, const N: f64> requires T != i64 && N != C { value: delta<T>? }\n",
     );
     for (annotations, expected) in [
