@@ -1840,16 +1840,16 @@ pub struct FieldAgreement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackPositions {
     /// The types written out.
-    written: usize,
+    fixed: usize,
     /// Each pack passed on, and how many times.
     passed_on: Vec<(Location, usize)>,
 }
 
 impl PackPositions {
-    /// `written` types and no pack passed on.
-    pub fn known(written: usize) -> Self {
+    /// `fixed` types and no pack passed on.
+    pub fn known(fixed: usize) -> Self {
         Self {
-            written,
+            fixed,
             passed_on: Vec::new(),
         }
     }
@@ -1861,7 +1861,7 @@ impl PackPositions {
         for ty in types {
             match ty {
                 Type::Expansion { pack, .. } => positions.pass_on(*pack, 1),
-                _ => positions.written += 1,
+                _ => positions.fixed += 1,
             }
         }
         positions
@@ -1877,7 +1877,7 @@ impl PackPositions {
     /// The one pack passed on, once, and how many types are written out.
     pub fn single(&self) -> Option<(Location, usize)> {
         match self.passed_on[..] {
-            [(pack, 1)] => Some((pack, self.written)),
+            [(pack, 1)] => Some((pack, self.fixed)),
             _ => None,
         }
     }
@@ -1889,14 +1889,14 @@ impl PackPositions {
 
     /// These with what `taken` says of each pack passed on in its place.
     pub fn placed(&self, taken: &dyn Fn(Location) -> Option<Self>) -> Self {
-        let mut placed = Self::known(self.written);
+        let mut placed = Self::known(self.fixed);
         for &(pack, times) in &self.passed_on {
             let Some(given) = taken(pack) else {
                 placed.pass_on(pack, times);
                 continue;
             };
-            let written = given.written.saturating_mul(times);
-            placed.written = placed.written.saturating_add(written);
+            let fixed = given.fixed.saturating_mul(times);
+            placed.fixed = placed.fixed.saturating_add(fixed);
             for (source, each) in given.passed_on {
                 placed.pass_on(source, each.saturating_mul(times));
             }
@@ -1910,7 +1910,7 @@ impl PackPositions {
             ConstantValue::Str(_) => Some(false),
             ConstantValue::Int(position) => match usize::try_from(*position) {
                 Err(_) => Some(false),
-                Ok(position) if position < self.written => Some(true),
+                Ok(position) if position < self.fixed => Some(true),
                 Ok(_) => self.passed_on.is_empty().then_some(false),
             },
             _ => None,

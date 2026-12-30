@@ -956,7 +956,7 @@ fn a_size_waits_for_a_pack_passed_on_past_the_structs_own() {
         format!(
             "const FIRST: i64 = 0\n\
              const WIDTHS: dict<bool, i64> = {{true: {present}, false: {absent}}}\n\
-             struct First<A, ...Ps> {{ items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }}\n\
+             struct First<A, ...Ps> requires A != bool {{ items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }}\n\
              const fn held<...Us{{2}}>(x: First<...Us>) -> i64 => 1\n\
              const fn made<...Us{{2}}>(xs: tuple<...Us>) -> First<...Us>? => null\n\
              const fn two() -> i64 => if made((1, 2)) == null {{ 0 }} else {{ 1 }}\n"
@@ -969,7 +969,7 @@ fn a_size_waits_for_a_pack_passed_on_past_the_structs_own() {
     let summary = checked.summary();
     assert!(
         matches!(summary.as_slice(), [found]
-            if found.starts_with("m.hgl:6:") && found.ends_with("type/list.size TYPE-10")),
+            if found.starts_with("m.hgl:7:") && found.ends_with("type/list.size TYPE-10")),
         "{}",
         checked.report
     );
@@ -1001,9 +1001,9 @@ fn an_inherited_size_can_test_for_a_key_of_its_parents_pack() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:14:11 type/list.size TYPE-10",
-            "m.hgl:15:12 type/list.size TYPE-10",
-            "m.hgl:16:13 type/list.size TYPE-10",
+            "m.hgl:15:11 type/list.size TYPE-10",
+            "m.hgl:16:12 type/list.size TYPE-10",
+            "m.hgl:17:13 type/list.size TYPE-10",
         ],
         "{}",
         checked.report
@@ -1035,7 +1035,7 @@ fn a_settled_pack_selects_a_size_beside_an_open_one() {
         let summary = checked.summary();
         assert!(
             matches!(summary.as_slice(), [found]
-                if found.starts_with("m.hgl:6:") && found.ends_with("type/list.size TYPE-10")),
+                if found.starts_with("m.hgl:7:") && found.ends_with("type/list.size TYPE-10")),
             "{name}{}",
             checked.report
         );
