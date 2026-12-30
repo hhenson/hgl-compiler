@@ -1970,6 +1970,19 @@ impl Emitter<'_> {
                 .is_some_and(|context| context.marks_invalidation)
     }
 
+    /// TIME-7: only the runtime knows whether the child has a delta to admit.
+    pub(super) fn pass_on(&self, view: &str, at: &str) -> String {
+        let mark = if self.marks_invalidation() {
+            format!(", &{INVALIDATED}")
+        } else {
+            String::new()
+        };
+        format!(
+            "::{}::pass_on({OUT}, {view}, {at}{mark});",
+            runtime::NAMESPACE
+        )
+    }
+
     /// `value`, about to be published to `view`, `out` or a part of it: where
     /// the evaluation has invalidated `out`, one that gives it a value fails
     /// before it publishes (`value.write_after_invalidate`, TIME-7).
