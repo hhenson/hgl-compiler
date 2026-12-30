@@ -300,7 +300,7 @@ struct impl_
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_, n_hgl)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hglrt::branch_boundary(::hgraph::boundary_of<branch_01_>(), shaped_), ::hglrt::deferred_composer([origins_ = ::hglrt::Calls::inputs(inputs_, false), shapes_ = shaped_.shapes, configuration_00_ = n_hgl](::hgraph::Wiring& live_) mutable { ::hglrt::Calls calls_(origins_); return ::hglrt::compile_deferred_branch<branch_01_>("demo.control:if on line 322:branch 1", live_, shapes_, configuration_00_); }), "demo.control:if on line 322:branch 1"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_, n_hgl)});
             ::hglrt::if_sink_(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_));
         }
     };

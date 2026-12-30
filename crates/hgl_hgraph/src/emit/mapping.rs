@@ -25,8 +25,8 @@ impl Emitter<'_> {
         printer: &mut Printer,
         map: &KeyedMap,
     ) -> String {
-        // TIME-9a.1: "what core's `map` gives a child graph" is composed as a
-        // key comes, and has no way yet to say what its entry was given.
+        // TIME-9a.1: one child graph serves every key, and has no way yet to
+        // say what each entry was given.
         if (map.inputs.iter()).any(|input| self.keeps_given(&input.ty))
             || (map.gives.iter()).any(|output| self.keeps_given(output.ty(&scope.body.locals)))
         {
@@ -154,7 +154,7 @@ impl Emitter<'_> {
                         // from the same stable dictionary for each split.
                         if split_refs.contains(&position) {
                             // FN-16, END-10: preserve the original entry's
-                            // designation across the deferred child boundary.
+                            // designation across the child boundary.
                             input_ports
                                 .push(format!("::hglrt::map_split_references({WIRING}, {port})"));
                             runtime_parameters.push(format!(
@@ -333,33 +333,22 @@ impl Emitter<'_> {
                 ));
             }
         }
-        // FN-9, MAP-7: a member may compose a different graph on each
-        // activation. Preserve direct dictionary pass-through where the
-        // result needs neither independent withdrawal nor widening.
-        let signature = names::string(&format!(
-            "{}:map on line {}:{name}",
-            self.program.modules[self.module].path,
-            self.line_of(map.at)
-        ));
+        // FN-3, FN-9, MAP-7: the child is wired once, here, whether or not a
+        // member is ever made. Each member starts from that wiring.
         let origins = format!(
             "::hglrt::Calls::inputs(::std::array<::hgraph::WiringPortRef, {}>{{{}}}, {}, {name}split_)",
             origins.len(),
             origins.join(", "),
             key_policy == "First"
         );
-        let compose = super::control::composer(
-            &child,
-            &signature,
-            &origins,
-            None,
-            scalars.into_iter(),
-            &holds,
-        );
-        let preserve = !own_terminal;
+        let compiled = [WIRING.to_string(), origins]
+            .into_iter()
+            .chain(scalars)
+            .collect::<Vec<_>>()
+            .join(", ");
         scope.before.push(format!(
             "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\
-             constexpr ::std::array<::std::size_t, {}> {name}split_{{{}}};\n\
-             auto {name}boundary_ = ::hgraph::boundary_of<{child}>(); {name}boundary_.preserve_terminal = {preserve};",
+             constexpr ::std::array<::std::size_t, {}> {name}split_{{{}}};",
             input_ports.len(),
             input_ports.join(", "),
             split.len(),
@@ -370,7 +359,7 @@ impl Emitter<'_> {
                 .join(", "),
         ));
         let arguments = format!(
-            "{WIRING}, {name}inputs_, {name}split_, ::hgraph::DeferredSubGraph{{::std::move({name}boundary_), {compose}, {signature}}}, \
+            "{WIRING}, {name}inputs_, {name}split_, ::hglrt::compile_child<{child}>({compiled}), \
              ::hgraph::MapKeyArg::{key_policy}, {keys}"
         );
         let Some(result) = result else {

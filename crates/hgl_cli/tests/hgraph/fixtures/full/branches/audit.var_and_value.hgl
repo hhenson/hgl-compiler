@@ -11,8 +11,8 @@ fn choose(open: bool, value: i64) -> i64 {
 }
 test both { assert eval choose([true, false, true], [1, 2, 3]) == [1102, 202, 1304] }
 
-# CTRL-3, CTRL-14, FN-9: the omitted arm forwards the outer port while
-# the expression stays silent. Store work runs exactly once per activation.
+# CTRL-3, CTRL-14, FN-3: the omitted arm forwards the outer port while
+# the expression stays silent. The arm's store work runs once, before the run.
 fn activation(open: bool, input: i64, const watch_value: bool) -> i64 {
     inject global_state
     put(global_state, "visits", 0)
@@ -29,7 +29,7 @@ fn activation(open: bool, input: i64, const watch_value: bool) -> i64 {
 
 test silent_value_and_live_binding {
     assert eval activation([false, true, _, false, true], [1, 2, 3, 4, 5], true) == [_, 12, 13, _, 15]
-    assert eval activation([false, true, _, false, true], [1, 2, 3, 4, 5], false) == [1, 3, 4, 4, 7]
+    assert eval activation([false, true, _, false, true], [1, 2, 3, 4, 5], false) == [1, 3, 4, 4, 6]
 }
 
 # CTRL-4, FN-9: changing the selected child changes the size binding.

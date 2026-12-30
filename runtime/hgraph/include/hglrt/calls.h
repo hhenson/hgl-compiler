@@ -57,8 +57,8 @@ hgraph::WiringPortRef add(hgraph::Wiring& wiring, const Arguments&... arguments)
 
 using PortRef = hgraph::WiringPortRef;
 
-// Resolve the producer while its wiring is alive. A deferred composer only
-// keeps numbers, including all ordered selections through enclosing children.
+// Resolve the producer in the parent wiring. Children keep only numbers,
+// including all ordered selections through enclosing children.
 struct Endpoint {
     std::size_t producer{};
     std::size_t output{};

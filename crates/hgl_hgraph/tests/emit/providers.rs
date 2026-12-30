@@ -1298,10 +1298,12 @@ fn a_call_is_of_the_providers_function() {
     );
     assert!(unit.contains(&included), "{unit}");
     assert!(output.files.iter().all(|file| !file.path.contains("prov-")));
-    let call = "::hgl_native::demo_hgl::words_hgl::n_::trim_hgl(";
-    assert!(unit.matches(call).count() >= 2, "{unit}");
+    // FN-3: wiring that repeats a statement calls it once.
+    let function = "::hgl_native::demo_hgl::words_hgl::n_::trim_hgl";
+    let call = format!("::hglrt::provided<&{function}>(");
+    assert!(unit.matches(&call).count() >= 2, "{unit}");
     assert!(file(&native.check).contains(&included));
-    assert!(file(&native.check).contains(&format!("= &{};\n", call.trim_end_matches('('))));
+    assert!(file(&native.check).contains(&format!("= &{function};\n")));
     let linked: Vec<_> = output
         .executables
         .iter()
@@ -2005,9 +2007,9 @@ fn a_program_names_the_providers_type() {
     }
     let unit = file("modules/mod-demo-wires.cpp");
     for part in [
-        "::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl(one_hgl, ",
-        "::hgl::demo_hgl::wires_hgl::m_::wire_hgl(",
-        "::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl(one_hgl)",
+        "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl>(one_hgl, ",
+        "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::wire_hgl>(",
+        "::hglrt::provided<&::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl>(one_hgl)",
         "the native function `demo.wires::wire` gives no value",
     ] {
         assert!(unit.contains(part), "{part} in {unit}");
@@ -2121,7 +2123,7 @@ fn a_property_that_may_fail_is_read_in_order() {
     };
     for (name, property) in [("alone", "side"), ("inside", "side"), ("field", "peer")] {
         let body = body(name);
-        let read = body.find(&format!("::p_::Wire_hgl::{property}_hgl(w_hgl, "));
+        let read = body.find(&format!("::p_::Wire_hgl::{property}_hgl>(w_hgl, "));
         let item = body.find("::hglrt::item(");
         assert!(read.is_some() && read < item, "{body}");
         assert!(body.contains(" argument_00_ = "), "{body}");
@@ -2160,7 +2162,7 @@ fn a_property_that_is_a_key_is_held_before_the_value() {
         let start = start.unwrap_or_else(|| panic!("{name} in {text}"));
         let body = &text[start..start + text[start..].find("\n}\n").expect("the body ends")];
         let key = body.find("key_00_ = ").expect("the key is held");
-        let read = body.find("::p_::Wire_hgl::side_hgl(w_hgl, ");
+        let read = body.find("::p_::Wire_hgl::side_hgl>(w_hgl, ");
         let value = body.find("::hglrt::floordiv__i64_i64");
         assert!(Some(key) < read && read < value, "{body}");
         assert!(body.contains("(d_hgl, key_00_, [] {"), "{body}");

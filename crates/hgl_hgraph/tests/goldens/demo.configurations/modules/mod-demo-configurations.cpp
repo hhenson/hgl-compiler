@@ -993,7 +993,7 @@ namespace w_
 // const not_a_number: f64 (UNIT-13), module demo.configurations, line 187
 const ::hgraph::Float& not_a_number_hgl()
 {
-    static const ::hgraph::Float value_ = ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(0.0, 0.0);
+    static const ::hgraph::Float value_ = ::hglrt::module_constant([&]() -> ::hgraph::Float { return ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(0.0, 0.0); });
     return value_;
 }
 

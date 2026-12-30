@@ -75,6 +75,11 @@ pub struct Block {
     pub from: Option<Operand>,
     /// The connection it gives.
     pub gives: Option<Output>,
+    /// Set where the block is one of several copies of what follows a
+    /// selection, to the mark of that selection
+    /// ([`Selection::shared`](crate::selection::Selection::shared)). Its
+    /// ordinary work is the same in each and is done once (FN-3, CTRL-5).
+    pub shared: Option<Location>,
 }
 
 /// `statement`, an `if`, a `switch` or a block over ordinary values, as the
@@ -152,6 +157,7 @@ pub(crate) fn statement(
             body: statement::run(site, &alternative_statements(Some(block)), in_value).0,
             from: None,
             gives: None,
+            shared: crate::selection::shared_block(statement),
         })),
         _ => None,
     }
@@ -274,6 +280,7 @@ impl Builder<'_, '_> {
                     body,
                     from: Some(from),
                     gives: Some(gives),
+                    shared: None,
                 })
             },
             value,

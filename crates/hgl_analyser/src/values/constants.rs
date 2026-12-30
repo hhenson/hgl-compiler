@@ -1397,6 +1397,47 @@ pub(super) fn enum_argument_error(name: &str, ty: &Type, at: Location) -> Diagno
 /// The expression that reads a constant supplied to a generic value parameter.
 #[ext(ConstantExpressions)]
 impl Program {
+    /// OPS-2, ERR-12: reconstruct a box read at its own type before
+    /// comparison or conversion to a forwarded parameter's type.
+    pub(crate) fn box_operand(&self, value: &ConstantValue, at: Location) -> Option<Expr> {
+        let (required, source) = match value {
+            ConstantValue::BoxRead(required, source) => (*required, source.as_ref()),
+            _ => (false, value),
+        };
+        let mut ty = Type::Scalar(Scalar::Any);
+        if !required {
+            ty = Type::Nullable(Box::new(ty));
+        }
+        Some(Expr {
+            kind: self.constant(source, &ty, at)?,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        })
+    }
+
+    /// TYPE-14: lift a named nullable before deciding whether the
+    /// destination also requires a null read (ERR-12).
+    pub(crate) fn lifted_box(
+        &self,
+        payload: &Type,
+        value: &ConstantValue,
+        at: Location,
+    ) -> Option<Expr> {
+        let source = self.declared_constant(value, at)?;
+        if !matches!(&source.ty, Type::Nullable(inner) if **inner == *payload) {
+            return None;
+        }
+        Some(Expr {
+            kind: ExprKind::NullableValue(Box::new(source)),
+            ty: Type::Nullable(Box::new(Type::Scalar(Scalar::Any))),
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        })
+    }
+
     /// A constant a generic value parameter is given, `value` of type
     /// `ty`, as the expression that reads it, written at `at`: `None`
     /// for one whose value is not held. A list, string set and tuple
@@ -1415,6 +1456,8 @@ impl Program {
             | ConstantValue::Field(..)
             | ConstantValue::Entry(..)
             | ConstantValue::Octets { .. } => Some(self.declared_constant(value, at)?),
+            ConstantValue::BoxRead(..) => Some(self.box_operand(value, at)?),
+            ConstantValue::Boxed(payload, value, true) => self.lifted_box(payload, value, at),
             _ => None,
         };
         if let Type::Nullable(payload) = ty {
@@ -1440,13 +1483,18 @@ impl Program {
             return Some(ExprKind::NullableValue(Box::new(inner)));
         }
         if let Some(read) = read {
+            // ERR-12: a call can supply a present or absent optional box.
+            if *ty == Type::Scalar(Scalar::Any)
+                && matches!(&read.ty, Type::Nullable(inner) if **inner == *ty)
+            {
+                return Some(ExprKind::NullRead {
+                    value: Box::new(read),
+                    raise: crate::hir::Raise::Execution,
+                    code: crate::hir::NULL_READ_CODE,
+                });
+            }
             return (read.ty == *ty).then_some(read.kind);
         }
-        let of = ty;
-        // A constant under `any`, an element of a `list<any>`, says its
-        // own type: a member its enum, and a list's or a tuple's
-        // elements are each an `any` in turn.
-        let any = matches!(of, Type::Scalar(Scalar::Any));
         let element = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
             Some(Expr {
                 kind: self.constant(value, ty, at)?,
@@ -1457,20 +1505,30 @@ impl Program {
             })
         };
         match value {
+            ConstantValue::Binary(..) if *ty == Type::Scalar(Scalar::Bool) => {
+                let (operator, left, right) = value.boxed_comparison(self)?;
+                Some(ExprKind::Binary {
+                    operator,
+                    left: Box::new(self.box_operand(left, at)?),
+                    right: Box::new(self.box_operand(right, at)?),
+                    test_candidates: None,
+                })
+            }
+            // TYPE-8, GEN-5k: reconstruct the typed payload before boxing
+            // it. In particular a nullable needs its own NullableValue.
+            ConstantValue::Boxed(payload, value, _) if *ty == Type::Scalar(Scalar::Any) => {
+                Some(ExprKind::Widen(Box::new(element(value, payload)?)))
+            }
             // TYPE-7: a member is known by its name, and the enum is
             // the parameter's type.
             ConstantValue::Member(named) => {
-                let (module, declaration) = match of {
-                    Type::Named {
-                        module,
-                        declaration,
-                        ..
-                    } => (module, declaration),
-                    _ if any => {
-                        let (module, declaration) = &named.of.as_ref()?.declared;
-                        (module, declaration)
-                    }
-                    _ => return None,
+                let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = ty
+                else {
+                    return None;
                 };
                 let Some(Detail::Enum(read)) = self.modules.get(*module)?.details.get(*declaration)
                 else {
@@ -1487,10 +1545,8 @@ impl Program {
                 })
             }
             ConstantValue::List(values) => {
-                let of = match of {
-                    Type::List { element, .. } => element.as_ref(),
-                    _ if any => of,
-                    _ => return None,
+                let Type::List { element: of, .. } = ty else {
+                    return None;
                 };
                 values
                     .iter()
@@ -1499,17 +1555,11 @@ impl Program {
                     .map(ExprKind::Sequence)
             }
             ConstantValue::StringSet(_) | ConstantValue::Set(_, _) | ConstantValue::Dict(_, _) => {
-                self.keyed_constant(value, of, at)
+                self.keyed_constant(value, ty, at)
             }
             ConstantValue::Tuple(values) => {
-                let anys;
-                let elements = match of {
-                    Type::Tuple(elements) => elements,
-                    _ if any => {
-                        anys = vec![of.clone(); values.len()];
-                        &anys
-                    }
-                    _ => return None,
+                let Type::Tuple(elements) = ty else {
+                    return None;
                 };
                 if elements.len() != values.len() {
                     return None;
@@ -1559,6 +1609,7 @@ impl Program {
                 module,
                 declaration,
                 offset_left_out: false,
+                ..
             } => {
                 let Detail::Constant(ty) = self.modules.get(*module)?.details.get(*declaration)?
                 else {
@@ -1573,7 +1624,7 @@ impl Program {
                     ty.clone(),
                 )
             }
-            ConstantValue::Field(of, name) => {
+            ConstantValue::Field(of, name, _) => {
                 let base = self.declared_constant(of, at)?;
                 // TYPE-2: a property of a date that a call computes.
                 if let Type::Scalar(scalar) = base.ty {
@@ -1606,8 +1657,9 @@ impl Program {
             }
             // EXPR-7: the value it is read from is not worked out, so an
             // index outside it fails where the read is evaluated.
-            ConstantValue::Entry(of, key) => {
-                let base = self.declared_constant(of, at)?;
+            ConstantValue::Entry(of, key, source) => {
+                let base =
+                    self.declared_constant(source.dictionary.as_deref().unwrap_or(of), at)?;
                 let (index, ty) = self.declared_entry(&base.ty, key, at)?;
                 let (base, index) = (Box::new(base), Box::new(index));
                 (ExprKind::Index { base, index }, ty)
