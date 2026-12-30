@@ -93,8 +93,8 @@ impl<'a> Flows<'a> {
             .collect();
         let given = arguments.iter().zip(straight).map(|(argument, straight)| {
             let known = self.known(&argument.value, path.state.as_ref());
-            // The target puts the send beside the child, so what is made
-            // outside and sent as it is is nothing the child reads.
+            // The target places this send beside the child. Follow its
+            // argument separately so it adds no rank edge to the child.
             let child = match &mut path.state {
                 Some(state) if straight => state.child.take(),
                 _ => None,
@@ -102,6 +102,8 @@ impl<'a> Flows<'a> {
             let shape = self.expression(&argument.value, path);
             if let (Some(state), Some(child)) = (&mut path.state, child) {
                 state.child = Some(child);
+                // SVC-40 item 6: for timing the child still sends it.
+                state.read(&shape.whole().dependence_only());
             }
             Given { shape, known }
         });
@@ -440,7 +442,7 @@ impl<'a> Flows<'a> {
             };
             let sends = record.sends.entry(call).or_default();
             sends.add(&sent.clone().with(&gate));
-            through = sent.beyond_a_call();
+            through = sent.dependence_only();
         }
         // SVC-25: what a channel gives is an arrival, which comes from
         // nothing in this cycle.

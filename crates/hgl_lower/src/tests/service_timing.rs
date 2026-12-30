@@ -228,6 +228,46 @@ adaptor x serves s1, wire {
     );
 }
 
+/// CTRL-14, SVC-23: the absent arm forwards the incoming right binding
+/// to the channel. Replacing it in both arms removes that input.
+#[test]
+fn a_forwarded_binding_reaches_the_other_result() {
+    let adaptor = "fn enabled() -> bool { yield 0s: true }
+adaptor x serves s1, wire {
+    var left = one()
+    var right = count_of(s1.keys)
+    if enabled() {
+        left = one()
+        right = one()
+    }
+    s1 = known(left)
+    wire = right
+}";
+    fed_back(adaptor, &["s1.keys"]);
+    let replaced = adaptor.replace("    }\n", "    } else { right = one() }\n");
+    fed_back(&replaced, &[]);
+}
+
+/// SVC-40 item 6, SVC-23: the child sends n wherever it was made.
+/// Selecting the argument alone leaves the channel call outside.
+#[test]
+fn the_child_sends_the_outside_channel_argument() {
+    let adaptor = |value: &str| {
+        format!(
+            "fn enabled() -> bool {{ yield 0s: true }}
+adaptor x serves s1 {{
+    let n = count_of(s1.keys)
+    s1 = known({value})
+}}"
+        )
+    };
+    for sent in ["n", "n + 1"] {
+        let value = format!("if enabled() {{ wire({sent}) }} else {{ one() }}");
+        fed_back(&adaptor(&value), &["s1.keys"]);
+    }
+    fed_back(&adaptor("wire(if enabled() { n } else { one() })"), &[]);
+}
+
 /// SVC-39 item 5: "The output depends on `steps.requests` through those
 /// calls (SVC-23), so every request and every response crosses a feedback".
 #[test]

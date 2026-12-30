@@ -331,7 +331,7 @@ hgraph: partial
 lowering: done
 
 - Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. A mesh call carries dependence from key to result even when the member ignores its key.
-- Timing uses `Children::Whole` (TIME-2). A temporal branch takes an outer connection passed to a helper even if the helper ignores it. Each input reaches every result of the selection, including across separate assignments (CTRL-14). Tests: `service_timing`.
+- Timing uses `Children::Whole` (TIME-2). A temporal branch takes an outer connection passed to a helper even if the helper ignores it. Each input reaches every result of the selection, including a binding forwarded by an arm that leaves it unchanged (CTRL-14). Tests: `service_timing`.
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
 - `Delivery::Wiring` leaves a dependence on a wiring value to construction.
@@ -361,7 +361,7 @@ hgraph: done
 
 lowering: done
 
-- What a channel gives comes from nothing that is sent on it: `services::flow` has no path from the one to the other, nor to a channel's `status` and `error`, so SVC-23 and SVC-39 see none.
+- A channel arrival, its `status` and its `error` have no path from the send. A child holding the call has its own timing dependencies (SVC-40 item 6).
 
 hgraph: done
 
@@ -513,10 +513,12 @@ analyser: done
 lowering: done
 
 - Item 1: a site in a temporal child is one call, listed with the child it stands in (`ChannelCall::child`).
+- Item 6: the argument of a channel call in a child counts for service timing even when the send is wired beside the child. Selecting only the argument keeps the call outside. Tests: `flow`, `service_timing`.
 
 hgraph: done
 
 - Items 1 to 5: a call in a child is live while the child is, sends its argument at each start, takes what waited (CSVC-19), and is the same call when the child starts again.
+- Item 6: when wiring decides timing, `services::holds` links the child to the send of the composed site for the SVC-23 walk alone. Tests: `demo.service_timing`.
 
 ## SVC-41
 

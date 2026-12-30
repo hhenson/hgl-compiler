@@ -100,9 +100,9 @@ pub enum Children {
     /// Follow individual connections for the first cycle check.
     Followed,
     /// An outermost child is one vertex (TIME-2, SVC-23): all it
-    /// reads leads to all it gives and sends. What a channel call in it is
-    /// given straight from outside is not read by the child, as a target
-    /// puts that send beside it.
+    /// reads leads to all it gives and sends. A channel argument sent
+    /// beside the child counts for timing (SVC-40 item 6), without a
+    /// rank dependency through the child.
     Whole,
 }
 

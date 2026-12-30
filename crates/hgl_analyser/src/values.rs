@@ -135,9 +135,8 @@ mod format_calls;
 // The form a result takes from its place, and a `T?` read where a T is expected (ERR-12, ERR-15).
 mod forms;
 mod forwarded_packs;
-pub(crate) use forwarded_packs::{
-    ForwardingInstance, defer_pack_branch_reports, has_forwarded_calls,
-};
+pub(crate) use forwarded_packs::{defer_pack_branch_reports, has_forwarded_calls};
+pub(crate) mod forwarding_walk;
 mod function_arguments;
 // Fits destinations whose graph values become known only in an instance (GEN-7).
 mod graph_instance;

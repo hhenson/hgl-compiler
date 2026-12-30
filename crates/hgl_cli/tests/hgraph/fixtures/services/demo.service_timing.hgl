@@ -471,6 +471,52 @@ test both_results_depend_on_the_inputs_of_the_selection {
     assert eval observe(key: [_, 1]) == [_, 0, _, 1]
 }
 
+# CTRL-14, SVC-23. The absent arm passes n on to the channel without
+# naming it. The other result still belongs to the same selection.
+adaptor forwarded_count serves scaled, joined, changes {
+    var first = one()
+    var second = count_of(scaled.keys)
+    if !enabled() {
+        first = counting()
+        second = one()
+    }
+    scaled = table(10)
+    joined = first
+    changes = second
+}
+
+test the_absent_arm_forwards_a_shared_input {
+    bind forwarded_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+# SVC-40 item 6, SVC-23, CTRL-1. Both sends are made beside the
+# selection. Only the site chosen at construction supplies an input.
+channel relay(send: i64) -> i64
+adaptor echo_count serves relay { relay = relay.send }
+adaptor relayed_count{on: bool} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    scaled = table(10)
+    joined = if enabled() { if on { relay(n) } else { relay(fallback) } } else { one() }
+    changes = n
+}
+
+test the_child_sends_the_count_made_outside {
+    bind relayed_count{on: many(3)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_child_sends_only_the_fallback {
+    bind relayed_count{on: many(2)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
 # TIME-9a.1, CTRL-1, SVC-23. The concrete field is itself supplied
 # by the keys. An ordinary arm left out takes no concrete source.
 fn radius_of(s: Shape) -> i64 {
@@ -500,4 +546,4 @@ test the_branch_leaves_out_the_concrete_source {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
-# eval-run: compiler, 30 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999, #4456)
+# eval-run: compiler, 33 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, SVC-40, #1999, #4456)
