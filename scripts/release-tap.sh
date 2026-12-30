@@ -191,7 +191,7 @@ open_pr() {
       printf 'state=merged\nnumber=\nhead=%s\n' "$main" >> "$GITHUB_OUTPUT"
       return
     fi
-    head=$(commit_formulas "$main")
+    head=$(commit_formulas "$main") || exit 1
     local body="\`Formula/hgl.rb\` and \`Formula/hgl-debug.rb\` for [hgl $VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION), rendered from the published archives' digests in [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The release's bottle stanza follows from the bottle run in that run. Merge when both are reviewed."
     number=$(tap_gh api -X POST "$tap/pulls" -f title="hgl $VERSION" -f head="$branch" -f base=main \
       -f body="$body" --jq .number)
@@ -211,7 +211,7 @@ open_pr() {
     state=merged
   fi
   for ref in $refs; do
-    result=$(check_found "$ref")
+    result=$(check_found "$ref") || exit 1
     echo "Tap pull request #$number at $ref is valid ($result)."
   done
   printf 'state=%s\nnumber=%s\nhead=%s\n' "$state" "$number" "$head" >> "$GITHUB_OUTPUT"
