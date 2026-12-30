@@ -1417,14 +1417,14 @@ fn test(arguments: TestArgs) -> ExitCode {
     // that fails admission; here no case is run.
     if let Some(program) = &program {
         let target = Target::default().driver();
-        let mut found = report.surviving.clone();
-        hgl_lower::check_program(
+        let warnings = hgl_driver::report::Warnings::checked(
+            &sources,
             program,
+            &report.surviving,
             target.callable_limits(),
             target.returning_passes(),
-            &mut found,
         );
-        if let Err(status) = hgl_driver::report::Warnings::lowered(&sources, &found).show() {
+        if let Err(status) = warnings.show() {
             return status;
         }
     }

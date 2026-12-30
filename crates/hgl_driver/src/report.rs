@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
+use hgl_analyser::{CallableLimits, Program};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Severity, render};
 use hgl_runner::{CaseKind, Problem, Report};
 use hgl_source::SourceMap;
@@ -94,6 +95,21 @@ impl Warnings {
             }
         }
         Self::new(sources, &warnings)
+    }
+
+    /// Captures the warnings of a program that no target goes on to write.
+    /// `analysed` is what its check reported; lowering is asked for its own
+    /// under a target's `limits` (FN-17) and `passes` (CTRL-5).
+    pub fn checked(
+        sources: &SourceMap,
+        program: &Program,
+        analysed: &Diagnostics,
+        limits: CallableLimits,
+        passes: usize,
+    ) -> Self {
+        let mut diagnostics = analysed.clone();
+        hgl_lower::check_program(program, limits, passes, &mut diagnostics);
+        Self::lowered(sources, &diagnostics)
     }
 
     /// Reports captured warnings to stderr and adds them to the summary.

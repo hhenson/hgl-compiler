@@ -194,14 +194,8 @@ fn test(
     // ERR-10, MESH-10: lowering has warnings too, also of a selection that
     // no target runs.
     let warn = |analysed: &Diagnostics| {
-        let mut diagnostics = analysed.clone();
-        hgl_lower::check_program(
-            &program,
-            CALLABLE_LIMITS,
-            RETURNING_PASSES,
-            &mut diagnostics,
-        );
-        Warnings::lowered(&sources, &diagnostics).show()
+        let (limits, passes) = (CALLABLE_LIMITS, RETURNING_PASSES);
+        Warnings::checked(&sources, &program, analysed, limits, passes).show()
     };
     if let Some(shown) = hgl_driver::report::checked_selection(
         &sources,

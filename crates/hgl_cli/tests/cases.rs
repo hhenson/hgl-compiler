@@ -139,7 +139,6 @@ fn a_test_that_cannot_be_run_is_not_a_success() {
 
 /// ERR-10: `hgl test` shows the warning of a dropped graph call, which
 /// lowering finds, once: with no target, and with one that has no test to run.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn a_dropped_call_is_warned_of_by_a_test_run() {
     let root = scratch("dropped_call");

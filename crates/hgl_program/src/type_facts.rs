@@ -929,7 +929,7 @@ fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<
     Some(match value {
         ConstantValue::Boxed(_, value, _) => one(value)?,
         // TYPE-18: `type(e)` takes an expression and evaluates nothing of it.
-        // An unassigned local is one of any type. LEX-4: the line break ends
+        // An unassigned local is one of any type. LEX-5: the line break ends
         // its declaration.
         ConstantValue::Type(ty) if alias.is_some() => format!(
             "type({{ var type_argument: {}\ntype_argument }})",

@@ -1266,6 +1266,10 @@ impl Argument {
     ) -> fmt::Result {
         match self {
             Argument::Type(argument) => argument.fmt_with_aliases(f, alias),
+            // With `alias` this is source for a file with those module
+            // aliases (UNIT-2): an enum is qualified by them, and a `Type`
+            // value is a `type(...)` expression. Without it, this is the
+            // display text.
             // TYPE-18, FMT-5: a constant argument of a type is written
             // by its canonical value, the spelling a Type's conversion
             // gives (`Type::canonical_spelling`), not by the expression

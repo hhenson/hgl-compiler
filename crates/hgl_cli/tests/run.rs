@@ -323,7 +323,6 @@ fn an_enum_in_an_inferred_list_uses_the_module_alias() {
 /// RUN-2, UNIT-2, TYPE-7 and TYPE-18: an enum member and a type that the
 /// entry takes as generic values are written so that the application reads
 /// them, and the contextual replacement is accepted.
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn an_inferred_generic_value_uses_the_module_alias() {
     for (name, parameter) in [
