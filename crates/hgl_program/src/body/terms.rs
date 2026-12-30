@@ -219,6 +219,8 @@ pub enum Literal {
     /// The name of a member or field, as the key of a projection or an
     /// implied member (`.buy`).
     Member(Box<str>),
+    /// One TYPE-25 selector, either `type` or a dotted field path.
+    KeyPart(Box<str>, Vec<hgl_source::Span>),
     /// `_`: an entry or argument left out (TST-6, GEN-8). Distinct from
     /// zero, from `null` and from an omitted argument.
     Absent,
@@ -366,6 +368,8 @@ pub enum TypeConstructor {
     Delta,
     /// `T?`.
     Nullable,
+    /// TYPE-25: the operand with its selected key parts.
+    Keyed,
     /// `strip_null(T)` (GEN-3).
     StripNull,
     /// `Ps[arg]` in a type position (GEN-17).

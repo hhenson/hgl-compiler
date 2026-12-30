@@ -69,6 +69,11 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                 if declaration.kind != DeclarationKind::Enum {
                     return Detail::Plain;
                 }
+                constants.see(crate::TestCandidateScope::of(
+                    program,
+                    module,
+                    declaration.test_only,
+                ));
                 let scope = Scope {
                     program,
                     file: module.files[declaration.file].file,
@@ -336,12 +341,22 @@ fn written_enum_number(
                 }
                 None
             }
-            // A constant whose value is not worked out.
-            _ => None,
+            // LEX-12: a constant computed from a zoned datetime with no
+            // offset is known only when the program runs.
+            _ => {
+                if !crate::constant::worked_out(&read.value) {
+                    left_out_number((owner, number), at, scope, diagnostics);
+                }
+                None
+            }
         },
         // ERR-9: a failed module constant is reported at its
         // declaration. Calls can still await evaluation.
-        Err(Fault::Reported | Fault::Failed | Fault::NotConstant) => None,
+        Err(Fault::Reported | Fault::Failed) => None,
+        Err(Fault::NotConstant) => {
+            left_out_number((owner, number), at, scope, diagnostics);
+            None
+        }
         Err(fault @ Fault::IntegerZeroPolicy(_)) => {
             if let Some(report) = fault.report(at, "an enum number", &integer) {
                 diagnostics.emit(report);
@@ -356,6 +371,20 @@ fn written_enum_number(
             not_an_integer(at, "an invalid constant expression", diagnostics);
             None
         }
+    }
+}
+
+/// Report the number written at `used` where it has no value because it
+/// reads a zoned datetime with no offset (LEX-12, TYPE-7).
+fn left_out_number(
+    used: (OwnerId, Use),
+    at: Location,
+    scope: &Scope,
+    diagnostics: &mut Diagnostics,
+) {
+    if scope.constants.reads_left_out(scope.program, used) {
+        let what = format!("no compile-time constant: {}", crate::constant::LEFT_OUT);
+        not_an_integer(at, &what, diagnostics);
     }
 }
 
@@ -1720,6 +1749,7 @@ impl Structs<'_> {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Expansion { pattern: inner, .. } => {
                 self.walk(inner, in_collection, may_be_empty, found, path, budget);
@@ -2355,6 +2385,7 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. } => grown(inner, own, in_group),
         Type::Dict { key, value } => {
@@ -2769,6 +2800,7 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
             };
             sizes && agree(element, other_element)
         }
+        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && agree(left, right),
         (Type::Set(left), Type::Set(right))
         | (Type::Endpoint(left), Type::Endpoint(right))
         | (Type::Atomic(left), Type::Atomic(right))

@@ -31,12 +31,12 @@ const fn placed(at: i64, item: i64) -> i64 => at * 10 + item
 fn places(items: list<i64, 2>) -> list<i64, 2> => map{key: "at"}(placed, items)
 
 test maps {
-    assert eval inner(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["b": 7]]
-    assert eval outer(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["a": 1, "b": 7, "c": 9]]
-    assert eval merged(bids: [["a": 1]], asks: [["a": 3, "b": 2]]) == [["a": 1, "b": 2]]
-    assert eval left(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]]) == [["a": 1, "b": 7]]
-    assert eval chosen(bids: [["a": 1, "b": 2]], asks: [["b": 5, "c": 9]], names: [["c"]]) == [["c": 9]]
-    assert eval labels(bids: [["a": 1]]) == [["a": "a=1"]]
+    assert eval inner(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"b": 7}]
+    assert eval outer(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7, "c": 9}]
+    assert eval merged(bids: [{"a": 1}], asks: [{"a": 3, "b": 2}]) == [{"a": 1, "b": 2}]
+    assert eval left(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7}]
+    assert eval chosen(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}], names: [{"c",}]) == [{"c": 9}]
+    assert eval labels(bids: [{"a": 1}]) == [{"a": "a=1"}]
     assert eval places(items: [[5, 7]]) == [[5, 17]]
 }
 

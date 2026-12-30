@@ -48,7 +48,7 @@ fn listed(a: list<i64>, trigger: i64) -> i64 {
 fn deltas(a: list<i64>, trigger: i64) -> bool {
     when modified(trigger) && valid([]) {
         let seen = one(fn(n) => if modified(a) { let d = delta_value(a)
-            if d == delta<list<i64>>(updated: [0: 5]) { 2 } else { n } } else { 0 }, 1)
+            if d == delta<list<i64>>(updated: {0: 5}) { 2 } else { n } } else { 0 }, 1)
         return seen > 0
     }
 }
@@ -86,7 +86,7 @@ fn when_moved(a: i64, trigger: i64) -> bool {
 }
 test activev { assert eval active(a: [_, 3], trigger: [0, 1]) == [0, 0]
     assert eval active_direct(a: [_, 3], trigger: [0, 1]) == [0, 0] }
-test wholev { assert eval whole(a: [_, delta<list<i64, 2>>(updated: [0: 3]), delta<list<i64, 2>>(updated: [1: 3])], trigger: [0, 1, 2]) == [0, 0, 1] }
+test wholev { assert eval whole(a: [_, delta<list<i64, 2>>(updated: {0: 3}), delta<list<i64, 2>>(updated: {1: 3})], trigger: [0, 1, 2]) == [0, 0, 1] }
 test last_movedv { assert eval when_moved(a: [_, 3], trigger: [0, 1]) == [false, true] }
 
 fn sub(a: i64, trigger: i64) -> i64 {

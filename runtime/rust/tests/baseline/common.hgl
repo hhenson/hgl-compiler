@@ -16,7 +16,7 @@ export fn one_key(const n: i64, const keys: i64) -> dict<i64, i64> {
     while at < n {
         at += 1
         yield 1us: if at == 1 { full(keys) } else {
-            delta<dict<i64, i64>>(updated: [(at * 7919) % keys: at])
+            delta<dict<i64, i64>>(updated: {(at * 7919) % keys: at})
         }
     }
 }
