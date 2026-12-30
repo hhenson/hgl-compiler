@@ -1216,6 +1216,31 @@ impl Type {
 mod tests {
     use super::*;
 
+    /// GEN-10d, GEN-17c: a pack has the same positions in whichever order an
+    /// application passes packs on, and others where one is passed on again.
+    #[test]
+    fn positions_are_the_same_in_either_order_of_the_packs() {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("m.hgl", "module m").expect("a short file");
+        let place = |start: u32| {
+            let span = hgl_source::Span::new(start, start + 1);
+            Location::new(file, span)
+        };
+        let spread = |start: u32| Type::Expansion {
+            pack: place(start),
+            pattern: Box::new(Type::Unknown),
+        };
+        let test = |packs: &[u32]| {
+            let types: Vec<Type> = packs.iter().copied().map(spread).collect();
+            let positions = crate::types::PackPositions::of(&types);
+            ConstantValue::in_positions(place(0), ConstantValue::Int(0), positions)
+        };
+        assert_eq!(test(&[1, 2]).same(&test(&[2, 1])), Some(true));
+        assert_eq!(test(&[1, 2, 1]).same(&test(&[1, 1, 2])), Some(true));
+        assert_eq!(test(&[1, 2]).same(&test(&[1, 1, 2])), None);
+        assert_eq!(test(&[1, 1, 2]).same(&test(&[1, 2, 2])), None);
+    }
+
     /// NUM-5, UNIT-13: the two zeros are one number and two constants, so a
     /// set of both equals neither a longer set nor, as a constant, a set of
     /// one of them. The answer is the same from either side.

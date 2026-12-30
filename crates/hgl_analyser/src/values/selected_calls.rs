@@ -677,6 +677,19 @@ impl<'a> Typer<'a> {
             input
         };
         let parameter = &candidate.signature.parameters[index];
+        // TYPE-12, TIME-9a.3: a value candidate reads the connection
+        // unless the core operation takes only a list size or dictionary keys.
+        if candidate.value
+            && !matches!(ty, Type::Endpoint(_))
+            && !super::held::structure_only(
+                &input.ty,
+                self.env.program,
+                (candidate.module, candidate.declaration),
+            )
+            && self.reject_window_value(&input)
+        {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, input.at);
+        }
         let place = format!("the parameter `{}`", parameter.name);
         if matches!(input.kind, ExprKind::StaticCallable(_)) {
             input

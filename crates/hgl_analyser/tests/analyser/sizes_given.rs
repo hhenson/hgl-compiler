@@ -965,6 +965,19 @@ fn a_size_waits_for_a_pack_passed_on_past_the_structs_own() {
     let checked = module(&source(2, -1));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 
+    // A body reads the field with the size that the pack's one width gives.
+    let reads = |size: i64| {
+        let given = source(2, -1);
+        module(&format!(
+            "{given}const fn read<...Us{{2}}>(x: First<...Us>) -> list<i64, {size}> => x.items\n"
+        ))
+    };
+    let checked = reads(2);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = reads(3);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+
     let checked = module(&source(-1, 2));
     let summary = checked.summary();
     assert!(
@@ -1008,6 +1021,52 @@ fn an_inherited_size_can_test_for_a_key_of_its_parents_pack() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: a child that passes its pack on over the
+/// parent's fixed parameter and pack has the parent's sizes once its own
+/// arguments are given, where the field names that parameter too.
+#[test]
+fn an_inherited_size_waits_for_a_pack_passed_on_past_the_parents_own() {
+    for element in ["i64", "A"] {
+        let checked = module(&format!(
+            "const FIRST: i64 = 0\n\
+             const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
+             abstract struct First<A, ...Ps> {{\n    \
+             first: A\n    \
+             items: list<{element}, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
+             struct One<...Us{{1}}> : First<...Us> {{ n: i64 = 0 }}\n\
+             struct Two<...Us{{2}}> : First<...Us> {{ n: i64 = 0 }}\n\
+             fn two(x: Two<i64, str>) {{}}\n\
+             const fn read(x: Two<i64, str>) -> list<i64, 2> => x.items\n\
+             fn one(x: One<i64>) {{}}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:11 type/list.size TYPE-10"],
+            "{element}: {}",
+            checked.report
+        );
+        assert_eq!(
+            messages(&checked),
+            ["`One<i64>` makes `items` a `list<i64, -1>`: a list's size is not negative"]
+        );
+    }
+}
+
+/// GEN-10d, GEN-17c, TYPE-10: two applications that pass the same packs on in
+/// another order have fields of one size.
+#[test]
+fn the_order_of_packs_passed_on_does_not_change_a_size() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 4, false: 2}\n",
+        "struct Row<...Ps> { items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "const fn same<T>(a: T, b: T) -> i64 => 1\n",
+        "const fn swapped<...As, ...Bs>(a: tuple<...As>, b: tuple<...Bs>, ",
+        "x: Row<...As, ...Bs>, y: Row<...Bs, ...As>) -> i64 => same(x.items, y.items)\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
 
 /// GEN-2, GEN-10, GEN-17c, TYPE-10: a call that settles one pack is held to the

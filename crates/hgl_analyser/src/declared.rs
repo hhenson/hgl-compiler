@@ -557,6 +557,12 @@ pub(crate) struct MemberBinding<'a> {
     map: Vec<(Location, &'a Argument)>,
     /// GEN-10d: each pack has its own sequence, possibly empty.
     packs: Vec<PackBinding>,
+    /// The struct applied.
+    read: &'a StructType,
+    /// What it is applied to.
+    arguments: &'a [Argument],
+    /// True where no widths say which argument each parameter takes.
+    flat: bool,
 }
 
 /// True where a type pack passed on among `arguments`, `...Us` or
@@ -586,6 +592,11 @@ pub(crate) fn splits_pack(
                 _ => false,
             }
     })
+}
+
+/// True where `ty`, or a part of it, is not known.
+pub(crate) fn holds_unknown(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
 }
 
 /// Where each type pack among `generics` is declared.
@@ -638,7 +649,7 @@ impl<'a> MemberBinding<'a> {
     /// GEN-10d, TYPE-4: inferred widths partition the arguments in
     /// declaration order. Written applications retain their usual split.
     pub(crate) fn of(
-        read: &StructType,
+        read: &'a StructType,
         arguments: &'a [Argument],
         widths: Option<&[usize]>,
     ) -> Option<Self> {
@@ -666,7 +677,56 @@ impl<'a> MemberBinding<'a> {
                 types,
             });
         }
-        Some(Self { map, packs })
+        Some(Self {
+            map,
+            packs,
+            read,
+            arguments,
+            flat: widths.is_none(),
+        })
+    }
+
+    /// True where `ty` asks nothing of the struct's parameters but how many
+    /// types its one pack takes, which a [`Self::split`] application tells too.
+    fn counts_only(&self, ty: &Type) -> bool {
+        let singles: Vec<Location> = self.map.iter().map(|(at, _)| *at).collect();
+        self.packs.len() == 1 && !names_parameter(ty) && !mentions(ty, &singles)
+    }
+
+    /// True where a pack passed on can give an argument to a parameter that is
+    /// no pack ([`splits_pack`]), so what each takes is not known.
+    pub(crate) fn split(&self, program: &Program) -> bool {
+        self.flat && splits_pack(self.read, self.arguments, &|at| program.is_type_pack(at))
+    }
+
+    /// GEN-10d: [`Self::singles`] of a [`Self::split`] application, without the
+    /// constants that a pack passed on can move to another parameter: one
+    /// before the struct's pack is told where no such pack precedes it, and
+    /// one after it where none follows.
+    fn told_singles(&self, program: &Program) -> Vec<(Location, &'a Argument)> {
+        let spread = |argument: &Argument| match argument {
+            Argument::Type(Type::Expansion { .. }) => true,
+            Argument::Type(Type::Parameter { at, .. }) => program.is_type_pack(*at),
+            _ => false,
+        };
+        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let generics = &self.read.generics;
+        let pack = generics.iter().position(is_pack);
+        let told = |at: Location| {
+            let Some(slot) = generics.iter().position(|generic| generic.at == at) else {
+                return false;
+            };
+            let place = self.read.taken(slot, self.arguments.len()).start;
+            let crossed = if pack.is_none_or(|pack| slot < pack) {
+                self.arguments.get(..=place)
+            } else {
+                self.arguments.get(place..)
+            };
+            crossed.is_some_and(|crossed| !crossed.iter().any(spread))
+        };
+        (self.map.iter().copied())
+            .filter(|(at, argument)| !matches!(argument, Argument::Constant(_)) || told(*at))
+            .collect()
     }
 }
 
@@ -789,7 +849,7 @@ impl Program {
         Some(
             read.members
                 .iter()
-                .map(|member| self.specialize_member(&binding, &member.ty))
+                .map(|member| self.member_type(&binding, member))
                 .collect(),
         )
     }
@@ -826,7 +886,83 @@ impl Program {
         index: usize,
     ) -> Option<Type> {
         let binding = MemberBinding::of(read, arguments, widths)?;
-        Some(self.specialize_member(&binding, &read.members.get(index)?.ty))
+        Some(self.member_type(&binding, read.members.get(index)?))
+    }
+
+    /// The type of `member` of the struct that `binding` applies.
+    fn member_type(&self, binding: &MemberBinding<'_>, member: &Member) -> Type {
+        let inherited = if holds_unknown(&member.ty) {
+            self.inherited_type(binding, member, DEPTH)
+        } else {
+            None
+        };
+        let mut ty = inherited.unwrap_or_else(|| self.specialize_member(binding, &member.ty));
+        // GEN-10: a pack of one width says how many of its types are left to
+        // the struct's own pack.
+        if tests_a_pack_key(&ty) && binding.split(self) {
+            let width = |at: Location| {
+                let generic = self.generic_at(at)?;
+                match generic.kind {
+                    GenericKind::Pack {
+                        minimum,
+                        maximum: Some(maximum),
+                    } if minimum == maximum && !generic.keyed_by_name => {
+                        Some(PackPositions::known(usize::try_from(minimum).ok()?))
+                    }
+                    _ => None,
+                }
+            };
+            place_pack_keys(
+                &mut ty,
+                &|at, key| width(at)?.has(key).map(ConstantValue::Bool),
+                &width,
+            );
+            self.fold_entries(&mut ty);
+        }
+        ty
+    }
+
+    /// TYPE-4, GEN-10d: the type of an inherited `member` that its struct leaves
+    /// unknown, as where a pack is passed on over a fixed parameter of the
+    /// parent ([`Structs::in_place`]). The parent is applied again with the
+    /// arguments of `binding`. `None` where they do not tell it either.
+    fn inherited_type(
+        &self,
+        binding: &MemberBinding<'_>,
+        member: &Member,
+        depth: usize,
+    ) -> Option<Type> {
+        // A struct that inherits from itself has been reported (TYPE-6).
+        let depth = depth.checked_sub(1)?;
+        let (parent, above, member) = binding.read.parents.iter().find_map(|parent| {
+            let Type::Named {
+                module,
+                declaration,
+                ..
+            } = parent
+            else {
+                return None;
+            };
+            let Some(Detail::Struct(above)) = self.modules[*module].details.get(*declaration)
+            else {
+                return None;
+            };
+            let same = |each: &&Member| each.at == member.at && each.name == member.name;
+            Some((parent, above, above.members.iter().find(same)?))
+        })?;
+        let parent = self.specialize_member(binding, parent);
+        let Type::Named {
+            arguments, widths, ..
+        } = &parent
+        else {
+            return None;
+        };
+        let applied = MemberBinding::of(above, arguments, widths.as_deref())?;
+        if holds_unknown(&member.ty) {
+            return self.inherited_type(&applied, member, depth);
+        }
+        (!applied.split(self) || applied.counts_only(&member.ty))
+            .then(|| self.specialize_member(&applied, &member.ty))
     }
 
     /// `ty`, a member's type or a parent, with `binding`'s arguments in
@@ -855,8 +991,11 @@ impl Program {
 
     /// `ty` with `binding`'s arguments in place, its queries as they are.
     pub(crate) fn placed(&self, binding: &MemberBinding<'_>, ty: &Type) -> Type {
+        let split = tests_a_pack_key(ty) && binding.split(self);
+        let told = split.then(|| binding.told_singles(self));
+        let map = told.as_ref().unwrap_or(&binding.map);
         if binding.packs.is_empty() {
-            let mut placed = substitute_within(ty, &binding.map);
+            let mut placed = substitute_within(ty, map);
             // An inherited size can wait for a key alone (GEN-17c).
             if tests_a_pack_key(ty) {
                 self.fold_entries(&mut placed);
@@ -901,15 +1040,12 @@ impl Program {
                         // The bound uses the same value arguments as substitution.
                         // A key that still needs a query keeps the sequence charge.
                         let key = key.value.substituted(&|at| {
-                            binding
-                                .map
-                                .iter()
-                                .find_map(|(declared, argument)| match argument {
-                                    Argument::Constant(given) if *declared == at => {
-                                        Some(given.value.clone())
-                                    }
-                                    _ => None,
-                                })
+                            map.iter().find_map(|(declared, argument)| match argument {
+                                Argument::Constant(given) if *declared == at => {
+                                    Some(given.value.clone())
+                                }
+                                _ => None,
+                            })
                         });
                         return fixed_pack_position(&key, &sequence).is_none();
                     }
@@ -937,46 +1073,62 @@ impl Program {
         let indexed = |at, name: &str, key: &Constant| {
             Some(project_pack_member(at, name, key, sequence(at)?))
         };
-        let mut placed = substitute_with_packs(
-            ty,
-            &binding.map,
-            &indexed,
-            &|at| sequence(at).cloned(),
-            bound,
-        );
+        let mut placed =
+            substitute_with_packs(ty, map, &indexed, &|at| sequence(at).cloned(), bound);
         // GEN-17c, TYPE-4: a field's size can ask whether the pack has a key.
         if tests_a_pack_key(ty) {
+            let positions = |at| {
+                if !split {
+                    return Some(PackPositions::of(sequence(at)?));
+                }
+                // GEN-10d: which types the pack takes is open, and how many
+                // is not: those that the other parameters leave.
+                let [pack] = &binding.packs[..] else {
+                    return None;
+                };
+                (pack.at == at).then(|| self.positions_left(binding))
+            };
             place_pack_keys(
                 &mut placed,
-                &|at, key| Some(self.applied_membership(at, sequence(at)?, key)),
-                &|at| Some(PackPositions::of(sequence(at)?)),
+                &|at, key| Some(self.applied_membership(at, positions(at)?, key)),
+                &positions,
             );
             self.fold_entries(&mut placed);
         }
         placed
     }
 
-    /// GEN-17c: whether a struct's pack declared at `at` that takes `types`,
-    /// each under its position (GEN-17a), has `key`. Past the types written
+    /// GEN-10d: how many of `binding`'s arguments its struct's one pack takes.
+    fn positions_left(&self, binding: &MemberBinding<'_>) -> PackPositions {
+        let all: Vec<Type> = (binding.arguments.iter())
+            .map(|argument| match argument {
+                Argument::Type(ty) => ty.clone(),
+                Argument::Constant(_) | Argument::NoResult => Type::Unknown,
+            })
+            .collect();
+        PackPositions::of(&self.passed_on(&all)).less(binding.read.generics.len() - 1)
+    }
+
+    /// GEN-17c: whether a struct's pack declared at `at` that takes types at
+    /// `positions` (GEN-17a) has `key`. Past the types written
     /// out, one pack passed on among them has the rest, so that pack is asked
     /// in its place. Where more are passed on, or the key is open, the test
     /// keeps what the pack takes until the arguments tell it.
     pub(crate) fn applied_membership(
         &self,
         at: Location,
-        types: &[Type],
+        positions: PackPositions,
         key: &ConstantValue,
     ) -> ConstantValue {
-        let positions = PackPositions::of(types);
         if positions.has(key).is_none()
             && let Some((pack, written)) = positions.single()
             // A pack keyed by name has no positions to ask for.
             && self.generic_at(pack).is_some_and(|generic| !generic.keyed_by_name)
         {
             let rest = match key {
-                ConstantValue::Int(position) => i64::try_from(written)
-                    .ok()
-                    .map(|written| ConstantValue::Int(position - written)),
+                ConstantValue::Int(position) => {
+                    position.checked_sub(written).map(ConstantValue::Int)
+                }
                 // A key that is still open has no known distance to go.
                 key => (written == 0).then(|| key.clone()),
             };
@@ -1470,16 +1622,20 @@ impl Structs<'_> {
     /// the struct do ([`MemberBinding::of`]). Where they cannot be bound,
     /// as with too few beside a type pack, which has been reported, or
     /// with a pack passed on past the struct's own ([`splits_pack`]),
-    /// a type that names a parameter is not known.
+    /// a type that names a parameter is not known here. The arguments of an
+    /// application tell it ([`Program::inherited_type`]). A size that only
+    /// asks how many types the pack takes is kept in either case.
     fn in_place(&self, ty: &Type, id: Id, arguments: &[Argument]) -> Type {
         let Some(read) = self.struct_type(id) else {
             return ty.clone();
         };
-        let binding = MemberBinding::of(read, arguments, None)
-            .filter(|_| !splits_pack(read, arguments, &|at| self.packs.contains_key(&at)));
+        let binding = MemberBinding::of(read, arguments, None).filter(|binding| {
+            !splits_pack(read, arguments, &|at| self.packs.contains_key(&at))
+                || tests_a_pack_key(ty) && binding.counts_only(ty)
+        });
         match binding {
             Some(binding) => self.program.specialize_member(&binding, ty),
-            None if names_parameter(ty) => Type::Unknown,
+            None if names_parameter(ty) || tests_a_pack_key(ty) => Type::Unknown,
             None => ty.clone(),
         }
     }

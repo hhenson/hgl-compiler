@@ -51,6 +51,8 @@ impl ValueUse {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExpressionFit {
     Value,
+    /// TIME-7: a dictionary written to a result publishes each entry.
+    Publication,
     InputPattern,
     /// GEN-2b: a component fitted to a written operator input pattern.
     OperatorInput(Location),

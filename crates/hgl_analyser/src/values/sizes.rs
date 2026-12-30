@@ -30,7 +30,7 @@ use std::collections::HashMap;
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
-use crate::declared::{MemberBinding, MemberTypes, packs_of, splits_pack, substitute_within};
+use crate::declared::{MemberBinding, MemberTypes, holds_unknown, packs_of, substitute_within};
 use crate::hir::ValueCategory;
 use crate::program::Program;
 use crate::substitution::{Specialization, tests_a_pack_key};
@@ -956,7 +956,7 @@ fn struct_fault(
     let binding = MemberBinding::of(read, arguments, widths.as_deref())?;
     // A pack passed on past the struct's own leaves open what each takes: that
     // is held once an instance or a call gives its types.
-    let split = widths.is_none() && splits_pack(read, arguments, &|at| program.is_type_pack(at));
+    let split = binding.split(program);
     let packs = if split {
         Vec::new()
     } else {
@@ -971,7 +971,7 @@ fn struct_fault(
         packs: &packs,
         place: &place,
     });
-    read.members.iter().find_map(|member| {
+    let found = read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
         path.push(member.name.clone());
         fault_in(
@@ -982,6 +982,15 @@ fn struct_fault(
             seen,
             project,
         )
+    });
+    // TYPE-4, GEN-10d: a field that a parent leaves unknown is held in the
+    // parent, as these arguments apply it.
+    if found.is_some() || !read.members.iter().any(|member| holds_unknown(&member.ty)) {
+        return found;
+    }
+    read.parents.iter().find_map(|parent| {
+        let parent = program.specialize_member(&binding, parent);
+        struct_fault(program, &parent, path, depth + 1, seen)
     })
 }
 

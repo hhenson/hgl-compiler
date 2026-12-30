@@ -1837,19 +1837,34 @@ pub struct FieldAgreement {
 /// How many types a struct application gives a pack, each under its position
 /// (GEN-10d, GEN-17a). Their order says nothing of which positions there are,
 /// so a pack passed on many times is held once, with how often.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PackPositions {
-    /// The types written out.
-    fixed: usize,
+    /// The types written out, less those that the struct's other parameters
+    /// take from the packs passed on. So it can be below zero.
+    fixed: i64,
     /// Each pack passed on, and how many times.
     passed_on: Vec<(Location, usize)>,
 }
 
+/// Two are equal that give as many types whatever the packs hold, in whichever
+/// order the packs are passed on.
+impl PartialEq for PackPositions {
+    fn eq(&self, other: &Self) -> bool {
+        // Each pack is listed once, so one list as long that holds every
+        // entry of the other has the same entries.
+        self.fixed == other.fixed
+            && self.passed_on.len() == other.passed_on.len()
+            && (self.passed_on.iter()).all(|each| other.passed_on.contains(each))
+    }
+}
+
+impl Eq for PackPositions {}
+
 impl PackPositions {
-    /// `fixed` types and no pack passed on.
-    pub fn known(fixed: usize) -> Self {
+    /// `count` types and no pack passed on.
+    pub fn known(count: usize) -> Self {
         Self {
-            fixed,
+            fixed: i64::try_from(count).unwrap_or(i64::MAX),
             passed_on: Vec::new(),
         }
     }
@@ -1861,10 +1876,18 @@ impl PackPositions {
         for ty in types {
             match ty {
                 Type::Expansion { pack, .. } => positions.pass_on(*pack, 1),
-                _ => positions.fixed += 1,
+                _ => positions.fixed = positions.fixed.saturating_add(1),
             }
         }
         positions
+    }
+
+    /// These without the `count` types that other parameters take (GEN-10d).
+    #[must_use]
+    pub fn less(mut self, count: usize) -> Self {
+        let count = i64::try_from(count).unwrap_or(i64::MAX);
+        self.fixed = self.fixed.saturating_sub(count);
+        self
     }
 
     fn pass_on(&mut self, pack: Location, times: usize) {
@@ -1874,8 +1897,8 @@ impl PackPositions {
         }
     }
 
-    /// The one pack passed on, once, and how many types are written out.
-    pub fn single(&self) -> Option<(Location, usize)> {
+    /// The one pack passed on, once, and how many types there are beside it.
+    pub fn single(&self) -> Option<(Location, i64)> {
         match self.passed_on[..] {
             [(pack, 1)] => Some((pack, self.fixed)),
             _ => None,
@@ -1889,13 +1912,17 @@ impl PackPositions {
 
     /// These with what `taken` says of each pack passed on in its place.
     pub fn placed(&self, taken: &dyn Fn(Location) -> Option<Self>) -> Self {
-        let mut placed = Self::known(self.fixed);
+        let mut placed = Self {
+            fixed: self.fixed,
+            passed_on: Vec::new(),
+        };
         for &(pack, times) in &self.passed_on {
             let Some(given) = taken(pack) else {
                 placed.pass_on(pack, times);
                 continue;
             };
-            let fixed = given.fixed.saturating_mul(times);
+            let many = i64::try_from(times).unwrap_or(i64::MAX);
+            let fixed = given.fixed.saturating_mul(many);
             placed.fixed = placed.fixed.saturating_add(fixed);
             for (source, each) in given.passed_on {
                 placed.pass_on(source, each.saturating_mul(times));
@@ -1908,11 +1935,9 @@ impl PackPositions {
     pub fn has(&self, key: &ConstantValue) -> Option<bool> {
         match key {
             ConstantValue::Str(_) => Some(false),
-            ConstantValue::Int(position) => match usize::try_from(*position) {
-                Err(_) => Some(false),
-                Ok(position) if position < self.fixed => Some(true),
-                Ok(_) => self.passed_on.is_empty().then_some(false),
-            },
+            ConstantValue::Int(position) if *position < 0 => Some(false),
+            ConstantValue::Int(position) if *position < self.fixed => Some(true),
+            ConstantValue::Int(_) => self.passed_on.is_empty().then_some(false),
             _ => None,
         }
     }
