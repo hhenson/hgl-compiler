@@ -49,6 +49,7 @@ catalogue! {
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
     ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), None;
+    COMPARED_BOXES = "a comparison of boxes in a compile-time argument with declared equality for `{}`", Some("TYPE-8"), None;
     BOXED_EQUALITY = "boxing `{}` into `any` with declared equality for `{}`", Some("TYPE-8"), None;
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
