@@ -33,7 +33,8 @@ use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
-    accepts_float, fitted_input_pattern, is_integer_literal, no_context, open, placed, whole,
+    accepts_float, collection_pattern, fitted_input_pattern, has_any_slot, is_integer_literal,
+    no_context, open, placed, whole,
 };
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::lifting::contextual_type_is_pending;
@@ -3553,20 +3554,6 @@ fn known_collection(pattern: &Type, public: &Signature, fixed: bool) -> bool {
             super::fit::not_null(Some(pattern)),
             Some(Type::Tuple(_) | Type::Result { .. })
         )
-}
-
-/// EXPR-9: the public collection places for brackets and braces.
-pub(super) fn collection_pattern(pattern: &Type) -> bool {
-    matches!(
-        super::fit::not_null(Some(pattern)),
-        Some(Type::List { .. } | Type::Set(_) | Type::Dict { .. })
-    )
-}
-
-/// GEN-5g: an any slot leaves the entry type to the candidate.
-pub(super) fn has_any_slot(pattern: &Type) -> bool {
-    let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
-    pattern.any_part(&any, &|_| false)
 }
 
 /// GEN-8, EXPR-9: brackets can need a public reading even without a

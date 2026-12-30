@@ -1898,6 +1898,20 @@ pub(super) fn open(ty: &Type) -> bool {
     matches!(ty, Type::Unknown)
 }
 
+/// EXPR-9: the public collection places for brackets and braces.
+pub(super) fn collection_pattern(pattern: &Type) -> bool {
+    matches!(
+        not_null(Some(pattern)),
+        Some(Type::List { .. } | Type::Set(_) | Type::Dict { .. })
+    )
+}
+
+/// GEN-5g: an any slot leaves the entry type to the candidate.
+pub(super) fn has_any_slot(pattern: &Type) -> bool {
+    let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
+    pattern.any_part(&any, &|_| false)
+}
+
 /// TYPE-8, EXPR-5: a box gives a literal or call no payload type to infer.
 pub(super) fn no_context(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
