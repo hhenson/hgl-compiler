@@ -568,27 +568,10 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
 }
 
 /// UNIT-13: true where a size contains a written call or a callable
-/// construction at any evaluated depth. Keyed brace constructions need
-/// the resolved schema, so the size expression typer checks them.
+/// construction at any evaluated depth. A named constant may hold what
+/// a call gives, and `type(e)` does not evaluate `e` (TYPE-18).
 pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
-    evaluated_size_terms(body, size).any(|term| {
-        // GEN-17: the synthetic domain call shares the membership's origin.
-        matches!(
-            body.term(term),
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            }
-        ) && body.origin(body.term_site(term)).form != WrittenForm::PackKeyMembership
-    })
-}
-
-/// The terms a size can evaluate (UNIT-13, TYPE-18).
-pub(crate) fn evaluated_size_terms(
-    body: &OwnerBody,
-    size: Use,
-) -> impl Iterator<Item = crate::body::TermId> {
-    let query = |term| {
+    let query = |term: crate::body::TermId| {
         matches!(
             body.term(term),
             Term::Apply {
@@ -601,7 +584,16 @@ pub(crate) fn evaluated_size_terms(
     let roots = Some(size).filter(|size| !query(size.term));
     walk::reached_short_of(body, roots, query)
         .into_iter()
-        .map(|part| part.term)
+        .any(|part| {
+            // GEN-17: the synthetic domain call shares the membership's origin.
+            matches!(
+                body.term(part.term),
+                Term::Apply {
+                    head: Head::Callable(_),
+                    ..
+                }
+            ) && body.origin(body.term_site(part.term)).form != WrittenForm::PackKeyMembership
+        })
 }
 
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.

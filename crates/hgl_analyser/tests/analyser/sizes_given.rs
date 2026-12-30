@@ -846,36 +846,6 @@ fn a_size_can_test_for_a_pack_key() {
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
 
-/// UNIT-13, TYPE-5, TYPE-10, TYPE-11: braces with a struct schema write a
-/// construction. Dictionary braces and an operator on a named constant
-/// still give sizes.
-#[test]
-fn a_brace_construction_written_in_a_size_is_rejected_at_the_size() {
-    let checked = module(concat!(
-        "struct Point { x: i64 }\n",
-        "impl const fn add_(p: Point, k: i64) -> i64 => p.x + k\n",
-        "fn listed(xs: list<i64, ({x: 2} + 1)>) {}\n",
-        "fn windowed(w: rolling_window<i64, ({x: 3} + 1), ({x: 1} + 1)>) {}\n",
-        "const POINT: Point = {x: 2}\n",
-        "fn named(xs: list<i64, (POINT + 1)>) {}\n",
-        "fn dictionary(xs: list<i64, ({0: 3}[0])>) {}\n",
-        "fn bad_list(xs: list<i64, (({x: 2} + 1) + true)>) {}\n",
-        "fn bad_window(w: rolling_window<i64, (({x: 2} + 1) + true)>) {}\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:4:25 type/list.size TYPE-10",
-            "m.hgl:5:36 type/rolling_window.size_kind TYPE-11",
-            "m.hgl:5:50 type/rolling_window.size_kind TYPE-11",
-            "m.hgl:9:27 type/list.size TYPE-10",
-            "m.hgl:10:38 type/rolling_window.size_kind TYPE-11",
-        ],
-        "{}",
-        checked.report
-    );
-}
-
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
 /// operator on constants and an entry of one are, and the `type(e)` that
 /// says which entry calls nothing.

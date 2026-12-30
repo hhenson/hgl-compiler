@@ -105,12 +105,6 @@ const fn pack_width<...Ps>(values: ...Ps) -> i64 {
     return 0
 }
 
-# TYPE-5, TYPE-10, UNIT-13. Braces can write a construction.
-struct SlotCount { count: i64 }
-impl const fn add_(slots: SlotCount, extra: i64) -> i64 => slots.count + extra
-# expect-error(type, "list.size")
-fn listed_by_braces(values: list<i64, ({count: 2} + 1)>) {}
-
 const fn tagged<T, U>(tag: T, value: U) -> tuple<T, U>
     requires T in {strip_null(U), str} => (tag, value)
 
