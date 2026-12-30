@@ -333,18 +333,22 @@ fn visible_named_declarations(
     let core = program.core();
     let owner = operator.module;
     let declared = &program.modules[owner].declarations[operator.declaration];
-    program.modules.iter().enumerate().flat_map(move |(m, unit)| {
-        let sees = test_sees_operator(program, m, owner, core, declared);
-        unit.declarations
-            .iter()
-            .zip(&unit.details)
-            .enumerate()
-            .filter_map(move |(i, (item, detail))| {
-                let kind = witness_kind(item, detail)?;
-                ((item.exported || sees) && TestCandidateScope::sees(program, scope, m, item))
-                    .then_some((m, i, kind))
-            })
-    })
+    program
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(move |(m, unit)| {
+            let sees = test_sees_operator(program, m, owner, core, declared);
+            unit.declarations
+                .iter()
+                .zip(&unit.details)
+                .enumerate()
+                .filter_map(move |(i, (item, detail))| {
+                    let kind = witness_kind(item, detail)?;
+                    ((item.exported || sees) && TestCandidateScope::sees(program, scope, m, item))
+                        .then_some((m, i, kind))
+                })
+        })
 }
 
 /// Only a search that reached visible_named_types can acquire a new fallback.
@@ -2119,7 +2123,9 @@ impl<'a> DomainContext<'a> {
             if want.is_none_or(|want| want == kind) {
                 push_type(Type::Named {
                     widths: None,
-                    name: program.modules[module].declarations[declaration].name.clone(),
+                    name: program.modules[module].declarations[declaration]
+                        .name
+                        .clone(),
                     module,
                     declaration,
                     arguments: Vec::new(),
