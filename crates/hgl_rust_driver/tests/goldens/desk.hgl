@@ -1,0 +1,48 @@
+module desk
+
+const fn worth(price: f64, shares: i64) -> f64 => price * shares
+
+const fn alarm(price: f64, average: f64) -> str =>
+    if price - average > 3.0 { "ALARM" } else { "quiet" }
+
+fn watch(price: f64, average: f64) -> str => alarm(price, average)
+fn high(price: f64, limit: f64) -> bool => price > limit
+
+test a_gap_of_four_is_an_alarm {
+    assert alarm(52.0, 50.0) == "quiet"
+    assert alarm(57.0, 53.0) == "ALARM"
+}
+
+test the_alarm_follows {
+    assert eval watch(price: [52.0, 57.0], average: [50.0, 53.0]) == ["quiet", "ALARM"]
+    assert eval high(price: [1.0, 5.0], limit: [3.0, _]) == [false, true]
+    assert eval worth(price: [2.0, 3.0], shares: [10, _]) == [20.0, 30.0]
+}
+
+const fn total(n: i64) -> i64 {
+    var sum = 0
+    for i in 0..<n { sum += i }
+    while sum > 5 { sum -= 1 }
+    switch n {
+        case 0: return 10 // n
+        default: return sum
+    }
+}
+
+fn count(n: i64) -> i64 => total(n)
+
+test a_loop_and_a_switch {
+    assert eval count([3, 4]) == [3, 5]
+    assert raises("numeric.division_by_zero") { assert total(0) == 0 }
+    assert raises("numeric.division_by_zero") { eval count([0]) }
+}
+
+fn labelled(label: str) -> str => label + "!"
+fn later(day: date, previous: date) -> bool => day > previous
+
+test more_scalars {
+    assert eval labelled(["a string longer than twenty two bytes", "β"]) == ["a string longer than twenty two bytes!", "β!"]
+    assert eval later([@2026-05-02], [@2026-05-01]) == [true]
+}
+
+# eval-run: compiler, 4 tests: scalar value functions, lifted calls and records

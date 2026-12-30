@@ -87,7 +87,50 @@ fn separate(c: i64, b: i64, a: i64?) -> tuple<bool, i64> {
     return (fine, x)
 }
 
+# EXPR-6, ERR-12, FN-15: guard aliases and calls taking a var by value.
+fn alias_bid(q: Quote?) -> bool => q != null && ({
+    let current = q
+    current.bid > 3
+})
+fn alias_number(x: i64?) -> bool => x != null && ({
+    let current = x
+    current > 3
+})
+fn sibling(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && x > 3
+}
+fn sibling_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && q.bid > 3
+}
+fn guarded_direct(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(a: i64, b: i64) -> bool => a > b)(x, y)
+}
+fn guarded_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(a: i64, b: i64) -> bool => a > b)(q.bid, y)
+}
+fn plain(c: i64, x: i64?) -> bool {
+    let y = c
+    return x != null && (fn(a: i64, b: i64) -> bool => a > b)(x, y)
+}
+fn plain_bid(c: i64, q: Quote?) -> bool {
+    let y = c
+    return q != null && (fn(a: i64, b: i64) -> bool => a > b)(q.bid, y)
+}
+
 test temporal_null_guards {
+    assert eval alias_bid([null]) == [false]
+    assert eval alias_bid([quote(5, 6)]) == [true]
+    assert eval alias_number([null, 5, 2]) == [false, true, false]
+    assert eval sibling([0, 1], [null, 5]) == [false, true]
+    assert eval sibling_bid([0, 1], [null, quote(5, 6)]) == [false, true]
+    assert eval plain([1], [null, 5]) == [false, true]
+    assert eval plain_bid([1], [null, quote(5, 6)]) == [false, true]
+    assert eval guarded_direct([1], [null, 5]) == [false, true]
+    assert eval guarded_bid([1], [null, quote(5, 6)]) == [false, true]
     assert eval block_bid(q: [null, quote(5, 6), quote(2, 3)]) == [false, true, false]
     assert eval negated_and(q: [null, quote(5, 6), quote(2, 3)]) == [false, true, false]
     assert eval negated_or(q: [null, quote(5, 6), quote(2, 3)]) == [true, true, false]

@@ -6,6 +6,7 @@
 
 use crate::constant::{ConstantLiterals, ConstantSubstitution};
 use easy_ext::ext;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -145,6 +146,13 @@ pub(crate) trait ValueCalls {
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
     fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
+    /// FN-17, FN-18: the arguments of a parameter call in the slots of
+    /// the function supplied, whose configuration the template omits.
+    fn callback_arguments<'a>(
+        &self,
+        target: &Callee,
+        arguments: &'a [Argument],
+    ) -> Cow<'a, [Argument]>;
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
@@ -250,6 +258,22 @@ fn written_constant(program: &Program, value: &Expr) -> Evaluated<()> {
                     Callee::Parameter { .. } => constant = false,
                     _ => supported = false,
                 },
+            },
+            ExprKind::StaticCallable(callee) => match callee.as_ref() {
+                Callee::Parameter { .. } => constant = false,
+                Callee::Function { .. } | Callee::Candidate { .. } => {}
+                // FN-14, FN-17: lexical captures and forwarded callables
+                // come from the caller. The lambda's own inputs do not.
+                Callee::Anonymous(function) => {
+                    constant &= function.captures.is_empty();
+                    crate::instance_set::walk_body_calls(&function.body, &mut |part| {
+                        constant &= !matches!(
+                            crate::instance_set::called_or_referenced(part),
+                            Some(Callee::Parameter { .. })
+                        );
+                    });
+                }
+                _ => supported = false,
             },
             ExprKind::Local(_)
             | ExprKind::Narrowed(_)
@@ -503,9 +527,16 @@ impl<'a> Reader<'a> {
                     return Err(self.fails());
                 }
                 ExprKind::Call { .. } => return self.call_value(expression, next, generics),
-                // FN-17: a function given is fixed. A call of the parameter
-                // that holds it is not run here.
-                ExprKind::StaticCallable(_) => return Ok(expression.clone()),
+                // FN-17: a supplied function is fixed.
+                ExprKind::StaticCallable(callee) => {
+                    if let Callee::Parameter { parameter, .. } = callee.as_ref() {
+                        return self
+                            .frame_value(*parameter)
+                            .map(|value| (*value).clone())
+                            .ok_or(Unread);
+                    }
+                    return Ok(expression.clone());
+                }
                 ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                     let value = self.frame_value(*local).ok_or(Unread)?;
                     return self.read(&value, next, &[]);
@@ -755,8 +786,16 @@ impl<'a> Reader<'a> {
                 }
             }
             ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
-            // TYPE-8: a boxed nullable has no numeric conversion.
-            ExprKind::Widen(_) if expression.ty == Type::Scalar(Scalar::Any) => return Err(Unread),
+            // TYPE-8, GEN-8: an instance boxes its typed payload explicitly.
+            // Keep the box around even a null payload for FN-20 comparisons.
+            ExprKind::Widen(inner) if expression.ty == Type::Scalar(Scalar::Any) => {
+                if self.frame.is_none() {
+                    return Err(Unread);
+                }
+                let mut payload = self.read(inner, next, generics)?;
+                payload.ty = inner.ty.clone();
+                ExprKind::Widen(Box::new(payload))
+            }
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
                 _ => return Err(Unread),
@@ -1231,6 +1270,32 @@ impl<'a> Reader<'a> {
         ConstInputFault::Unread
     }
 
+    /// TYPE-8, GEN-8: a generic value can retain the slot type `any`
+    /// after its literal is known. The literal then identifies the payload.
+    fn box_type(&self, operand: &Expr, read: &Expr) -> Result<Option<Type>, ConstInputFault> {
+        if let ExprKind::Widen(payload) = &read.kind {
+            return Ok(Some(payload.ty.clone()));
+        }
+        let optional = matches!(operand.ty, Type::Nullable(_));
+        if optional && matches!(read.kind, ExprKind::Literal(Value::Null)) {
+            return Ok(None);
+        }
+        let ty = if optional {
+            crate::constant::non_null(&read.ty)
+        } else {
+            &read.ty
+        };
+        if *ty == Type::Scalar(Scalar::Any) {
+            let ExprKind::Literal(value) = &read.kind else {
+                return Err(ConstInputFault::Unread);
+            };
+            return crate::constant::given_type(self.program, &value.clone().into())
+                .map(Some)
+                .ok_or(ConstInputFault::Unread);
+        }
+        Ok(Some(ty.clone()))
+    }
+
     fn operation(
         &mut self,
         value: &Expr,
@@ -1253,9 +1318,17 @@ impl<'a> Reader<'a> {
                 right,
             )) = value.kind.binary()
         {
-            let left = self.read(left, depth, generics)?;
-            let right = self.read(right, depth, generics)?;
-            match equal_values(&left, &right).ok_or(Unread)? {
+            // TYPE-8, TYPE-14, FN-20: an optional box can be absent.
+            // A required box preserves a nullable payload's type.
+            let a = self.read(left, depth, generics)?;
+            let b = self.read(right, depth, generics)?;
+            let boxed = left.ty.is_any_box() || right.ty.is_any_box();
+            let equal = if boxed && self.box_type(left, &a)? != self.box_type(right, &b)? {
+                ConstantValue::Bool(false)
+            } else {
+                equal_values(&a, &b).ok_or(Unread)?
+            };
+            match equal {
                 ConstantValue::Bool(equal) => {
                     ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
                 }
@@ -1364,6 +1437,38 @@ impl<'a> Reader<'a> {
         else {
             return Err(Unread);
         };
+        // FN-17, FN-20: evaluate the outer condition with the function
+        // given, keeping the arguments written at the parameter call.
+        let supplied;
+        let placed_arguments;
+        let (reference, callee, arguments) = if let Callee::Parameter { parameter, .. } = callee {
+            supplied = self.frame_value(*parameter).ok_or(Unread)?;
+            let ExprKind::StaticCallable(target) = &supplied.kind else {
+                return Err(Unread);
+            };
+            // FN-14: a closed lambda numbers its own inputs first.
+            if let Callee::Anonymous(function) = target.as_ref() {
+                if !function.captures.is_empty() {
+                    return Err(Unread);
+                }
+                let frame = self.argument_values(arguments, depth, generics)?;
+                let caller = self.frame.replace(frame);
+                let result = self.body_value(&[], &function.body, depth, &[]);
+                self.frame = caller;
+                return result;
+            }
+            placed_arguments = self
+                .value_calls
+                .ok_or(Unread)?
+                .callback_arguments(target, arguments);
+            (
+                supplied.as_ref(),
+                target.as_ref(),
+                placed_arguments.as_ref(),
+            )
+        } else {
+            (expression, callee, arguments.as_slice())
+        };
         let (module, declaration) = callee.declaration().ok_or(Unread)?;
         let id = (module, declaration);
         let program = self.program;
@@ -1389,9 +1494,7 @@ impl<'a> Reader<'a> {
         // GEN-7: a generic function is run as its instance has it. Where the
         // call leaves an argument open, the declaration's own reading serves
         // but for what each instance selects.
-        let instance = self
-            .value_calls
-            .and_then(|calls| calls.instance(expression));
+        let instance = self.value_calls.and_then(|calls| calls.instance(reference));
         let none: &[Expectation] = &[];
         let stated = unit.expectations.get(declaration);
         let stated = stated.map_or(none, |stated| &stated.lines);
@@ -1438,14 +1541,7 @@ impl<'a> Reader<'a> {
             }))
             .collect();
         let own: Vec<_> = placed.iter().map(|(at, given)| (*at, given)).collect();
-        // EXPR-2: "in the order written", which a block that assigns can
-        // tell from the order of the parameters.
-        let mut frame = Vec::with_capacity(signature.parameters.len());
-        for argument in arguments {
-            let slot = argument.parameter.ok_or(Unread)?;
-            let value = self.read(&argument.value, depth, generics)?;
-            frame.push((slot, Rc::new(value)));
-        }
+        let mut frame = self.argument_values(arguments, depth, generics)?;
         for (slot, parameter) in parameters.iter().enumerate() {
             if slot < signature.parameters.len() && !frame.iter().any(|(given, _)| *given == slot) {
                 let default = self
@@ -1462,6 +1558,24 @@ impl<'a> Reader<'a> {
         self.reading.pop();
         self.frame = caller;
         result
+    }
+
+    /// FN-17: named and anonymous functions read arguments in the caller.
+    fn argument_values(
+        &mut self,
+        arguments: &[Argument],
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Vec<(LocalId, Rc<Expr>)>, ConstInputFault> {
+        // EXPR-2: "in the order written", which a block that assigns can
+        // tell from the order of the parameters.
+        let mut frame = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let slot = argument.parameter.ok_or(ConstInputFault::Unread)?;
+            let value = self.read(&argument.value, depth, generics)?;
+            frame.push((slot, Rc::new(value)));
+        }
+        Ok(frame)
     }
 
     /// The result of a value function's `body`, its frame in place. Its own
@@ -1698,6 +1812,11 @@ pub(crate) fn null_value(ty: Type, at: Location) -> Expr {
 /// (TYPE-7), `null` with `null` alone (TYPE-14), and scalars by core's rule.
 /// `None` where this reader does not say.
 fn equal_values(left: &Expr, right: &Expr) -> Option<ConstantValue> {
+    // TYPE-8: the caller has already compared the contained types.
+    let [left, right] = [left, right].map(|read| match &read.kind {
+        ExprKind::Widen(payload) => payload.as_ref(),
+        _ => read,
+    });
     let null = |value: &Expr| matches!(value.kind, ExprKind::Literal(Value::Null));
     let equal = match (&left.kind, &right.kind) {
         _ if null(left) || null(right) => null(left) && null(right),

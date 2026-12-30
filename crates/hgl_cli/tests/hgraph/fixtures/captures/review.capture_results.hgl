@@ -237,6 +237,171 @@ struct Pair {
     right: i64
 }
 
+# ERR-7, EXPR-9, FN-16, TIME-10 (#4118): save each whole connection the
+# caller made. Each first part follows the quote to the ask, while each
+# sibling stays at 5. Only the whole designation was sampled.
+fn sample_whole<T>(take: bool, ref whole: T) -> ref T {
+    when modified(take) { return whole }
+}
+
+fn read_parts(xs: list<i64, 2>, positions: tuple<i64, i64>, fields: Pair, current: i64) -> tuple<i64, i64, i64, i64, i64, i64, i64> {
+    when all_valid(xs) && all_valid(positions) && all_valid(fields) { return (xs[0], xs[1], positions[0], positions[1], fields.left, fields.right, current) }
+}
+
+fn assembled(price: i64, other: i64, take: bool) -> tuple<i64, i64, i64, i64, i64, i64, i64> {
+    let xs: list<i64, 2> = [price, other]
+    let positions = (price, other)
+    let fields = Pair(left: price, right: other)
+    return read_parts(sample_whole(take, xs), sample_whole(take, positions), sample_whole(take, fields), price)
+}
+
+fn assembled_capture(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64, i64, i64, i64, i64, i64> {
+    let seen = capture(quote, side, bid, ask)
+    return assembled(seen.value, other, take)
+}
+
+fn assembled_direct(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64, i64, i64, i64, i64, i64> {
+    return assembled(quote(side, bid, ask), other, take)
+}
+
+test saved_parts {
+    assert eval assembled_direct([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 5, 7, 5, 7, 5, 7), (11, 5, 11, 5, 11, 5, 11), (12, 5, 12, 5, 12, 5, 12)]
+    assert eval assembled_capture([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 5, 7, 5, 7, 5, 7), (11, 5, 11, 5, 11, 5, 11), (12, 5, 12, 5, 12, 5, 12)]
+}
+
+# EXPR-9, FN-16: the capture can also be inside a nested part.
+fn read_nested(saved: tuple<i64, Pair>, current: i64) -> tuple<i64, i64> {
+    when valid(saved[1].right) { return (saved[1].right, current) }
+}
+
+fn nested_quote(price: i64, current: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let whole = (other, Pair(left: other, right: price))
+    return read_nested(sample_whole(take, whole), current)
+}
+
+fn nested_direct(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let price = quote(side, bid, ask)
+    return nested_quote(price, price, take, other)
+}
+
+fn nested_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let seen = capture(quote, side, bid, ask)
+    return nested_quote(seen.value, seen.value, take, other)
+}
+
+# FN-16: sample the price itself before assembly to keep the bid until
+# the next take. The saved tuple follows the price sampler's output.
+fn sampled_price_direct(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let price = quote(side, bid, ask)
+    return nested_quote(remember(take, price), price, take, other)
+}
+
+fn sampled_price_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let seen = capture(quote, side, bid, ask)
+    return nested_quote(remember(take, seen.value), seen.value, take, other)
+}
+
+# The saved tuple follows the ask to 12.
+fn continuing_parts(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    return nested_quote(quote(side, bid, ask), ask, take, other)
+}
+
+test saved_nested_part {
+    assert eval nested_direct([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 7), (11, 11), (12, 12)]
+    assert eval nested_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 7), (11, 11), (12, 12)]
+    assert eval sampled_price_direct([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13], [_, true, _, true, _], [5]) ==
+        [_, (7, 7), (8, 11), (12, 12), (13, 13)]
+    assert eval sampled_price_parts([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13], [_, true, _, true, _], [5]) ==
+        [_, (7, 7), (8, 11), (12, 12), (13, 13)]
+    assert eval continuing_parts([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 7), (11, 11), (12, 12)]
+}
+
+# FN-16: the ordinary input follows a made pair. Saving a tuple containing
+# that result keeps the link to the quote inside the pair.
+fn follow_pair(probe: i64, pair: Pair) -> ref Pair {
+    when modified(probe) && valid([]) { return pair }
+}
+
+fn followed_price(price: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let pair = follow_pair(other, Pair(left: other, right: price))
+    return read_nested(sample_whole(take, (other, pair)), price)
+}
+
+fn saved_follower(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> =>
+    followed_price(quote(side, bid, ask), take, other)
+
+fn captured_follower(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let seen = capture(quote, side, bid, ask)
+    return followed_price(seen.value, take, other)
+}
+
+# CTRL-13, FN-16: saving the selected pair directly keeps the first pair.
+# Saving a tuple that contains the selection keeps the link to the selection.
+fn read_selected(saved: Pair, nested: tuple<i64, Pair>, current: Pair) -> tuple<i64, i64, i64> {
+    when valid(saved.right) && valid(nested[1].right) && valid(current.right) {
+        return (saved.right, nested[1].right, current.right)
+    }
+}
+
+fn switch_pair(side: bool, a: Pair, b: Pair) -> Pair => if side { a } else { b }
+
+fn selected_pair(side: bool, a: Pair, b: Pair, take: bool, other: i64) -> tuple<i64, i64, i64> {
+    let pair = switch_pair(side, a, b)
+    return read_selected(sample_whole(take, pair), sample_whole(take, (other, pair)), pair)
+}
+
+fn captured_pair(side: bool, a: Pair, b: Pair, take: bool, other: i64) -> tuple<i64, i64, i64> {
+    let seen = capture(switch_pair, side, a, b)
+    return read_selected(sample_whole(take, seen.value), sample_whole(take, (other, seen.value)), seen.value)
+}
+
+# CTRL-13: only the inner selection moves. The saved list must follow
+# the original position through both forwarding outputs.
+fn read_lists(saved: list<i64, 2>, current: list<i64, 2>) -> tuple<i64, i64> {
+    when valid(saved[0]) && valid(current[0]) { return (saved[0], current[0]) }
+}
+
+fn switch_list(on: bool, side: bool, a: list<i64, 2>, b: list<i64, 2>) -> list<i64, 2> =>
+    if on { if side { a } else { b } } else { b }
+
+fn selected_list(on: bool, side: bool, a: list<i64, 2>, b: list<i64, 2>, take: bool) -> tuple<i64, i64> {
+    let prices = switch_list(on, side, a, b)
+    return read_lists(sample_whole(take, prices), prices)
+}
+
+fn captured_list(on: bool, side: bool, a: list<i64, 2>, b: list<i64, 2>, take: bool) -> tuple<i64, i64> {
+    let seen = capture(switch_list, on, side, a, b)
+    return read_lists(sample_whole(take, seen.value), seen.value)
+}
+
+test saved_forwarded_parts {
+    assert eval saved_follower([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 7), (11, 11), (12, 12)]
+    assert eval captured_follower([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 7), (11, 11), (12, 12)]
+    assert eval selected_pair(
+        [true, _, false, _], [Pair(left: 5, right: 7), _, _, delta<Pair>(right: 9)],
+        [Pair(left: 5, right: 11)], [_, true, _, _], [5],
+    ) == [_, (7, 7, 7), (7, 11, 11), (9, 11, 11)]
+    assert eval captured_pair(
+        [true, _, false, _], [Pair(left: 5, right: 7), _, _, delta<Pair>(right: 9)],
+        [Pair(left: 5, right: 11)], [_, true, _, _], [5],
+    ) == [_, (7, 7, 7), (7, 11, 11), (9, 11, 11)]
+    assert eval selected_list(
+        [true], [true, _, false, _], [[7, 5], _, _, delta<list<i64, 2>>(updated: {0: 9})],
+        [[11, 5]], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+    assert eval captured_list(
+        [true], [true, _, false, _], [[7, 5], _, _, delta<list<i64, 2>>(updated: {0: 9})],
+        [[11, 5]], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
 fn pick_pair(side: i64, a: Pair, b: Pair) -> ref Pair {
     when modified(side) && valid([]) {
         if side == 1 { return a }
@@ -896,4 +1061,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 54 tests: the designation an Hgraph capture child returns beside its value, and a capture's connections as inputs of a switch branch (#2111, #2134)
+# eval-run: compiler, 57 tests: the designation an Hgraph capture child returns beside its value, also in assembled connections, and a capture's connections as inputs of a switch branch (#2111, #4118, #2134, #4492)
