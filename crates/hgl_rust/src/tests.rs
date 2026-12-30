@@ -1114,6 +1114,26 @@ fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
     );
 }
 
+/// EXPR-2, EXPR-13, ERR-9. The left operand of a configured `==` is written
+/// before its tolerance, and is refused first.
+#[test]
+fn a_configured_equality_reports_its_left_operand_first() {
+    for tolerance in ["0.0", "0.1"] {
+        let (_, said) = module(&format!(
+            "module m
+fn f(const a: f64, y: f64) -> bool =>
+    (a + 1.0)
+        =={{rel: {tolerance}}} y
+"
+        ));
+        assert_eq!(
+            said,
+            ["3: an ordinary value that is no literal and no local"],
+            "{tolerance}"
+        );
+    }
+}
+
 /// ERR-17, UNIT-7. Keeping the first code alone would still let a later
 /// default run indefinitely. Leave the graph before evaluating that default.
 #[test]
