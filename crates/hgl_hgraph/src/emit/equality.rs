@@ -28,12 +28,15 @@
 //! Where no part at any depth has one, C++'s `==` is OPS-2's, and the
 //! comparison is written as before.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Answer, Callee, ExprKind};
 use hgl_analyser::{
     DeclarationKind, Detail, NamedKind, PartEquality, Program, Role, TestCandidateScope, Type,
 };
 use hgl_diagnostics::Location;
+use hgl_lower::pieces::Used;
 
 use super::Emitter;
 use super::names;
@@ -98,12 +101,17 @@ impl Emitter<'_> {
             return true;
         }
         let view = View {
-            scope: self.candidate_scope,
+            scope: if self.program.modules[self.module].application || self.test.is_some() {
+                self.candidate_scope
+            } else {
+                self.candidate_scope.or(self.equality.shared)
+            },
             module: self.module,
             test: self.test,
+            reached: None,
         };
-        if let Some(part) = self.equality.unsupported_part(ty, view) {
-            self.refuse(at, reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]));
+        if let Some(reason) = self.equality.box_refusal(ty, view) {
+            self.report_unsupported(at, reason);
             return false;
         }
         self.piece.boxes.push((at, ty.clone()));
@@ -116,23 +124,53 @@ type Owner = (usize, usize);
 /// TST-1, UNIT-14: candidates are shared by a module's tests, but a
 /// named test's private structs belong to that test alone.
 #[derive(Clone, Copy)]
-pub(crate) struct View {
+pub(crate) struct View<'a> {
     /// Candidate selection for this entry.
     pub(crate) scope: Option<TestCandidateScope>,
     /// Module whose private types are visible.
     pub(crate) module: usize,
     /// Lexical test, absent for production.
     pub(crate) test: Option<usize>,
+    /// Definitions selected by this entry, known during assembly.
+    pub(crate) reached: Option<&'a BTreeSet<Used>>,
 }
+
+/// GEN-2, TST-1, UNIT-14: even a public generic leaf can have an
+/// application known only to one test, application or specialization.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    Shared,
+    Application(usize),
+    Test(usize, Option<usize>),
+    Instance(Used),
+}
+
+impl Origin {
+    fn visible(&self, view: View<'_>) -> bool {
+        match self {
+            Self::Shared => true,
+            Self::Application(module) => *module == view.module,
+            Self::Test(module, owner) => {
+                *module == view.module
+                    && view.test.is_some()
+                    && (owner.is_none() || *owner == view.test)
+            }
+            Self::Instance(used) => view.reached.is_some_and(|reached| reached.contains(used)),
+        }
+    }
+}
+
+type Applications = BTreeMap<Origin, BTreeMap<String, Type>>;
 
 /// TYPE-8: shared selection and layout information for all boxing sites.
 pub(crate) struct Boxes<'a> {
     program: &'a Program,
     instances: &'a hgl_lower::instances::Instances,
     lookup: hgl_analyser::EqualityLookup<'a>,
+    shared: Option<TestCandidateScope>,
     /// TYPE-3: declarations with descendants.
     pub(super) parents: std::collections::HashSet<Owner>,
-    applications: std::cell::OnceCell<Vec<Type>>,
+    applications: std::cell::OnceCell<Applications>,
 }
 
 impl<'a> Boxes<'a> {
@@ -143,6 +181,7 @@ impl<'a> Boxes<'a> {
             program,
             instances: &lowered.instances,
             lookup: hgl_analyser::EqualityLookup::new(program),
+            shared: TestCandidateScope::shared(program),
             parents: super::composites::abstract_structs(program),
             applications: Default::default(),
         }
@@ -153,28 +192,24 @@ impl<'a> Boxes<'a> {
     pub(crate) fn refusal(
         &self,
         piece: &super::Piece,
-        view: View,
+        view: View<'_>,
     ) -> Option<hgl_diagnostics::Diagnostic> {
         piece.boxes.iter().find_map(|(at, ty)| {
-            let part = self.unsupported_part(ty, view)?;
-            Some(super::unsupported(
-                *at,
-                reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]),
-            ))
+            self.box_refusal(ty, view)
+                .map(|reason| super::unsupported(*at, reason))
         })
     }
 
-    fn unsupported_part(&self, ty: &Type, view: View) -> Option<Type> {
-        let mut waiting = vec![(ty.clone(), Vec::new())];
+    fn box_refusal(&self, ty: &Type, view: View<'_>) -> Option<String> {
+        let mut waiting = vec![(ty.clone(), hgl_analyser::EqualityPath::default())];
         let mut seen = Vec::new();
-        while let Some((part, mut ancestors)) = waiting.pop() {
+        while let Some((part, mut path)) = waiting.pop() {
             if seen.contains(&part) {
                 continue;
             }
             if self.lookup.needs_equality_check(&part, view.scope) {
-                return Some(part);
+                return Some(reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]).to_string());
             }
-            let mut complete = true;
             let children = if let Type::Named {
                 module,
                 declaration,
@@ -182,71 +217,87 @@ impl<'a> Boxes<'a> {
             } = &part
                 && self.parents.contains(&(*module, *declaration))
             {
-                let owner = (*module, *declaration);
-                let applied = self.applications.get_or_init(|| self.struct_applications());
-                // TYPE-6: bound growing applications on this path only.
-                // A sibling may independently need the same declaration.
-                if !applied.contains(&part) {
-                    complete = !ancestors.contains(&owner);
-                    if complete {
-                        ancestors.push(owner);
-                    }
+                // TYPE-6, GEN-13d: exact cycles end at seen. A different
+                // application still needs all its descendants. Refuse if
+                // growth prevents checking them, even on an implicit path.
+                if !path.enter((*module, *declaration), &part) {
+                    return Some(
+                        reasons::with(&reasons::STORED_GENERIC_TYPE_LIMIT, &[]).to_string(),
+                    );
                 }
-                self.leaves(&part, view, applied, complete)
+                self.leaves(&part, view)
             } else {
                 boxed_parts(self.program, &part)
             };
-            // A branch cut short by recursion may be reached independently.
-            if complete {
-                seen.push(part);
-            }
-            waiting.extend(children.into_iter().map(|child| (child, ancestors.clone())));
+            seen.push(part);
+            waiting.extend(children.into_iter().map(|child| (child, path.clone())));
         }
         None
     }
 
-    fn visible_leaf(&self, (module, declaration): Owner, view: View) -> bool {
-        if self.parents.contains(&(module, declaration)) {
-            return false;
-        }
+    fn visible_name(&self, (module, declaration): Owner, view: View<'_>) -> bool {
         let declared = &self.program.modules[module].declarations[declaration];
         if declared.test_only {
-            return view.module == module
-                && view.test.is_some()
-                && (declared.test_owner.is_none() || declared.test_owner == view.test);
+            return Origin::Test(module, declared.test_owner).visible(view);
         }
         !self.program.modules[module].application || view.module == module
     }
 
+    /// TST-1, GEN-13: a nested type argument or an enum member can
+    /// name a private declaration even when the leaf itself is public.
+    fn visible_type(&self, ty: &Type, view: View<'_>) -> bool {
+        !ty.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                if !self.visible_name((*module, *declaration), view))
+            },
+            &|constant| match &constant.value {
+                hgl_analyser::ConstantValue::Type(ty) => !self.visible_type(ty, view),
+                hgl_analyser::ConstantValue::Member(member) => member
+                    .of
+                    .as_ref()
+                    .is_some_and(|of| !self.visible_name(of.declared, view)),
+                _ => false,
+            },
+        )
+    }
+
     /// TYPE-3: infer through every ancestor. Also include applications
     /// whose parameters are fixed only at use, absent from the parent.
-    fn leaves(&self, parent: &Type, view: View, applied: &[Type], infer: bool) -> Vec<Type> {
+    fn leaves(&self, parent: &Type, view: View<'_>) -> Vec<Type> {
+        let applied = self.applications.get_or_init(|| self.struct_applications());
         let program = self.program;
         let mut leaves = Vec::new();
-        for leaf in applied {
+        for leaf in applied
+            .iter()
+            .filter(|(origin, _)| origin.visible(view))
+            .flat_map(|(_, types)| types.values())
+        {
             if let Type::Named {
                 module,
                 declaration,
                 ..
             } = leaf
-                && self.visible_leaf((*module, *declaration), view)
+                && !self.parents.contains(&(*module, *declaration))
+                && self.visible_type(leaf, view)
                 && hgl_lower::types::inherits(program, leaf, parent)
             {
                 leaves.push(leaf.clone());
             }
         }
-        if !infer {
-            return leaves;
-        }
         for (module, unit) in program.modules.iter().enumerate() {
             for (declaration, detail) in unit.details.iter().enumerate() {
                 let owner = (module, declaration);
-                if !matches!(detail, Detail::Struct(_)) || !self.visible_leaf(owner, view) {
+                if !matches!(detail, Detail::Struct(_))
+                    || self.parents.contains(&owner)
+                    || !self.visible_name(owner, view)
+                {
                     continue;
                 }
                 for pattern in hgl_lower::types::ancestors(program, owner) {
                     if let Some(leaf) =
                         hgl_analyser::infer_struct_from_parent(program, owner, &pattern, parent)
+                        && self.visible_type(&leaf, view)
                     {
                         leaves.push(leaf);
                     }
@@ -258,49 +309,101 @@ impl<'a> Boxes<'a> {
 
     /// GEN-2, TYPE-3: a constructor may infer its arguments, or acquire
     /// them only in a generic function's instance.
-    fn struct_applications(&self) -> Vec<Type> {
-        let mut applications = std::collections::BTreeMap::new();
-        let mut note = |ty: &Type| {
+    fn struct_applications(&self) -> Applications {
+        let mut applications = Applications::new();
+        let mut note = |origin: &Origin, ty: &Type| {
             hgl_lower::types::walk_types(ty, &mut |part| {
-                if matches!(part, Type::Named { kind: NamedKind::Struct, arguments, .. } if !arguments.is_empty())
+                if let Type::Named {
+                    kind: NamedKind::Struct,
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                } = part
+                    && !arguments.is_empty()
+                    && !self.parents.contains(&(*module, *declaration))
                     && let Some(key) = part.identity()
                 {
-                    applications.entry(key).or_insert_with(|| part.clone());
+                    applications
+                        .entry(origin.clone())
+                        .or_default()
+                        .entry(key)
+                        .or_insert_with(|| part.clone());
                 }
             });
         };
         for (module, unit) in self.program.modules.iter().enumerate() {
-            for (_, applied) in &unit.struct_applications {
-                note(&applied.ty);
+            let ordinary = if unit.application {
+                Origin::Application(module)
+            } else {
+                Origin::Shared
+            };
+            let mut owners = BTreeMap::new();
+            let mut bodies = Vec::new();
+            for (index, declaration) in unit.declarations.iter().enumerate() {
+                let origin = if declaration.test_only {
+                    Origin::Test(module, declaration.test_owner)
+                } else {
+                    ordinary.clone()
+                };
+                if let Some(owner) = declaration.owner {
+                    owners.insert(owner, origin.clone());
+                }
+                for default in unit.constants[index]
+                    .iter()
+                    .chain(unit.defaults[index].iter().flatten())
+                {
+                    for local in &default.locals {
+                        note(&origin, &local.ty);
+                    }
+                    default.value.walk(&mut |expr| note(&origin, &expr.ty));
+                }
+                if let Some(body) = &unit.bodies[index] {
+                    bodies.push((origin, body));
+                }
+                for instance in self.instances.declared(module, index) {
+                    let used = (module, index, Some(instance.suffix.clone()));
+                    bodies.push((Origin::Instance(used), &instance.body));
+                }
             }
-            for default in unit
-                .constants
-                .iter()
-                .flatten()
-                .chain(unit.defaults.iter().flatten().flatten())
-            {
-                default.value.walk(&mut |expr| note(&expr.ty));
+            for (index, test) in unit.tests.iter().enumerate() {
+                let origin = Origin::Test(module, Some(index));
+                owners.insert(test.owner, origin.clone());
+                if let Some(body) = &unit.test_bodies[index] {
+                    bodies.push((origin, body));
+                }
+            }
+            for (bind, body) in unit.binds.iter().zip(&unit.bind_bodies) {
+                let origin = bind
+                    .test
+                    .map_or_else(|| ordinary.clone(), |test| Origin::Test(module, Some(test)));
+                owners.insert(bind.owner, origin.clone());
+                if let Some(body) = body {
+                    bodies.push((origin, body));
+                }
+            }
+            for (key, applied) in &unit.struct_applications {
+                note(owners.get(&key.owner()).unwrap_or(&ordinary), &applied.ty);
             }
             if let Some(run) = &unit.run_body {
-                run.call.walk(&mut |expr| note(&expr.ty));
-            }
-            let instances = (0..unit.declarations.len())
-                .flat_map(|index| self.instances.declared(module, index))
-                .map(|instance| &instance.body);
-            for body in unit
-                .bodies
-                .iter()
-                .flatten()
-                .chain(unit.statement_bodies())
-                .chain(instances)
-            {
-                for local in &body.locals {
-                    note(&local.ty);
+                for local in &run.locals {
+                    note(&ordinary, &local.ty);
                 }
-                hgl_analyser::hir::walk_statements(&body.statements, &mut |expr| note(&expr.ty));
+                run.call.walk(&mut |expr| note(&ordinary, &expr.ty));
+            }
+            if let Some(body) = &unit.store_body {
+                bodies.push((ordinary, body));
+            }
+            for (origin, body) in bodies {
+                for local in &body.locals {
+                    note(&origin, &local.ty);
+                }
+                hgl_analyser::hir::walk_statements(&body.statements, &mut |expr| {
+                    note(&origin, &expr.ty)
+                });
             }
         }
-        applications.into_values().collect()
+        applications
     }
 }
 

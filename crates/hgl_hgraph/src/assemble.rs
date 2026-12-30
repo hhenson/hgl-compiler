@@ -55,10 +55,6 @@ pub(crate) fn check_entry_boxes(
     diagnostics: &mut hgl_diagnostics::Diagnostics,
 ) {
     for (index, unit) in program.modules.iter().enumerate() {
-        let has_private_struct = unit
-            .declarations
-            .iter()
-            .any(|d| d.kind == DeclarationKind::Struct && (d.test_only || unit.application));
         let pieces = &*written;
         let module = &pieces[index];
         let tests = module
@@ -70,14 +66,11 @@ pub(crate) fn check_entry_boxes(
         let mut refusals = Vec::new();
         for (test, root) in tests.chain(application) {
             let scope = hgl_analyser::TestCandidateScope::of(program, unit, test.is_some());
-            if root.reach.broken.is_some() || (scope.is_none() && !has_private_struct) {
+            // None includes the first application's candidates. A test
+            // without candidates can still introduce private applications.
+            if root.reach.broken.is_some() {
                 continue;
             }
-            let view = crate::emit::equality::View {
-                scope,
-                module: index,
-                test,
-            };
             // GEN-2: a specialized definition replaces the ordinary body.
             // Follow the same exact uses as the linker, including constants.
             let mut reached = BTreeSet::new();
@@ -86,9 +79,18 @@ pub(crate) fn check_entry_boxes(
                 &mut reached,
                 |used| selected_piece(pieces, used).map(|piece| &piece.reach),
             );
-            if let Some(report) = reached
-                .iter()
-                .filter_map(|used| selected_piece(pieces, used))
+            let view = crate::emit::equality::View {
+                scope,
+                module: index,
+                test,
+                reached: Some(&reached),
+            };
+            if let Some(report) = std::iter::once(root)
+                .chain(
+                    reached
+                        .iter()
+                        .filter_map(|used| selected_piece(pieces, used)),
+                )
                 .find_map(|piece| equality.refusal(piece, view))
             {
                 refusals.push((test, report));
@@ -124,15 +126,16 @@ pub(crate) fn output(
 ) -> (Output, Vec<Diagnostic>) {
     let include_tests = matches!(entries, Entries::All | Entries::Named(_));
     let core = program.core();
-    // What each piece a declaration or an instance is written as
-    // reaches: the declaration's own, and the instance's.
-    let pieces = |used: &Used| -> Vec<&Reach> {
-        used_pieces(written, used)
+    // GEN-2, TST-1: a selected instance replaces the ordinary body.
+    // Its declaration is still needed for the file inventory below.
+    let selected = |used: &Used| -> Vec<&Reach> {
+        selected_piece(written, used)
+            .into_iter()
             .map(|piece| &piece.reach)
             .collect()
     };
     let mut found = Found::new();
-    let mut blocked = |piece: &Piece| blocked(pieces, &mut found, &piece.reach);
+    let mut blocked = |piece: &Piece| blocked(selected, &mut found, &piece.reach);
     // TST-14: keep an independent outcome for each case. A target
     // failure in one test's dependency graph does not block the others.
     let blocks: Vec<Blocks> = written
@@ -231,7 +234,9 @@ pub(crate) fn output(
         }
     }
     let dependencies_of = |used: &Used| {
-        let mut found = pieces(used);
+        let mut found: Vec<_> = used_pieces(written, used)
+            .map(|piece| &piece.reach)
+            .collect();
         found.extend(registrations.get(used));
         found
     };

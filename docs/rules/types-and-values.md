@@ -291,8 +291,11 @@ hgraph: partial
   `eq_` or `compare_`, or equality selection fails. This includes collection
   keys, concrete descendants of an abstract struct, hoisted branch results
   and configuration arguments. Each test and application checks boxes in
-  the constants and selected definitions it reaches. A private test leaf
-  counts only in its own test (OPS-2, TST-1, UNIT-14, #2083, #4393).
+  the constants and selected definitions it reaches. Private leaf types,
+  arguments and applications count only where visible. Distinct applications
+  of the same abstract parent are expanded along a path until a type repeats
+  or the compiler refuses excessive growth (GEN-13d, OPS-2, TST-1, UNIT-14,
+  #2083, #4393).
 - Left: dispatch to custom `eq_` inside boxed values, `format` of `any`, and temporal
   `any` / `any?` / `atomic<any>` / `rolling_window<any>` / keyed `any`.
 

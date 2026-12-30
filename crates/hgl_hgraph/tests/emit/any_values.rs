@@ -348,54 +348,47 @@ test scoped {
 /// application must still check their boxes against its own candidates.
 #[test]
 fn only_the_application_with_custom_equality_refuses_shared_constants() {
-    let emitted = emit_with(
-        &[
-            (
-                "lib.hgl",
-                r#"module lib
+    let lib = r#"module lib
 export struct Grade { rank: i64 }
 export const low: any = Grade(rank: 1)
 export const high: any = Grade(rank: 2)
-"#,
-            ),
-            (
-                "p.hgl",
-                r#"application p
-use lib::{low, high}
-const fn same() -> bool => low == high
-fn compared() -> bool => same()
-eval compared()
-"#,
-            ),
-            (
-                "q.hgl",
-                r#"application q
-use lib::{Grade, low, high}
-impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
-const fn same() -> bool => low == high
-fn compared() -> bool => same()
-eval compared()
-"#,
-            ),
-        ],
-        &hgl_hgraph::runtime::provides,
-    );
-    let blocked = |path| {
-        emitted
-            .output
-            .applications
-            .iter()
-            .find(|app| app.path == path)
-            .unwrap()
-            .blocked
-            .as_ref()
-    };
-    assert!(blocked("p").is_none(), "{:?}", emitted.reported);
-    assert!(
-        blocked("q").is_some_and(|report| report.message.contains("boxing `Grade` into `any`")),
-        "{:?}",
-        emitted.reported
-    );
+"#;
+    for custom in ["p", "q"] {
+        let app = |name: &str| {
+            let declarations = if custom == name {
+                "use lib::{Grade, low, high}\nimpl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true"
+            } else {
+                "use lib::{low, high}"
+            };
+            format!(
+                "application {name}\n{declarations}\nconst fn same() -> bool => low == high\nfn compared() -> bool => same()\neval compared()\n"
+            )
+        };
+        let emitted = emit_with(
+            &[("lib.hgl", lib), ("p.hgl", &app("p")), ("q.hgl", &app("q"))],
+            &hgl_hgraph::runtime::provides,
+        );
+        for path in ["p", "q"] {
+            let blocked = emitted
+                .output
+                .applications
+                .iter()
+                .find(|app| app.path == path)
+                .unwrap()
+                .blocked
+                .as_ref();
+            if path == custom {
+                assert!(
+                    blocked
+                        .is_some_and(|report| report.message.contains("boxing `Grade` into `any`")),
+                    "{:?}",
+                    emitted.reported
+                );
+            } else {
+                assert!(blocked.is_none(), "{:?}", emitted.reported);
+            }
+        }
+    }
 }
 
 /// TYPE-3, TYPE-6, TYPE-8: substitution alone produces the two parent
@@ -435,6 +428,33 @@ const fn plain(x: Pair<i64, i64>) -> any => x
     }
 }
 
+/// TYPE-3, TYPE-6, GEN-13d: the second Base has a different set of
+/// descendants. Neither concrete application appears in the source.
+#[test]
+fn a_finite_path_can_revisit_an_abstract_declaration() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Base<T> {}
+struct Step<T>: Base<list<T>> { next: Base<tuple<T, bool>> }
+struct End<T>: Base<tuple<T, bool>> { grade: Grade }
+struct Carrier<T> { root: Base<list<T>> }
+const fn wrap(value: Carrier<i64>) -> any => value
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(
+        emitted.reported.iter().any(|message| message
+            .contains("boxing `Carrier<i64>` into `any` with declared equality for `Grade`")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// TST-1, TST-2, TYPE-8: a private leaf affects its own test without
 /// introducing a new operator candidate. All tests use the same helper.
 #[test]
@@ -447,6 +467,7 @@ struct Grade { rank: i64 }
 impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
 abstract struct Shape {}
 struct Plain: Shape { n: i64 }
+struct Envelope<T>: Shape { item: T }
 const fn wrap(x: Shape) -> any => x
 test probe {
     struct Probe: Shape { grade: Grade }
@@ -458,6 +479,15 @@ test applied {
     let value = wrap(Extra<Grade>(item: Grade(rank: 2)))
     assert value == value
 }
+test private_argument {
+    struct Hidden { grade: Grade }
+    let value = wrap(Envelope<Hidden>(item: Hidden(grade: Grade(rank: 3))))
+    assert value == value
+}
+test private_use {
+    let value = wrap(Envelope<Grade>(item: Grade(rank: 4)))
+    assert value == value
+}
 test ordinary {
     let value = wrap(Plain(n: 1))
     assert value == value
@@ -467,7 +497,7 @@ test ordinary {
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.blocked("ordinary"), None);
-    for test in ["probe", "applied"] {
+    for test in ["probe", "applied", "private_argument", "private_use"] {
         assert!(
             emitted
                 .blocked(test)
@@ -482,28 +512,31 @@ test ordinary {
 /// candidate. The ordinary definition alone reaches a box.
 #[test]
 fn a_specialized_call_does_not_check_the_replaced_body() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            r#"module m
-struct Grade { rank: i64 }
+    let equality = "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true";
+    for (module_eq, test_eq) in [(equality, ""), ("", equality)] {
+        let source = r#"module m
+enum Grade { gold, silver }
+MODULE_EQ
 operator inspect<T>(value: T) -> bool
 impl const fn inspect<T>(value: T) -> bool {
-    let boxed: any = Grade(rank: 1)
+    let boxed: any = Grade.gold
     return boxed == boxed
 }
 const fn helper(n: i64) -> bool => inspect(n)
 test specialized {
     impl const fn inspect(value: i64) -> bool => true
-    impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+    TEST_EQ
     assert helper(1)
 }
-"#,
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.blocked("specialized"), None);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+"#
+        .replace("MODULE_EQ", module_eq)
+        .replace("TEST_EQ", test_eq);
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.blocked("specialized"), None);
+        if module_eq.is_empty() {
+            assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+        }
+    }
 }
 
 /// TYPE-8, OPS-2: selecting equality for a plain box during emission
