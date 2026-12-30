@@ -196,13 +196,19 @@ class Calls {
         if (key) saved.emplace_back().producer = detail::producer_id();
         detail::Connections local;
         auto& connections = current_ ? *current_->connections_ : local;
+        // MAP-2, MAP-7: repeated splits in this map select the same member.
+        // A nested map can select a different key of the same collection.
+        auto hash = [](const detail::Endpoint& source) { return detail::identity_hash(source); };
+        std::unordered_map<detail::Endpoint, std::size_t, decltype(hash)> members(0, hash);
         for (std::size_t i = 0; i < ports.size(); ++i) {
             auto source = connections.resolve(ports[i]);
-            // MAP-7: the same split within a child denotes the same member.
             if (std::find(split.begin(), split.end(), i) != split.end()) {
-                source.path.push_back(static_cast<std::size_t>(-1));
+                auto& member = members[std::move(source)];
+                if (!member) member = detail::producer_id();
+                saved.emplace_back().producer = member;
+            } else {
+                saved.push_back(std::move(source));
             }
-            saved.push_back(std::move(source));
         }
         return saved;
     }

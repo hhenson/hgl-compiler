@@ -1,5 +1,5 @@
 module demo.shared_calls
-# eval-run: compiler, 30 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
+# eval-run: compiler, 31 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
 
 fn pick(second: bool, a: i64, b: i64) -> ref i64 {
     when modified(second) {
@@ -144,6 +144,14 @@ test split_alias {
 }
 test split_distinct {
     assert eval by_key([{"a": 7}, _, {"a": 8}], [{"a": 7}, _, {"a": 9}], [false, true, _]) == [7, 7, 9]
+}
+
+# MAP-2, MAP-7. The inner map selects b while the outer item comes from a.
+fn diff(x: i64, y: i64) -> i64 => tick(x) - tick(y)
+fn row(item: i64, rows: dict<str, i64>) -> i64 => map(diff, rows, item)["b"]
+fn nested(d: dict<str, i64>) -> i64 => map(row, d, d)["a"]
+test nested_split {
+    assert eval nested([{"a": 2, "b": 7}]) == [5]
 }
 
 # SOURCE-1, FN-3. Dictionary order is immaterial. Values at each key count.

@@ -182,7 +182,10 @@ parameter order and hashes their full values, combining dictionary entries
 independently of iteration order. Equality still checks each binding.
 SDK wiring uses the original signature order. A child receives producer
 numbers and ordered paths by value, so deferred wiring retains no parent
-ports. List designation counters, nullable comparisons and reference adapters
+ports. Each map gives repeated splits of the same source one member number.
+A nested map assigns its own number because it can select a different key
+of that source (MAP-2, MAP-7).
+List designation counters, nullable comparisons and reference adapters
 use that same lookup. An ordered reduction carries its capture origins through
 both the step and the branch for a present member (RED-5, FN-14).
 The lookup table ends when composition returns.
