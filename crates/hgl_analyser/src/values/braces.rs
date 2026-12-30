@@ -75,6 +75,7 @@ impl Typer<'_> {
         }
         let mut common = None;
         let wanted = Wanted {
+            named_spread: None,
             said: None,
             place: result,
             among: None,

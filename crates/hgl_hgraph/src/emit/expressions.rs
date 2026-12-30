@@ -99,6 +99,15 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written
             }
+            // GEN-8, TYPE-14. A specialized null must select the optional
+            // overload even when its payload is read in an untaken branch.
+            K::Literal(Constant::PlacedNull) => {
+                scope.acted |= value.fails;
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                };
+                format!("{ty}{{::std::nullopt}}")
+            }
             K::Literal(Constant::Written(literal)) => {
                 scope.acted |= value.fails;
                 // GEN-8, TYPE-14: a present generic constant can already
@@ -174,9 +183,7 @@ impl Emitter<'_> {
                 if !self.check_boxed_equality(&of.ty, of.at) {
                     return "0".to_string();
                 }
-                // GEN-8, TYPE-8: a specialized null has the parameter's
-                // nullable type. Template deduction cannot recover it
-                // from std::nullopt alone.
+                // TYPE-8. Template deduction needs a type for a bare null.
                 let mut operand = self.code_value(scope, of);
                 if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
                     let Some(ty) = self.written_type(&of.ty, of.at) else {
@@ -289,7 +296,9 @@ impl Emitter<'_> {
         let name = match test {
             Tested::Null | Tested::Present => {
                 let result = (test == Tested::Null) == equal;
-                if let ValueKind::Literal(Constant::Written(Value::Null)) = of.kind {
+                if let ValueKind::Literal(Constant::Written(Value::Null) | Constant::PlacedNull) =
+                    of.kind
+                {
                     return result.to_string();
                 }
                 let tested = match &of.kind {
@@ -339,6 +348,26 @@ impl Emitter<'_> {
     }
 
     fn typed_value(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if let Some((place, written)) = &scope.read_as
+            && place == value
+        {
+            // EXPR-18: use the target bound after evaluating the right
+            // operand. Indexing and nullable receiver checks can fail
+            // (EXPR-7, GEN-20g).
+            scope.read = true;
+            if reads_an_element(place) || place.has_nullable_receiver() || !self.certain(value) {
+                scope.acted = true;
+            }
+            return written.clone();
+        }
+        // TYPE-14, GEN-8. Only evaluating the payload can have effects.
+        if let ExprKind::NullableValue(inner) = &value.kind {
+            let Some(ty) = self.written_type(&value.ty, value.at) else {
+                return "0".to_string();
+            };
+            let inner = self.expression(scope, inner);
+            return format!("{ty}({inner})");
+        }
         let written = self.expression_text(scope, value);
         if !self.certain(value) {
             scope.acted = true;
@@ -380,17 +409,6 @@ impl Emitter<'_> {
 
     /// The text of [`Self::expression`].
     fn expression_text(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        if let Some((place, written)) = &scope.read_as
-            && place == value
-        {
-            // EXPR-18: use the target bound after evaluating the right
-            // operand. Looking up a list element can fail (EXPR-7).
-            scope.read = true;
-            if reads_an_element(place) || place.has_nullable_receiver() {
-                scope.acted = true;
-            }
-            return written.clone();
-        }
         if let Some(inner) = hgl_lower::code::struct_operand(value) {
             return self.struct_question(scope, value, inner);
         }
@@ -660,13 +678,6 @@ impl Emitter<'_> {
             ExprKind::Delta { arguments } => self.delta(scope, value, arguments),
             ExprKind::Sequence(entries) => self.set_literal(scope, value, entries),
             ExprKind::Pairs(entries) => self.dict_literal(scope, value, entries),
-            ExprKind::NullableValue(inner) => {
-                let Some(ty) = self.written_type(&value.ty, value.at) else {
-                    return "0".to_string();
-                };
-                let inner = self.expression(scope, inner);
-                format!("{ty}({inner})")
-            }
             ExprKind::ParentList(inner) => self.parent_list(scope, value, inner),
             // TYPE-7: `Side(1)`, `Side("buy")`.
             ExprKind::EnumFrom {

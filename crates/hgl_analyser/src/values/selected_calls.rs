@@ -580,7 +580,11 @@ impl<'a> Typer<'a> {
             };
             fitted.checked.push(given.node.as_ref());
             let pack = candidate.pack_key(bound, index, &given);
-            let ty = parameter_type(signature, type_packs, bound).unwrap_or(&Type::Unknown);
+            let projected = self.tuple_argument_type(signature, type_packs, bound);
+            let ty = projected
+                .as_ref()
+                .or_else(|| parameter_type(signature, type_packs, bound))
+                .unwrap_or(&Type::Unknown);
             let from_braces = given.key.braced();
             let from_public = public.and_then(|public| given.key.public_parameter(public));
             let by_function = given.by_function;
@@ -904,6 +908,12 @@ impl<'a> Typer<'a> {
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
+        // GEN-7, FN-19. A DeferredPackCall rereads the whole call once
+        // the instance supplies the spread. A separate Selecting record
+        // would replay only the written arguments and lose the pack keys.
+        if wanted.named_spread.is_some() {
+            return Settled::Elsewhere;
+        }
         let own = self.stated_for();
         if own.is_empty() {
             return Settled::Elsewhere;

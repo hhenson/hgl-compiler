@@ -952,6 +952,30 @@ test reads_a_fill_side_member {
 }
 ```
 
+An audit report labels a change by the key the caller supplied.
+The previous row fixes the type of its one cell. When `quantity_heading`
+forwards the change, the key `quantity` selects the first candidate.
+Passing the same number by position gives it key `0` and selects the
+second candidate ([GEN-32][generics], [FN-19][functions]).
+
+```hgl
+operator audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+
+impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+    requires "quantity" in arg_keys(Ts) => "Quantity"
+
+impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+    requires 0 in arg_keys(Ts) => "Value"
+
+const fn quantity_heading<...Us{1}>(previous: tuple<...Us>, change: ...{Us}) -> str
+    requires "quantity" in arg_keys(Us) => audit_heading(previous, ...change)
+
+test audit_headings_follow_the_update_key {
+    assert quantity_heading((10,), quantity: 12) == "Quantity"
+    assert audit_heading((10,), 12) == "Value"
+}
+```
+
 A count publishes its new value. A set of symbols publishes additions
 and removals. The same field holds either change ([TYPE-16a][types]).
 
@@ -1024,6 +1048,7 @@ passed   executable  examples.generic_stats::a_batch_size_is_computed_from_the_v
 passed   executable  examples.generic_stats::an_audit_row_is_led_by_its_first_name
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
+passed   executable  examples.generic_stats::audit_headings_follow_the_update_key
 passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
 executable cases: 30 passed, 0 failed, 0 not run
