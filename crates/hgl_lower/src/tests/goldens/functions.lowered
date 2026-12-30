@@ -935,17 +935,17 @@
     unmatched
     @0:2600..2608 give @0:2607..2608 i64 read #0
 --- m function `replaced` @0:2690..2698 line 104
-  first#0: bytes? Parameter
-  next#1: bytes? Parameter
-  more#2: bytes Parameter
+  more#0: bytes Parameter
+  first#1: bytes? Parameter
+  next#2: bytes? Parameter
   data#3: bytes?
   gives bytes?
   body
-    @0:2761..2765 var #3 @0:2768..2773 bytes? read #0
+    @0:2761..2765 var #3 @0:2768..2773 bytes? read #1
     @0:2778..2826 append #3 bytes
       @0:2786..2826 bytes fails changes do Statements
-        @0:2796..2807 set #3 @0:2803..2807 bytes? read #1
-        @0:2816..2820 bytes read #2
+        @0:2796..2807 set #3 @0:2803..2807 bytes? read #2
+        @0:2816..2820 bytes read #0
       check non-null @0:2778..2782
     @0:2831..2842 give @0:2838..2842 bytes? read #3
 --- m function `decorated` @0:2855..2864 line 113
