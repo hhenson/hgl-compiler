@@ -2684,15 +2684,7 @@ impl<'a> Typer<'a> {
         ) {
             Ok(true) => {}
             Ok(false) => return Admits::Misfit,
-            Err(_) => {
-                return Admits::Unknown(Some(Unjudged {
-                    candidate: (module, declaration),
-                    unvalued: None,
-                    member_report: Some(std::rc::Rc::new(crate::key_types::storage_limit(
-                        candidate.at,
-                    ))),
-                }));
-            }
+            Err(_) => return Admits::storage_limited((module, declaration), candidate.at),
         }
         let operator =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
@@ -4045,6 +4037,18 @@ enum Admits {
     /// whose value at the call is no constant this pass reads. Where the
     /// call leaves nothing open, what this compiler cannot judge (GEN-3).
     Unknown(Option<Unjudged>),
+}
+
+impl Admits {
+    /// GEN-13: a candidate that otherwise fits remains unjudged when a
+    /// field walk exhausts its budget.
+    fn storage_limited(candidate: (usize, usize), at: Location) -> Self {
+        Self::Unknown(Some(Unjudged {
+            candidate,
+            unvalued: None,
+            member_report: Some(std::rc::Rc::new(crate::key_types::storage_limit(at))),
+        }))
+    }
 }
 
 /// IDX-4 (hgl_core) requires a supplied fallback with the dictionary's
