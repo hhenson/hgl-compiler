@@ -641,6 +641,18 @@ struct PackBinding {
     settled: bool,
 }
 
+impl PackBinding {
+    fn new(at: Location, types: Vec<Type>) -> Self {
+        Self {
+            at,
+            settled: !types.contains(&Type::Unknown),
+            heaviest: types.iter().map(weight).max().unwrap_or(1),
+            sequence: types.iter().map(weight).sum(),
+            types,
+        }
+    }
+}
+
 impl<'a> MemberBinding<'a> {
     /// The ordinary type and value parameters, each with its argument.
     pub(crate) fn singles(&self) -> &[(Location, &'a Argument)] {
@@ -686,13 +698,7 @@ impl<'a> MemberBinding<'a> {
                 return None;
             }
             let types = Self::pack_types(read.taken_in(slot, arguments, widths))?;
-            packs.push(PackBinding {
-                at: generic.at,
-                settled: !types.contains(&Type::Unknown),
-                heaviest: types.iter().map(weight).max().unwrap_or(1),
-                sequence: types.iter().map(weight).sum(),
-                types,
-            });
+            packs.push(PackBinding::new(generic.at, types));
         }
         Some(Self {
             map,
@@ -738,6 +744,33 @@ impl<'a> MemberBinding<'a> {
             || outside_pack(self.read, self.arguments)
                 .filter_map(|argument| spread_pack(program, argument))
                 .all(|pack| type_pack_bounds(program, pack) == Some((1, Some(1))))
+    }
+
+    /// GEN-10d: what a [`Self::split`] application tells of its parameters, the
+    /// pack among them, past the spreads of an exact width ([`Settled`]), and
+    /// where the parameters are declared that it leaves open.
+    fn settled(&self, program: &Program) -> (Self, Vec<Location>) {
+        let Settled { fixed, packed } = Settled::of(program, self.read, self.arguments);
+        let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
+        for (generic, given) in self.read.generics.iter().zip(fixed) {
+            let types = packed
+                .filter(|_| matches!(generic.kind, GenericKind::Pack { .. }))
+                .and_then(Self::pack_types);
+            match (given, types) {
+                (Some(given), _) => map.push((generic.at, given)),
+                (None, Some(types)) => packs.push(PackBinding::new(generic.at, types)),
+                (None, None) => open.push(generic.at),
+            }
+        }
+        let told = Self {
+            map,
+            packs,
+            read: self.read,
+            arguments: self.arguments,
+            // Each argument has its parameter here.
+            flat: false,
+        };
+        (told, open)
     }
 
     /// GEN-10d: [`Self::singles`] of a [`Self::split`] application, each with
@@ -1303,18 +1336,11 @@ impl Program {
         if binding.in_step(self) || !binding.leaves_open(self, application) {
             return self.specialize_member(binding, application);
         }
-        let settled = Settled::of(self, binding.read, binding.arguments);
-        let (mut told, mut open) = (Vec::new(), Vec::new());
-        for (generic, given) in binding.read.generics.iter().zip(settled.fixed) {
-            match given {
-                Some(given) => told.push((generic.at, given)),
-                None => open.push(generic.at),
-            }
-        }
+        let (told, open) = binding.settled(self);
         if mentions(application, &open) {
             return Type::Unknown;
         }
-        self.resolve_instance_type(substitute_within(application, &told))
+        self.specialize_member(&told, application)
     }
 
     /// TYPE-4, GEN-10d: the types that the parents of the struct `binding`

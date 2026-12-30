@@ -1295,6 +1295,30 @@ fn a_deferred_size_waits_for_a_pack_that_fills_two_places() {
     );
 }
 
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: a pack that fills fixed parameters and ends
+/// with them leaves the struct's own pack the arguments behind it, so a field
+/// from a parent that takes that pack is read with its size.
+#[test]
+fn a_deferred_size_is_read_behind_a_pack_that_fills_the_fixed_places() {
+    let reads = |size: i64| {
+        module(&format!(
+            "const FIRST: i64 = 0\n\
+             const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
+             abstract struct First<A, ...Ps> {{\n    \
+             items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
+             abstract struct Middle<B, C, ...Ms{{2}}> : First<...Ms, i64> {{\n    \
+             b: B\n    c: C\n}}\n\
+             const fn read<...Us{{2}}>(x: Middle<...Us, i64, i64>) -> list<i64, {size}> \
+             => x.items\n"
+        ))
+    };
+    let checked = reads(2);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = reads(3);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+}
+
 /// GEN-10d, GEN-17c, TYPE-10: a constant behind a pack of an exact width is the
 /// parameter's that stands there, so a size that asks for it is told.
 #[test]
