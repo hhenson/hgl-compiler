@@ -97,6 +97,22 @@ fn a_modified_handler_that_can_run_unwoken_asks_for_a_wake() {
     }
 }
 
+fn composite_unit(ty: &str, check: &str, handler: &str) -> String {
+    let source = format!(
+        r#"module m
+struct Sides {{
+    bid: list<i64>
+    ask: list<i64>
+}}
+export fn f(n: i64, x: {ty}) -> bool{check}
+{{
+    {handler}
+}}
+"#
+    );
+    keyed_unit(&source, &source)
+}
+
 /// TIME-3, END-5, FN-20 (#2917): a valid sibling admits the node even
 /// when a vacant list changes size. No loss record is needed for that test.
 #[test]
@@ -108,18 +124,6 @@ fn a_valid_composite_can_leave_a_node_unwoken() {
             "Sides",
             "\n    expect n > 0 raises \"numeric.out_of_range\"",
             "when modified(x) { return true }",
-            true,
-        ),
-        (
-            "tuple<list<i64>, list<i64>>",
-            "",
-            "when 12 // n > 0 && modified(x) { return true }",
-            true,
-        ),
-        (
-            "Sides",
-            "",
-            "when modified(n, x) {\n        passivate(n)\n        return true\n    }",
             true,
         ),
         ("list<list<i64>, 2>", "", "when { return true }", true),
@@ -134,28 +138,16 @@ fn a_valid_composite_can_leave_a_node_unwoken() {
         ),
         ("i64", "", "when { return true }", false),
     ] {
-        let source = format!(
-            r#"module m
-struct Sides {{
-    bid: list<i64>
-    ask: list<i64>
-}}
-export fn f(n: i64, x: {ty}) -> bool{check}
-{{
-    {handler}
-}}
-"#
-        );
-        let unit = keyed_unit(&source, &source);
+        let unit = composite_unit(ty, check, handler);
         assert_eq!(
             unit.contains("if (!((::hglrt::fn_is_active("),
             needs_wake,
-            "{source}\n{unit}"
+            "{ty} {check} {handler}\n{unit}"
         );
         assert_eq!(
             unit.contains("LossWatch"),
             !check.is_empty(),
-            "{source}\n{unit}"
+            "{ty} {check} {handler}\n{unit}"
         );
     }
 }
@@ -167,26 +159,16 @@ fn composite_wake_expressions() {
     for ty in ["Sides", "tuple<list<i64>, list<i64>>"] {
         for (handler, guard) in [
             (
-                "when 12 // n > 0 && modified(quote) { return true }",
-                "if (!((::hglrt::fn_is_active(quote_hgl) && ::hglrt::ticked(quote_hgl)))) return;",
+                "when 12 // n > 0 && modified(x) { return true }",
+                "if (!((::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)))) return;",
             ),
             (
-                "when modified(n, quote) {\n        passivate(n)\n        return true\n    }",
-                "if (!((::hglrt::fn_is_active(n_hgl) && ::hglrt::ticked(n_hgl)) || (::hglrt::fn_is_active(quote_hgl) && ::hglrt::ticked(quote_hgl)))) return;",
+                "when modified(n, x) {\n        passivate(n)\n        return true\n    }",
+                "if (!((::hglrt::fn_is_active(n_hgl) && ::hglrt::ticked(n_hgl)) || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)))) return;",
             ),
         ] {
-            let source = format!(
-                r#"module m
-struct Sides {{
-    bid: list<i64>
-    ask: list<i64>
-}}
-export fn f(n: i64, quote: {ty}) -> bool {{
-    {handler}
-}}
-"#
-            );
-            let unit = keyed_unit(&source, &source);
+            let unit = composite_unit(ty, "", handler);
+            assert!(!unit.contains("LossWatch"), "{unit}");
             let (before, _) = unit.split_once("// when, ").expect("handler");
             assert!(before.lines().any(|line| line.trim() == guard), "{unit}");
         }

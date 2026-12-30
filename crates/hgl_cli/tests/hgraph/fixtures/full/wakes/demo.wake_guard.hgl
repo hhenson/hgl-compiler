@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 135 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407)
+# eval-run: compiler, 136 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -783,6 +783,25 @@ test nested_vacant_resize {
         delta<Nested>(side: delta<Sides>(ask: delta<list<i64>>(updated: {0: 9}))),
         delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))),
     ]) == [true, _]
+}
+# TIME-3, END-5, END-7: tag keeps the outer value valid when side loses
+# its only value. The later resize of bid has nothing left to lose.
+struct TaggedSides {
+    tag: i64
+    side: Sides
+}
+fn tagged_at(step: i64) -> TaggedSides {
+    inject out
+    when {
+        if step == 1 { out = delta<TaggedSides>(tag: 1, side: delta<Sides>(bid: delta<list<i64>>(updated: {0: 7}))) }
+        if step == 2 { invalidate(out.side.bid) }
+        if step == 3 { out = delta<TaggedSides>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))) }
+    }
+}
+fn tagged_modified(quote: TaggedSides) -> bool { when { return modified(quote) } }
+fn tagged_changes(step: i64) -> bool => tagged_modified(tagged_at(step))
+test nested_clear_then_vacant_resize {
+    assert eval tagged_changes([1, 2, 3]) == [true, true, _]
 }
 test tuple_in_list_vacant_resize {
     assert eval tuple_change(rows: [

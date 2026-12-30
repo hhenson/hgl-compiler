@@ -66,7 +66,9 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
         const auto list = data.as_list();
         const auto before = list.previous_size(now);
         if (cleared) {
-            return std::nullopt;
+            // END-5, END-7: the writer saved the list's validity before
+            // its slots went away. Its enclosing field may still be allocated.
+            return detail::ListGrowth::was_valid(data, now);
         }
         if (before == 0 && count != 0) {
             return detail::ListGrowth::was_valid(data, now).value_or(empty);
@@ -158,8 +160,7 @@ bool changed(const View& view) {
         }();
         // A clear can discard the slots that would have proved a loss.
         // An unbound part with no data supplies no evidence of one.
-        if (lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now) &&
-                             detail::ListGrowth::was_valid(part, now).value_or(true))) {
+        if (lost == true || (!lost.has_value() && part.valid() && part.tracking().cleared_at(now))) {
             return true;
         }
     }
