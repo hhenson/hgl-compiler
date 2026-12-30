@@ -227,40 +227,42 @@ test settled {
     assert!(text.contains("open_subscribe"));
 }
 
-/// A subscription whose keys a feed can count, and `deep`, which only the
-/// construction of a run settles.
-const COUNTED: &str = "subscribe held(key: i64) -> i64
+/// What the target writes of an adaptor with `body`, in which the wiring-time
+/// value `on` chooses what the output reads of the subscribed keys (SVC-23).
+/// `functions` are those that only this body calls.
+fn chosen_count(functions: &str, body: &str) -> String {
+    written(&format!(
+        "subscribe held(key: i64) -> i64
 feed observed_count() -> i64
-fn table() -> dict<i64, i64> { when { } }
-fn size(keys: set<i64>) -> i64 { when { } }
-fn enabled() -> bool { when { return true } }
-fn one() -> i64 { when { return 1 } }
-const fn deep(n: i64) -> bool {
+fn table() -> dict<i64, i64> {{ when {{ }} }}
+fn size(keys: set<i64>) -> i64 {{ when {{ }} }}
+fn enabled() -> bool {{ when {{ return true }} }}
+fn one() -> i64 {{ when {{ return 1 }} }}
+const fn deep(n: i64) -> bool {{
     var i = 0
-    while i < n { i += 1 }
+    while i < n {{ i += 1 }}
     return i > 2
+}}
+{functions}adaptor maybe{{on: bool}} serves held, observed_count {{
+{body}
+}}
+test selected {{
+    bind maybe{{on: deep(3)}}
+    assert eval observed_count() == [1]
+}}
+"
+    ))
 }
-";
 
 /// CTRL-1, SVC-23: the ordinary arm alone reads the capture. Register
 /// it while composing the branch, before wiring the shared inputs.
 #[test]
 fn wiring_tracks_captures_used_by_an_ordinary_choice() {
-    let text = written(
-        &[
-            COUNTED,
-            "adaptor maybe{on: bool} serves held, observed_count {
-    let n = size(held.keys)
+    let text = chosen_count(
+        "",
+        "    let n = size(held.keys)
     held = table()
-    observed_count = if enabled() { if on { n } else { one() } } else { one() }
-}
-test selected {
-    bind maybe{on: deep(3)}
-    assert eval observed_count() == [1]
-}
-",
-        ]
-        .concat(),
+    observed_count = if enabled() { if on { n } else { one() } } else { one() }",
     );
     in_order(
         &text,
@@ -280,27 +282,17 @@ test selected {
 /// branches that go on are wired with what follows.
 #[test]
 fn wiring_tracks_captures_of_rehearsed_branches() {
-    let text = written(
-        &[
-            COUNTED,
-            "fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
+    let text = chosen_count(
+        "fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
     if open {
         if on { return n }
     } else { let checked = 12 // by }
     return if 6 // by > 2 { other } else { n }
 }
-adaptor maybe{on: bool, by: i64 = 2} serves held, observed_count {
-    let n = size(held.keys)
-    held = table()
-    observed_count = early(enabled(), n, one(), on, by)
-}
-test selected {
-    bind maybe{on: deep(3)}
-    assert eval observed_count() == [1]
-}
 ",
-        ]
-        .concat(),
+        "    let n = size(held.keys)
+    held = table()
+    observed_count = early(enabled(), n, one(), on, 2)",
     );
     assert_eq!(text.matches("continued_.rehearse(").count(), 2, "{text}");
     in_order(
@@ -313,6 +305,29 @@ test selected {
             "continued_.branch(1, ",
             "reads_.input(",
             "shaped_.sources[",
+        ],
+    );
+}
+
+/// ERR-7, SVC-23: a branch takes the connection it reads of a capture, and
+/// records that read as it does the read of any other input.
+#[test]
+fn wiring_tracks_a_captured_result_used_by_an_ordinary_choice() {
+    let text = chosen_count(
+        "",
+        "    let seen = capture(size, held.keys)
+    held = table()
+    observed_count = if enabled() { if on { seen.value } else { one() } } else { one() }",
+    );
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            ", field_",
+            "SelectionReads reads_",
+            "compile_branch<",
+            "reads_.input(",
+            "shaped_.sources[0] = ::hglrt::never<",
         ],
     );
 }

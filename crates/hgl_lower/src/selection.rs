@@ -250,6 +250,41 @@ impl Step {
     }
 }
 
+/// ERR-7: a connection of a `capture` in the graph around that a branch
+/// reads. The whole capture has no type, so a branch takes the connection.
+#[derive(Debug, Clone)]
+pub struct CapturedField {
+    /// The local that holds the capture, one of the boundary's inputs.
+    pub capture: usize,
+    /// True for `.error`, false for `.value`.
+    pub error: bool,
+    /// The connection's type.
+    pub ty: Type,
+}
+
+/// Adds to `fields` the connection of a named capture that `node` reads.
+fn captured_field(node: hgl_analyser::hir::Node, fields: &mut Vec<CapturedField>) {
+    let hgl_analyser::hir::Node::Expression(Expr {
+        kind: ExprKind::Captured { capture, error },
+        ty,
+        ..
+    }) = node
+    else {
+        return;
+    };
+    let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = capture.kind else {
+        return;
+    };
+    let read = (local, *error);
+    if fields.iter().all(|f| (f.capture, f.error) != read) {
+        fields.push(CapturedField {
+            capture: local,
+            error: *error,
+            ty: ty.clone(),
+        });
+    }
+}
+
 /// A runtime selection over a connection (CTRL-2, CTRL-15). Its branches
 /// share a boundary so any one of them can be selected by the same key.
 #[derive(Debug, Clone)]
@@ -269,6 +304,9 @@ pub struct Selection {
     pub at: Location,
     /// Connections, configuration and store aliases shared by its children.
     pub captures: Rc<Captures>,
+    /// The connections the branches read of each input that is a `capture`,
+    /// `.value` before `.error` (ERR-7).
+    pub fields: Vec<CapturedField>,
     /// Connections the selection gives the enclosing graph.
     pub gives: Vec<Output>,
     /// Set where a target has to see that wiring evaluates each statement of
@@ -1391,8 +1429,12 @@ fn selection(
     let mut declared = Vec::new();
     let mut assigned = Vec::new();
     let mut branch_writes = Vec::with_capacity(branches.len());
+    let mut fields = Vec::new();
     for branch in &branches {
-        let mut visit = |node| named_in(node, &mut read, &mut declared);
+        let mut visit = |node| {
+            captured_field(node, &mut fields);
+            named_in(node, &mut read, &mut declared);
+        };
         walk_statement_nodes(&branch.statements, &mut visit);
         if let Some(value) = &branch.value {
             value.walk_nodes(&mut visit);
@@ -1438,6 +1480,8 @@ fn selection(
         });
     }
     let inputs = taken(locals, &bound, read.clone(), &declared);
+    fields.retain(|field| inputs.contains(&field.capture));
+    fields.sort_by_key(|field| (field.capture, field.error));
     let mut configured = configured(locals, site.is_connection, &read, &declared, &bound);
     // The run's store is no configuration: each child names the one store
     // itself, and its calls on it are evaluated in wiring (FN-9).
@@ -1498,6 +1542,7 @@ fn selection(
         key_assigns,
         at,
         captures,
+        fields,
         gives,
         shared: None,
         branches,

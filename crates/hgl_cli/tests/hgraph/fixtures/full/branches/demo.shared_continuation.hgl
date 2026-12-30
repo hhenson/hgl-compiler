@@ -358,4 +358,23 @@ test at_a_depth {
     assert eval deep(b: [false], n: [1], last: true) == [25]
     assert eval deep(b: [true], n: [1], last: false) == [25]
 }
-# eval-run: compiler, 21 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096
+
+# ERR-7, CTRL-5: a branch and what follows the `if` read the same capture.
+fn twelfth(n: i64) -> i64 { when { return 12 // n } }
+fn seen_twice(open: bool, n: i64, const by: i64) -> i64 {
+    let seen = capture(twelfth, n)
+    if open { return seen.value } else { let checked = 12 // by }
+    let scale = 6 // by
+    return seen.value * scale
+}
+fn later_return(open: bool, n: i64, const by: i64) -> i64 {
+    let seen = capture(twelfth, n)
+    if open { let checked = 12 // by } else { if by > 2 { return seen.value } }
+    let scale = 6 // by
+    return seen.value * scale
+}
+test a_capture_read_by_a_branch_and_after_it {
+    assert eval seen_twice(open: [true, _, false, _], n: [2, 3, _, 4], by: 2) == [6, 4, 12, 9]
+    assert eval later_return(open: [true, _, false], n: [2, 3, _], by: 3) == [12, 8, 4]
+}
+# eval-run: compiler, 22 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096

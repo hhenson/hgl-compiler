@@ -336,7 +336,7 @@ lowering: done
 
 hgraph: done
 
-- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39).
+- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39). The `.value` and `.error` that a branch reads of a capture around it count as such connections (ERR-7).
 - The branches of one selection are traced together, as all are wired before the run. An incoming connection that none reads or forwards is left out (FN-3, CTRL-4, CTRL-7, CTRL-14).
 
 hgl-rust: partial
