@@ -123,9 +123,11 @@ impl<'a> Typer<'a> {
                     .and_then(Written::tagged_payload)
                     .map(|(_, payload)| payload);
                 let alone = match held {
-                    Some(Type::Result { value, error }) => {
-                        Some(if *success { value.as_ref() } else { error.as_ref() })
-                    }
+                    Some(Type::Result { value, error }) => Some(if *success {
+                        value.as_ref()
+                    } else {
+                        error.as_ref()
+                    }),
                     _ => None,
                 };
                 let (left, right) = if *success {
