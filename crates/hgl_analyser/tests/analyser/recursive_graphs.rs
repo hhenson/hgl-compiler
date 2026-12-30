@@ -125,6 +125,10 @@ fn a_set_of_graphs_is_reported_once() {
     let two = "fn a(x: i64) -> i64 => x + c(x) + b(x)\nfn b(x: i64) -> i64 => a(x)\nfn c(x: i64) -> i64 => a(x)";
     rejects(two, "2:28");
     assert_eq!(message(two), "`a` always calls itself, through `c`");
+    // What a graph of the set calls outside it is no part of the round.
+    let beside = "fn a(x: i64) -> i64 => leaf(x) + b(x)\nfn b(x: i64) -> i64 => hub(x) + a(x)\nfn hub(x: i64) -> i64 => leaf(x)\nfn leaf(x: i64) -> i64 => x";
+    rejects(beside, "2:34");
+    assert_eq!(message(beside), "`a` always calls itself, through `b`");
     // A choice on the way round ends it.
     assert_eq!(
         found(
@@ -132,6 +136,23 @@ fn a_set_of_graphs_is_reported_once() {
         ),
         NONE
     );
+}
+
+/// FN-3: a ring has one report, at the call that stays on it, however many
+/// calls of a graph outside it come first.
+#[test]
+fn a_ring_is_reported_at_its_successor() {
+    const RING: usize = 16;
+    let leaves = "leaf(x) + ".repeat(RING);
+    let mut items: Vec<String> = (0..RING)
+        .map(|graph| {
+            let next = (graph + 1) % RING;
+            format!("fn g{graph}(x: i64) -> i64 => {leaves}g{next}(x)")
+        })
+        .collect();
+    items.push("fn leaf(x: i64) -> i64 => x".to_owned());
+    let column = "fn g0(x: i64) -> i64 => ".len() + leaves.len() + 1;
+    rejects(&items.join("\n"), &format!("2:{column}"));
 }
 
 /// FN-3: a module does not know the graphs of one that imports it, so a

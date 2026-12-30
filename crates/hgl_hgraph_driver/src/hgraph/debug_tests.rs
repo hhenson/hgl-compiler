@@ -1,6 +1,7 @@
 //! Builds selected test modules for a native debugger and describes each
 //! launch. Selection is the same as an ordinary run (TST-14, TST-17).
 
+use hgl_driver::outln;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -173,7 +174,7 @@ pub(super) fn run(
     hgl_driver::progress::end();
     match serde_json::to_string(&plan) {
         Ok(json) => {
-            println!("{json}");
+            outln!("{json}");
             let mut status = ExitCode::SUCCESS;
             for skipped in &plan.skipped {
                 if matches!(skipped.status, Some(SkipStatus::Failed)) {
@@ -210,10 +211,12 @@ fn prepare(
     let existing = workspace.map(|result| result.and_then(open));
     if let Some(Ok((session, key))) = &existing
         && let Some(previous) = &session.previous
-        && let Some(cases) = previous.test_inventory(key)
+        && let Some(program) = previous.test_inventory(key)
     {
-        let selected = Selected::from_cases(cases, selection)?;
+        let selected =
+            Selected::from_cases(program.tests.as_deref().unwrap_or_default(), selection)?;
         if selected.modules.is_empty() {
+            program.warnings.show()?;
             interrupt.finish().map_err(build_error)?;
             return Ok(selected.plan(Vec::new()));
         }
@@ -223,6 +226,7 @@ fn prepare(
                 .prepared(&session.workspace.cache, &session.toolchain_key)
         {
             hgl_driver::progress::build_reused();
+            program.warnings.show()?;
             interrupt.finish().map_err(build_error)?;
             return selected
                 .describe(session, &description)
