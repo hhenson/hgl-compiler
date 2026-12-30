@@ -49,8 +49,11 @@
 
 namespace hglrt {
 
-/// A call that wiring makes once.
-enum class WiredCall { has, get, put, write, clock, provided };
+/// A call that wiring makes once. `layouts` is no call of a program: it opens the
+/// table of a round (rounds.h), which a branch that is wired again finds as it was.
+enum class WiredCall { has, get, put, write, clock, provided, layouts };
+
+class SharedContinuation;
 
 namespace detail {
 
@@ -102,6 +105,22 @@ inline thread_local bool wiring_continues = false;
 [[nodiscard]] const std::any* call_made(WiredCall call, std::string_view key);
 /// Keeps what the call that `call_made` was last asked for gives.
 void keep_call(WiredCall call, std::string_view key, const std::any& given);
+
+/// While it lives, what is wired stands in no branch and no tail of the selections
+/// around: a layout of a round, which is wired once, wherever a call asks for it
+/// (rounds.h). The selections inside it are kept as in any graph.
+class WiredApart {
+  public:
+    WiredApart();
+    ~WiredApart();
+    WiredApart(const WiredApart&) = delete;
+    WiredApart& operator=(const WiredApart&) = delete;
+
+  private:
+    SharedContinuation* selection_;
+    CallFrame* frame_;
+    bool continues_;
+};
 
 /// While it lives, the calls made are not kept: those that a kept call makes are part
 /// of it, and those of a module constant's value are made at its first read alone.

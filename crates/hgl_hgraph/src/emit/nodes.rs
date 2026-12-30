@@ -2091,10 +2091,15 @@ pub(super) fn unique_configuration(program: &hgl_analyser::Program, ty: &Type) -
 /// place HGL's `==` leaves out, and no `any` or abstract struct, whose held
 /// type is not known here (FN-3, ERR-4).
 pub(super) fn identified_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    holds_error(program, ty)
-        && !contains_leaf(program, ty, &mut Vec::new(), |leaf| {
-            matches!(leaf, Type::Scalar(hgl_analyser::Scalar::Any))
-        })
+    holds_error(program, ty) && !holds_unknown(program, ty)
+}
+
+/// True where a value of `ty` can hold an `any` or an abstract struct, so that
+/// what it holds is not known from its type. `hglrt::same_identity` takes none.
+pub(super) fn holds_unknown(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+        matches!(leaf, Type::Scalar(hgl_analyser::Scalar::Any))
+    })
 }
 
 /// True where a value of `ty` holds an `error`, or an abstract struct, which may.
