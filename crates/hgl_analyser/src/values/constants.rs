@@ -1505,6 +1505,16 @@ impl Program {
             })
         };
         match value {
+            // EXPR-6, GEN-8: read the Boolean operand before negating it.
+            // TYPE-14: the comparison may depend on both boxes being absent.
+            ConstantValue::Unary(operator @ crate::hir::UnaryOperator::Not, operand)
+                if *ty == Type::Scalar(Scalar::Bool) =>
+            {
+                Some(ExprKind::Unary {
+                    operator: *operator,
+                    operand: Box::new(element(operand, ty)?),
+                })
+            }
             ConstantValue::Binary(..) if *ty == Type::Scalar(Scalar::Bool) => {
                 let (operator, left, right) = value.boxed_comparison(self)?;
                 Some(ExprKind::Binary {
