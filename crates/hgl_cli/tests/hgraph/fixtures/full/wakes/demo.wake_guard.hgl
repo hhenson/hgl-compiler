@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 131 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899, #2917)
+# eval-run: compiler, 135 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
