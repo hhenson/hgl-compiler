@@ -53,3 +53,5 @@ test a_format_in_other_code {
     assert both(2, 5) == "5/2"
     assert raises("numeric.division_by_zero") { assert both(1, 0) == "" }
 }
+
+# eval-run: compiler, 3 tests: calls of format in each kind of code, by one record for both targets
