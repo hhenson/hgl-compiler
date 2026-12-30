@@ -104,7 +104,7 @@ impl Typer<'_> {
         for parameter in &signature.parameters {
             let ty = match parameter.pack {
                 Some(_) => Type::Unknown,
-                None => parameter.ty.clone(),
+                None => parameter.ty.without_declared_key(),
             };
             let local = self.declare(
                 &parameter.name,

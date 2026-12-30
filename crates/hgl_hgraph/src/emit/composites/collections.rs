@@ -40,7 +40,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// `[key: value, ...]` where a dictionary is expected (EXPR-9): each
+    /// `{key: value, ...}`, a dictionary (EXPR-9): each
     /// key and each value evaluated in the order written. Where an entry
     /// after the first runs statements, which may change what an earlier
     /// one read, each is first held as a value of its own. Where the

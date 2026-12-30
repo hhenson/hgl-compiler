@@ -91,11 +91,27 @@ fn first(all: atomic<list<Asked>>) -> Asked {
 }
 fn outcome(key: tuple<requestor_id, request_id>, to: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
     when modified(key, to) && all_valid(key) && valid(to) {
-        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: [key: ok(to + 1)])
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: {key: ok(to + 1)})
     }
 }
 fn split(one: Asked) -> dict<tuple<requestor_id, request_id>, result<i64, error>> => outcome(one.key, one.to)
 adaptor plain serves ask { ask = split(first(listed(ask.requests))) }
+
+# CSVC-6, TYPE-14, TYPE-16: build the present optional from a complete
+# delta and use its key to deliver the reply to the original client.
+fn optional_request(all: atomic<list<Asked>>) -> Asked? {
+    when modified(all) {
+        for one in all {
+            return delta<Asked>(key: (one.key[0], one.key[1]), to: one.to)
+        }
+    }
+}
+fn reply(one: Asked?) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when one != null {
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: [one.key: ok(one.to + 1)])
+    }
+}
+adaptor optional_key serves ask { ask = reply(optional_request(listed(ask.requests))) }
 
 # ---- An argument of a generic struct -----------------------------------------
 
@@ -139,4 +155,8 @@ test in_a_generic_struct {
     bind generic
     assert eval once(n: [1]) == [_, _, 2]
 }
-# eval-run: compiler, 6 tests: The emitted forms of a struct that holds a request's key (CSVC-6, TYPE-9, #2832)
+test in_a_nullable_struct {
+    bind optional_key
+    assert eval once(n: [1]) == [_, _, 2]
+}
+# eval-run: compiler, 7 tests: The emitted forms of a struct that holds a request's key (CSVC-6, TYPE-9, TYPE-14, #2832, #2854)

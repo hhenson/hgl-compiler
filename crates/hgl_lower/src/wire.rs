@@ -869,6 +869,9 @@ impl<'a, 'p> Builder<'a, 'p> {
                 ))
             }
             ExprKind::Call { .. } if expr.is_lifted() => {
+                if let Some(conditional) = lifting::guarded_logic(site.program, expr) {
+                    return self.port(&conditional);
+                }
                 self.lift(expr, expr.at, &[], &[], Some(&expr.ty), None)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } if property(expr).is_none() => self

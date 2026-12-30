@@ -127,7 +127,7 @@ for tests and [RUN-1](rules/program-execution.md) for applications.
 | `dispatch_decl` in a module or test (GEN-39a) | parser | done |
 | `mesh_decl` in a module or test (MESH-1) | parser | done |
 | `as` at comparison precedence (EXPR-34, #3868) | parser | done |
-| `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | planned |
+| `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | done |
 | All others | parser | partial |
 
 The parser reads `value_type` and its variants as `type`. Which types are
