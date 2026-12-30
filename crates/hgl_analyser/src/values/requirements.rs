@@ -110,7 +110,7 @@ use super::fit::{no_context, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
-pub(super) use super::operands::{pack_view, view_operands};
+pub(super) use super::operands::{conjoined_terms, pack_view, view_operands};
 use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
@@ -3691,22 +3691,6 @@ fn implied_terms(
         }
         _ if positive && take(node) => terms.push(node.clone()),
         _ => {}
-    }
-}
-
-/// Select terms only from the condition itself and the sides of `&&`.
-pub(super) fn conjoined_terms(
-    node: &SourceUse,
-    take: &dyn Fn(&SourceUse) -> bool,
-    terms: &mut Vec<SourceUse>,
-) {
-    let node = &node.condition_term();
-    if take(node) {
-        terms.push(node.clone());
-    } else if node.predicate() == Some(Predicate::And) {
-        for side in node.parts() {
-            conjoined_terms(&side, take, terms);
-        }
     }
 }
 

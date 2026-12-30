@@ -136,7 +136,7 @@ pub(crate) fn native_relation(
         return Vec::new();
     };
     let mut clauses = Vec::new();
-    super::requirements::conjoined_terms(
+    conjoined_terms(
         &condition,
         &|node| node.predicate() != Some(Predicate::And),
         &mut clauses,
@@ -169,6 +169,24 @@ pub(crate) fn native_relation(
             },
         )
         .collect()
+}
+
+/// Select terms only from the condition itself and the sides of `&&`.
+pub(super) fn conjoined_terms(
+    node: &SourceUse,
+    take: &dyn Fn(&SourceUse) -> bool,
+    terms: &mut Vec<SourceUse>,
+) {
+    use crate::body::terms::Predicate;
+
+    let node = &node.condition_term();
+    if take(node) {
+        terms.push(node.clone());
+    } else if node.predicate() == Some(Predicate::And) {
+        for side in node.parts() {
+            conjoined_terms(&side, take, terms);
+        }
+    }
 }
 
 /// The parts of a retained operand, as of a borrowed one.
