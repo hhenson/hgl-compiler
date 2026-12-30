@@ -230,7 +230,7 @@ job_budget_mib = 3840
 memcap_gb = 40
 time = "90m"
 parser = "cargo"
-needs = ["step:check-lists", "step:sdk-plain", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-integration-nightly"
