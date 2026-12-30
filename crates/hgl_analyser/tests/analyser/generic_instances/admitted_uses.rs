@@ -332,7 +332,7 @@ fn a_listed_call_keeps_the_public_collection_context() {
                 assert!(
                     checked
                         .judging()
-                        .any(|finding| finding.code == "type/type.mismatch"),
+                        .any(|finding| finding.code == "operator/operator.no_candidate"),
                     "{}",
                     checked.report
                 );

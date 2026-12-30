@@ -106,6 +106,14 @@ fn listed_by_a_call(values: list<i64, twice(2)>) {}
 # expect-error(type, "rolling_window.size_kind")
 fn windowed_by_a_call(values: rolling_window<i64, twice(2)>) {}
 
+# GEN-17, UNIT-13. A pack-key predicate can select the size.
+const FIRST_SLOT: i64 = 0
+const PACK_WIDTHS: dict<bool, i64> = {true: 2, false: 4}
+const fn pack_width<...Ps>(values: ...Ps) -> i64 {
+    let slots: list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>? = null
+    return 0
+}
+
 const fn tagged<T, U>(tag: T, value: U) -> tuple<T, U>
     requires T in {strip_null(U), str} => (tag, value)
 

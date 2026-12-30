@@ -33,6 +33,7 @@ use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
+use crate::substitution::Specialization;
 use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
 
@@ -40,6 +41,8 @@ use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, NamedKind, Scalar, Type, WrittenType,
 };
 use crate::{codes, error};
+
+type SizeProjection<'a> = dyn Fn(&Type) -> Option<Type> + 'a;
 
 impl<'a> Written<'a> {
     fn constructor(self) -> Option<TypeConstructor> {
@@ -640,10 +643,18 @@ fn signature_fault(
     declared: &Type,
     own: &[Location],
     given: &[Argument],
+    project: &SizeProjection<'_>,
 ) -> Option<Fault> {
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(given).collect();
     let mut seen = Vec::new();
-    fault_in(program, declared, (&map, own), (&[], 0), &mut seen)
+    fault_in(
+        program,
+        declared,
+        (&map, own),
+        (&[], 0),
+        &mut seen,
+        Some(project),
+    )
 }
 
 /// Reports the first fault [`signature_fault`] finds in a call's
@@ -656,19 +667,22 @@ pub(super) fn call_sizes(
     program: &Program,
     (at, callee): (Location, &str),
     signature: &crate::types::Signature,
-    (own, given): (&[Location], &[Argument]),
+    (own, given, type_packs): (&[Location], &[Argument], &[crate::hir::TypePackArgument]),
     diagnostics: &mut Diagnostics,
 ) {
+    let packs = crate::pack_types::PackTypes::new(&signature.generics, type_packs);
+    let map: Vec<_> = own.iter().copied().zip(given).collect();
+    let project = |ty: &Type| packs.project(ty, &map).ok();
     let what = format!("this call of `{callee}`");
     for parameter in &signature.parameters {
-        if let Some(fault) = signature_fault(program, &parameter.ty, own, given) {
+        if let Some(fault) = signature_fault(program, &parameter.ty, own, given, &project) {
             let place = format!("its parameter `{}`", parameter.name);
             diagnostics.emit(fault.report(at, &what, Some(&place)));
             return;
         }
     }
     if let Some(result) = &signature.result
-        && let Some(fault) = signature_fault(program, result, own, given)
+        && let Some(fault) = signature_fault(program, result, own, given, &project)
     {
         diagnostics.emit(fault.report(at, &what, Some("its result")));
     }
@@ -718,7 +732,14 @@ pub(super) fn branch_size(
     }
     let own: Vec<Location> = given.iter().map(|(at, _)| *at).collect();
     let mut seen = Vec::new();
-    let fault = fault_in(program, &written.ty, (given, &own), (&[], 0), &mut seen)?;
+    let fault = fault_in(
+        program,
+        &written.ty,
+        (given, &own),
+        (&[], 0),
+        &mut seen,
+        None,
+    )?;
     let what = format!("this instance of `{name}`");
     Some(fault.report(written.at, &what, Some("this type")))
 }
@@ -777,6 +798,7 @@ pub(crate) fn instance_sizes(
     program: &Program,
     callee: (usize, usize),
     given: &[Argument],
+    project: &SizeProjection<'_>,
     diagnostics: &mut Diagnostics,
 ) {
     let Some((own, written)) = body_types(program, callee) else {
@@ -785,7 +807,14 @@ pub(crate) fn instance_sizes(
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(given).collect();
     for written in written {
         let mut seen = Vec::new();
-        if let Some(fault) = fault_in(program, &written.ty, (&map, &own), (&[], 0), &mut seen) {
+        if let Some(fault) = fault_in(
+            program,
+            &written.ty,
+            (&map, &own),
+            (&[], 0),
+            &mut seen,
+            Some(project),
+        ) {
             let name = &program.modules[callee.0].declarations[callee.1].name;
             let what = format!("this instance of `{name}`");
             diagnostics.emit(fault.report(written.at, &what, Some("this type")));
@@ -896,7 +925,14 @@ fn struct_fault(
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
         path.push(member.name.clone());
-        fault_in(program, &member.ty, (&map, &own), (&path, depth + 1), seen)
+        fault_in(
+            program,
+            &member.ty,
+            (&map, &own),
+            (&path, depth + 1),
+            seen,
+            None,
+        )
     })
 }
 
@@ -920,7 +956,19 @@ fn fault_in(
     (map, own): (&[(Location, &Argument)], &[Location]),
     (path, depth): (&[String], usize),
     seen: &mut Vec<Type>,
+    project: Option<&SizeProjection<'_>>,
 ) -> Option<Fault> {
+    let projected = || {
+        let has_pack_test = declared.any_part(&|_| false, &|constant| {
+            crate::type_facts::contains_query(&constant.value, &|value| {
+                matches!(value, ConstantValue::PackKeyMembership { .. })
+            })
+        });
+        if has_pack_test && let Some(ty) = project.and_then(|project| project(declared)) {
+            return program.resolve_instance_type(ty);
+        }
+        substitute_within(declared, map)
+    };
     let fault = |holder: Type, (code, rule, problem): (&'static str, &'static str, String)| Fault {
         path: path.to_vec(),
         holder: counted(holder),
@@ -951,8 +999,11 @@ fn fault_in(
         Type::List {
             size: Some(size), ..
         } if size.value.names_one_of(own) => {
-            let holder = substitute_within(declared, map);
-            if fails(size) {
+            let holder = projected();
+            if fails(size)
+                || matches!(&holder, Type::List { size: Some(given), .. }
+                    if crate::constant::fails_when_given(&given.value, &|_| None))
+            {
                 let problem = failure("a list's size", size);
                 return Some(fault(holder, (codes::CONSTANT_FAILURE, "TYPE-10", problem)));
             }
@@ -974,12 +1025,27 @@ fn fault_in(
                     .is_some_and(|minimum| minimum.value.names_one_of(own)),
             );
             if named.0 || named.1 {
-                let holder = substitute_within(declared, map);
-                if let Some(size) = [(Some(maximum), named.0), (minimum.as_ref(), named.1)]
+                let holder = projected();
+                let projected_sizes = match &holder {
+                    Type::RollingWindow {
+                        maximum, minimum, ..
+                    } => [Some(maximum), Some(minimum.as_ref().unwrap_or(maximum))],
+                    _ => [None, None],
+                };
+                let evaluation_failure = [(Some(maximum), named.0), (minimum.as_ref(), named.1)]
                     .into_iter()
-                    .find_map(|(size, named)| size.filter(|size| named && fails(size)))
-                {
-                    let problem = failure("a window's size", size);
+                    .zip(projected_sizes)
+                    .find_map(|((size, named), projected)| {
+                        size.filter(|size| {
+                            named
+                                && (fails(size)
+                                    || projected.is_some_and(|size| {
+                                        crate::constant::fails_when_given(&size.value, &|_| None)
+                                    }))
+                        })
+                    })
+                    .map(|size| failure("a window's size", size));
+                if let Some(problem) = evaluation_failure {
                     return Some(fault(holder, (codes::CONSTANT_FAILURE, "TYPE-11", problem)));
                 }
                 if let Type::RollingWindow {
@@ -999,18 +1065,18 @@ fn fault_in(
         } if mentions(declared, own) => {
             if let Some(found) = parts(declared)
                 .into_iter()
-                .find_map(|part| fault_in(program, part, (map, own), (path, depth), seen))
+                .find_map(|part| fault_in(program, part, (map, own), (path, depth), seen, project))
             {
                 return Some(found);
             }
-            let application = substitute_within(declared, map);
+            let application = projected();
             return struct_fault(program, &application, path, depth, seen);
         }
         _ => {}
     }
     parts(declared)
         .into_iter()
-        .find_map(|part| fault_in(program, part, (map, own), (path, depth), seen))
+        .find_map(|part| fault_in(program, part, (map, own), (path, depth), seen, project))
 }
 
 /// `holder`, a list or a window, with each size that is a count written

@@ -33,7 +33,8 @@ use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
-    accepts_float, fitted_input_pattern, is_integer_literal, no_context, open, placed, whole,
+    accepts_float, collection_pattern, fitted_input_pattern, has_any_slot, is_integer_literal,
+    no_context, open, placed, whole,
 };
 use super::held::null_is_omission;
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
@@ -127,15 +128,17 @@ struct OperatorCall<'c, 'a> {
     replay: Option<ReplayedCall<'c>>,
 }
 
-/// Expansion settings and the constant step found while binding arguments.
+/// Expansion settings while binding arguments.
 struct OperatorSpread<'a> {
+    named_spread: Option<Location>,
     before_spread: bool,
     supposed: Option<&'a [(SourceUse, Expr)]>,
-    zero_step: &'a mut Option<Location>,
 }
 
 /// What a named call asks of an operator before its arguments are read.
 struct PublicRequest<'c, 'a> {
+    /// The whole named pack recognized with this operator's options.
+    named_spread: Option<Location>,
     /// The call, its place as the public signature takes it.
     call: OperatorCall<'c, 'a>,
     /// The operator's value candidates.
@@ -152,8 +155,6 @@ struct PublicRequest<'c, 'a> {
     pack: Option<hir::TypePackArgument>,
     /// The arguments as written, each with the reading it already has.
     operands: Vec<(Key, SourceUse, Option<Expr>)>,
-    /// A computed spread supplies a constant zero to the public step slot.
-    zero_step: Option<Location>,
     /// True where a named argument gives a generic parameter (GEN-8).
     named_generics: bool,
     /// The generic arguments the call writes.
@@ -242,23 +243,27 @@ impl<'a> Typer<'a> {
             crate::selections::Form::Named,
             expected,
         );
-        let result = match &self.env.program.modules[operator.module].details[operator.declaration]
+        let unit = &self.env.program.modules[operator.module];
+        let (result, named_tuple) =
+            self.spread_receiver(list, unit, operator.declaration, Some(operator));
+        if let Some(call) =
+            self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
+                typer
+                    .call_operator_with(
+                        name,
+                        list,
+                        operator,
+                        expected,
+                        generics,
+                        if named_tuple {
+                            OperatorRead::Source
+                        } else {
+                            OperatorRead::BeforeSpread
+                        },
+                    )
+                    .0
+            })
         {
-            Detail::Callable(signature) => signature.result.as_ref(),
-            _ => None,
-        };
-        if let Some(call) = self.defer_pack_call_with(list, result, expected, |typer| {
-            typer
-                .call_operator_with(
-                    name,
-                    list,
-                    operator,
-                    expected,
-                    generics,
-                    OperatorRead::BeforeSpread,
-                )
-                .0
-        }) {
             self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }
@@ -312,7 +317,9 @@ impl<'a> Typer<'a> {
         let mut given = self.read_operator_operands(&mut request);
         // FN-19: the operator supplies context for written arguments. Its
         // candidate is selected once the spread supplies the remaining slots.
-        if call.before_spread {
+        // FN-8, FN-18. Reflecting a callback against the written prefix
+        // alone would bind its dependent pack as empty.
+        if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         self.constants_given(&given, public);
@@ -357,12 +364,12 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         if list.spreads().next().is_some()
-            && self.reject_expanded_slice_step(operator, public, &given, request.zero_step)
+            && self.reject_expanded_slice_step(operator, public, &given)
         {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit((name, operator), public, said, &given) {
+        if !self.written_operator_inputs_fit((name, operator), public, said, &mut given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -408,13 +415,9 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         given: &[Given],
-        zero_step: Option<Location>,
     ) -> bool {
         if !self.slices_a_row(operator, public, given) {
             return false;
-        }
-        if let Some(at) = zero_step {
-            return matches!(self.stepped(0, at), Part::Rejected);
         }
         let Some(step) = public
             .parameters
@@ -423,10 +426,41 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        given
+        let Some(argument) = given
             .iter()
             .find(|argument| argument.key.public_parameter(public) == Some(step))
-            .and_then(|argument| argument.node.as_ref())
+        else {
+            return false;
+        };
+        // FN-19a. The typed entry retains its pass key, even after the
+        // comprehension has ended. Follow immutable pack locals only.
+        let mut value = &argument.value;
+        if let ExprKind::NullRead { value: inner, .. } = &value.kind {
+            value = inner;
+        }
+        let locals: Vec<_> = self
+            .flow
+            .bound_packs()
+            .values()
+            .filter_map(|pack| match pack {
+                super::read_state::BoundPack::Entries(entries) => Some(entries),
+                _ => None,
+            })
+            .flatten()
+            .map(|(_, local, value)| (*local, value.clone()))
+            .collect();
+        if let Ok(known) = crate::known_constants::immediate_value(
+            self.env.program,
+            value,
+            self.env.instance(),
+            &locals,
+        ) && let ExprKind::Literal(hir::Value::Int(step)) = known.kind
+        {
+            return matches!(self.stepped(step, argument.value.at), Part::Rejected);
+        }
+        argument
+            .node
+            .as_ref()
             .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
@@ -484,6 +518,11 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let unit = &program.modules[operator.module];
         let dependent = dependent_slot(unit, public);
+        let named_spread = if call.supposed.is_none() && !call.before_spread {
+            self.named_tuple_spread(list, public, dependent.is_some(), Some(&options))
+        } else {
+            None
+        };
         let dependent_pack =
             dependent.map(|index| &unit.dependent_packs[&public.parameters[index].at]);
         let candidate_evidence = dependent.is_some()
@@ -494,7 +533,6 @@ impl<'a> Typer<'a> {
                         .is_empty()
                 });
         let lambda_kinds = lambda_kinds(public, &candidates);
-        let mut zero_step = None;
         let mut written = self.operator_arguments(
             name,
             list,
@@ -505,9 +543,9 @@ impl<'a> Typer<'a> {
             &options,
             pack.as_ref(),
             OperatorSpread {
+                named_spread,
                 before_spread: call.before_spread,
                 supposed: call.supposed,
-                zero_step: &mut zero_step,
             },
         );
         if self.declined_specialization(&written) {
@@ -548,6 +586,7 @@ impl<'a> Typer<'a> {
             from_place(public, call.expected, &mut found);
         }
         Some(PublicRequest {
+            named_spread,
             call,
             candidates,
             reported,
@@ -556,7 +595,6 @@ impl<'a> Typer<'a> {
             lambda_kinds,
             pack,
             operands: written,
-            zero_step,
             named_generics,
             explicit,
             said_public,
@@ -863,7 +901,7 @@ impl<'a> Typer<'a> {
                 .collect();
             let ty = substitute_within(&public.parameters[slot].ty, &bindings);
             if whole(&ty) && !no_context(&ty) && !mentions(&ty, &own) {
-                schemas[slot] = Some(ty);
+                schemas[slot] = Some(self.collection_context(ty));
             } else {
                 schemas[slot] =
                     self.argument_brace_schema((operator, public), slot, written, expected);
@@ -993,6 +1031,22 @@ impl<'a> Typer<'a> {
         given
     }
 
+    /// GEN-7d, GEN-7e: a bound such as T in {list<V>} supplies the
+    /// collection shape now and leaves V for each instance to fill in.
+    fn collection_context(&self, pattern: Type) -> Type {
+        if matches!(
+            super::fit::not_null(Some(&pattern)),
+            Some(Type::Parameter { .. })
+        ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
+            && whole(&shape)
+            && collection_pattern(&shape)
+        {
+            self.results.defer_type_fit();
+            return shape;
+        }
+        pattern
+    }
+
     /// EXPR-9: a known public collection selects which reading of the
     /// literal the candidate can take. GEN-8 fixes the element types only
     /// where a written argument determines the collection.
@@ -1015,8 +1069,9 @@ impl<'a> Typer<'a> {
             if !argument.by_place {
                 continue;
             }
-            let pattern = substitute_within(&parameter.ty, &public_bindings);
-            if !known_collection(&pattern) {
+            let pattern =
+                self.collection_context(substitute_within(&parameter.ty, &public_bindings));
+            if !known_collection(&pattern, public, fixed) {
                 continue;
             }
             // TYPE-5: a braced operand may already have its public schema.
@@ -1334,18 +1389,12 @@ impl<'a> Typer<'a> {
             ..
         } = call;
         let requested = output.requested.as_ref();
-        // True where the output requested is the type the call writes
-        // for the operator's result that is a type parameter and nothing
-        // more: the `i64?` of `get<i64?>(global_state, key)` for core's
-        // `operator get<V, S, K>(store: S, key: K) -> V` (GEN-8).
-        let result_parameter = bare_result_parameter(public);
-        let result_written = requested.is_some()
-            && result_parameter
-                .is_some_and(|index| matches!(explicit[index], Some(Argument::Type(_))));
+        let result_written = requested.is_some() && writes_result_type(public, &explicit);
         // GEN-5: "the requested output before inputs". EXPR-5: an
         // integer literal is an `f64` where one is expected; it selects
         // as the `i64` it is where a candidate takes one.
         let wanted = Wanted {
+            named_spread: request.named_spread,
             place: requested
                 .or(expected.filter(|ty| binding != PlaceBinding::Open && !no_context(ty))),
             among: super::requirements::intersect_results(output.result_sets.iter().cloned()),
@@ -1362,6 +1411,7 @@ impl<'a> Typer<'a> {
                 .written(public, &explicit, requested, wanted.among.as_deref())
         });
         let report = Wanted {
+            named_spread: wanted.named_spread,
             said: None,
             place: destination.or(wanted.place),
             explicit_result: destination.is_some(),
@@ -2292,7 +2342,7 @@ impl<'a> Typer<'a> {
                         symbolic_place: None,
                     }
                 } else {
-                    let hint = written_branch_collection(public, said, &key, &node);
+                    let hint = written_branch_collection(self, public, said, &key, &node);
                     self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
                 }
             })
@@ -2649,30 +2699,9 @@ impl<'a> Typer<'a> {
         (name, operator): (&TokenSite, OperatorRef),
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
-        given: &[Given],
+        given: &mut [Given],
     ) -> bool {
-        let written: Vec<_> = public
-            .generics
-            .iter()
-            .zip(explicit)
-            .filter_map(|(parameter, argument)| {
-                matches!(argument, Some(Argument::Type(_) | Argument::Constant(_)))
-                    .then_some(parameter.at)
-            })
-            .collect();
-        if written.is_empty() && pack.is_none() {
-            return true;
-        }
-        let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
-        let inputs: Vec<_> = given
-            .iter()
-            .filter_map(|argument| {
-                let parameter = written_input_parameter(public, &argument.key)?;
-                let fixed = mentions(&parameter.ty, &written)
-                    || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
-                (fixed && argument.dependent_callback.is_none()).then_some((argument, parameter))
-            })
-            .collect();
+        let inputs = written_input_slots(public, explicit, pack, given);
         if inputs.is_empty() {
             return true;
         }
@@ -2707,9 +2736,15 @@ impl<'a> Typer<'a> {
         } else {
             super::expressions::ExpressionFit::OperatorInput(at)
         };
-        for (argument, parameter) in inputs {
+        for (index, parameter) in inputs {
+            let argument = &mut given[index];
             let ty = packs.project(&parameter.ty, &bindings);
             let ty = placed(ty.unwrap_or(Type::Unknown), &own);
+            let ty = if argument.retried {
+                self.collection_context(ty)
+            } else {
+                ty
+            };
             if !whole(&ty) || open(&ty) {
                 continue;
             }
@@ -2781,6 +2816,15 @@ impl<'a> Typer<'a> {
                         && signature_fit
                         && report.code.as_str() == codes::TYPE_MISMATCH
                 {
+                    // GEN-2b, ERR-9: the call owns this mismatch. Recover
+                    // the operand without fitting its entries a second time
+                    // against the rejected collection type in unselected.
+                    if argument.retried
+                        && argument.explicit.as_ref().is_some_and(collection_pattern)
+                    {
+                        argument.explicit = None;
+                        argument.symbolic_place = None;
+                    }
                     mismatches.push(report);
                 } else {
                     rejected.push(report);
@@ -3030,9 +3074,9 @@ impl<'a> Typer<'a> {
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
         OperatorSpread {
+            named_spread,
             before_spread,
             supposed,
-            zero_step,
         }: OperatorSpread<'_>,
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
         let (dependent, function) = dependent.unzip();
@@ -3049,6 +3093,12 @@ impl<'a> Typer<'a> {
             .parameters
             .iter()
             .any(|parameter| parameter.pack == Some(Pack::Named));
+        let tuple_named = |filled: &HashSet<usize>| {
+            if written_pack.is_some() || !has_named_pack {
+                return None;
+            }
+            super::arguments::tuple_named_parameter(public, |i| filled.contains(&i))
+        };
         let mut positional = Vec::new();
         let mut named = Vec::new();
         let spreads = if before_spread {
@@ -3063,7 +3113,6 @@ impl<'a> Typer<'a> {
                         input: None,
                         source: source.clone(),
                         value: value.clone(),
-                        constant_zero: false,
                     },
                 )
                 .collect()
@@ -3079,7 +3128,7 @@ impl<'a> Typer<'a> {
                 false,
                 None,
                 entry.source,
-                Some((entry.key, entry.value, entry.input, entry.constant_zero)),
+                Some((entry.key, entry.value, entry.input)),
             )
         });
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
@@ -3104,6 +3153,7 @@ impl<'a> Typer<'a> {
                         .map(|(index, _)| index);
                     if slot.is_none() {
                         if dependent.is_none()
+                            && tuple_named(&filled).is_none()
                             && options
                                 .positional_limit
                                 .is_some_and(|maximum| fixed + positional.len() >= maximum)
@@ -3146,6 +3196,7 @@ impl<'a> Typer<'a> {
                     // FN-18: a surplus positional argument cannot fill a
                     // configuration slot, even where it has no default.
                     if dependent.is_none()
+                        && tuple_named(&filled).is_none()
                         && !options.configuration.is_empty()
                         && options
                             .positional_limit
@@ -3242,10 +3293,7 @@ impl<'a> Typer<'a> {
             // FN-19, TIME-4: an operator's argument reads a forwarded
             // temporal entry's payload under the same checks as a
             // function's (`bind_arguments`).
-            let forwarded = forwarded.map(|(entry_key, entry, input, constant_zero)| {
-                if constant_zero && own.is_some_and(|slot| public.parameters[slot].name == "step") {
-                    *zero_step = Some(at);
-                }
+            let forwarded = forwarded.map(|(entry_key, entry, input)| {
                 if let Some(input) = &input {
                     self.read_forwarded_entry(input, &entry_key, &entry, &value);
                 }
@@ -3271,7 +3319,9 @@ impl<'a> Typer<'a> {
             let combined: Vec<_>;
             let captured = match parameter.pack {
                 Some(Pack::Positional) => &positional,
-                Some(Pack::Named) if dependent == Some(index) => {
+                Some(Pack::Named)
+                    if dependent == Some(index) || tuple_named(&filled) == Some(index) =>
+                {
                     let has_positional = public
                         .parameters
                         .iter()
@@ -3297,7 +3347,23 @@ impl<'a> Typer<'a> {
             if let Some(caller) = written_out {
                 self.check_written_out_count(list, &parameter.name, caller, captured);
             }
-            self.check_pack_count(list, &parameter.name, bounds, captured);
+            if parameter.pack == Some(Pack::Named)
+                && let Some(source) = named_spread
+            {
+                self.check_spread_bounds(list, &parameter.name, bounds, source);
+                // FN-8, FN-18. Only ordinary spreads go through name_key.
+                // For those, GEN-8 includes selectors from every candidate.
+                let selectors = options.selecting.iter().copied();
+                if dependent.is_none()
+                    && !options.selecting.is_empty()
+                    && let Some(name) = self.spread_selector(source, selectors)
+                    && let Some(spread) = list.spreads().next()
+                {
+                    self.report_forwarded_generic_value(callee, name, spread.at());
+                }
+            } else {
+                self.check_pack_count(list, &parameter.name, bounds, captured);
+            }
         }
         arguments
     }
@@ -3537,23 +3603,25 @@ fn written_bindings<'a>(
 }
 
 /// EXPR-9, GEN-8: a collection pattern ready to guide its literal entries.
-fn known_collection(pattern: &Type) -> bool {
-    matches!(
-        super::fit::not_null(Some(pattern)),
-        Some(
-            Type::List { .. }
-                | Type::Set(_)
-                | Type::Tuple(_)
-                | Type::Dict { .. }
-                | Type::Result { .. }
+fn known_collection(pattern: &Type, public: &Signature, fixed: bool) -> bool {
+    if !whole(pattern) {
+        return false;
+    }
+    if names_parameter(pattern) {
+        // GEN-7e, GEN-8: a written element type can still name the enclosing
+        // declaration. Only an unbound operator parameter leaves it open.
+        return fixed
+            && collection_pattern(pattern)
+            && !public
+                .generics
+                .iter()
+                .any(|generic| mentions(pattern, &[generic.at]));
+    }
+    collection_pattern(pattern)
+        || matches!(
+            super::fit::not_null(Some(pattern)),
+            Some(Type::Tuple(_) | Type::Result { .. })
         )
-    ) && whole(pattern)
-        && !names_parameter(pattern)
-}
-
-fn has_any_slot(pattern: &Type) -> bool {
-    let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
-    pattern.any_part(&any, &|_| false)
 }
 
 /// GEN-8, EXPR-9: brackets can need a public reading even without a
@@ -3573,6 +3641,7 @@ fn written_collection_literal(pattern: &Type, node: &SourceUse, fixed: bool) -> 
 /// Give their literals the written element types already, or a mismatch
 /// such as `[7]` beside a `list<f64>?` prevents the contextual reread.
 fn written_branch_collection(
+    typer: &Typer<'_>,
     public: &Signature,
     said: &[Option<Argument>],
     key: &Key,
@@ -3591,11 +3660,45 @@ fn written_branch_collection(
     if !mentions(&parameter.ty, &places) {
         return None;
     }
-    let pattern = substitute_within(&parameter.ty, &bindings);
+    let pattern = typer.collection_context(substitute_within(&parameter.ty, &bindings));
     if !written_collection_literal(&pattern, &node, true) {
         return None;
     }
-    (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)
+    (known_collection(&pattern, public, true) && !has_any_slot(&pattern)).then_some(pattern)
+}
+
+/// GEN-8: pair each operand fixed by written arguments with its public
+/// parameter. Keep indices so inference can read all operands before
+/// recovery changes any rejected ones.
+fn written_input_slots<'s>(
+    public: &'s Signature,
+    explicit: &[Option<Argument>],
+    pack: Option<&hir::TypePackArgument>,
+    given: &[Given],
+) -> Vec<(usize, &'s crate::types::Parameter)> {
+    let written: Vec<_> = public
+        .generics
+        .iter()
+        .zip(explicit)
+        .filter_map(|(parameter, argument)| {
+            matches!(argument, Some(Argument::Type(_) | Argument::Constant(_)))
+                .then_some(parameter.at)
+        })
+        .collect();
+    if written.is_empty() && pack.is_none() {
+        return Vec::new();
+    }
+    let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
+    given
+        .iter()
+        .enumerate()
+        .filter_map(|(index, argument)| {
+            let parameter = written_input_parameter(public, &argument.key)?;
+            let fixed = mentions(&parameter.ty, &written)
+                || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
+            (fixed && argument.dependent_callback.is_none()).then_some((index, parameter))
+        })
+        .collect()
 }
 
 /// The public place fixed by a written generic, including each entry of a
@@ -3808,6 +3911,13 @@ pub(super) fn has_generic_configuration_default(public: &Signature) -> bool {
             .parameters
             .iter()
             .any(|parameter| parameter.configuration && parameter.has_default)
+}
+
+/// GEN-8. In `get<i64?>(global_state, key)` the call writes the type
+/// of the bare result parameter of `get<V, S, K>(store: S, key: K) -> V`.
+fn writes_result_type(public: &Signature, explicit: &[Option<Argument>]) -> bool {
+    bare_result_parameter(public)
+        .is_some_and(|index| matches!(explicit[index], Some(Argument::Type(_))))
 }
 
 /// The public generic named by a bare result or bare fallible success.

@@ -34,6 +34,21 @@ pub(super) struct StatedPack {
 }
 
 impl StatedPack {
+    /// A name is excluded explicitly or by a complete list of other keys.
+    fn excludes_name(&self) -> impl Fn(&str) -> bool + '_ {
+        let complete = self
+            .most
+            .is_some_and(|most| present(&self.keys).count() as u64 >= most);
+        move |name| {
+            self.keys
+                .iter()
+                .find_map(|(key, has)| {
+                    matches!(key, PackKey::Name(key) if key == name).then_some(!*has)
+                })
+                .unwrap_or(complete)
+        }
+    }
+
     /// The fewest types an instance gives it, and the most.
     pub(super) fn lengths(&self) -> (u64, Option<u64>) {
         (self.fewest, self.most)
@@ -332,6 +347,11 @@ pub(in crate::values) struct GivenPack {
 }
 
 impl Typer<'_> {
+    /// GEN-10, GEN-17c. Distinct required keys each occupy one entry.
+    pub(in crate::values) fn stated_widths(&self, source: Location) -> (u64, Option<u64>) {
+        self.stated_pack(source).lengths()
+    }
+
     /// What the body states of `pack`, a type pack of its own.
     pub(in crate::values) fn given_pack(&self, pack: Location) -> GivenPack {
         let stated = self.stated_pack(pack);
@@ -346,13 +366,25 @@ impl Typer<'_> {
         }
     }
 
-    /// FN-19: a spread retains its keys where no entry can be
-    /// consumed by another slot.
-    pub(in crate::values) fn spread_keys_avoid_slots(
+    /// GEN-8. Before candidate selection, all selector names intercept
+    /// spread entries. Pick a stable diagnostic when several could match.
+    pub(in crate::values) fn spread_selector<'s>(
         &self,
         source: Location,
-        slots: &[crate::values::slots::Slot<'_>],
-        assigned: &[crate::values::slots::Assigned],
+        selectors: impl Iterator<Item = &'s str>,
+    ) -> Option<&'s str> {
+        let pack = self.stated_pack(source);
+        let excludes = pack.excludes_name();
+        selectors.filter(|name| !excludes(name)).min()
+    }
+
+    /// FN-19: a spread retains its keys where no entry can be
+    /// consumed by another slot.
+    pub(in crate::values) fn spread_keys_avoid_slots<'s>(
+        &self,
+        source: Location,
+        slots: impl Iterator<Item = (&'s str, Option<Pack>, bool)>,
+        mut aside: impl Iterator<Item = &'s str>,
         receiver: usize,
     ) -> bool {
         let source = self.stated_pack(source);
@@ -374,20 +406,17 @@ impl Typer<'_> {
                     .collect();
                 excluded.len() as u64 == most
             });
-        slots
-            .iter()
-            .enumerate()
-            .all(|(index, slot)| match slot.pack {
-                Some(Pack::Named) => index == receiver,
-                Some(Pack::Positional) => no_positions,
-                None if assigned.iter().any(|entry| entry.slot == Some(index)) => true,
-                None => {
-                    let has_name = source.keys.iter().find_map(|(key, has)| {
-                        matches!(key, PackKey::Name(name) if name == slot.name).then_some(*has)
-                    });
-                    (no_positions || slot.configuration) && !has_name.unwrap_or(!all_named)
-                }
-            })
+        // GEN-8, EXPR-2. Even an occupied slot can intercept a name
+        // (a duplicate). Only positions skip slots that are already filled.
+        let avoids = source.excludes_name();
+        aside.all(&avoids)
+            && slots
+                .enumerate()
+                .all(|(index, (name, pack, skips_position))| match pack {
+                    Some(Pack::Named) => index == receiver,
+                    Some(Pack::Positional) => no_positions,
+                    None => avoids(name) && (no_positions || skips_position),
+                })
     }
 
     /// GEN-17c: only positive key evidence identifies the key at a

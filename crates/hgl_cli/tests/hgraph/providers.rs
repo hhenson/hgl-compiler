@@ -191,7 +191,7 @@ const TWICE_BODY: &str = "::hgraph::Int twice_hgl(::hgraph::Int value) { return 
 
 /// `hgl` with `arguments`, to be run in `directory`.
 fn command(directory: &Path, arguments: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     command
         .current_dir(directory)
         .env(super::common::PROGRESS, "off")
@@ -542,7 +542,7 @@ test lifted {
             ),
         );
         // The author prepares it in a checkout, which is no cache.
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(&tree)
             .env("HGL_LIBRARY_CACHE", root.join("no-cache"))
             .arg("prepare")
