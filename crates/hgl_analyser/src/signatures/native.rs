@@ -5,7 +5,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::Predicate;
 use crate::body::{BodyStore, OwnerId, Slot, Term, Use, walk};
-use crate::constant::{self, ConstantSubstitution, Constants, Scope, Typed};
+use crate::constant::{self, ConstantSubstitution, Constants, Scope};
 use crate::declare::NativeCompletions;
 use crate::declared::{same_type, substitute_within};
 use crate::hir::BinaryOperator;
@@ -519,7 +519,7 @@ enum Constraint<'a> {
 }
 
 struct ValueConstraint {
-    tested: Typed,
+    tested: ConstantValue,
     offered: Offer,
 }
 
@@ -564,11 +564,6 @@ impl Constraint<'_> {
                             _ => None,
                         })
                 };
-                // TYPE-8 compares symbolic boxes by binding identity.
-                // GEN-8 identifies those bindings by generic position.
-                let mut tested = other.tested.clone();
-                tested.value = tested.value.substituted(&rename);
-                let (left, right) = constant::comparison_operands(value.tested.clone(), tested)?;
                 // GEN-3c: two tests can admit the same explicit values
                 // yet offer different bindings, such as opposite zeros.
                 let offers_match = match (&value.offered, &other.offered) {
@@ -582,8 +577,9 @@ impl Constraint<'_> {
                 if offers_match == Some(false) {
                     return Some(false);
                 }
-                let value = &left.value;
-                let other = right.value;
+                // GEN-8 identifies symbolic bindings by generic position.
+                let value = &value.tested;
+                let other = other.tested.substituted(&rename);
                 let test_matches = if value.key().is_some() && other.key().is_some() {
                     if value.same(&other) == Some(true) {
                         Some(true)
@@ -784,8 +780,8 @@ fn value_constraint(
 ) -> Option<ValueConstraint> {
     let owner = declaration.owner?;
     let operand = (owner, operand);
-    let tested = constant::typed(operand, None, scope).ok()?;
-    tested.value.same(&tested.value).filter(|same| *same)?;
+    let read = constant::typed(operand, None, scope).ok()?;
+    read.value.same(&read.value).filter(|same| *same)?;
     let eligible = equal
         && constant::value_offer_eligible(scope.program, declaration.kind, operand, false, |at| {
             signature.generics.iter().any(|generic| generic.at == at)
@@ -794,7 +790,7 @@ fn value_constraint(
         match constant::read(operand, Some(expected), scope) {
             Ok(value) if value.same(&value) == Some(true) => Offer::Value(value),
             Err(constant::Fault::Mismatch(_))
-                if tested.value.key().is_some() && expected.identity().is_some() =>
+                if read.value.key().is_some() && expected.identity().is_some() =>
             {
                 Offer::Unavailable
             }
@@ -803,6 +799,7 @@ fn value_constraint(
     } else {
         Offer::Unavailable
     };
+    let tested = read.tested_against(expected)?;
     Some(ValueConstraint { tested, offered })
 }
 

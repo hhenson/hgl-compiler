@@ -1509,6 +1509,11 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "const F: any = 1.0\n",
                 "native const fn boxed<const N: any>() -> i64 requires N == I\n",
                 "native const fn equivalent<const N: any>() -> i64 requires N == I\n",
+                "native const fn literal<const N: any>() -> i64 requires N != 1\n",
+                "native const fn named<const N: any>() -> i64 requires N != I\n",
+                "native const fn optional<const N: any?>() -> i64 requires N != 1\n",
+                "native const fn numeric<const N: f64>() -> i64 requires N != 1\n",
+                "native const fn same_box<const N: any>() -> i64 requires N != I\n",
             ),
         ),
         (
@@ -1524,6 +1529,11 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "requires T in {Ps[KEY], i64} && T in {i64, bool} {}\n",
                 "native const fn boxed<const N: any>() -> i64 requires N == F {}\n",
                 "native const fn equivalent<const N: any>() -> i64 requires N == 1 {}\n",
+                "native const fn literal<const N: any>() -> i64 requires N != 1.0 {}\n",
+                "native const fn named<const N: any>() -> i64 requires N != 1.0 {}\n",
+                "native const fn optional<const N: any?>() -> i64 requires 1.0 != N {}\n",
+                "native const fn numeric<const N: f64>() -> i64 requires N != 1.0 {}\n",
+                "native const fn same_box<const N: any>() -> i64 requires N != 1 {}\n",
             ),
         ),
     ]);
@@ -1535,6 +1545,9 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
             "provider.hgl:5:17 name/native.signature NATIVE-2",
             "provider.hgl:6:17 name/native.signature NATIVE-2",
             "provider.hgl:7:17 name/native.signature NATIVE-2",
+            "provider.hgl:9:17 name/native.signature NATIVE-2",
+            "provider.hgl:10:17 name/native.signature NATIVE-2",
+            "provider.hgl:11:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report

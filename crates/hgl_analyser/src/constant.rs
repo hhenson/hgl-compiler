@@ -358,6 +358,21 @@ impl Typed {
         }
     }
 
+    /// GEN-3c, TYPE-8: a requirement compares the result of the unhinted
+    /// expression with its generic subject. Only a box changes the read.
+    pub(crate) fn tested_against(self, subject: &Type) -> Option<ConstantValue> {
+        if self.unresolved_box_choice() {
+            return None;
+        }
+        if subject.is_any_box() || self.is_box() {
+            return Some(
+                self.comparison_operand(matches!(subject, Type::Nullable(_)))
+                    .value,
+            );
+        }
+        Some(self.value)
+    }
+
     fn is_box(&self) -> bool {
         matches!(
             self.value,
@@ -3137,9 +3152,8 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
     }
 }
 
-/// TYPE-8: compare the same typed payloads in expressions and in
-/// native signature requirements, including after generic substitution.
-pub(crate) fn comparison_operands(mut left: Typed, mut right: Typed) -> Option<(Typed, Typed)> {
+/// TYPE-8: prepare the two operands of a single equality test.
+fn comparison_operands(mut left: Typed, mut right: Typed) -> Option<(Typed, Typed)> {
     // TYPE-8: fit both operands before folding, including symbolic
     // operands that will only be compared after substitution.
     if left.is_box() || right.is_box() {
