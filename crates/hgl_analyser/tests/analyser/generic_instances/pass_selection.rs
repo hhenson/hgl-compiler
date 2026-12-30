@@ -95,6 +95,34 @@ test boxed_types {
     );
 }
 
+/// GEN-7e, GEN-8, EXPR-5: projecting V to any must leave the other
+/// tuple entry in the type written for U, even through a pack of any.
+#[test]
+fn an_any_slot_leaves_the_other_tuple_entry_fixed() {
+    let checked = module(
+        r#"operator store<V, U>(xs: ...tuple<V, U>) -> any
+impl const fn store(xs: ...any) -> any => xs[0]
+const fn direct(x: any) -> any => store<any, f64>((x, 7))
+const fn boxed<V, T>(x: V) -> any requires T in {f64, i64} => store<V, T>((x, 7))
+const fn real(x: any) -> any => boxed<any, f64>(x)
+const fn integer(x: any) -> any => boxed<any, i64>(x)"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let real = instance_called_by(&checked, body(&checked, "real"));
+    let integer = instance_called_by(&checked, body(&checked, "integer"));
+    for (read, ty) in [
+        (body(&checked, "direct"), "f64"),
+        (&real, "f64"),
+        (&integer, "i64"),
+    ] {
+        let ExprKind::Tuple(entries) = &operand(read).kind else {
+            panic!("expected a tuple");
+        };
+        assert_eq!(entries[0].ty.to_string(), "any");
+        assert_eq!(entries[1].ty.to_string(), ty);
+    }
+}
+
 /// GEN-7e, GEN-8, EXPR-5, ERR-2: compare the actual literal inside the
 /// boxed argument, since substituting only the outer type can hide an i64.
 #[test]

@@ -3020,6 +3020,7 @@ impl<'a> Typer<'a> {
             return false;
         };
         let node = source.view();
+        let ty = given.contextual_place(ty);
         self.fits_literal(source, Some(&given.value), ty, widening, |read| {
             !super::braces::contains_braced_literal(node)
                 || super::braces::keeps_struct_fields(node, &given.value, read)
@@ -4013,6 +4014,21 @@ impl Given {
             })
     }
 
+    /// GEN-5g, GEN-8: a candidate can supply a reading for an open slot.
+    /// Boxing the whole argument supplies none. Keep the public context
+    /// for its siblings in both the trial and the selected call (EXPR-5).
+    pub(super) fn contextual_place<'t>(&'t self, candidate: &'t Type) -> &'t Type {
+        if self.by_place
+            && matches!(not_null(Some(candidate)), Some(Type::Scalar(Scalar::Any)))
+            && let Some(public) = &self.explicit
+            && super::fit::aggregate_pattern(public)
+            && super::fit::has_any_slot(public)
+        {
+            return public;
+        }
+        candidate
+    }
+
     /// The written type still supplies context when the selected
     /// candidate takes the resulting value through a wider parameter.
     pub(super) fn reread_place<'t>(&'t self, candidate: &'t Type) -> &'t Type {
@@ -4020,7 +4036,7 @@ impl Given {
             .explicit
             .as_ref()
             .filter(|_| !self.by_place && !self.takes_extent(candidate));
-        written.unwrap_or(candidate)
+        written.unwrap_or_else(|| self.contextual_place(candidate))
     }
 
     /// An argument that contributes a type when resolving a bare callback.
