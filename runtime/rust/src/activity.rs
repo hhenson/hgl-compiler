@@ -6,6 +6,7 @@
 //! So a tick makes the node due, and its record asks here before the body whether
 //! anything woke it. If not, the body does not run.
 
+use crate::piece::{Inputs, Piece};
 use crate::stored::registered;
 
 /// The inputs of a node that are active, for one that switches them as it runs. The
@@ -79,12 +80,22 @@ impl Activity {
     }
 
     /// As the node is made: what is passive by declaration, and what it switches.
-    pub(crate) fn starts(&mut self, passive: u64, switched: u64) {
-        *self = Activity {
-            active: !bits(passive),
-            switched: bits(switched),
-            input_woke: false,
-        };
+    pub(crate) fn starts<P: Piece>(activity: Option<&mut Self>) {
+        // END-5, TIME-5, TIME-9: only declared positions can be active or switched.
+        let active = initial::<P>();
+        let switched = bits::<P>(P::SWITCHED);
+        if let Some(activity) = activity {
+            *activity = Activity {
+                active,
+                switched,
+                input_woke: false,
+            };
+        } else {
+            assert_eq!(
+                switched, 0,
+                "a node with a `Piece::SWITCHED` gives its `Piece::activity`"
+            );
+        }
     }
 
     /// Which inputs are active, as a bit for each.
@@ -108,7 +119,17 @@ fn bit(input: u32) -> u16 {
     1_u16.checked_shl(input).unwrap_or(0)
 }
 
-/// The bits of one of a node's constants. No node has more inputs.
-pub(crate) const fn bits(inputs: u64) -> u16 {
+/// The declared inputs that start active.
+pub(crate) fn initial<P: Piece>() -> u16 {
+    P::In::MASK & !bits::<P>(P::PASSIVE)
+}
+
+/// Check the full declaration before narrowing to the engine's mask.
+fn bits<P: Piece>(inputs: u64) -> u16 {
+    assert_eq!(
+        inputs & !u64::from(P::In::MASK),
+        0,
+        "activity outside the node's inputs"
+    );
     inputs as u16
 }

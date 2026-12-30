@@ -2,6 +2,8 @@
 //! `atomic<set<str>>` and `atomic<dict<str, i64>>`, which hold and publish
 //! one whole collection, as an atomic struct ([`super::structs`]) does its
 //! struct. `burst` gives one, an `atomic<list<delta<R>>>` (SVC-16).
+//! A distinct delta type is itself atomic (TYPE-16b) and uses the same
+//! whole-value endpoint, with the delta itself as the held C++ type.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -35,13 +37,16 @@ use super::statements::Scope;
 use super::structs::{abstract_atomic, bundled};
 use crate::runtime;
 
-/// The family of the atomics of collections.
+/// The family of whole collections and distinct delta values.
 pub(super) struct Wholes;
 
 /// The C++ type of the value that `ty` holds whole, where it is one of this
 /// family's: a collection or a tuple, or a `std::optional` of one or of a
 /// struct hgraph holds as a bundle.
 fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    if matches!(ty, Type::Delta(_)) {
+        return emitter.named_type(ty);
+    }
     let Type::Atomic(payload) = ty else {
         return None;
     };
@@ -157,6 +162,9 @@ impl Family for Wholes {
     // not say.
     fn payload(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         let written = held(emitter, ty)?;
+        if matches!(ty, Type::Delta(_)) {
+            return Some(written);
+        }
         Some(format!("::{}::atomic_trace<{written}>", runtime::NAMESPACE))
     }
 
@@ -172,6 +180,9 @@ impl Family for Wholes {
         let testing = names::testing("");
         let testing = testing.trim_end_matches("::");
         let mut made = emitter.expression(scope, value);
+        if matches!(ty, Type::Delta(_)) {
+            return Some(made);
+        }
         // TYPE-16: the delta that a V or a null written whole publishes.
         if optional(ty) && !publication.is_delta() {
             made = format!(

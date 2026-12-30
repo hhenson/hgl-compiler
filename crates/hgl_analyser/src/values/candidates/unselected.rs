@@ -236,8 +236,18 @@ impl<'a> Typer<'a> {
                 codes::OPERATOR_AMBIGUOUS,
                 at,
                 format!(
-                    "{} value candidates of operator `{}` take {takes} equally",
+                    "{} {}candidates of operator `{}` take {takes} equally",
                     selected.len(),
+                    if selected.iter().all(|chosen| {
+                        program.modules[chosen.module].declarations[chosen.declaration]
+                            .kind
+                            .role()
+                            == Some(crate::program::Role::Value)
+                    }) {
+                        "value "
+                    } else {
+                        ""
+                    },
                     name
                 ),
                 "GEN-5",

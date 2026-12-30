@@ -471,6 +471,26 @@ impl fn send(what: atomic<Note>) -> i64 {
     check_client(client, &ignored, false);
 }
 
+/// GEN-39g.6, SVC-39: the callback changes the request input to 1, so
+/// the helper repeats before the candidate does. Wiring continues through
+/// the layout reference and retains the first request's dependence.
+#[test]
+fn a_dispatch_round_can_repeat_a_helper_first() {
+    let helpers = "
+abstract struct Instrument { id: i64 }
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn note(n: i64) -> atomic<Note> { when valid(n) { return Note(id: n) } }
+dispatch send(what: atomic<Instrument>, n: i64) -> i64
+fn runs(step: fn(i64) -> i64, n: i64) -> i64 => step(n)
+impl fn send(what: atomic<Note>, n: i64) -> i64 =>
+    ask(n).request + runs(fn(i: i64) => send(not_null(what.inner), i), 1)
+";
+    let client = "    return send(note(y), echo_sent())";
+    check_client(client, helpers, true);
+    let open = helpers.replace("ask(n).request", "ask(1).request + n");
+    check_client(client, &open, false);
+}
+
 /// GEN-39d, GEN-39e.7, SVC-23: the same graph wires an extra arm only
 /// in the test that declares a concrete derivative. Only that arm reads n.
 #[test]

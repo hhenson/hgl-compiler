@@ -164,6 +164,8 @@ struct Key {
 /// this frame can also share the search for their relevant budgets.
 struct Frame {
     key: Key,
+    /// Whether the call into this frame is on a dispatch round (GEN-39g).
+    on_round: bool,
     budgets: HashMap<Visit, (usize, Budget)>,
 }
 
@@ -595,22 +597,25 @@ impl<'a> Flows<'a> {
         // Repeating the same inputs reads the active walk's previous
         // round. Spending another level here would forget even a constant
         // argument of a recursion whose length is unknown.
-        if let Some(active) = self
+        if let Some(start) = self
             .active
             .iter()
-            .find(|frame| frame.key.visit.call == visit.call)
+            .position(|frame| frame.key.visit.call == visit.call)
         {
             self.recursive = true;
             self.invocations.seen.get_mut(&visit.call).unwrap().height = KNOWN_DEPTH;
-            // GEN-39g.6: a reference to a layout already being wired
-            // continues the path. Start with no effects and propagate
-            // its results and sends on subsequent passes. Ordinary graph
-            // recursion still needs a terminating path.
+            // GEN-39g.6: a layout reference keeps wiring alive even if
+            // an ordinary helper is the first invocation to repeat. Count
+            // the closing call and the calls after the first invocation.
+            // The edge into that invocation lies outside the cycle.
             return self
                 .round
-                .get(&active.key)
+                .get(&self.active[start].key)
                 .cloned()
-                .unwrap_or_else(|| on_round.then(Exit::default));
+                .unwrap_or_else(|| {
+                    let layout = on_round || self.active[start + 1..].iter().any(|f| f.on_round);
+                    layout.then(Exit::default)
+                });
         }
         let mut key = Key {
             budget: self.invocations.budget(visit, &mut self.active),
@@ -643,6 +648,7 @@ impl<'a> Flows<'a> {
             }
             self.active.push(Frame {
                 key: key.clone(),
+                on_round,
                 budgets: HashMap::new(),
             });
             #[cfg(test)]

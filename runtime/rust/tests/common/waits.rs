@@ -99,7 +99,7 @@ timed! {
             out.write(-1);
         } else if let Some(&x) = x.value() {
             let after = if x > 0 { 4 } else { x };
-            own.timer.at(cx.now() + after, Some("t"), false, cx);
+            own.timer.at(cx.now() + after, Some("t"), false, cx, Self::DESC.at)?;
             out.write(x);
         }
     }
@@ -298,9 +298,9 @@ impl Ask {
     pub(super) fn of(self, scheduler: &mut Scheduler, cx: &Cx<'_>, at: Place) -> Result<(), Fault> {
         match self {
             After(delay, tag) => scheduler.after(delay, tag, false, cx, at)?,
-            At(after, tag) => scheduler.at(cx.now() + after, tag, false, cx),
+            At(after, tag) => scheduler.at(cx.now() + after, tag, false, cx, at)?,
             AfterClock(delay, tag) => scheduler.after(delay, tag, true, cx, at)?,
-            AtClock(after, tag) => scheduler.at(cx.now() + after, tag, true, cx),
+            AtClock(after, tag) => scheduler.at(cx.now() + after, tag, true, cx, at)?,
             Cancel(tag) => scheduler.un_schedule(tag),
             Reset => scheduler.reset(),
         }
@@ -481,7 +481,7 @@ timed! {
         if own.timer.is_scheduled_now() {
             out.write(2);
         } else if value.modified() {
-            own.timer.at(hgl_engine::NEVER, None, false, cx);
+            own.timer.at(hgl_engine::NEVER, None, false, cx, Self::DESC.at)?;
             out.write(1);
         }
     }
