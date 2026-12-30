@@ -217,6 +217,8 @@ struct Judgement {
     resolved: bool,
     /// True where this read already reported the unresolved call or its tuple mismatch.
     reports_unresolved: bool,
+    /// True where a resolved type is disallowed by a signature position.
+    invalid_positions: bool,
 }
 
 /// The callee's generic parameters with what the call resolved them to.
@@ -817,6 +819,23 @@ impl<'a> Typer<'a> {
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
+        // ERR-9: a rejected input cannot make an instance from the
+        // expected result alone.
+        if judgement.invalid_positions
+            || read.read.unknown
+                && read.read.arguments.iter().any(|argument| {
+                    self.flow.reads_rejected_local(&argument.value)
+                        || self.results.diagnostics.as_slice().iter().any(|report| {
+                            report.severity == hgl_diagnostics::Severity::Error
+                                && super::requirements::contains_location(
+                                    argument.value.at,
+                                    report.primary,
+                                )
+                        })
+                })
+        {
+            return (unread_call_kind(read.read.arguments), Type::Unknown);
+        }
         self.finish_function_call(call, read, packs, (judgement, waits))
     }
 
@@ -1286,8 +1305,9 @@ impl<'a> Typer<'a> {
             self.report_unresolved(name, &unresolved, laws);
         }
 
-        if judged && !tuple_rejects {
-            self.check_ordinary_type_arguments(
+        let before_positions = self.results.diagnostics.len();
+        if judged && !tuple_rejects && !reports_unresolved && !requires_rejects {
+            self.check_generic_positions(
                 (name.text.as_ref(), call.listed),
                 Location::new(self.env.file, name.span),
                 signature,
@@ -1298,6 +1318,7 @@ impl<'a> Typer<'a> {
             judged,
             resolved: unresolved.is_empty(),
             reports_unresolved,
+            invalid_positions: self.results.diagnostics.len() != before_positions,
         }
     }
 
@@ -1619,8 +1640,9 @@ impl<'a> Typer<'a> {
     /// of a function is an ordinary value type, which a window and an
     /// `atomic` are not. All of a value function's positions are ordinary,
     /// but a native endpoint's payload, and those of a `const fn` that any
-    /// function takes. A change is asked what TYPE-16 asks (`delta<T>`).
-    fn check_ordinary_type_arguments<'g>(
+    /// function takes. Temporal signatures also have ordinary positions,
+    /// such as const inputs and atomic payloads, and restrict ref marks.
+    fn check_generic_positions<'g>(
         &mut self,
         (name, value): (&str, bool),
         at: Location,
@@ -1652,11 +1674,11 @@ impl<'a> Typer<'a> {
             let pack_types =
                 pack.map(|pack| PackTypes::new(&signature.generics, std::slice::from_ref(pack)));
             let program = self.env.program;
-            let unfit = |position: &Type| {
+            let substitute = |position: &Type| {
                 if matches!(position, Type::Endpoint(_)) || !mentions(position, &[generic.at]) {
-                    return false;
+                    return None;
                 }
-                let placed = if let Some(given) = given {
+                Some(if let Some(given) = given {
                     substitute_within(position, &[(generic.at, given)])
                 } else if let Some(pack_types) = &pack_types {
                     // A bare variadic parameter spreads just as it does in a tuple.
@@ -1664,20 +1686,77 @@ impl<'a> Typer<'a> {
                         .project_known(&Type::Tuple(vec![position.clone()]), &constants, &[])
                         .0
                 } else {
-                    return false;
-                };
-                connection_in_ordinary(program, &placed)
-            };
-            let rejected = if value {
-                inputs().chain(&signature.result).any(unfit)
-            } else {
-                inputs().any(|input| {
-                    matches!(input, Type::Function(function) if function.value && function.types().any(unfit))
+                    return None;
                 })
             };
-            if !rejected {
+            let unfit = |position: &Type| {
+                substitute(position).is_some_and(|placed| {
+                    connection_in_ordinary(program, &placed)
+                        || placed.any_part(&|part| matches!(part, Type::Signal), &|_| false)
+                })
+            };
+            let rule = if value {
+                inputs()
+                    .chain(&signature.result)
+                    .any(unfit)
+                    .then_some("FN-1")
+            } else {
+                signature
+                    .parameters
+                    .iter()
+                    .find_map(|parameter| {
+                        if parameter.constant && unfit(&parameter.ty) {
+                            Some("GEN-1a, FN-1")
+                        } else {
+                            nested_ordinary_position_rejection(
+                                &parameter.ty,
+                                !parameter.constant && parameter.pack.is_none(),
+                                &unfit,
+                            )
+                        }
+                    })
+                    .or_else(|| {
+                        signature.result.iter().find_map(|result| {
+                            nested_ordinary_position_rejection(result, false, &unfit)
+                        })
+                    })
+            };
+            let Some(rule) = rule else {
+                // GEN-1a, FN-16: the mark applies to the whole resolved
+                // type. A ref result can be no window, and a ref input
+                // can be neither a window nor a signal.
+                let invalid_ref = |position: &Type, input| {
+                    let forbidden =
+                        |ty: &Type| super::instance_types::invalid_ref_target(ty, input);
+                    !forbidden(position)
+                        && substitute(position).is_some_and(|ty| {
+                            if let (Some(_), Type::Tuple(entries)) = (&pack_types, &ty) {
+                                entries.iter().any(forbidden)
+                            } else {
+                                forbidden(&ty)
+                            }
+                        })
+                };
+                if !value
+                    && (signature
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.reference && invalid_ref(&parameter.ty, true))
+                        || signature.reference
+                            && signature
+                                .result
+                                .iter()
+                                .any(|result| invalid_ref(result, false)))
+                {
+                    self.results
+                        .diagnostics
+                        .emit(super::instance_types::ref_position_error(
+                            at,
+                            format!("this call binds `{}` of `{name}` to a type", generic.name),
+                        ));
+                }
                 continue;
-            }
+            };
             let problem = match given {
                 Some(Argument::Type(ty)) => format!("`{ty}` is not an ordinary value type"),
                 _ => "a pack member is not an ordinary value type".to_string(),
@@ -1693,15 +1772,13 @@ impl<'a> Typer<'a> {
                         if value {
                             "value function "
                         } else {
-                            "`const fn` given to "
+                            "temporal declaration "
                         },
                     ),
-                    "FN-1",
+                    rule,
                 )
                 .with_note(
-                    "a value function's parameters and result are ordinary values; a window \
-                     given to one is the `list<V>` it holds (TYPE-11), and an `atomic<V>` its V \
-                     (FN-6)",
+                    "this occurrence of the generic parameter requires an ordinary value type",
                 ),
             );
         }
@@ -1959,12 +2036,17 @@ impl<'a> Typer<'a> {
             .collect();
         let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
         let before = self.results.diagnostics.len();
-        self.check_ordinary_type_arguments(
+        self.check_generic_positions(
             (&declared.name, listed),
             call.at,
             signature,
             (resolved.iter().map(Some), &packs),
         );
+        if self.results.diagnostics.len() != before {
+            call.kind = ExprKind::Unread;
+            call.ty = Type::Unknown;
+            return true;
+        }
         if !sources.is_empty() {
             self.index_instance_locals();
         }
@@ -4341,7 +4423,17 @@ impl<'a> Typer<'a> {
                     inferring,
                 );
             });
-            self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
+            let deferred =
+                self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
+            // GEN-3, ERR-9: a rejected application supplies no type to
+            // another call. A provisional read still waits for its instance.
+            if !deferred
+                && self.results.diagnostics.as_slice()[checked_from..]
+                    .iter()
+                    .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+            {
+                return (unread_call_kind(arguments), Type::Unknown);
+            }
         }
         // TST-3: a trace "is stored in no field", bare or inside a
         // value given to one.
@@ -4370,6 +4462,43 @@ impl<'a> Typer<'a> {
         };
         (kind, ty)
     }
+}
+
+/// GEN-1a: test the parts of a temporal signature type that require an
+/// ordinary value type. A nullable temporal input can mark omission.
+fn nested_ordinary_position_rejection(
+    position: &Type,
+    omissible: bool,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    let rule = std::cell::Cell::new(None);
+    position.any_part(
+        &|part| {
+            let rejected = match part {
+                Type::Function(function) if function.value && function.types().any(unfit) => {
+                    Some("FN-1")
+                }
+                Type::Atomic(payload) | Type::Set(payload) if unfit(payload) => {
+                    Some("GEN-1a, TYPE-9")
+                }
+                Type::RollingWindow { value, .. } if unfit(value) => Some("GEN-1a, TYPE-11"),
+                Type::Result { value, error } if unfit(value) || unfit(error) => {
+                    Some("GEN-1a, TYPE-13")
+                }
+                Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
+                Type::Nullable(payload)
+                    if (!omissible || !std::ptr::eq(position, part)) && unfit(payload) =>
+                {
+                    Some("GEN-1a, TYPE-14")
+                }
+                _ => None,
+            };
+            rule.set(rejected);
+            rejected.is_some()
+        },
+        &|_| false,
+    );
+    rule.get()
 }
 
 /// The value a function call gives the parameter `parameter` of its callee.

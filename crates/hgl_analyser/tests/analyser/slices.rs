@@ -1369,9 +1369,9 @@ const fn wrong_text(text: str) -> i64 => slice<str, i64>(text, 2) #! operator/op
 const fn literal() -> list<f64> => slice<list<f64>, list<f64>>([1, 2], 1)
 const fn wrong_result(row: tuple<i64, str>) -> tuple<i64> => slice<tuple<i64, str>, tuple<i64>>(row, 1) #! type/type.mismatch EXPR-5
 const fn wrong_sequence(row: tuple<i64, str>) -> tuple<str> => slice<tuple<str, str>, tuple<str>>(row, 1) #! type/type.mismatch EXPR-5
-const fn text_of_row(row: tuple<i64, str>) -> tuple<str> => slice<str, tuple<str>>(row, 1) #! type/type.mismatch EXPR-5
-const fn text_of_list(xs: list<i64, 3>) -> list<i64, 2> => slice<str, list<i64, 2>>(xs, 1) #! type/type.mismatch EXPR-5
-const fn list_of_row(row: tuple<i64, i64>) -> tuple<i64> => slice<list<i64>, tuple<i64>>(row, 1) #! type/type.mismatch EXPR-5
+const fn text_of_row(row: tuple<i64, str>) -> tuple<str> => slice<str, tuple<str>>(row, 1) #! operator/operator.no_candidate GEN-5
+const fn text_of_list(xs: list<i64, 3>) -> list<i64, 2> => slice<str, list<i64, 2>>(xs, 1) #! operator/operator.no_candidate GEN-5
+const fn list_of_row(row: tuple<i64, i64>) -> tuple<i64> => slice<list<i64>, tuple<i64>>(row, 1) #! operator/operator.no_candidate GEN-5
 const fn sized_of_unsized(xs: list<i64, 3>) -> list<i64, 2> => slice<list<i64>, list<i64, 2>>(xs, 1) #! operator/operator.no_candidate GEN-5
 "#,
     );
