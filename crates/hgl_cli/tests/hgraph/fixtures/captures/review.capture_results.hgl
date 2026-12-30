@@ -231,6 +231,55 @@ test saved_nested_part {
         [_, (7, 7), (8, 11), (12, 12), (13, 13)]
 }
 
+# FN-16: the ordinary input follows a made pair. Saving a tuple containing
+# that result must still sample the quote inside the pair.
+fn follow_pair(probe: i64, pair: Pair) -> ref Pair {
+    when modified(probe) && valid([]) { return pair }
+}
+
+fn saved_follower(side: i64, bid: i64, ask: i64, take: bool, other: i64) -> tuple<i64, i64> {
+    let price = quote(side, bid, ask)
+    let pair = follow_pair(other, Pair(left: other, right: price))
+    return read_nested(sample_whole(take, (other, pair)), price)
+}
+
+# CTRL-13, FN-16: the selected pair can forward each field separately.
+# Save it both directly and inside a tuple before the branch changes.
+fn read_selected(saved: Pair, nested: tuple<i64, Pair>, current: Pair) -> tuple<i64, i64, i64> {
+    when valid(saved.right) && valid(nested[1].right) && valid(current.right) {
+        return (saved.right, nested[1].right, current.right)
+    }
+}
+
+fn selected_pair(side: bool, a: Pair, b: Pair, take: bool, other: i64) -> tuple<i64, i64, i64> {
+    let pair = if side { a } else { b }
+    return read_selected(sample_whole(take, pair), sample_whole(take, (other, pair)), pair)
+}
+
+# CTRL-13: only the inner selection moves. The saved list must follow
+# the original position through both forwarding outputs.
+fn read_lists(saved: list<i64, 2>, current: list<i64, 2>) -> tuple<i64, i64> {
+    when valid(saved[0]) && valid(current[0]) { return (saved[0], current[0]) }
+}
+
+fn selected_list(on: bool, side: bool, a: list<i64, 2>, b: list<i64, 2>, take: bool) -> tuple<i64, i64> {
+    let prices = if on { if side { a } else { b } } else { b }
+    return read_lists(sample_whole(take, prices), prices)
+}
+
+test saved_forwarded_parts {
+    assert eval saved_follower([0, 1, 2, _], [7, _, 8, 9], [7, _, 11, 12], [_, true, _, _], [5]) ==
+        [_, (7, 7), (8, 11), (9, 12)]
+    assert eval selected_pair(
+        [true, _, false, _], [Pair(left: 5, right: 7), _, _, delta<Pair>(right: 9)],
+        [Pair(left: 5, right: 11)], [_, true, _, _], [5],
+    ) == [_, (7, 7, 7), (7, 7, 11), (9, 9, 11)]
+    assert eval selected_list(
+        [true], [true, _, false, _], [[7, 5], _, _, delta<list<i64, 2>>(updated: {0: 9})],
+        [[11, 5]], [_, true, _, _],
+    ) == [_, (7, 7), (7, 11), (9, 11)]
+}
+
 fn pick_pair(side: i64, a: Pair, b: Pair) -> ref Pair {
     when modified(side) && valid([]) {
         if side == 1 { return a }
@@ -724,4 +773,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 40 tests: the designation an Hgraph capture child returns beside its value, also in assembled connections, and a capture's connections as inputs of a switch branch (#2111, #4118, #2134)
+# eval-run: compiler, 41 tests: the designation an Hgraph capture child returns beside its value, also in assembled connections, and a capture's connections as inputs of a switch branch (#2111, #4118, #2134)

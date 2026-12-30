@@ -442,6 +442,8 @@ hgraph: partial
   `out` rejects during analysis.
 - Returning a whole `ref` parameter made of separate connections samples each
   part's current endpoint, also in nested fixed lists, tuples and structs.
+  This includes the declared fields of a plain abstract struct and parts
+  forwarded through successive selections (CTRL-13).
   A later change of selection in a part leaves the saved endpoint in place
   until the next write (`hglrt::sample_parts`, FN-16, TIME-10, #4118).
 - A keyed map preserves the selected split entry's designation for a `ref` reader

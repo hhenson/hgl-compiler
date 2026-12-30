@@ -153,15 +153,11 @@ struct entries<hgraph::TSD<K, V>> : std::true_type {
 } // namespace detail
 
 /// Returning a whole ref parameter samples its designation at the write.
-/// A single source already has that designation. A made connection keeps
-/// live links to its parts, which must be sampled separately (FN-16, TIME-10).
+/// A made connection and a selected output can both have live links to
+/// individual parts, which must be sampled separately (FN-16, TIME-10).
 template <class In>
 hgraph::TimeSeriesReference sample_parts(const In& input) {
-    auto reference = designation(input);
-    if (!reference.is_non_peered()) {
-        return reference;
-    }
-    return detail::sample_parts(reference, hgraph::schema_descriptor<detail::referenced_t<In>>::ts_meta(),
+    return detail::sample_parts(designation(input), hgraph::schema_descriptor<detail::referenced_t<In>>::ts_meta(),
                                 input.base().evaluation_time());
 }
 

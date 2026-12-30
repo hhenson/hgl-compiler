@@ -612,6 +612,7 @@ impl Emitter<'_> {
                 let ty = &body.locals[local].ty;
                 let read = if super::lists::fixed_list(ty)
                     || matches!(ty, Type::Tuple(_))
+                    || self.plain_abstract(ty)
                     || super::structs::bundled(self.program, ty).is_some()
                 {
                     "sample_parts"
