@@ -271,11 +271,6 @@ pub(crate) struct Typed {
     pub(crate) value: ConstantValue,
     /// Its type; `None` where that is not known.
     ty: Option<Type>,
-    /// TYPE-8: retain the contained type across names of boxed constants.
-    boxed: Option<String>,
-    /// TYPE-8: true where a box in it, or it as one, contains a type that
-    /// its value does not tell ([`Typed::tells_boxes`]).
-    untold: bool,
     /// How its place may still give it a type.
     open: Open,
     /// Of a list or a tuple read with no type expected of its elements:
@@ -314,75 +309,106 @@ enum Open {
     Brackets,
 }
 
+/// TYPE-14: after substitution a lifted nullable may turn out to be
+/// absent. Only a nullable held whole can have a null inside the box.
+pub(crate) fn box_value(ty: Box<Type>, value: ConstantValue, lifted: bool) -> ConstantValue {
+    if *ty == Type::Scalar(Scalar::Any)
+        || matches!(
+            value,
+            ConstantValue::Unknown
+                | ConstantValue::Unevaluated
+                | ConstantValue::Boxed(..)
+                | ConstantValue::BoxRead(..)
+        )
+        || matches!(value, ConstantValue::Null) && !matches!(*ty, Type::Nullable(_))
+    {
+        return value;
+    }
+    // TYPE-14: only an unresolved lift can still yield an absent box.
+    // A substitution can supply a known literal or a non-nullable name.
+    let lifted = lifted
+        && match &value {
+            ConstantValue::Named { nullable, .. } => *nullable,
+            ConstantValue::Entry(_, _, source) | ConstantValue::Field(_, _, source) => {
+                source.nullable
+            }
+            ConstantValue::Parameter { .. } | ConstantValue::Choice(..) => true,
+            _ => false,
+        };
+    ConstantValue::Boxed(ty, Box::new(value), lifted)
+}
+
 impl Typed {
     /// Its type, where that is known.
     pub(crate) fn ty(&self) -> Option<&Type> {
         self.ty.as_ref()
     }
 
-    /// TYPE-8, TYPE-14: lifting a box preserves its contents. At an
-    /// optional place an absent value has no contained type, whereas
-    /// a present box can itself hold a typed null. Where what a present box
-    /// holds is not known, the type is `any` itself ([`names_contents`]).
-    pub(crate) fn contained_at(&self, place: &Type) -> Option<String> {
-        if non_null(place) != &Type::Scalar(Scalar::Any) {
-            return None;
+    /// TYPE-8, GEN-5k: only an optional destination lifts the payload
+    /// out of a nullable. A value already boxed keeps its original type.
+    fn boxed(mut self, optional: bool) -> Self {
+        if !self.is_box()
+            && let Some(ty) = &self.ty
+        {
+            let payload = if optional { non_null(ty) } else { ty };
+            let lifted = optional && matches!(ty, Type::Nullable(_));
+            self.value = box_value(Box::new(payload.clone()), self.value, lifted);
         }
-        self.boxed.clone().or_else(|| match (place, self.ty()?) {
-            (Type::Nullable(_), Type::Nullable(payload)) => {
-                if matches!(self.value, ConstantValue::Null) {
-                    None
-                } else {
-                    payload.identity()
-                }
-            }
-            (_, ty) => ty.identity(),
-        })
+        self
     }
 
-    /// TYPE-8: whether the constant that `fit` makes of it at `place` tells
-    /// the type in each box there. A [`ConstantValue`] holds none: the null of
-    /// an `i64?` and that of a `str?` are one `null` in it.
-    fn tells_boxes(&self, place: &Type, program: &Program) -> bool {
-        if self.untold {
-            return false;
+    /// TYPE-8, EXPR-7: the declared type of a projection or parameter
+    /// determines its read before the other operand supplies any context.
+    fn comparison_operand(mut self, optional: bool) -> Self {
+        if let Some(ty) = &self.ty
+            && ty.is_any_box()
+        {
+            self.value = box_read(!matches!(ty, Type::Nullable(_)), self.value);
+            self
+        } else {
+            self.boxed(optional)
         }
-        let sides = |sides: &[&Type]| {
-            let mut parts = self.parts.iter().zip(sides);
-            parts.all(|(part, side)| part.tells_boxes(side, program))
-        };
-        let each = |of: &Type| self.parts.iter().all(|part| part.tells_boxes(of, program));
-        match non_null(place) {
-            Type::Scalar(Scalar::Any) => {
-                let Some(contained) = self.contained_at(place) else {
-                    // An absent box contains nothing.
-                    return matches!(self.value, ConstantValue::Null);
-                };
-                // A value of one of these types is of no other, also where a
-                // generic argument is still to give it.
-                let settled = self.boxed.is_none()
-                    && match &self.ty {
-                        Some(Type::Scalar(scalar)) => *scalar != Scalar::Any,
-                        Some(Type::Named { kind, .. }) => *kind == NamedKind::Enum,
-                        _ => false,
-                    };
-                settled
-                    || matches!(self.value, ConstantValue::Named { .. })
-                    || given_type(program, &self.value).and_then(|ty| ty.identity())
-                        == Some(contained)
-            }
-            Type::List { element, .. } | Type::Set(element) => each(element),
-            Type::Tuple(elements) => sides(&elements.iter().collect::<Vec<_>>()),
-            Type::Dict { key, value } => {
-                let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
-                each(&entry)
-            }
-            _ => true,
+    }
+
+    /// GEN-3c, TYPE-8: a requirement compares the result of the unhinted
+    /// expression with its generic subject. Only a box changes the read.
+    pub(crate) fn tested_against(self, subject: &Type) -> Option<ConstantValue> {
+        if self.unresolved_box_choice() {
+            return None;
         }
+        if subject.is_any_box() || self.is_box() {
+            return Some(
+                self.comparison_operand(matches!(subject, Type::Nullable(_)))
+                    .value,
+            );
+        }
+        Some(self.value)
     }
 
     fn is_box(&self) -> bool {
-        self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
+        matches!(
+            self.value,
+            ConstantValue::Boxed(..) | ConstantValue::BoxRead(..)
+        ) || self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
+    }
+
+    /// GEN-8, CTRL-10: only arms that can return a box contribute a
+    /// payload type. Keep failed arms in the choice for GEN-7l.
+    fn unresolved_box_choice(&self) -> bool {
+        fn payload(value: &ConstantValue) -> Option<&Type> {
+            match value {
+                ConstantValue::Boxed(ty, _, false) => Some(ty),
+                ConstantValue::Choice(parts) => {
+                    let mut arms = parts[1..].iter().filter(|arm| !computed::is_failure(arm));
+                    let ty = payload(arms.next()?)?;
+                    arms.all(|arm| payload(arm) == Some(ty)).then_some(ty)
+                }
+                _ => None,
+            }
+        }
+        self.is_box()
+            && matches!(self.value, ConstantValue::Choice(_))
+            && payload(&self.value).is_none()
     }
 
     /// ERR-12: the implicit read fails here. Only a reference to an
@@ -391,12 +417,7 @@ impl Typed {
         if expected == Some(&Type::Scalar(Scalar::Any))
             && self.is_box()
             && matches!(self.ty, Some(Type::Nullable(_)))
-            && match self.value {
-                ConstantValue::Null => self.boxed.is_none(),
-                // An `if` that an instance decides may give an absent value.
-                ConstantValue::Choice(_) => !self.boxed.as_deref().is_some_and(names_contents),
-                _ => false,
-            }
+            && (matches!(self.value, ConstantValue::Null) || self.unresolved_box_choice())
         {
             self.failed = matches!(self.value, ConstantValue::Null);
             self.value = ConstantValue::Unevaluated;
@@ -432,8 +453,6 @@ impl Typed {
             open: Open::No,
             parts: Vec::new(),
             place: None,
-            boxed: None,
-            untold: false,
             failed: false,
             invalid_operands: false,
             mistyped: false,
@@ -549,18 +568,7 @@ impl Keyed {
         parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
     }
 
-    /// TYPE-8: [`Typed::contained_at`] of what no two of the collection share
-    /// in `part`, a member or an entry of type `of`.
-    fn contained(self, part: &Typed, of: &Type) -> Option<String> {
-        match (self, of) {
-            (Self::Key, Type::Tuple(sides)) => part.parts.first()?.contained_at(sides.first()?),
-            _ => part.contained_at(of),
-        }
-    }
-
-    /// [`Self::collection`] of `parts`, already told apart. Two in boxes can
-    /// differ only in the types they contain, as the nulls of an `i64?` and
-    /// of a `str?` do. A constant does not hold those, so it has no value.
+    /// Recheck after fitting or substitution, when more keys may be known.
     fn told_apart(
         self,
         parts: Vec<ConstantValue>,
@@ -596,7 +604,7 @@ impl Keyed {
 /// each is first written (EXPR-9, EXPR-22): its place in the source, or
 /// among them.
 pub(crate) struct Written<At> {
-    /// By the type in its box and its text ([`ConstantValue::key`]).
+    /// By the type before fitting, if needed, and the constant's text ([`ConstantValue::key`]).
     known: HashMap<(Option<String>, String), At>,
     /// Those that name a generic parameter, which have no text.
     symbolic: Vec<(Option<String>, ConstantValue, At)>,
@@ -613,8 +621,8 @@ impl<At> Default for Written<At> {
 
 impl<At: Copy> Written<At> {
     /// Adds `value`, written at `at`: where the same constant was first
-    /// written, if it was. TYPE-8: two in boxes are the same only where they
-    /// have one type there, `contained` ([`Typed::contained_at`]).
+    /// written, if it was. Until fitting, keep distinct source types
+    /// apart. After fitting the value includes its box type (TYPE-8).
     pub(crate) fn repeats(
         &mut self,
         contained: Option<String>,
@@ -837,7 +845,13 @@ pub(crate) fn fit(
         if matches!(read.value, ConstantValue::Null) && read.ty.is_none() {
             return Err(Fault::Mismatch(None));
         }
-        return Ok(read.read_at(Some(expected)).value);
+        let read = read.read_at(Some(expected));
+        // ERR-12, GEN-8: record the read where any? enters any. A later
+        // parameter may accept any? again without seeing this boundary.
+        if matches!(&read.ty, Some(Type::Nullable(inner)) if **inner == *expected) {
+            return Ok(box_read(true, read.value));
+        }
+        return Ok(read.boxed(false).value);
     }
     // EXPR-5: even a box containing a null cannot narrow to a
     // concrete nullable. Check the declared type before the value.
@@ -852,6 +866,9 @@ pub(crate) fn fit(
     if let Type::Nullable(inner) = expected {
         if matches!(read.value, ConstantValue::Null) {
             return Ok(ConstantValue::Null);
+        }
+        if **inner == Type::Scalar(Scalar::Any) && matches!(read.ty, Some(Type::Nullable(_))) {
+            return Ok(read.boxed(true).value);
         }
         // One whose own type is nullable, a constant `const A: i64? = 1`
         // or a parameter of a `T?`, is held to the whole type: it is a
@@ -963,13 +980,11 @@ fn refitted(
     let mut written = Written::default();
     let (mut values, mut places) = (Vec::new(), Vec::new());
     let mut repeated = None;
-    let mut told = true;
     for part in parts {
-        let (contained, place) = (kind.contained(&part, of), part.place);
-        told &= part.tells_boxes(of, program);
+        let place = part.place;
         let value = fit(part, Some(of), program)?;
         if let Some(again) = place {
-            if let Some(first) = written.repeats(contained, kind.of(&value), again) {
+            if let Some(first) = written.repeats(None, kind.of(&value), again) {
                 repeated.get_or_insert(Fault::Duplicate { kind, first, again });
             }
             places.push(again);
@@ -978,7 +993,6 @@ fn refitted(
     }
     match repeated {
         Some(fault) => Err(fault),
-        None if !told => Ok(ConstantValue::Unevaluated),
         None => Ok(kind.told_apart(values, places, Some(of))),
     }
 }
@@ -1029,11 +1043,14 @@ fn sizes_hold(value: &ConstantValue, expected: &Type) -> Result<(), Fault> {
 
 /// True when a value of type `ty` is a value of `expected`.
 fn fits(ty: &Type, expected: &Type) -> bool {
+    *non_null(expected) == Type::Scalar(Scalar::Any) || fits_part(ty, expected)
+}
+
+// TYPE-3: an existing aggregate cannot convert its elements in place.
+fn fits_part(ty: &Type, expected: &Type) -> bool {
     match (ty, expected) {
         _ if unknown(ty) || unknown(expected) => true,
-        (_, Type::Scalar(Scalar::Any)) => true,
-        (Type::Nullable(left), Type::Nullable(right)) => fits(left, right),
-        (_, Type::Nullable(inner)) => fits(ty, inner),
+        (Type::Nullable(left), Type::Nullable(right)) => fits_part(left, right),
         // TYPE-10: "Size participates in identity": a size known to be
         // another is another list.
         (
@@ -1049,24 +1066,24 @@ fn fits(ty: &Type, expected: &Type) -> bool {
                 (Some(size), Some(other_size)) => size.value.same(&other_size.value) != Some(false),
                 _ => true,
             };
-            sizes && fits(element, other)
+            sizes && fits_part(element, other)
         }
         // A set's and a dictionary's types can name a parameter the call
         // has yet to give a type: `dict<str, T>` (GEN-13a).
-        (Type::Set(left), Type::Set(right)) => fits(left, right),
+        (Type::Set(left), Type::Set(right)) => fits_part(left, right),
         (
             Type::Dict { key, value },
             Type::Dict {
                 key: other_key,
                 value: other_value,
             },
-        ) => fits(key, other_key) && fits(value, other_value),
+        ) => fits_part(key, other_key) && fits_part(value, other_value),
         (Type::Tuple(left), Type::Tuple(right)) => {
             left.len() == right.len()
                 && left
                     .iter()
                     .zip(right)
-                    .all(|(left, right)| fits(left, right))
+                    .all(|(left, right)| fits_part(left, right))
         }
         (
             Type::Named {
@@ -1694,12 +1711,10 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
             .arguments
             .iter()
             .find_map(|(local, argument)| match argument {
-                Argument::Constant(given) if local == at => {
-                    Some(computed::copies(&given.value, scope).map(|()| Typed {
-                        boxed: computed::contained(*at, scope),
-                        ..Typed::of(given.value.clone(), (scope.parameter)(*at))
-                    }))
-                }
+                Argument::Constant(given) if local == at => Some(
+                    computed::copies(&given.value, scope)
+                        .map(|()| Typed::of(given.value.clone(), (scope.parameter)(*at))),
+                ),
                 _ => None,
             })
             .unwrap_or(Err(Fault::NotConstant)),
@@ -2147,6 +2162,7 @@ fn constant_expression(
                 module,
                 declaration,
                 offset_left_out,
+                nullable: matches!(ty, Some(Type::Nullable(_))),
             },
             ty,
         )
@@ -2180,13 +2196,6 @@ fn constant_expression(
     }
     // Its own expression is read from its top.
     let read = placed_value(expression, ty.as_ref(), &inner);
-    // TYPE-8: keep a box's contents through aliases, including a box
-    // that holds a typed null and is itself lifted into an optional.
-    let boxed = read
-        .as_ref()
-        .ok()
-        .and_then(|read| read.contained_at(ty.as_ref()?));
-    let untold = matches!((&read, &ty), (Ok(read), Some(ty)) if !read.tells_boxes(ty, program));
     match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
@@ -2205,6 +2214,9 @@ fn constant_expression(
             // it is no value a generic value argument may be given
             // (GEN-8), as the same expression written in place is not.
             Ok(ConstantValue::Unevaluated) => Ok(Typed::unevaluated(ty)),
+            // TYPE-8, GEN-5k: naming a projected box must preserve
+            // its source key and presence through optional conversions.
+            Ok(value) if value.is_box_projection() => Ok(Typed::of(value, ty)),
             // A part of a constant that a call computes: this one is
             // held by its name too.
             Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named(ty)),
@@ -2215,11 +2227,7 @@ fn constant_expression(
                 read.value = parts::with_octets(read.value, octets);
                 Ok(read)
             }
-            Ok(value) => Ok(Typed {
-                boxed,
-                untold,
-                ..Typed::of(value, ty)
-            }),
+            Ok(value) => Ok(Typed::of(value, ty)),
             Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
@@ -2403,6 +2411,8 @@ fn source_text(program: &Program, at: At) -> String {
 /// no one declared type here, and one not worked out has none yet.
 pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<Type> {
     Some(match value {
+        ConstantValue::Boxed(..) | ConstantValue::BoxRead(true, _) => Type::Scalar(Scalar::Any),
+        ConstantValue::BoxRead(false, _) => Type::Nullable(Box::new(Type::Scalar(Scalar::Any))),
         ConstantValue::Int(_) => Type::Scalar(Scalar::I64),
         ConstantValue::Float(_) => Type::Scalar(Scalar::F64),
         ConstantValue::Bool(_) => Type::Scalar(Scalar::Bool),
@@ -2692,6 +2702,25 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
     ))
 }
 
+/// EXPR-9: the first entry that supplies a type fixes the element type,
+/// with numeric widening and the nullable form for a literal null.
+pub(crate) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> {
+    let first = *known.first()?;
+    let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
+    let ty = if known.iter().all(|ty| numbers(ty))
+        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64))
+    {
+        Type::Scalar(Scalar::F64)
+    } else {
+        first.clone()
+    };
+    Some(if has_null && !matches!(ty, Type::Nullable(_)) {
+        Type::Nullable(Box::new(ty))
+    } else {
+        ty
+    })
+}
+
 /// `[a, b]`: a list of constants, or a string set in a place for one.
 fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     // #4064: a declaration's own brackets, and not those of a constant it
@@ -2709,38 +2738,55 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
         _ => None,
     };
     let mut values = Vec::new();
-    let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
-    let mut untold = false;
     let mut mistyped = false;
     for entry in written_inputs(at) {
         let read = placed_value(at.to(entry.value), element, scope)?;
         failed |= read.failed;
-        untold |= element.is_some_and(|element| !read.tells_boxes(element, scope.program));
-        mistyped |= read.mistyped || types.first().is_some_and(|first| differ(first, &read.ty));
-        types.push(read.ty.clone());
+        mistyped |= read.mistyped
+            || parts
+                .first()
+                .is_some_and(|first: &Typed| differ(&first.ty, &read.ty));
         values.push(match element {
             Some(element) => fit(read, Some(element), scope.program)?,
             None => {
-                parts.push(read.clone());
-                read.value
+                let value = read.value.clone();
+                parts.push(read);
+                value
             }
         });
     }
-    // A list whose elements' type is not known, `[]` or `[1, "a"]`, is
-    // still a list: no place of another shape holds it.
+    // EXPR-9, TYPE-8: infer before recording a whole list as an any.
+    // Keep the original parts for a later contextual fit (EXPR-5).
     let element = element.cloned().or_else(|| {
-        let first = types.first()?.clone()?;
-        types
+        let mut known = Vec::new();
+        let mut has_null = false;
+        for part in &parts {
+            match part.ty() {
+                // EXPR-9: [] needs a sibling's type. Do not let its
+                // provisional list<Unknown> determine the outer box.
+                Some(ty) if partly_unknown(ty) => continue,
+                Some(ty) => known.push(ty),
+                None if matches!(part.value, ConstantValue::Null) => has_null = true,
+                None => return None,
+            }
+        }
+        let inferred = sequence_element(&known, has_null)?;
+        if known.len() == parts.len() && known.iter().all(|ty| **ty == inferred) {
+            return Some(inferred);
+        }
+        values = parts
             .iter()
-            .all(|ty| ty.as_ref() == Some(&first))
-            .then_some(first)
+            .cloned()
+            .map(|part| fit(part, Some(&inferred), scope.program))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        Some(inferred)
     });
     Ok(Typed {
         parts,
         failed,
-        untold,
         open: if held { Open::Brackets } else { Open::No },
         mistyped,
         ..Typed::of(
@@ -2768,7 +2814,6 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     let mut written = Written::default();
     let mut fault = None;
     let mut entries = Vec::new();
-    let mut told = true;
     let mut mistyped = false;
     let mut firsts = [None, None];
     for entry in written_inputs(at) {
@@ -2788,12 +2833,9 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                 // With no type expected, the entry is given one later. That
                 // may be a box, which tells two of different types apart.
                 let Some(expected) = expected else {
-                    let own = side.boxed.clone();
-                    let own = own.or_else(|| side.ty()?.identity());
-                    return Ok((own, side));
+                    return Ok((side.ty().and_then(Type::identity), side));
                 };
-                let contained = side.contained_at(expected);
-                told &= side.tells_boxes(expected, scope.program);
+                // TYPE-8: the fitted constant carries its own box tag.
                 let failed = side.failed;
                 let mut value = fit(side, Some(expected), scope.program)?;
                 if holds_brackets(&value, expected) {
@@ -2803,7 +2845,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                     failed,
                     ..Typed::of(value, Some(expected.clone()))
                 };
-                Ok((contained, side))
+                Ok((None, side))
             });
             match side {
                 Ok((contained, side)) => {
@@ -2850,12 +2892,10 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     };
     let values = parts.iter().map(|part| part.value.clone()).collect();
     let places = parts.iter().filter_map(|part| part.place).collect();
-    // UNIT-13: braces that hold different boxes are not taken for one constant.
-    let value = if told {
-        kind.told_apart(values, places, sides[0])
-    } else {
-        ConstantValue::Unevaluated
-    };
+    // EXPR-9, TYPE-8: Written checked the source types as well as the
+    // values. Until fitting, two distinct typed nulls both read as Null.
+    // Recheck in refitted once the destination type is known.
+    let value = kind.collection(values, places, sides[0]);
     Ok(Typed {
         parts: if expected.is_none() {
             parts
@@ -2972,13 +3012,11 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     let mut types = Vec::new();
     let mut parts = Vec::new();
     let mut failed = false;
-    let mut untold = false;
     let mut mistyped = false;
     for (index, entry) in entries.iter().enumerate() {
         let element = elements.map(|elements| &elements[index]);
         let read = placed_value(*entry, element, scope)?;
         failed |= read.failed;
-        untold |= element.is_some_and(|element| !read.tells_boxes(element, scope.program));
         mistyped |= read.mistyped;
         types.push(read.ty.clone());
         if element.is_none() {
@@ -2999,7 +3037,6 @@ fn tuple(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     Ok(Typed {
         parts,
         failed,
-        untold,
         mistyped,
         ..Typed::of(ConstantValue::Tuple(values), Some(ty))
     })
@@ -3156,8 +3193,6 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         },
         parts: Vec::new(),
         place: None,
-        boxed: None,
-        untold: false,
         failed: read.failed || fails,
         invalid_operands,
         mistyped: read.mistyped || of_no_bool,
@@ -3520,38 +3555,27 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         open,
         parts: Vec::new(),
         place: None,
-        boxed: None,
-        untold: false,
         failed,
         invalid_operands,
         mistyped: left.mistyped || right.mistyped,
     }
 }
 
-/// TYPE-8: compare the contained types where either operand is boxed.
-pub(crate) fn box_contents_agree(left: &Typed, right: &Typed) -> Option<bool> {
-    if !left.is_box() && !right.is_box() {
-        return Some(true);
+/// TYPE-8: prepare the two operands of a single equality test.
+fn comparison_operands(mut left: Typed, mut right: Typed) -> Option<(Typed, Typed)> {
+    // TYPE-8: fit both operands before folding, including symbolic
+    // operands that will only be compared after substitution.
+    if left.is_box() || right.is_box() {
+        if left.unresolved_box_choice() || right.unresolved_box_choice() {
+            return None;
+        }
+        let optional = [&left, &right]
+            .iter()
+            .any(|read| read.is_box() && nullable(read));
+        left = left.comparison_operand(optional);
+        right = right.comparison_operand(optional);
     }
-    let required = Type::Scalar(Scalar::Any);
-    let place = [left.ty(), right.ty()]
-        .into_iter()
-        .flatten()
-        .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
-        .unwrap_or(&required);
-    let a = left.contained_at(place);
-    let b = right.contained_at(place);
-    let known = |read: &Typed, contained: &Option<String>| match contained {
-        Some(contained) => names_contents(contained),
-        None => matches!(read.value, ConstantValue::Null),
-    };
-    if known(left, &a) && known(right, &b) {
-        Some(a == b)
-    } else {
-        // One box is equal to itself, whatever it holds. Two that are
-        // written alike need not be one: their values say no type.
-        (names_one(&left.value) && left.value.same(&right.value) == Some(true)).then_some(true)
-    }
+    Some((left, right))
 }
 
 /// The operands of `==` or `!=`, each written at its node, as the values
@@ -3586,18 +3610,7 @@ fn equated(
         (false, true) => right = implied(right, &left, scope.program).ok_or_else(untyped)?,
         (false, false) => {}
     }
-    // TYPE-8: comparing the unboxed constants alone would equate
-    // distinct nullable types and apply mixed numeric comparison.
-    match box_contents_agree(&left, &right) {
-        Some(true) => {}
-        Some(false) => {
-            return Err(Box::new(Typed::scalar(
-                ConstantValue::Bool(operator == BinaryOperator::NotEqual),
-                Scalar::Bool,
-            )));
-        }
-        None => return Err(untyped()),
-    }
+    let (left, right) = comparison_operands(left, right).ok_or_else(untyped)?;
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's
     // among them: `N == "a"` with `const N: i64` is of none.
@@ -3637,26 +3650,6 @@ pub(crate) fn value_offer_eligible(
         || (kind.candidate().is_none()
             && !matches!(kind, DeclarationKind::NativeCandidateImplementation(_)))
         || generic_reads(program, operand).any(is_own)
-}
-
-/// Whether `contained`, which [`Typed::contained_at`] gives, says what the box
-/// holds. No value has the type `any` itself (TYPE-8).
-fn names_contents(contained: &str) -> bool {
-    Type::Scalar(Scalar::Any).identity().as_deref() != Some(contained)
-}
-
-/// Whether `value` names a parameter or a declaration, or a part of one, so
-/// that another that is written the same is the same box (TYPE-8).
-fn names_one(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Parameter { .. } | ConstantValue::Named { .. } => true,
-        ConstantValue::Field(of, _) => names_one(of),
-        ConstantValue::Entry(of, key) => {
-            let plain = matches!(**key, ConstantValue::Int(_) | ConstantValue::Str(_));
-            names_one(of) && (plain || names_one(key))
-        }
-        _ => false,
-    }
 }
 
 /// GEN-3: whether two operands a `requires` compares are equal, by "the
@@ -4023,6 +4016,60 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
     worked_out.unwrap_or(V::Unevaluated)
 }
 
+// A value is symbolic where any part of it is: `[N] == [1]` is
+// worked out once `N` is given its value.
+fn needs_evaluation(value: &ConstantValue) -> bool {
+    use ConstantValue as V;
+    match value {
+        V::BoxRead(..)
+        | V::PackKeyMembership { .. }
+        | V::Choice(..)
+        | V::Parameter { .. }
+        | V::Named { .. }
+        | V::Constructed { .. }
+        | V::Unary(..)
+        | V::Binary(..)
+        | V::Field(..)
+        | V::Entry(..) => true,
+        V::Boxed(_, value, _) => needs_evaluation(value),
+        V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
+            values.iter().any(needs_evaluation)
+        }
+        _ => false,
+    }
+}
+
+/// GEN-8, ERR-12: forwarding a checked box to an optional parameter
+/// keeps the check. Repeated forwards need just one read in the key.
+pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
+    if let ConstantValue::BoxRead(previous, source) = value {
+        return ConstantValue::BoxRead(required || previous, source);
+    }
+    if required && matches!(value, ConstantValue::Null) {
+        return ConstantValue::Unevaluated;
+    }
+    // TYPE-8, GEN-5k: lifting a present box and reading it back is
+    // identity, even when the payload itself still needs evaluation.
+    // EXPR-7: an entry or field can have either kind of source.
+    // Use the conversion recorded while its declared type was available.
+    let present = match &value {
+        ConstantValue::Named { nullable, .. } => !nullable,
+        ConstantValue::Entry(_, _, source) | ConstantValue::Field(_, _, source) => {
+            source.boxed && !source.nullable
+        }
+        ConstantValue::Boxed(_, _, lifted) => !lifted,
+        _ => false,
+    };
+    if !present
+        && needs_evaluation(&value)
+        && (required || !matches!(value, ConstantValue::Boxed(..)))
+    {
+        ConstantValue::BoxRead(required, Box::new(value))
+    } else {
+        value
+    }
+}
+
 /// `left op right`, worked out where it can be: core's own arithmetic
 /// on two constants (NUM-1, NUM-3, OPS-1, TEN-2). One that names a
 /// generic value parameter is held as the expression it is, and worked
@@ -4034,25 +4081,6 @@ pub(crate) fn combined(
 ) -> ConstantValue {
     use BinaryOperator as Op;
     use ConstantValue as V;
-    // A value is symbolic where any part of it is: `[N] == [1]` is
-    // worked out once `N` is given its value.
-    fn needs_evaluation(value: &ConstantValue) -> bool {
-        match value {
-            V::Parameter { .. }
-            | V::PackKeyMembership { .. }
-            | V::Named { .. }
-            | V::Constructed { .. }
-            | V::Unary(..)
-            | V::Binary(..)
-            | V::Choice(..)
-            | V::Field(..)
-            | V::Entry(..) => true,
-            V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
-                values.iter().any(needs_evaluation)
-            }
-            _ => false,
-        }
-    }
     // EXPR-6: "Boolean connectives short-circuit left to right": the
     // right operand of `false &&` and of `true ||` is not needed where
     // it is a parameter or a constant not yet given its value, which
@@ -4079,6 +4107,8 @@ pub(crate) fn combined(
     if matches!(left, V::Unevaluated) || matches!(right, V::Unevaluated) {
         return V::Unevaluated;
     }
+    // EXPR-6, ERR-9: even a comparison between different payload types
+    // must evaluate both operands. A lifted nullable may also be absent.
     if needs_evaluation(left) || needs_evaluation(right) {
         return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }
@@ -4123,6 +4153,20 @@ pub(crate) fn combined(
                     _ => order.is_ge(),
                 })
             }),
+        _ => return constant_arithmetic(operator, left, right),
+    };
+    worked_out.unwrap_or(V::Unevaluated)
+}
+
+/// Fold arithmetic and string concatenation after both operands are known.
+fn constant_arithmetic(
+    operator: BinaryOperator,
+    left: &ConstantValue,
+    right: &ConstantValue,
+) -> ConstantValue {
+    use BinaryOperator as Op;
+    use ConstantValue as V;
+    let worked_out = match (operator, left, right) {
         // NUM-1: "For i64 operands, `+`, `-`, `*`, `//`, and `%` return
         // i64"; NUM-2: one that does not fit is an error, and no value.
         // "Integer floor division rounds toward negative infinity;
@@ -4480,14 +4524,16 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
         ConstantValue::Unevaluated
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
+        ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::PackKeyMembership { key: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => part(operand),
         ConstantValue::Binary(_, left, right)
-        | ConstantValue::Entry(left, right)
+        | ConstantValue::Entry(left, right, _)
         | ConstantValue::RangeLength(left, right) => part(left) && part(right),
         ConstantValue::Choice(parts) => parts.iter().all(part),
         ConstantValue::List(values)
@@ -4518,6 +4564,9 @@ pub(crate) fn braces_lost(untyped: &ConstantValue, typed: &ConstantValue) -> boo
 /// Whether a constant is an unknown placeholder or holds one in a list or tuple.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::BoxRead(_, value) | ConstantValue::Boxed(_, value, _) => {
+            contains_unknown(value)
+        }
         ConstantValue::Unknown => true,
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
@@ -4775,12 +4824,15 @@ pub(crate) fn fold_projected_entries(
 ) -> Option<ConstantValue> {
     fn has_boolean_index(value: &ConstantValue) -> bool {
         match value {
-            ConstantValue::Entry(base, key) => {
+            ConstantValue::Entry(base, key, _) => {
                 matches!(**key, ConstantValue::Bool(_))
+                    || matches!(&**key, ConstantValue::Boxed(_, inner, _) if matches!(**inner, ConstantValue::Bool(_)))
                     || has_boolean_index(base)
                     || has_boolean_index(key)
             }
-            ConstantValue::Field(base, _)
+            ConstantValue::Field(base, _, _)
+            | ConstantValue::Boxed(_, base, _)
+            | ConstantValue::BoxRead(_, base)
             | ConstantValue::Unary(_, base)
             | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
             ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
@@ -4874,7 +4926,9 @@ pub(crate) fn repeated_when_given(
             return parts.iter().find_map(within);
         }
         ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        | ConstantValue::Field(operand, _, _)
+        | ConstantValue::Boxed(_, operand, _)
+        | ConstantValue::BoxRead(_, operand)
         | ConstantValue::Constructed { from: operand, .. } => return within(operand),
         // EXPR-6: what `&&` or `||` skips is not evaluated.
         ConstantValue::Binary(operator, left, right) => {
@@ -4883,7 +4937,7 @@ pub(crate) fn repeated_when_given(
             });
             return within(left).or_else(|| within(right).filter(|_| !skips));
         }
-        ConstantValue::Entry(left, right) => return within(left).or_else(|| within(right)),
+        ConstantValue::Entry(left, right, _) => return within(left).or_else(|| within(right)),
         // CTRL-10: nor is the value that the guard does not take.
         ConstantValue::Choice(parts) => {
             let [guard, then, otherwise] = &**parts;
@@ -4973,9 +5027,15 @@ pub(crate) fn fails_when_given(
                     _ => false,
                 }
         }
-        ConstantValue::Field(from, _) => fails_when_given(from, given),
+        ConstantValue::BoxRead(required, from) => {
+            fails_when_given(from, given)
+                || *required && matches!(from.substituted(given), ConstantValue::Null)
+        }
+        ConstantValue::Boxed(_, from, _) | ConstantValue::Field(from, _, _) => {
+            fails_when_given(from, given)
+        }
         // EXPR-7: an index outside a list "fails where it is evaluated".
-        ConstantValue::Entry(of, key) => {
+        ConstantValue::Entry(of, key, _) => {
             fails_when_given(of, given)
                 || fails_when_given(key, given)
                 || matches!(
@@ -5034,6 +5094,7 @@ impl ConstantValue {
                 | ConstantValue::Tenor(_)
                 | ConstantValue::Temporal(_)
                 | ConstantValue::Member(_) => true,
+                ConstantValue::Boxed(_, value, _) => known(value),
                 ConstantValue::List(items)
                 | ConstantValue::Tuple(items)
                 | ConstantValue::Set(items, _)
@@ -5130,6 +5191,13 @@ impl ConstantValue {
             distinct(kind, parts, written)
         };
         match self {
+            ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
+            ConstantValue::Boxed(ty, value, lifted) => {
+                let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
+                    return ConstantValue::Unevaluated;
+                };
+                box_value(ty, part(value), *lifted)
+            }
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
             ConstantValue::PackKeyMembership { pack, key } => {
@@ -5188,13 +5256,15 @@ impl ConstantValue {
                     }
                 }
             }
-            ConstantValue::Field(of, name) => Self::field_of(&part(of), name),
-            ConstantValue::Entry(of, key) => {
+            ConstantValue::Field(of, name, projection) => {
+                Self::field_of(&part(of), name, projection.clone())
+            }
+            ConstantValue::Entry(of, key, projection) => {
                 let (of, key) = (part(of), part(key));
                 if held && matches!(of.entry(&key), parts::Selected::Outside) {
-                    return ConstantValue::Entry(Box::new(of), Box::new(key));
+                    return ConstantValue::Entry(Box::new(of), Box::new(key), projection.clone());
                 }
-                Self::entry_of(&of, &key)
+                Self::entry_of(&of, &key, projection.clone())
             }
             // TYPE-7: one that names no member is rejected where it is
             // called, and has no value here.

@@ -1661,7 +1661,11 @@ impl<'a> Typer<'a> {
             }
             // TIME-7: a place in `out` passes on an input of its type.
             None if is_out => {
-                let value = self.expression(value, Some(&target.ty));
+                let value = self.read_source_with_fit(
+                    value,
+                    Some(&target.ty),
+                    super::expressions::ExpressionFit::Publication,
+                );
                 // TYPE-9: the place can already have the payload type
                 // of an atomic child. Consult its declared endpoint.
                 let declared = self.child_type(&target);

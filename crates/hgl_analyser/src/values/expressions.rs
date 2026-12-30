@@ -61,9 +61,19 @@ use crate::{codes, error};
 pub(super) use super::read_state::ExpressionFit;
 
 impl ExpressionFit {
+    /// TIME-7: published collections give their entries a destination.
+    /// An ordinary literal instead needs a value from every entry.
+    pub(super) fn entry_place(self, collection: &Type) -> Option<&Type> {
+        match (self, collection) {
+            (Self::Publication, Type::List { element, .. }) => Some(element),
+            (Self::Publication, Type::Dict { value, .. }) => Some(value),
+            _ => None,
+        }
+    }
+
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
-            Self::Value | Self::NullTest => None,
+            Self::Value | Self::Publication | Self::NullTest => None,
             Self::ListParameter | Self::LiftedParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {
@@ -237,7 +247,7 @@ impl<'a> Typer<'a> {
             if (self.modes.graph() || self.reads_children() || self.node_condition())
                 && !self.modes.type_query()
             {
-                self.check_read_operands(&mut value);
+                self.check_read_operands(&mut value, fit);
             }
         }
         self.expressing -= 1;
@@ -847,7 +857,7 @@ impl<'a> Typer<'a> {
     /// TYPE-12, TIME-9a.3: judge a whole read at its consumer. A field
     /// projection or a connection forwarded to a temporal parameter can
     /// keep its structure.
-    fn check_read_operands(&mut self, expression: &mut Expr) {
+    fn check_read_operands(&mut self, expression: &mut Expr, fit: ExpressionFit) {
         let kind = &expression.kind;
         if let Some((BinaryOperator::Equal | BinaryOperator::NotEqual, left, right)) = kind.binary()
             && (matches!(left.kind, ExprKind::Literal(Value::Null))
@@ -856,8 +866,8 @@ impl<'a> Typer<'a> {
             return;
         }
         let mut refused = false;
-        let mut check = |typer: &mut Self, value: &Expr| {
-            if typer.reject_window_value(value) {
+        let mut check = |typer: &mut Self, value: &Expr, publication: Option<&Type>| {
+            if typer.reject_window_entry(value, publication) {
                 refused = true;
             } else {
                 typer.reject_abstract_read(value);
@@ -881,39 +891,45 @@ impl<'a> Typer<'a> {
             // instead makes a lifted call that takes the values whole.
             ExprKind::Construct { arguments, .. } if !self.modes.graph() => {
                 for argument in arguments {
-                    check(self, &argument.value);
+                    check(self, &argument.value, None);
                 }
             }
-            ExprKind::ListComprehension { entry, .. } if !self.modes.graph() => check(self, entry),
+            ExprKind::ListComprehension { entry, .. } if !self.modes.graph() => {
+                check(self, entry, fit.entry_place(&expression.ty));
+            }
             ExprKind::Tuple(parts) if !self.modes.graph() => {
                 for part in parts {
-                    check(self, part);
+                    check(self, part, None);
                 }
             }
             ExprKind::Sequence(parts)
                 if !self.modes.graph() || matches!(expression.ty, Type::Set(_)) =>
             {
+                let place = fit.entry_place(&expression.ty);
                 for part in parts {
-                    check(self, part);
+                    check(self, part, place);
                 }
             }
             ExprKind::Pairs(parts) => {
                 let reads_values =
                     !self.modes.graph() || parts.iter().any(|(key, _)| self.composes(key));
+                // TIME-7: a published dictionary writes each entry to
+                // its own place. The key still needs an ordinary value.
+                let publication = fit.entry_place(&expression.ty);
                 for (key, value) in parts {
-                    check(self, key);
+                    check(self, key, None);
                     if reads_values {
-                        check(self, value);
+                        check(self, value, publication);
                     }
                 }
             }
             // ERR-2, OPS-6: both forms take the payload as a value.
             ExprKind::Tagged { payload, .. } | ExprKind::ParentList(payload) => {
-                check(self, payload)
+                check(self, payload, None)
             }
             ExprKind::Binary { left, right, .. } => {
-                check(self, left);
-                check(self, right);
+                check(self, left, None);
+                check(self, right, None);
             }
             _ => {}
         }
@@ -1839,7 +1855,8 @@ impl<'a> Typer<'a> {
         if check_key {
             self.check_inferred_key(&ty, node);
         }
-        self.pairs(&items, Some(&ty), fit, expected.is_none())
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
+        self.pairs(&items, Some(&ty), fit, unexpected)
     }
 
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can

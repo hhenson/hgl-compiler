@@ -1169,7 +1169,7 @@ struct impl_
                     [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> answer_hgl_l5_ = ::hgraph::wire<lifted_02_>(wiring_, b_hgl, static_cast<::hgraph::Int>(answer_hgl_l4_));
                     {
                         answer_hgl_l5_ = ::hgraph::wire<lifted_03_>(wiring_, answer_hgl_l5_, static_cast<::hgraph::Int>(10));
-                        return ::hglrt::selected_child_result(wiring_, answer_hgl_l5_);
+                        return ::hglrt::branch_result(wiring_, answer_hgl_l5_);
                     }
                 }
             }
@@ -1181,7 +1181,7 @@ struct impl_
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes, answer_hgl_l4_)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hglrt::branch_boundary(::hgraph::boundary_of<branch_01_>(), shaped_), ::hglrt::deferred_composer([shapes_ = shaped_.shapes, configuration_00_ = answer_hgl_l4_](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_branch<branch_01_>("demo.control:if on line 183:branch 1", live_, shapes_, configuration_00_); }), "demo.control:if on line 183:branch 1"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes, answer_hgl_l4_)});
             const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
@@ -1208,7 +1208,7 @@ struct impl_
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
             {
                 [[maybe_unused]] ::hgraph::Int answer_hgl_l4_ = 1;
-                return ::hglrt::deferred_branch_result(wiring_, switch_01_::wire_(wiring_, inner_hgl, b_hgl, answer_hgl_l4_));
+                return ::hglrt::branch_result(wiring_, switch_01_::wire_(wiring_, inner_hgl, b_hgl, answer_hgl_l4_));
             }
         };
 
@@ -1218,7 +1218,7 @@ struct impl_
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, {}, false, ::hglrt::branch_boundary(::hglrt::forwarding_boundary_of<branch_01_>(), shaped_), ::hglrt::deferred_composer([shapes_ = shaped_.shapes](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_branch<branch_01_>("demo.control:if on line 179:branch 1", live_, shapes_); }), "demo.control:if on line 179:branch 1"});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes)});
             const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }

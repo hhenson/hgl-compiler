@@ -189,6 +189,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | Write | Get, and from a branch not taken | Rule |
 | --- | --- | --- |
 | `if c { a } else { b }` | In a graph, one branch runs, the other stops.<br>A change ticks with the value held | [CTRL-2][ctrl], [CTRL-13][ctrl] |
+| `if c { scaled(a, by: 6 // d) } else { a }` | In a graph, `6 // d` is worked out once, before the run, though the branch may never run; so is a `get` or `put` there. A failure ends the run at startup | [FN-3][fn], [FN-9][fn] |
 | `let marks: list<i64, 2> = [bid, ask]`<br>`if c { latest(marks) }` | A branch reads a list, struct or tuple made outside it of separate connections, with the values held as it starts | [CTRL-2][ctrl], [EXPR-9][expr], [EXPR-15][expr] |
 | `if c { a }` | In a graph, no tick, and not valid | [CTRL-3][ctrl] |
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |

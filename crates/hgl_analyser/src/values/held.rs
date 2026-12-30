@@ -447,6 +447,21 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
     false
 }
 
+/// TIME-7, CTRL-10: a branch can have the type of its place even when
+/// one of its result paths would have to publish a child as its parent.
+fn changes_publication_type(value: &hir::Expr, place: &Type) -> bool {
+    if place != &value.ty && !matches!(place, Type::Nullable(inner) if **inner == value.ty) {
+        return true;
+    }
+    match &value.kind {
+        ExprKind::Widen(inner) => changes_publication_type(inner, place),
+        _ => value.kind.branch_values().is_some_and(|arms| {
+            arms.into_iter()
+                .any(|arm| changes_publication_type(arm, place))
+        }),
+    }
+}
+
 impl super::Typer<'_> {
     /// TYPE-12, CTRL-10: a join or box can hide the actual child behind
     /// its abstract parent or `any`. Follow only the paths giving the
@@ -481,6 +496,15 @@ impl super::Typer<'_> {
         }
     }
 
+    /// TYPE-12, TIME-7: a collection entry either supplies a value
+    /// or is written to a particular child of the result.
+    pub(super) fn reject_window_entry(&mut self, value: &hir::Expr, place: Option<&Type>) -> bool {
+        match place {
+            Some(place) => self.reject_window_publication(value, place),
+            None => self.reject_window_value(value),
+        }
+    }
+
     /// TIME-7, TYPE-12: publishing a whole payload or boxing it as
     /// `any` reads the value. A structural result can forward its children.
     pub(super) fn reject_window_publication(&mut self, value: &hir::Expr, result: &Type) -> bool {
@@ -493,7 +517,7 @@ impl super::Typer<'_> {
         // hook sees it. Atomic siblings have already become their payloads.
         let changes_type = !self.modes.graph() && {
             let place = ordinary_place(self.env.program, result);
-            *place != value.ty && !matches!(&*place, Type::Nullable(inner) if **inner == value.ty)
+            changes_publication_type(value, &place)
         };
         (whole || changes_type) && self.reject_window_value(value)
     }

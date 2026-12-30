@@ -121,12 +121,13 @@ impl Emitter<'_> {
         };
         self.note_native_type(*module, *declaration);
         let site = self.source_location(at);
-        format!(
-            "{}::p_::{}::{}({value}, {site})",
+        let read = format!(
+            "{}::p_::{}::{}",
             names::module_namespace(&declared.path),
             identifier(&declared.declarations[*declaration].name),
             identifier(&read.properties[member].name)
-        )
+        );
+        format!("{}({value}, {site})", super::calls::once(&read))
     }
 
     /// Writes native type `index` of the module: what the module's types

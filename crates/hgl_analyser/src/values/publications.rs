@@ -1,6 +1,7 @@
 //! Reads whether a value is published whole or as a change (TIME-7,
 //! TYPE-16) during the expression typing pass ([`super::expressions`]).
 
+use super::expressions::ExpressionFit;
 use super::fit::{accepts_float, as_tuple_delta, is_integer_literal, open};
 use super::held::ordinary_place;
 use super::modes::Modes;
@@ -74,10 +75,10 @@ impl Typer<'_> {
         {
             self.input_read(local, source.at(), false);
             self.with_position(Modes::NAMING, Some(source.at()), |typer| {
-                typer.expression(node, Some(&whole))
+                typer.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
             })
         } else {
-            self.expression(node, Some(&whole))
+            self.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
         };
         // TIME-9a.3, TYPE-12: atomic publication requires the whole value.
         if self.results.diagnostics.len() == mark.results.diagnostics
@@ -132,7 +133,7 @@ impl Typer<'_> {
                 return (as_delta, form);
             }
             self.take_back(mark, false);
-            let value = self.expression(node, Some(&whole));
+            let value = self.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication);
             let value = self.relayed(value, &whole);
             return (self.fit(value, &whole, what), Publication::Whole);
         }

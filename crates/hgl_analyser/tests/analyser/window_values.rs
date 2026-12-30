@@ -495,31 +495,32 @@ fn entries_and_items_require_whole_values() {
     let checked = module(concat!(
         "struct Recent { prices: rolling_window<i64, 2> }\n",
         "struct Box<T> { value: T }\n",
-        "fn as_list(r: Recent) -> list<Recent> { when all_valid(r) { return [r] } }\n",
+        "fn as_list(r: Recent) -> i64 { when all_valid(r) { let xs = [r]\n    return 1 } }\n",
         "fn pair(r: Recent) -> tuple<i64, Recent> { when all_valid(r) { return (1, r) } }\n",
-        "fn as_dict(r: Recent) -> dict<str, Recent> { when all_valid(r) { return {\"a\": r} } }\n",
+        "fn as_dict(r: Recent) -> i64 { when all_valid(r) { let d = {\"a\": r}\n    return 1 } }\n",
         "fn field(r: Recent) -> Box<Recent> { when all_valid(r) { return Box(value: r) } }\n",
-        "fn items(xs: list<Recent>) -> i64 { when { for x in xs { return 1 }\n    return 0 } }\n",
-        "fn pairs(xs: dict<str, Recent>) -> i64 { when { for k, x in xs { return 1 }\n    return 0 } }\n",
-        "fn fields(b: Box<Recent>) -> i64 { when all_valid(b) { for name, item in b { return 1 }\n    return 0 } }\n",
-        "fn looped(r: Recent) -> list<Recent> { when all_valid(r) { return [for i in [1]: r] } }\n",
-        "fn expanded(r: Recent) -> list<Recent> { when all_valid(r) { return [for name in r: r] } }\n",
+        "fn items(xs: list<Recent>) -> i64 { when { for x in xs { return one(x) }\n    return 0 } }\n",
+        "fn pairs(xs: dict<str, Recent>) -> i64 { when { for k, x in xs { return one(x) }\n    return 0 } }\n",
+        "fn fields(b: Box<Recent>) -> i64 { when all_valid(b) { for name, item in b { return one(item) }\n    return 0 } }\n",
+        "fn looped(r: Recent) -> i64 { when all_valid(r) { let xs = [for i in [1]: r]\n    return 1 } }\n",
+        "fn expanded(r: Recent) -> i64 { when all_valid(r) { let xs = [for name in r: r]\n    return 1 } }\n",
         "struct Pair { a: i64\n    b: i64 }\n",
-        "fn repeated(p: Pair, r: Recent) -> list<Recent> { when all_valid(p) && all_valid(r) { return [for name in p: r] } }\n",
+        "fn repeated(p: Pair, r: Recent) -> i64 { when all_valid(p) && all_valid(r) { let xs = [for name in p: r]\n    return 1 } }\n",
+        "const fn one<T>(x: T) -> i64 => 1\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:69 type/type.not_ordinary TYPE-12",
-            "m.hgl:5:75 type/type.not_ordinary TYPE-12",
-            "m.hgl:6:79 type/type.not_ordinary TYPE-12",
-            "m.hgl:7:76 type/type.not_ordinary TYPE-12",
-            "m.hgl:8:53 type/type.not_ordinary TYPE-12",
-            "m.hgl:10:61 type/type.not_ordinary TYPE-12",
-            "m.hgl:12:66 type/type.not_ordinary TYPE-12",
-            "m.hgl:14:82 type/type.not_ordinary TYPE-12",
-            "m.hgl:15:85 type/type.not_ordinary TYPE-12",
-            "m.hgl:18:110 type/type.not_ordinary TYPE-12",
+            "m.hgl:4:62 type/type.not_ordinary TYPE-12",
+            "m.hgl:6:75 type/type.not_ordinary TYPE-12",
+            "m.hgl:7:66 type/type.not_ordinary TYPE-12",
+            "m.hgl:9:76 type/type.not_ordinary TYPE-12",
+            "m.hgl:10:69 type/type.not_ordinary TYPE-12",
+            "m.hgl:12:77 type/type.not_ordinary TYPE-12",
+            "m.hgl:14:89 type/type.not_ordinary TYPE-12",
+            "m.hgl:16:75 type/type.not_ordinary TYPE-12",
+            "m.hgl:18:78 type/type.not_ordinary TYPE-12",
+            "m.hgl:22:103 type/type.not_ordinary TYPE-12",
         ],
         "{}",
         checked.report
@@ -722,6 +723,25 @@ fn forwarding_keeps_atomic_siblings_of_window_structs() {
         "fn paired(d: Pair<atomic<Order>, Recent>) -> Pair<atomic<Order>, Recent> { when all_valid(d) { return d } }\n",
         "fn assigned(d: tuple<atomic<Order>, Recent>) -> tuple<atomic<Order>, Recent> { inject out\n    when all_valid(d) { out = d } }\n",
         "fn alias(d: Pair<atomic<Order>, Recent>) -> Pair<atomic<Order>, Recent> { when all_valid(d) { let v = d\n    return v } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// TIME-7, TYPE-12: a published dictionary writes each entry to its
+/// own place. The same constructor or child can be written at any depth.
+#[test]
+fn published_dictionary_entries_can_construct_and_forward_window_structs() {
+    let checked = module(concat!(
+        "struct Rows { n: i64\n    rows: list<rolling_window<i64, 3, 1>> }\n",
+        "struct Held { last: i64\n    held: rolling_window<i64, 3, 1> }\n",
+        "fn made(x: i64) -> dict<str, Rows> { when { return {\"a\": Rows(n: x, rows: [])} } }\n",
+        "fn passed(b: dict<str, Held>) -> dict<str, Held> { when all_valid(b[\"a\"]) { return {\"a\": b[\"a\"]} } }\n",
+        "fn nested(x: i64) -> dict<str, dict<str, Rows>> { when { return {\"a\": {\"b\": Rows(n: x, rows: [])}} } }\n",
+        "fn write_out(b: dict<str, Held>) -> dict<str, dict<str, Held>> { inject out\n    when all_valid(b[\"a\"]) { out = {\"a\": {\"b\": b[\"a\"]}} } }\n",
+        "fn collect(b: dict<str, Rows>) -> list<Rows> { when { return [for k, r in b: r] } }\n",
+        "fn single(r: Held) -> list<Held> { when all_valid(r) { return [r] } }\n",
+        "fn by_name(r: Held) -> list<Held> { when all_valid(r) { return [for name in r: r] } }\n",
+        "fn fields(book: dict<str, Held>) -> i64 { when { for k, held in book { return held.last }\n    return 0 } }\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
