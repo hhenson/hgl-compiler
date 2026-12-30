@@ -5,15 +5,13 @@
 //! a row fails here and shows which.
 
 use std::fs;
-use std::path::Path;
 
 use hgl_diagnostics::{Category, catalogue};
 
 /// The pinned `errors-and-diagnostics.md`.
 fn chapter() -> String {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    // The workspace root is two levels above the crate.
+    let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../../spec/hgl_spec/spec/language/errors-and-diagnostics.md");
     fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(

@@ -412,6 +412,31 @@ A run that reaches a service composes in this order (SVC-11, SVC-22):
    it stands: in the root graph, a called graph or a child.
 5. The close of each instance, which ranks its nodes against its clients.
 
+When lowering leaves timing to construction, `begin_adaptor` records
+the instances of one graph. At `end_adaptor`, the runtime walks from
+the assigned outputs to their producers (SVC-23). For this walk alone
+it follows a request result to its argument. Keys and requests select
+delivery in their books. A published dictionary follows a reference to
+the selected side of the feedback (SVC-53).
+
+When a run checks timing or cycles at construction, `SelectionReads`
+records which captures ordinary choices use in eager branches in both
+adaptors and the entry (CTRL-1, SVC-23, SVC-39). A deferred sibling
+keeps inputs it can read before replacement or forward unchanged. A
+write alone requires a boundary slot but leaves its incoming connection
+available for filtering (CTRL-4, CTRL-7, CTRL-14, FN-9). Each eager branch
+tracks assignment to the binding after evaluating its right side. This
+distinguishes replacements even when two boundary ports have no producer
+node (CTRL-14). An unused slot gets a silent port after composition,
+including where `GivenBranches` needs the original shapes and concrete
+struct information to compose the arms (TIME-9a.1). Each actual input still
+leads to every output of the host (TIME-2).
+
+After composing the entry, `check_cycles` rejects a cycle of adaptor
+calls containing any non-request service, even an unused call. It also
+checks the graph with each client joined to its instance, omitting
+feedbacks and channel arrivals (SVC-39, RUN-4).
+
 A client in a temporal child reads and writes the run's object, and gives
 the child no input or result. hgraph must still rank that child's node
 against the adaptor, so the outermost child that holds a client is named to
@@ -423,7 +448,9 @@ instances through `deferred_composer`.
 leave some out of it (CTRL-15), so it ranks and counts only those that the
 child composed; an `if` or a `switch` says where its children begin
 (`Children`). What a child composed later has is not known before, so it is
-ranked by all of them (#2733).
+ranked by all of them (#2733). These possible clients supply ranks only.
+The deferred composer restores its owning adaptor. Each new call it
+composes is checked against the calls already made (SVC-39 item 4).
 
 A client of a `subscribe` follows its entry with the node that
 `dictionary[key]` has in a graph (SVC-37, TIME-10), so sampling, a missing
@@ -1113,7 +1140,7 @@ version and the reason allows it.
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
 `nightly`. They run where what was committed, staged or edited since then
-touches `spec/` or a list those checks read, or with `--pins`. The tool takes
+touches `spec/`, a listed test helper or a list those checks read, or with `--pins`. The tool takes
 these paths from the `check-lists-pins` step in `tests.toml`. The analyser's
 two checks of Core's conformance packs take seconds and run every time, so a
 change that adds or removes a warning there fails at once. A change of the

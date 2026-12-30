@@ -546,7 +546,7 @@ fn transpile_with(
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
-    let equality = hgl_analyser::EqualityLookup::new(program);
+    let equality = emit::equality::Boxes::new(lowered);
     // FN-3, UNIT-1: number specializations in emission order across all
     // modules. File IDs and byte offsets stay out of the generated units.
     let mut lift_numbers = std::collections::HashMap::new();
@@ -570,6 +570,7 @@ fn transpile_with(
         })
         .collect();
     emit::add_window_overloads(&mut written);
+    assemble::check_entry_boxes(program, &mut written, &equality, library, diagnostics);
     let (output, blocking) = assemble::output(
         program,
         &written,

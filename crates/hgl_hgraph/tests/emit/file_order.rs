@@ -1,6 +1,6 @@
 //! UNIT-1, UNIT-14: compare the hgraph target's C++ across input orders.
 
-use super::{Diagnostics, Path, fs, parse_files, render, walk};
+use super::{Diagnostics, fs, parse_files, render, walk};
 use hgl_hgraph::{CALLABLE_LIMITS, File, runtime, transpile_for};
 
 const EXTRA: (&str, &str) = ("extra.hgl", "module unrelated\n");
@@ -58,7 +58,7 @@ fn check_order(paths: &[std::path::PathBuf]) {
 /// all its module parts, imports and operator candidates together.
 #[test]
 fn sdk_output_is_independent_of_file_order() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_cli/tests/hgraph/fixtures");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_cli/tests/hgraph/fixtures");
     let mut paths = walk(&root);
     paths.sort();
     assert!(!paths.is_empty());
@@ -74,7 +74,7 @@ fn sdk_output_is_independent_of_file_order() {
 /// UNIT-1: each emitter fixture and the module it imports, if any.
 #[test]
 fn fixture_output_is_independent_of_file_order() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/fixtures");
     let mut paths = walk(&root);
     paths.sort();
     assert!(!paths.is_empty());

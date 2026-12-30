@@ -327,6 +327,7 @@ impl Builder<'_, '_> {
                 (local, read)
             } else {
                 admits.push(None);
+                input.note_held(arg);
                 let ty = scalar_type(&taken.ty, arg);
                 (ty.clone(), ty)
             };
@@ -366,19 +367,23 @@ impl Builder<'_, '_> {
             }
             let declared = original(index);
             let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
-            let (ty, from) = match omitted {
-                Some(LeftOut::Null) => (taken.ty.clone(), Operand::Null {}),
+            let configuration = |from| Input::new(index, &taken, Ok(from), None);
+            let (ty, input) = match omitted {
+                Some(LeftOut::Null) => (taken.ty.clone(), configuration(Operand::Null {})),
                 Some(LeftOut::Default(default)) => {
                     let ty = scalar_type(&taken.ty, &default);
-                    let from = if let Some(slot) = defaults.iter().position(|p| *p == declared) {
-                        Operand::Input {
+                    let input = if let Some(slot) = defaults.iter().position(|p| *p == declared) {
+                        let mut input = configuration(Operand::Input {
                             index: given.len() + slot,
-                        }
+                        });
+                        // FN-6: a held default may still need widening to the selected type.
+                        input.note_held(&default);
+                        input
                     } else {
                         order.failing += usize::from(may_fail(&default));
-                        default_operand(declared, default)
+                        configuration(default_operand(declared, default))
                     };
-                    (ty, from)
+                    (ty, input)
                 }
                 None => {
                     return Err(Unwritten {
@@ -387,7 +392,7 @@ impl Builder<'_, '_> {
                     });
                 }
             };
-            inputs[index] = Some(Input::new(index, &taken, Ok(from), None));
+            inputs[index] = Some(input);
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),

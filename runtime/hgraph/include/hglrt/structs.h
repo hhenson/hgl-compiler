@@ -822,9 +822,15 @@ void publish(const E& out, const V& value, std::source_location where = std::sou
 /// struct in it (TIME-9a.3): what it published in the cycle, "the delta of the
 /// declared fields" (TIME-7), and nothing where it has none.
 template <class O, class E>
-void pass_on(const O& out, const E& endpoint, std::source_location where = std::source_location::current()) {
+void pass_on(const O& out, const E& endpoint, std::source_location where = std::source_location::current(),
+             const Invalidation* invalidated = nullptr) {
     if (detail::has_update(endpoint)) {
-        publisher<schema_of<O>>::change(out, endpoint_read<schema_of<E>>::delta(endpoint), where);
+        const auto& delta = endpoint_read<schema_of<E>>::delta(endpoint);
+        // TIME-7, END-4, END-11: only the parts supplied by this delta are writes.
+        if (invalidated) {
+            invalidated->admit(out, delta, where);
+        }
+        publisher<schema_of<O>>::change(out, delta, where);
     }
 }
 

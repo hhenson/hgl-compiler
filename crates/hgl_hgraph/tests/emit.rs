@@ -369,7 +369,7 @@ fn provides(name: &str) -> bool {
 
 /// The directory of the goldens of the program `name`.
 fn goldens(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("tests/goldens")
         .join(name)
 }
@@ -4126,6 +4126,25 @@ fn an_instance_only_a_piece_left_out_asks_for_is_not_written() {
     );
 }
 
+/// GEN-8, CTRL-5. A nullable constant before a returning argument
+/// cannot fail. The second parameter has a default for UNIT-8.
+#[test]
+fn a_nullable_constant_can_precede_a_returning_argument() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+const fn second(limit: i64?, x: i64 = 0) -> i64 => x
+fn choose<const K: i64?>(cond: bool, x: i64, y: i64) -> i64 =>
+    second(K, if cond { return y } else { x })
+test returning_arg { assert eval choose<3>([true, false], [10, 20], [99, 99]) == [99, 20] }
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("returning_arg"), None);
+}
+
 /// EXPR-6 and ERR-12: temporal Boolean guards wire the nullable read
 /// inside a selected branch.
 #[test]
@@ -4137,6 +4156,8 @@ fn a_composed_nullable_guard_wires_the_read_in_a_branch() {
 fn both(x: i64?) -> bool => x != null && x > 3
 fn either(x: i64?) -> bool => x == null || x > 3
 fn chained(enabled: bool, x: i64?) -> bool => enabled && null != x && x > 3
+fn generic_both<const n: i64?>(x: i64?) -> bool => x != n && x > 3
+fn generic_either<const n: i64?>(x: i64?) -> bool => x == n || x > 3
 fn grouped_both(enabled: bool, x: i64?) -> bool => (enabled && x != null) && x > 3
 fn grouped_either(enabled: bool, x: i64?) -> bool => (enabled || x == null) || x > 3
 fn grouped_other(enabled: bool, x: i64?, y: i64?) -> bool => (enabled && x != null) && y > 3
@@ -4148,6 +4169,8 @@ const fn scalar_both(x: i64?) -> bool => x != null && x > 3
 const fn scalar_either(x: i64?) -> bool => x == null || x > 3
 fn lifted_value(x: i64?) -> bool => scalar_either(x)
 
+test generic_and { assert eval generic_both<null>(x: [null, 5, 2]) == [false, true, false] }
+test generic_or { assert eval generic_either<null>(x: [null, 5, 2]) == [true, true, false] }
 test and_chain { assert eval both(x: [null, 5, 2]) == [false, true, false] }
 test or_chain { assert eval either(x: [null, 5, 2]) == [true, true, false] }
 test pack_chain { assert eval chained(x: [null, 5, 2], enabled: [true, true, true]) == [false, true, false] }
@@ -4165,6 +4188,8 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
         &hgl_hgraph::runtime::provides,
     );
     for test in [
+        "generic_and",
+        "generic_or",
         "and_chain",
         "or_chain",
         "pack_chain",
