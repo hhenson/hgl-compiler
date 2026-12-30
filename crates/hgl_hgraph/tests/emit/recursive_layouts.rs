@@ -139,6 +139,82 @@ fn nullable_layout_checks_storage_instead_of_argument_names() {
     );
 }
 
+/// TYPE-6, TYPE-9: hgraph cannot realize a dictionary that leads back to the
+/// struct that has it, so the bundle holds that field opaque. A dictionary of
+/// the same parent that leads back to nothing keeps its schema, as does a list.
+#[test]
+fn a_dictionary_of_a_structs_own_kind_is_opaque_in_its_bundle() {
+    let header = types(concat!(
+        "module m\n",
+        "abstract struct Shape { area: f64 }\n",
+        "struct Round: Shape { radius: f64 }\n",
+        "struct Group: Shape { parts: dict<str, atomic<Shape>> = {:} }\n",
+        "struct Stack: Shape { layers: list<atomic<Shape>> = [] }\n",
+        "struct Sample { shape: Shape }\n",
+        "abstract struct Report { title: str }\n",
+        "struct Page: Report { shapes: dict<str, atomic<Shape>> }\n",
+        "fn area(sample: atomic<Sample>) -> f64 { when { return sample.shape.area } }\n",
+        "fn whole(group: atomic<Group>) -> f64 { when { return group.area } }\n",
+    ));
+    let shape = "::hgl::m_hgl::m_::Shape_hgl";
+    for field in [
+        format!("Field<\"parts\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, {shape}>>>"),
+        format!("Field<\"layers\", ::hglrt::list_value<{shape}>>"),
+        format!("Field<\"shape\", {shape}>"),
+        format!("Field<\"shapes\", ::hgraph::Map<::hgraph::Str, {shape}>>"),
+    ] {
+        assert!(header.contains(&field), "no {field} in\n{header}");
+    }
+}
+
+/// TYPE-6, TYPE-3: the cycle can pass through another parent. Each dictionary
+/// on it is opaque, and an inherited one is so in the parent's schema too.
+#[test]
+fn a_dictionary_on_a_longer_cycle_is_opaque_for_parent_and_leaf() {
+    let header = types(concat!(
+        "module m\n",
+        "abstract struct Shape { area: f64 }\n",
+        "abstract struct Holder { shapes: dict<str, atomic<Shape>> = {:} }\n",
+        "struct Tray: Holder { }\n",
+        "struct Case: Shape { trays: dict<str, atomic<Holder>> = {:} }\n",
+    ));
+    for (field, held, count) in [("shapes", "Shape", 2), ("trays", "Holder", 1)] {
+        let written = format!(
+            "Field<\"{field}\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, \
+             ::hgl::m_hgl::m_::{held}_hgl>>>"
+        );
+        assert_eq!(
+            header.matches(&written).count(),
+            count,
+            "{written} in\n{header}"
+        );
+    }
+}
+
+/// TYPE-9: a plain connection has a child for each field, which an opaque
+/// field has not, so it is reported and not left to fail as the graph is built.
+#[test]
+fn a_plain_connection_of_a_struct_with_its_own_kind_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Shape { area: f64 }\n",
+            "struct Group: Shape { parts: dict<str, atomic<Shape>> = {:} }\n",
+            "fn area(group: Group) -> f64 { when valid(group.area) { return group.area } }\n",
+        ),
+    )]);
+    assert!(
+        !emitted.reported.is_empty()
+            && emitted
+                .reported
+                .iter()
+                .all(|line| line.starts_with("m.hgl:4:")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// Each bottom node has 2^40 paths to it. A back edge must not make the
 /// second path repeat the first path's work.
 #[test]

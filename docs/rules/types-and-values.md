@@ -196,6 +196,12 @@ hgraph: partial
   as `delta<Link>?` itself requires the missing delta and is reported.
   A result publishes whole, and set elements and dictionary keys need
   only values, so these uses of `Link` preserve the holder's delta.
+- Holds a dictionary that leads back to its own struct, such as `parts` of
+  `struct Group: Shape { parts: dict<str, atomic<Shape>> = {:} }`, as one opaque
+  value in the struct's nominal bundle. hgraph 0.9.41 cannot realize its map,
+  and then builds no graph that holds a `Shape` (#4561). `atomic<Group>` and
+  `atomic<Shape>` carry the struct whole. A plain `Group` connection is
+  reported. Fixture `given.own_kind`.
 - Left: Reports uses of the missing delta or bundle and unsupported
   recursive layouts such as `atomic<Node?>`, `atomic<Node>?` and
   `atomic<list<Node>>` fields of `Node`. A generic struct whose field is

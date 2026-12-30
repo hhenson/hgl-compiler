@@ -73,6 +73,10 @@ use crate::runtime;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Operand, Unwritten};
 
+mod cycles;
+
+use cycles::closes_cycle;
+
 /// The structs' family: structs, tuples and atomic structs.
 pub(super) struct Structs;
 
@@ -95,10 +99,12 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
 /// True where hgraph holds a value of the concrete struct `ty` whole, as the
 /// leaf of an abstract parent, though it is not [`bundled`]: a field of it is an
 /// atomic that no bundle has a schema for, an optional or a collection among
-/// them, `on: atomic<Instrument?>`. `bundle_traits` writes the bundle of a
-/// struct with a parent all the same, that field as one opaque value
-/// (`hglrt::configured`), so an `atomic<S>` of it is one endpoint too (TYPE-3,
-/// TYPE-9). It has no form as a plain connection, whose fields are children.
+/// them, `on: atomic<Instrument?>`, or it is a dictionary that leads back to the
+/// struct, `parts: dict<str, atomic<Shape>>` ([`closes_cycle`]). `bundle_traits`
+/// writes the bundle of a struct with a parent all the same, that field as one
+/// opaque value (`hglrt::configured`), so an `atomic<S>` of it is one endpoint
+/// too (TYPE-3, TYPE-9). It has no form as a plain connection, whose fields are
+/// children.
 pub(super) fn carried(program: &Program, ty: &Type) -> bool {
     let Type::Named {
         module,
@@ -112,8 +118,11 @@ pub(super) fn carried(program: &Program, ty: &Type) -> bool {
     let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
         return false;
     };
-    let whole =
-        |field: &Type| matches!(field, Type::Atomic(_)) && cpp_type(program, field).is_some();
+    let whole = |name: &str, field: &Type| {
+        (matches!(field, Type::Atomic(_))
+            || closes_cycle(program, (*module, *declaration), name, field))
+            && cpp_type(program, field).is_some()
+    };
     !read.parents.is_empty()
         && read.generics.is_empty()
         && !inherited(program, *module, *declaration)
@@ -121,8 +130,9 @@ pub(super) fn carried(program: &Program, ty: &Type) -> bool {
         && super::composites::has_delta(program, ty)
         && nominal_parents(program, &read.parents).is_some()
         && fields_of(program, ty).is_some_and(|fields| {
-            fields.iter().all(|(_, field)| {
-                bundle_field(program, field, 0, &mut Vec::new()).is_some() || whole(field)
+            fields.iter().all(|(member, field)| {
+                bundle_field(program, field, 0, &mut Vec::new()).is_some()
+                    || whole(&member.name, field)
             })
         })
 }
@@ -239,9 +249,10 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         Argument::Constant(constant) => bundle_value_argument(&constant.value),
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
-        fields
-            .iter()
-            .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
+        fields.iter().all(|(member, field)| {
+            !closes_cycle(program, (*module, *declaration), &member.name, field)
+                && bundle_field(program, field, depth, checked).is_some()
+        })
     });
     if supported {
         checked.push((ty.clone(), depth));
@@ -666,12 +677,20 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
         // TIME-9a: a plain abstract struct has the fields it declares, each a
         // child. hgraph's held form of a generic struct applied to an atomic
         // is not made for an abstract one. One with no field would never tick,
-        // as no child of the struct given is a child of it.
-        Type::Named { .. } => {
+        // as no child of the struct given is a child of it. TYPE-6: a field its
+        // value schema holds opaque (`closes_cycle`) has no child either.
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => {
             if bundled(program, ty).is_none()
                 && (!abstract_atomic(program, ty)
                     || held_form(program, ty)
-                    || fields_of(program, ty)?.is_empty())
+                    || fields_of(program, ty)?.is_empty()
+                    || fields_of(program, ty)?.iter().any(|(member, field)| {
+                        closes_cycle(program, (*module, *declaration), &member.name, field)
+                    }))
             {
                 return None;
             }
@@ -1270,6 +1289,9 @@ impl Emitter<'_> {
                 // TYPE-18: a concrete leaf can carry ordinary-only fields
                 // through an atomic parent, without a delta of its own.
                 ty if !read.parents.is_empty() && program.holds_type_value(ty) == Ok(true) => None,
+                // TYPE-6: hgraph cannot realize the schema of a dictionary
+                // that leads back to this struct.
+                ty if closes_cycle(program, (self.module, index), &member.name, ty) => None,
                 // TYPE-3: apply the same member mapping to a parent's
                 // optional collection or tuple and its specialization.
                 Type::Nullable(inner)
