@@ -264,3 +264,13 @@ fn formatted_text_on_the_sdk() {
         golden_on_the_sdk("format", "", 0);
     }
 }
+
+/// TYPE-11, END-9, EXPR-7. Same record as the generated Rust runner's
+/// `rolling_windows_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn rolling_windows_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("windows", "", 0);
+    }
+}

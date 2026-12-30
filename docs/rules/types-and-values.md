@@ -163,7 +163,7 @@ hgraph: partial
 
 ## TYPE-6
 
-analyser: partial
+analyser: done
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
 - A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
@@ -605,7 +605,13 @@ hgl-rust: partial
 - Hand-wired count and duration endpoints carry both bounds in the wire
   type. Readers borrow the held list oldest first under `all_valid` and
   read arrivals and departures separately (#3628, #3798). Duration inputs
-  require a stored value type. Window emission remains open.
+  require a stored value type.
+- Writes a window of a scalar, by count or by duration, as a node's result and
+  as its input, with the analysed bounds. A graph passes one on. A node reads the
+  held list whole, by index and by length, and fails with `value.unset_read`
+  below the minimum (#4507).
+- Left: windows of any other type, `CmpResult` among them, in a struct's field, given to a lifted call,
+  as an input or a result of an `eval`, and their arrival and removed value.
 
 ## TYPE-12
 

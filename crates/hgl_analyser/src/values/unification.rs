@@ -10,6 +10,27 @@ use crate::types::{
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
 
+/// GEN-6: an open public type or size cannot complete a candidate.
+pub(super) fn mentions_open_type(ty: &Type, open: &[Location]) -> bool {
+    !open.is_empty()
+        && ty.any_part(
+            &|part| matches!(part, Type::Parameter { at, .. } if open.contains(at)),
+            &|constant| constant.value.names_one_of(open),
+        )
+}
+
+/// Whether an inferred argument still depends on an open public slot.
+pub(super) fn mentions_any(argument: &Argument, open: &[Location]) -> bool {
+    if open.is_empty() {
+        return false;
+    }
+    match argument {
+        Argument::Type(ty) => mentions_open_type(ty, open),
+        Argument::Constant(constant) => constant.value.names_one_of(open),
+        Argument::NoResult => false,
+    }
+}
+
 /// GEN-3, GEN-6: two readings fix the same argument only when equality
 /// is known, including the value of a constant argument.
 pub(super) fn same_argument(one: &Argument, two: &Argument) -> Option<bool> {
@@ -264,11 +285,23 @@ pub(super) fn infer_whole_packs(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    infer_keeping_whole_packs(generics, found, &whole, |found, note| {
+        infer_with_parts(pattern, actual, generics, found, note);
+    });
+}
+
+/// GEN-2b, item 4: runs `infer`, which reports each tuple capture, then
+/// gives each pack still undecided the first of its captures that `whole`
+/// accepts, in place of a partial one. A pack with none stays undecided.
+pub(super) fn infer_keeping_whole_packs(
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    whole: &dyn Fn(&Type) -> bool,
+    infer: impl FnOnce(&mut [Option<Argument>], &mut dyn FnMut(Location, &Type)),
+) {
     let undecided: Vec<_> = found.iter().map(Option::is_none).collect();
     let mut captures = Vec::new();
-    infer_with_parts(pattern, actual, generics, found, &mut |at, ty| {
-        captures.push((at, ty.clone()));
-    });
+    infer(found, &mut |at, ty| captures.push((at, ty.clone())));
     for (index, generic) in generics.iter().enumerate() {
         if undecided[index]
             && matches!(generic.kind, GenericKind::Pack { .. })
@@ -296,6 +329,18 @@ pub(super) fn infer_from_place<'r, 'p>(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) -> Option<(&'r Type, &'p Type)> {
+    infer_place_with_parts(result, requested, written, generics, found, &mut |_, _| {})
+}
+
+/// [`infer_from_place`], reporting what [`infer_with_parts`] does.
+pub(super) fn infer_place_with_parts<'r, 'p>(
+    result: &'r Type,
+    requested: &'p Type,
+    written: bool,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    partial: &mut dyn FnMut(Location, &Type),
+) -> Option<(&'r Type, &'p Type)> {
     let (result, place, fallible) = result_match(result, requested, written);
     if !written && matches!(result, Type::Parameter { .. }) {
         if fallible {
@@ -305,7 +350,7 @@ pub(super) fn infer_from_place<'r, 'p>(
             return None;
         }
     }
-    infer(result, place, generics, found);
+    infer_with_parts(result, place, generics, found, partial);
     None
 }
 
@@ -350,7 +395,8 @@ pub(super) fn infer_with_parts(
             if !generics.iter().any(|generic| {
                 generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
             }) {
-                if whole(actual) {
+                // An open size leaves a type partial, as an open type does.
+                if !incomplete(actual) {
                     find(*at, Argument::Type(actual.clone()), generics, found);
                 } else {
                     partial(*at, actual);
@@ -761,6 +807,9 @@ fn infer_value(
         return;
     }
     match (binding_pattern(pattern), &actual.value) {
+        // A value nothing has said anything of says nothing here either:
+        // an argument, or a default, may yet say what the parameter is.
+        (ConstantValue::Parameter { .. }, _) if is_unsaid(actual) => {}
         (ConstantValue::Parameter { at, .. }, _) => {
             find(*at, Argument::Constant(actual.clone()), generics, found);
         }
@@ -797,11 +846,6 @@ fn infer_constant(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
-    // A value nothing has said anything of says nothing here either:
-    // an argument, or a default, may yet say what the parameter is.
-    if is_unsaid(actual) {
-        return;
-    }
     infer_value(&pattern.value, actual, generics, found);
 }
 
@@ -842,9 +886,16 @@ pub(super) fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<
     matches!(generics[index].kind, GenericKind::Pack { .. }).then_some(index)
 }
 
-/// True for [`unsaid`]. No constant a source writes is `_`.
+/// True for [`unsaid`], and for an expression or a list that substitution
+/// left without such a value. No constant a source writes is `_`.
 pub(super) fn is_unsaid(constant: &Constant) -> bool {
-    constant.text == "_" && matches!(constant.value, ConstantValue::Unknown)
+    constant.text == "_" && crate::constant::contains_unknown(&constant.value)
+}
+
+/// GEN-2: a type with an open type or value anywhere in it. It cannot
+/// decide a parameter on its own.
+pub(super) fn incomplete(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::Unknown), &is_unsaid)
 }
 
 /// The types of a struct's generic arguments, where each is a type.

@@ -5,6 +5,7 @@
 mod actions;
 mod bind;
 mod call;
+mod element;
 mod format;
 mod function;
 mod value;
@@ -14,6 +15,7 @@ pub use call::{
     Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
     Source, Stop, Target, entries_list,
 };
+pub use element::Element;
 pub use format::{Format, FormatArgument, FormatPart};
 pub(crate) use function::locals;
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};

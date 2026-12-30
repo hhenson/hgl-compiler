@@ -241,6 +241,13 @@ hgraph: partial
   (GEN-21, TIME-10, #2171). Tests: `demo.live_list_index`.
 - Left: Reports unsupported endpoint operations and projection forms.
 
+hgl-rust: partial
+
+- Value code reads an element of a list of scalars and of a window it is given, from
+  either end. An index outside fails with `value.index_out_of_range` (#4507).
+- A graph selects a field of a struct connection (#3968).
+- Left: elements in a graph, and those of any other type.
+
 ## EXPR-8
 
 analyser: done

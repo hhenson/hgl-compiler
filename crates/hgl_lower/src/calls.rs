@@ -11,11 +11,27 @@
 pub use hgl_analyser::call_inputs::*;
 
 use crate::optimise::{constant_with_bytes, reads_no_parameter};
+use crate::selection::Step;
 use crate::wire::{Operand, Wire, Wired};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Stmt};
 use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Parameter, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::BTreeSet;
+
+/// GEN-6d, FN-17: the first conversion wired immediately after a temporal
+/// candidate. A lifted value call converts inside its evaluation instead.
+pub(crate) fn first_result_step<'a>(program: &Program, expr: &'a Expr) -> Option<&'a Type> {
+    let ExprKind::Call {
+        callee,
+        lifted: false,
+        ..
+    } = &expr.kind
+    else {
+        return None;
+    };
+    let (_, steps) = result_steps(program, callee, &expr.ty);
+    steps.into_iter().next()
+}
 
 /// SVC-3, MESH-9: the path selects an instance during wiring and takes no run input.
 pub(crate) fn names_instance(kind: Option<DeclarationKind>, parameter: &Parameter) -> bool {
@@ -30,8 +46,17 @@ impl Wire {
     /// ERR-7, MAP-1, FN-1: positions the parent supplies to a callback's
     /// `const` parameters. Use the child input number, since a named
     /// argument or an injected key can change the parameter order.
-    pub fn constant_inputs(&self) -> BTreeSet<usize> {
+    pub fn constant_inputs(&self, producers: &[Step]) -> BTreeSet<usize> {
         let inputs: Vec<_> = match &self.what {
+            // GEN-6d: a view or success tag can follow the callback.
+            Wired::View { of, .. } | Wired::Read { of, .. } => {
+                if let Ok(Operand::Temp { name }) = of
+                    && let Some(Step::Wire(source)) = producers.get(name.0 as usize)
+                {
+                    return source.constant_inputs(&producers[..name.0 as usize]);
+                }
+                return BTreeSet::new();
+            }
             Wired::Call { call } => call.inputs.iter().collect(),
             Wired::Lifted { lifted } => lifted.call.inputs.iter().collect(),
             Wired::Ask { ask } => ask.inputs().collect(),

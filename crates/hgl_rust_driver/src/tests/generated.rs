@@ -14,6 +14,7 @@ mod format;
 mod nodes;
 mod shapes;
 mod sinks;
+mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
 fn run_probe(directory: &Path, output: &mut Output, source: &str) {
@@ -136,6 +137,16 @@ fn record(directory: &Path, files: &[(&str, &str)]) -> String {
     // An `ExitCode` has no `==`.
     assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
     record
+}
+
+/// Holds the program `source` to `expected`, hgraph's record of it. Nor does
+/// Cargo or the compiler warn of anything.
+fn one_record_on_both_targets(source: &str, expected: &str) {
+    let directory = scratch();
+    let made = record(directory.path(), &[("shared.hgl", source)]);
+    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(made, expected);
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// CEVAL-1 to CEVAL-3, TST-6, TST-7: every trace publishes what it does on hgraph, and
