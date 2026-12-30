@@ -19,7 +19,8 @@ export const fn coupon_dates(
 export fn settlement(traded: date, const calendar: MarketCalendar) -> date =>
     settles(traded, calendar)
 
-# TEN-5, TEN-6: settlement counts the open days after the trade.
+# TEN-5, TEN-6: a nonnegative lag counts from the first business day
+# on or after the trade date.
 test settlement_skips_holidays_and_weekends {
     let market = MarketCalendar(holidays: {@2026-12-25, @2026-12-28})
     assert settles(@2026-12-23, market) == @2026-12-29

@@ -58,7 +58,10 @@ export const fn coupon_dates(
 ```
 
 The graph lifts `settles` so each arriving trade date produces a
-settlement date. The `const` calendar is fixed for the replay.
+settlement date. The replay uses a fixed `const` calendar. A calendar
+connection would recalculate settlement dates when holidays change
+([TEN-5][tenors]). This example leaves out that form because of the
+hgraph limitation tracked in [hgl-compiler#1226][calendar-connection].
 
 ```hgl
 export fn settlement(traded: date, const calendar: MarketCalendar) -> date =>
@@ -98,3 +101,4 @@ ran examples.settlement_dates.replay on hgraph: 2 publications
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [tenors]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
 [collections]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
+[calendar-connection]: https://github.com/hhenson/hgl-compiler/issues/1226
