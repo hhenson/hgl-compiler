@@ -9,9 +9,9 @@ eval desk(
         Fill(instrument: "AAPL", quantity: -40),
     ],
     prices: [
-        delta<dict<str, f64>>(updated: ["AAPL": 10.0, "MSFT": 20.0]),
-        delta<dict<str, f64>>(updated: ["AAPL": 10.5]),
-        delta<dict<str, f64>>(removed: ["MSFT"]),
-        delta<dict<str, f64>>(updated: ["MSFT": 21.0]),
+        delta<dict<str, f64>>(updated: {"AAPL": 10.0, "MSFT": 20.0}),
+        delta<dict<str, f64>>(updated: {"AAPL": 10.5}),
+        delta<dict<str, f64>>(removed: {"MSFT",}),
+        delta<dict<str, f64>>(updated: {"MSFT": 21.0}),
     ],
 )

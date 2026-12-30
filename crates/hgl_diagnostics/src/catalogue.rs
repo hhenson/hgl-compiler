@@ -150,7 +150,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
     (Category::Type, "mesh.result"), // MESH-10
-    (Category::Type, "key.form"),    // TYPE-25, pending #3884
+    (Category::Type, "key.form"),    // TYPE-25
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
     (Category::Type, "generic.kind_conflict"),
@@ -299,7 +299,7 @@ pub const WARNING_CODES: &[&str] = &[
     // LEX-12: the run's log has it, from `libhglrt`.
     "date_time.offset_chosen",
     "key.unstable_struct", // TYPE-1, pending #3878
-    "mesh.key_struct",     // GEN-40, pending #3884
+    "mesh.key_struct",     // GEN-40
     "mesh.no_ask",         // MESH-10
     "name.hides_function",
     "name.hides_declaration",

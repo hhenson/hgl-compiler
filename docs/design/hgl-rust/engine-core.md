@@ -305,10 +305,10 @@ A node whose result nothing uses is wired out (FN-3, hgl_spec#643): a test's pro
 
 | Id | Mend | Smallest program, and what it must show |
 | --- | --- | --- |
-| F1, C6 | Removal stamps the children | `out: dict<i64, Pair>` holds `1: Pair(a: 9, b: 9)`; one evaluation removes key 1 and sets `a: 1`: delta `1: (a: 1, removed: ["b"])` |
+| F1, C6 | Removal stamps the children | `out: dict<i64, Pair>` holds `1: Pair(a: 9, b: 9)`; one evaluation removes key 1 and sets `a: 1`: delta `1: (a: 1, removed: {"b",})` |
 | F2, A4, C5 | locals at the start; stamps at the end for a `list<f64, 100>` and a dictionary, with equal results | `out: list<f64, 4>` invalid; `out[i] = 1.0; invalidate(out[j])`, `i == j` at run time: no tick, no `removed`. `out = 1.0; log(last_modified(out))`: the earlier time |
 | F3, A1 | Split input invalid in `stop` | `map(f, prices)`, `f` holds `stop { log(valid(price)) }`; remove "a": false |
-| F4, G7, A3, C6 | Two planes | `let r = map(f, prices)`, `f` silent: adding "a" ticks `keys(r)`, not `r`, and `valid(r)` is false; `invalidate(out)` in the child later ticks `r` with `removed: ["a"]`, not `keys(r)` |
+| F4, G7, A3, C6 | Two planes | `let r = map(f, prices)`, `f` silent: adding "a" ticks `keys(r)`, not `r`, and `valid(r)` is false; `invalidate(out)` in the child later ticks `r` with `removed: {"a",}`, not `keys(r)` |
 | F5a | A sample has no delta | `map(f, prices, w)`, `w` a valid window; add a key: the child sees `modified(w)` and `delta_value(w)` is `err` |
 | F5b | A flip ticks | `if c { a } else { a }`: a flip of `c` ticks the reader once with the held value |
 | F5d, F9, C6 | Tick on validity | `out: set<i64>` never published; add 1 and remove 1 in one evaluation: valid, empty, one tick |

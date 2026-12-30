@@ -23,7 +23,7 @@ fn baskets() -> Basket {
 
 fn mixed_names() -> list<str> {
     yield 0s: ["one", "two"]
-    yield 1s: delta<list<str>>(updated: [1: "TWO"])
+    yield 1s: delta<list<str>>(updated: {1: "TWO"})
 }
 
 fn word_sets() -> set<str> {

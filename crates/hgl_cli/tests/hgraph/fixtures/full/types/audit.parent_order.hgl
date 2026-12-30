@@ -84,20 +84,20 @@ test parent_fields {
     let stamped = Mixed(side: Side.buy, size: 1, tags: [5], stamps: [@2026-09-03T08:30+00:00[UTC]])
     assert order(buy, stamped) == .unordered
     assert order(stamped, stamped) == .equivalent
-    let parts = Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["a"], note: null)
+    let parts = Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: {"a",}, note: null)
     assert order(parts, parts) == .equivalent
-    assert order(parts, Parts(pair: (1, "c"), point: Point(x: 0, y: 0), names: [], note: "x")) == .less
-    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 8), names: [], note: "x")) == .greater
-    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["a", "b"], note: "x")) == .less
-    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["b"], note: null)) == .unordered
-    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: ["a"], note: "x")) == .unordered
+    assert order(parts, Parts(pair: (1, "c"), point: Point(x: 0, y: 0), names: {,}, note: "x")) == .less
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 8), names: {,}, note: "x")) == .greater
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: {"a", "b"}, note: "x")) == .less
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: {"b",}, note: null)) == .unordered
+    assert order(parts, Parts(pair: (1, "b"), point: Point(x: 1, y: 9), names: {"a",}, note: "x")) == .unordered
 }
 
 test parent_deltas {
-    let added = delta<set<str>>(added: ["a"])
+    let added = delta<set<str>>(added: {"a",})
     let none = delta<set<str>>()
-    let booked = delta<dict<str, i64>>(updated: ["a": 1], removed: ["b"])
-    let dropped = delta<dict<str, i64>>(removed: ["b"])
+    let booked = delta<dict<str, i64>>(updated: {"a": 1}, removed: {"b",})
+    let dropped = delta<dict<str, i64>>(removed: {"b",})
     let full = Changes(rank: 1, moved: added, booked: booked)
     assert order(full, Changes(rank: 1, moved: added, booked: booked)) == .equivalent
     assert order(Changes(rank: 1, moved: none, booked: dropped), Changes(rank: 1, moved: none, booked: dropped)) == .equivalent

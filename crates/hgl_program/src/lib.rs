@@ -132,6 +132,9 @@ pub mod codes {
     pub const IMPL_PARAMETER: &str = "impl.parameter";
     /// MESH-1, MESH-10: the result must carry the standard error.
     pub const MESH_RESULT: &str = "mesh.result";
+    /// GEN-40: a warning. Structs that a mesh's key does not tell apart
+    /// have candidates of their own.
+    pub const MESH_KEY_STRUCT: &str = "mesh.key_struct";
     /// MESH-10: no mesh asks the called mesh in line, and it asks none.
     pub const MESH_NO_ASK: &str = "mesh.no_ask";
     /// GEN-39a: the selector must be the atomic of an abstract struct.
@@ -432,6 +435,8 @@ pub mod codes {
     /// A set's element or a dictionary's key is `f64` or holds `f64` at any
     /// depth (TYPE-1).
     pub const KEY_UNSTABLE: &str = "key.unstable";
+    /// TYPE-25: invalid key owner, repeated part or invalid field path.
+    pub const KEY_FORM: &str = "key.form";
     /// A cardinality's upper bound is below its lower (GEN-10).
     pub const PACK_CARDINALITY: &str = "pack.cardinality";
     /// A compile-time pack key names no member (GEN-17).
