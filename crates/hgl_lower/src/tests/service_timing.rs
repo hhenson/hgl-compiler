@@ -9,6 +9,7 @@ use hgl_diagnostics::Diagnostics;
 use super::PASSES;
 use super::service_plans::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
 use crate::services::Delivery;
+use crate::work::{Work, counted};
 
 /// The interfaces and the functions that the adaptors below name.
 const SHARED: &str = r#"module m
@@ -2481,6 +2482,136 @@ fn a_value_that_a_call_changes_defers_the_feedback_decision() {
         let plan = planned(&text(&adaptor, "x", "one()"));
         assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Wiring));
     }
+}
+
+/// SVC-23, SVC-39 item 4, SVC-50: a `publish` assigns no output, so none is
+/// asked whether what is published reaches it.
+#[test]
+fn a_publish_asks_no_output() {
+    for count in [32, 64] {
+        let declared: String = (0..count)
+            .map(|index| format!("publish p{index}(event: i64)\n"))
+            .collect();
+        let served: Vec<String> = (0..count).map(|index| format!("p{index}")).collect();
+        let serves = served.join(", ");
+        let cycle = format!("{declared}adaptor x serves {serves} {{ p0(1) }}");
+        let (found, probes) = counted(Work::OutputProbe, || failed(&cycle, "x"));
+        assert_eq!(probes, 0);
+        assert!(
+            matches!(&found[..], [one] if one.contains("which it serves itself")),
+            "{found:#?}"
+        );
+        // With no call each dictionary arrives as it is published.
+        fed_back(&format!("{declared}adaptor x serves {serves} {{ }}"), &[]);
+    }
+}
+
+/// SVC-39: the order of the graphs is worked out for a run that has no cycle
+/// of connections, and no other.
+#[test]
+fn a_run_with_a_cycle_is_not_ordered() {
+    let source = |body: &str| {
+        let extra = 0..32;
+        let binds: String = extra
+            .clone()
+            .map(|index| format!("    bind still{index}\n"))
+            .collect();
+        let declared: String = extra
+            .map(|index| {
+                format!("feed g{index}() -> i64\nadaptor still{index} serves g{index} {{ g{index} = 1 }}\n")
+            })
+            .collect();
+        let text = spied(body);
+        assert_eq!(text.matches("    bind spy\n").count(), 1);
+        text.replace("    bind spy\n", &format!("    bind spy\n{binds}")) + &declared
+    };
+    let closed = source("    return ask(echo_sent()).request");
+    let (found, tried) = counted(Work::OrderCandidate, || failures(&[("m.hgl", &closed)]));
+    assert_eq!(tried, 0);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)),
+        "{found:#?}"
+    );
+    // Nor for one whose cycle is there only where a child is one node.
+    let child = source(
+        "    if on(y) { return ask(y).request + echo_sent() }
+    return 0",
+    );
+    let (found, tried) = counted(Work::OrderCandidate, || reports(&[("m.hgl", &child)]));
+    assert_eq!(tried, 0);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with("services.child_cycle")),
+        "{found:#?}"
+    );
+    let open = source("    return ask(y).request + echo_sent()");
+    let (_, order) = timing(&[("m.hgl", &open)]);
+    let still: Vec<&String> = order
+        .iter()
+        .filter(|name| name.starts_with("still"))
+        .collect();
+    let bound: Vec<String> = (0..32).map(|index| format!("still{index}")).collect();
+    assert_eq!(still, bound.iter().collect::<Vec<_>>());
+}
+
+/// SVC-39: the run of each plan is looked for once. Each is refused, and what
+/// they all fail on is said once.
+#[test]
+fn a_refused_run_is_looked_for_once() {
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+
+    for count in [32, 64] {
+        let tests: String = (0..count)
+            .map(|index| {
+                format!("test t{index} {{\n    bind own\n    assert eval one() == [1]\n}}\n")
+            })
+            .collect();
+        let source = format!("{SHARED}adaptor own serves a {{ a = a() + 1 }}\n{tests}");
+        let program = super::program(&[("m.hgl", &source)]);
+        let mut diagnostics = Diagnostics::new();
+        let (lowered, looked) = counted(Work::RunLookup, || {
+            crate::lower(&program, LIMITS, PASSES, &mut diagnostics)
+        });
+        assert_eq!(looked, count);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(lowered.services.plans().next().is_none());
+        let module = program.module_index("m").expect("module m");
+        let mut refused = 0;
+        for body in program.modules[module].test_bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if matches!(value.kind, ExprKind::Eval { .. }) {
+                    assert!(lowered.services.refused(value.at).is_some());
+                    refused += 1;
+                }
+            });
+        }
+        assert_eq!(refused, count);
+    }
+}
+
+/// CTRL-1, UNIT-12: what a branch of an ordinary `if` declares ends with it,
+/// so a later branch starts with what the body around it has.
+#[test]
+fn the_locals_of_a_branch_end_with_it() {
+    let client = |branches: usize, first: &str| {
+        let mut body = "    let at = unknown()\n    var x = y\n".to_string();
+        for index in 0..branches {
+            let from = if index == 0 { first } else { "y" };
+            body += &format!(
+                "    if at > 0 {{\n        let t{index} = {from}\n        x = t{index}\n    }}\n"
+            );
+        }
+        spied(&(body + "    return ask(x).request")) + PLACES
+    };
+    let [once, twice] = [16, 32].map(|branches| {
+        let source = client(branches, "y");
+        let (found, bindings) = counted(Work::ArmBinding, || reports(&[("m.hgl", &source)]));
+        assert!(found.is_empty(), "{found:#?}");
+        assert!(!planned(&source).check_wiring);
+        bindings
+    });
+    assert!(once > 0 && twice <= 2 * once, "{once} and then {twice}");
+    // What such a local gives stays in what it was assigned to.
+    assert!(planned(&client(2, "echo_sent()")).check_wiring);
 }
 
 /// SVC-23 item 1, MESH-3. Even a mesh that ignores the key carries

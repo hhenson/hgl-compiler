@@ -20,6 +20,7 @@ use crate::calls::{
     KeyedMap, KeyedMapInput, LeftOut, OrderedReduction, keyed_map_call, left_out,
     ordered_list_reduction,
 };
+use crate::work::Work;
 
 impl<'a> Flows<'a> {
     /// The call `value`: its arguments in written order, then what it calls.
@@ -203,7 +204,8 @@ impl<'a> Flows<'a> {
             return match arms.len() {
                 0 => Shape::Leaf(all(given).possible()),
                 1 => arms[0](self, path),
-                _ => self.choose(path, arms),
+                // A program's arm declares nothing in the body around the call.
+                _ => self.choose(path, arms, true),
             };
         }
         self.implementation(callee, arguments, given, false, path)
@@ -454,11 +456,7 @@ impl<'a> Flows<'a> {
     }
 
     fn numbered(&mut self, call: ServiceCall) -> CallId {
-        let found = self.calls.iter().position(|known| *known == call);
-        CallId(found.unwrap_or_else(|| {
-            self.calls.push(call);
-            self.calls.len() - 1
-        }))
+        CallId(self.calls.number(call.at, call, Work::CallCompared))
     }
 
     /// A temporal function that HGL has no graph of. One that is given a
@@ -630,9 +628,8 @@ fn enter(exit: Option<Exit>, flows: &Flows<'_>, path: &mut Path) -> Shape {
         let composed = state.record.calls.entry(call).or_insert(certainty);
         *composed = certainty.max(*composed);
         // What a service called in it gives comes from outside the child.
-        let kind = flows.program.modules[flows.calls[call.0].interface.0].declarations
-            [flows.calls[call.0].interface.1]
-            .kind;
+        let (module, declaration) = flows.call(call).interface;
+        let kind = flows.program.modules[module].declarations[declaration].kind;
         if kind == DeclarationKind::Mesh
             || matches!(
                 kind.interface(),

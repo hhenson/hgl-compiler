@@ -19,21 +19,22 @@
 //! When only construction decides, keep the plan and have the target
 //! judge the connections it actually composes (SVC-39, RUN-4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{InterfaceKind, Program};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use super::admission::{failure, tell};
+use super::admission::{Told, failure};
 use super::bodies::{BodyId, Sites, Table};
 use super::connections::{Connections, cycles};
-use super::flow::{Certainty, Children, Flows, Source, Summary};
+use super::flow::{Certainty, Children, Flow, Flows, Source, Summary};
 use super::{
     Composition, Delivery, Id, ServicePlan, Services, bind_of, instance_of, options, runs, short,
 };
 use crate::codes;
 use crate::instances::Instances;
+use crate::work::{Work, note};
 
 /// Gives each plan of `services` its timing. One that fails is taken out,
 /// and `diagnostics` says why. The first report of it is kept for the
@@ -54,16 +55,20 @@ pub(super) fn settle(
         whole: Flows::new(program, instances, Children::Whole),
     };
     let refused = &mut services.refused;
-    let runs = runs(program);
+    let mut told = Told::of(diagnostics);
+    let runs: HashMap<_, _> = runs(program)
+        .into_iter()
+        .map(|run| ((run.module, run.test, run.at), run.call))
+        .collect();
     let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
         timing.flows.set_view((module, test));
         timing.whole.set_view((module, test));
         if let Some(run) = meshes.run((module, test), plan.at) {
             plan.hosts.clone_from(&run.groups);
         }
-        let mut runs = runs.iter();
-        let run = runs.find(|run| (run.module, run.test, run.at) == (module, test, plan.at));
-        let reports = run.map_or_else(Vec::new, |run| timing.plan(module, run.call, plan));
+        note(Work::RunLookup);
+        let call = runs.get(&(module, test, plan.at));
+        let reports = call.map_or_else(Vec::new, |call| timing.plan(module, call, plan));
         let passed = reports.is_empty();
         // What is only not written yet is a report of the build.
         let mut failures = reports.iter();
@@ -71,7 +76,7 @@ pub(super) fn settle(
         if let Some(report) = failure.or(reports.first()) {
             refused.push((plan.at, report.clone()));
         }
-        tell(reports, diagnostics);
+        told.tell(reports);
         passed
     };
     for (&(module, test), plans) in &mut services.evals {
@@ -127,21 +132,10 @@ impl<'a> Timing<'a, '_> {
         if !reports.is_empty() {
             return reports;
         }
+        // Whether only construction shows that the adaptors call in a cycle.
         let all: Vec<_> = calls.iter().collect();
-        plan.check_wiring = !self.rejected(plan, &all).is_empty();
-        let count = plan.graphs.len() + plan.hosts.len();
-        let composition = order(count, &calls, |call| {
-            self.ranks(call) && (!plan.check_wiring || call.certainty == Certainty::Certain)
-        });
-        for graph in composition {
-            if graph < plan.graphs.len() {
-                plan.order.push(graph);
-                plan.composition.push(Composition::Adaptor(graph));
-            } else {
-                plan.composition
-                    .push(Composition::Host(graph - plan.graphs.len()));
-            }
-        }
+        let undecided = !self.rejected(&all).is_empty();
+        plan.check_wiring = undecided;
         let called = self.flows.entry(entry);
         let connections = self.connections(plan, &self.flows);
         let steps = connections.steps(&called, &summaries);
@@ -157,6 +151,21 @@ impl<'a> Timing<'a, '_> {
         let reports = connections.unwritten(&steps);
         let check = connections.has_cycle(&steps);
         plan.check_wiring |= check;
+        if reports.is_empty() {
+            let count = plan.graphs.len() + plan.hosts.len();
+            let composition = order(count, &calls, |call| {
+                self.ranks(call) && (!undecided || call.certainty == Certainty::Certain)
+            });
+            for graph in composition {
+                if graph < plan.graphs.len() {
+                    plan.order.push(graph);
+                    plan.composition.push(Composition::Adaptor(graph));
+                } else {
+                    plan.composition
+                        .push(Composition::Host(graph - plan.graphs.len()));
+                }
+            }
+        }
         reports
     }
 
@@ -310,7 +319,7 @@ impl<'a> Timing<'a, '_> {
             .iter()
             .filter(|call| call.certainty == Certainty::Certain)
             .collect();
-        let found = self.rejected(plan, &certain);
+        let found = self.rejected(&certain);
         let report = |cycle: &Vec<&GraphStep>| {
             let (message, others) = self.cycle_text(plan, cycle);
             let report = failure(
@@ -332,11 +341,9 @@ impl<'a> Timing<'a, '_> {
 
     /// Each group of `calls` in a cycle with one on it that is of no
     /// `request`: a short cycle through that one, which is first.
-    fn rejected<'c>(&self, plan: &ServicePlan, calls: &[&'c GraphStep]) -> Vec<Vec<&'c GraphStep>> {
+    fn rejected<'c>(&self, calls: &[&'c GraphStep]) -> Vec<Vec<&'c GraphStep>> {
         let ends: Vec<(usize, usize)> = calls.iter().map(|call| (call.from, call.to)).collect();
-        let cycles = cycles(plan.graphs.len() + plan.hosts.len(), &ends, |call| {
-            self.ranks(calls[call])
-        });
+        let cycles = cycles(&ends, |call| self.ranks(calls[call]));
         cycles
             .into_iter()
             .map(|cycle| cycle.into_iter().map(|call| calls[call]).collect())
@@ -386,6 +393,13 @@ impl<'a> Timing<'a, '_> {
     /// Says where the feedbacks of the graph at `graph` stand, whose body
     /// does `summary` (SVC-23, SVC-24).
     fn feedbacks(&self, plan: &mut ServicePlan, graph: usize, summary: &Summary) {
+        // SVC-23 item 2: "of the same service as the input and of every
+        // other it serves", and of no channel. A `publish` has none.
+        let judged: Vec<&Flow> = self
+            .service_outputs(plan, graph)
+            .iter()
+            .filter_map(|output| summary.outputs.get(output))
+            .collect();
         for place in 0..plan.graphs[graph].serves.len() {
             let interface = plan.graphs[graph].serves[place].interface;
             let kind = self.program.modules[interface.0].declarations[interface.1]
@@ -400,15 +414,13 @@ impl<'a> Timing<'a, '_> {
             else {
                 continue;
             };
-            // SVC-23 item 2: "of the same service as the input and of
-            // every other it serves", and of no channel.
-            let depends = |output: Id| {
-                let flow = summary.outputs.get(&output)?;
+            let depends = |flow: &Flow| {
+                note(Work::OutputProbe);
                 flow.depends(Source::Input(interface))
             };
-            let judged = self.service_outputs(plan, graph);
-            let arrives = judged.into_iter().filter_map(depends).max();
-            let response = (kind == InterfaceKind::Request).then(|| depends(interface));
+            let arrives = judged.iter().filter_map(|flow| depends(flow)).max();
+            let response = (kind == InterfaceKind::Request)
+                .then(|| summary.outputs.get(&interface).and_then(depends));
             let delivery = |depends: Option<Certainty>| match depends {
                 Some(Certainty::Possible) => Delivery::Wiring,
                 Some(Certainty::Certain) => Delivery::FedBack,
@@ -436,10 +448,13 @@ impl<'a> Timing<'a, '_> {
 fn order(count: usize, calls: &[GraphStep], ranks: impl Fn(&GraphStep) -> bool) -> Vec<usize> {
     let before: Vec<&GraphStep> = calls.iter().filter(|call| ranks(call)).collect();
     let mut order: Vec<usize> = Vec::with_capacity(count);
-    while let Some(next) = (0..count).find(|graph| {
-        let mut waits = before.iter().filter(|call| call.from == *graph);
-        !order.contains(graph) && waits.all(|call| order.contains(&call.to))
+    let mut placed = vec![false; count];
+    while let Some(next) = (0..count).find(|&graph| {
+        note(Work::OrderCandidate);
+        let mut waits = before.iter().filter(|call| call.from == graph);
+        !placed[graph] && waits.all(|call| placed[call.to])
     }) {
+        placed[next] = true;
         order.push(next);
     }
     order

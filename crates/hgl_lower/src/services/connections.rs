@@ -16,7 +16,7 @@
 //! ([`Children::Whole`](super::flow::Children::Whole)). A cycle that is
 //! only there is no failure: it is not written yet (#2601).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use petgraph::algo::{astar, tarjan_scc};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -30,6 +30,7 @@ use super::bodies::{BodyId, OutputKind, Sites, Table};
 use super::flow::{CallId, Certainty, Flow, Flows, Source, Summary};
 use super::{Delivery, Id, Served, ServicePlan, short};
 use crate::codes;
+use crate::work::{Work, note};
 
 /// A place where the clients of an instance, by its number, meet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +142,9 @@ impl Connections<'_, '_> {
                 }
             }
         };
-        for (&call, flow) in &summary.sends {
+        // What nothing reaches makes no step, wherever it ends.
+        let reached = |flow: &Flow| !flow.is_empty();
+        for (&call, flow) in summary.sends.iter().filter(|(_, flow)| reached(flow)) {
             // MESH-3 item 3: taking or releasing a key never ranks its host.
             if self.plan.host(self.flows.call(call).interface).is_some() {
                 continue;
@@ -151,7 +154,7 @@ impl Connections<'_, '_> {
             }
         }
         // What is assigned for a channel is an arrival at its call.
-        for (&interface, flow) in &summary.outputs {
+        for (&interface, flow) in summary.outputs.iter().filter(|(_, flow)| reached(flow)) {
             let served = self.served(graph, interface);
             let served =
                 served.filter(|served| self.kind(served.instance) != InterfaceKind::Channel);
@@ -191,7 +194,10 @@ impl Connections<'_, '_> {
     /// clients there.
     fn served(&self, graph: Option<usize>, interface: Id) -> Option<&Served> {
         let mut serves = self.plan.graphs[graph?].serves.iter();
-        serves.find(|served| served.interface == interface && !served.displaced)
+        serves.find(|served| {
+            note(Work::Endpoint);
+            served.interface == interface && !served.displaced
+        })
     }
 
     /// Where the graph at `graph` assigns the output of `interface`. For an
@@ -204,6 +210,7 @@ impl Connections<'_, '_> {
         {
             let mut outputs = sites.outputs.iter();
             let output = outputs.find(|output| {
+                note(Work::Endpoint);
                 output.interface == interface && output.kind != OutputKind::Status
             })?;
             return Some(output.at);
@@ -297,12 +304,7 @@ impl Connections<'_, '_> {
             )
         });
         let ends: Vec<(usize, usize)> = ends.collect();
-        let found = cycles(
-            self.table.all.len() * 2 + self.plan.hosts.len(),
-            &ends,
-            |_| true,
-        )
-        .into_iter();
+        let found = cycles(&ends, |_| true).into_iter();
         found
             .map(|cycle| cycle.into_iter().map(|step| steps[step]).collect())
             .collect()
@@ -340,20 +342,25 @@ impl Connections<'_, '_> {
     }
 }
 
-/// Of each group of the vertices `0..count` that `edges` join in a cycle,
-/// a short cycle, as places in `edges` in order round it. Its first edge is
-/// one that `through` holds of; a group with none has no entry.
-pub(super) fn cycles(
-    count: usize,
-    edges: &[(usize, usize)],
-    through: impl Fn(usize) -> bool,
-) -> Vec<Vec<usize>> {
+/// Of each group of vertices that `edges` join in a cycle, a short cycle,
+/// as places in `edges` in order round it. Its first edge is one that
+/// `through` holds of; a group with none has no entry.
+pub(super) fn cycles(edges: &[(usize, usize)], through: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
     let mut graph = DiGraph::<(), usize>::new();
-    let nodes: Vec<NodeIndex> = (0..count).map(|_| graph.add_node(())).collect();
+    // A vertex that no edge meets is on no cycle, and has no node.
+    let mut nodes: HashMap<usize, NodeIndex> = HashMap::new();
+    let mut ends = Vec::with_capacity(edges.len());
     for (place, &(from, to)) in edges.iter().enumerate() {
-        graph.add_edge(nodes[from], nodes[to], place);
+        let [from, to] = [from, to].map(|vertex| {
+            *nodes.entry(vertex).or_insert_with(|| {
+                note(Work::CycleVertex);
+                graph.add_node(())
+            })
+        });
+        graph.add_edge(from, to, place);
+        ends.push((from, to));
     }
-    let mut group = vec![0; count];
+    let mut group = vec![0; graph.node_count()];
     let groups = tarjan_scc(&graph);
     for (number, members) in groups.iter().enumerate() {
         for member in members {
@@ -363,9 +370,8 @@ pub(super) fn cycles(
     // The edges from the head of `place` back to its tail, by the way with
     // the fewest.
     let back = |place: usize| {
-        let (from, to) = edges[place];
-        let goal = |node| node == nodes[from];
-        let (_, path) = astar(&graph, nodes[to], goal, |_| 1, |_| 0)?;
+        let (from, to) = ends[place];
+        let (_, path) = astar(&graph, to, |node| node == from, |_| 1, |_| 0)?;
         let steps = path.windows(2).filter_map(|pair| {
             let between = graph.edges_connecting(pair[0], pair[1]);
             between.map(|edge| *edge.weight()).min()
@@ -373,12 +379,13 @@ pub(super) fn cycles(
         Some(std::iter::once(place).chain(steps).collect::<Vec<_>>())
     };
     let mut shortest: Vec<Option<Vec<usize>>> = vec![None; groups.len()];
-    for (place, &(from, to)) in edges.iter().enumerate() {
-        if group[from] != group[to] || !through(place) {
+    for (place, &(from, to)) in ends.iter().enumerate() {
+        let (from, to) = (group[from.index()], group[to.index()]);
+        if from != to || !through(place) {
             continue;
         }
         let Some(cycle) = back(place) else { continue };
-        let known = &mut shortest[group[from]];
+        let known = &mut shortest[from];
         if known.as_ref().is_none_or(|known| cycle.len() < known.len()) {
             *known = Some(cycle);
         }
@@ -386,4 +393,20 @@ pub(super) fn cycles(
     let mut found: Vec<Vec<usize>> = shortest.into_iter().flatten().collect();
     found.sort();
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cycles;
+
+    /// SVC-39: independent cycles are given in the order of their first edges,
+    /// whatever the numbers of their vertices are.
+    #[test]
+    fn independent_cycles_keep_the_order_of_their_edges() {
+        let apart = [(2, 3), (3, 2), (0, 1), (1, 0)];
+        assert_eq!(cycles(&apart, |_| true), [[0, 1], [2, 3]]);
+        // Sparse vertices, and a step before either that is on no cycle.
+        let sparse = [(40, 9), (9, 7), (7, 9), (90, 2), (2, 90)];
+        assert_eq!(cycles(&sparse, |_| true), [[1, 2], [3, 4]]);
+    }
 }

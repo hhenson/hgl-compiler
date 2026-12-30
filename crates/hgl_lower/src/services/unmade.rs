@@ -19,18 +19,19 @@
 //! A function given to such a graph is asked for by no other call, so what it
 //! calls is lost with the graph's body, and is reported with it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
+use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, Node, Stmt, walk_statement_nodes_at};
 use hgl_analyser::monomorphise::Missing;
 use hgl_analyser::{CallableLimit, Phase, Program};
 use hgl_diagnostics::Location;
 
 use super::bodies::{Bodies, Id};
+use crate::work::{Work, note, note_all};
 
 /// A call of a graph, or the `bind` of an adaptor, that has no instance and
 /// whose body may call a service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Unmade {
     /// The call, or the `bind`.
@@ -42,7 +43,7 @@ pub struct Unmade {
 }
 
 /// Why a call has no instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum WhyUnmade {
     /// An argument that tells its instance from another is not worked out.
@@ -75,76 +76,111 @@ pub(super) enum Use<'e> {
     Given,
 }
 
-impl Bodies<'_> {
-    /// The call or the `bind` at `at` of `callee`, for which
-    /// [`Bodies::called`] has no body, where that is because it has no
-    /// instance. `None` where it is written once, has no body of HGL, or is
-    /// one the pass was never asked for: the child of a native `map` or
-    /// `reduce` that the pass does not read, and what that calls.
-    pub(super) fn unmade(self, callee: &Callee, used: Use<'_>, at: Location) -> Option<Unmade> {
-        let declaration = callee.declaration()?;
-        let unit = &self.program.modules[declaration.0];
-        unit.bodies.get(declaration.1)?.as_ref()?;
-        if !self.made.instanced_call(self.program, callee) {
-            return None;
-        }
-        let missing = match used {
-            Use::Call(arguments) => self.made.missing(self.program, callee, arguments),
-            Use::Given => self.made.missing_given(self.program, callee),
-        }?;
+impl Unmade {
+    /// The call or the `bind` at `at` of `callee`, which has no instance for
+    /// `missing`.
+    pub(super) fn of(callee: &Callee, missing: Missing, at: Location) -> Option<Unmade> {
         Some(Unmade {
             at,
-            declaration,
+            declaration: callee.declaration()?,
             why: missing.into(),
         })
     }
+}
+
+impl Bodies<'_> {
+    /// The call or the `bind` at `at` of `callee`, where it has no instance
+    /// ([`Bodies::resolved`]).
+    pub(super) fn unmade(self, callee: &Callee, used: Use<'_>, at: Location) -> Option<Unmade> {
+        let missing = self.resolved(callee, used).err().flatten()?;
+        Unmade::of(callee, missing, at)
+    }
 
     /// True where the declared body of `declaration`, or of a graph it
-    /// composes at any depth, may call an interface.
-    pub(super) fn may_call_a_service(self, declaration: Id) -> bool {
-        may_call_a_service(self.program, declaration, false)
+    /// composes at any depth, may call an interface. What `searched` has is
+    /// not looked for again, and what is found is added to it.
+    pub(super) fn may_call_a_service(self, searched: &mut Searched, declaration: Id) -> bool {
+        self.search(searched, declaration, false)
     }
 
     /// The table has selected precisely this block, even where it is
     /// the public declaration's own default (MESH-8).
-    pub(super) fn implementation_calls_service(self, declaration: Id) -> bool {
-        may_call_a_service(self.program, declaration, true)
+    pub(super) fn implementation_calls_service(
+        self,
+        searched: &mut Searched,
+        declaration: Id,
+    ) -> bool {
+        self.search(searched, declaration, true)
+    }
+
+    /// Searches from `declaration`, or where it is `selected` from its own
+    /// block alone.
+    fn search(self, searched: &mut Searched, declaration: Id, selected: bool) -> bool {
+        // What is kept of a mesh or a dispatch is of its candidates too.
+        let kept = !(selected && chooses(self.program, declaration));
+        if kept && let Some(&known) = searched.0.get(&declaration) {
+            return known;
+        }
+        let core = self.program.core();
+        // Each module is looked at up to core's.
+        let modules = self.program.modules.len();
+        note_all(Work::CoreLookup, core.map_or(modules, |core| core + 1));
+        let mut search = Search {
+            program: self.program,
+            core,
+            searched,
+            seen: BTreeSet::new(),
+            operators: BTreeSet::new(),
+            waiting: Vec::new(),
+            in_core: false,
+            found: false,
+        };
+        if selected {
+            search.body(declaration);
+        } else {
+            search.declaration(declaration);
+        }
+        search.run();
+        let Search { seen, found, .. } = search;
+        if !found {
+            // Whatever it met leads to no service either. Of a mesh or a
+            // dispatch its own block may be all that was met.
+            let met = seen.into_iter();
+            let met = met.filter(|&met| !chooses(self.program, met));
+            searched.0.extend(met.map(|met| (met, false)));
+        }
+        if kept {
+            searched.0.insert(declaration, found);
+        }
+        found
     }
 }
 
-/// [`Bodies::may_call_a_service`].
-fn may_call_a_service(program: &Program, declaration: Id, selected: bool) -> bool {
-    let mut search = Search {
-        program,
-        seen: BTreeSet::new(),
-        waiting: Vec::new(),
-        in_core: false,
-        found: false,
-    };
-    if selected {
-        search.body(declaration);
-    } else {
-        search.declaration(declaration);
-    }
-    while let Some((module, declaration)) = search.waiting.pop() {
-        if search.found {
-            break;
-        }
-        search.in_core = program.core() == Some(module);
-        if let Some(Some(body)) = program.modules[module].bodies.get(declaration) {
-            let mut selected = body.clone();
-            super::ordinary::select(program, &mut selected);
-            search.nodes(&selected.statements, None);
-        }
-    }
-    search.found
+/// True where each program selects the implementation that a call of
+/// `declaration` runs (GEN-39c, GEN-40).
+fn chooses(program: &Program, (module, declaration): Id) -> bool {
+    program.modules[module].declarations[declaration]
+        .kind
+        .chooses_per_program()
 }
 
-/// The search of [`may_call_a_service`].
+/// Of the declarations searched so far, whether a call of each may call an
+/// interface. The declared bodies alone say it, so it holds wherever they are
+/// called.
+#[derive(Debug, Default)]
+pub(super) struct Searched(BTreeMap<Id, bool>);
+
+/// The search of [`Bodies::may_call_a_service`].
 struct Search<'a> {
     program: &'a Program,
+    /// Core's module.
+    core: Option<usize>,
+    /// What earlier searches found.
+    searched: &'a Searched,
     /// Each graph met.
     seen: BTreeSet<Id>,
+    /// Each operator whose candidates are met.
+    operators: BTreeSet<Id>,
     /// Those whose bodies are still to be read.
     waiting: Vec<Id>,
     /// The body being read is core's. It names no service of a program, so
@@ -155,21 +191,44 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
+    /// Reads the bodies met until a service is found, or none is left.
+    fn run(&mut self) {
+        while !self.found
+            && let Some((module, declaration)) = self.waiting.pop()
+        {
+            self.in_core = self.core == Some(module);
+            if let Some(Some(body)) = self.program.modules[module].bodies.get(declaration) {
+                let mut selected = body.clone();
+                super::ordinary::select(self.program, &mut selected);
+                self.nodes(&selected.statements);
+            }
+        }
+    }
+
     /// Meets a call of `declaration`.
     fn declaration(&mut self, id: Id) {
         // SVC-11, MESH-8: inside an unmade graph there may be no
         // concrete arguments to select a table. Include its candidates,
         // even for a declaration without a default block.
-        if self.program.modules[id.0].declarations[id.1]
-            .kind
-            .chooses_per_program()
-        {
+        if chooses(self.program, id) {
+            if let Some(&known) = self.searched.0.get(&id) {
+                self.found |= known;
+                return;
+            }
             self.operator(id);
         }
         self.body(id);
     }
 
+    /// Meets the block of a declaration, and of a mesh or a dispatch no more.
     fn body(&mut self, (module, declaration): Id) {
+        let id = (module, declaration);
+        if !chooses(self.program, id)
+            && let Some(&known) = self.searched.0.get(&id)
+        {
+            self.found |= known;
+            return;
+        }
         let unit = &self.program.modules[module];
         if unit.declarations[declaration].kind.interface().is_some() {
             self.found = true;
@@ -182,6 +241,10 @@ impl Search<'_> {
 
     /// Meets a call of a candidate of `operator` that its instance selects.
     fn operator(&mut self, operator: Id) {
+        if !self.operators.insert(operator) {
+            return;
+        }
+        note(Work::OperatorScan);
         for (module, unit) in self.program.modules.iter().enumerate() {
             for (position, one) in unit.declarations.iter().enumerate() {
                 let of = one.kind.candidate().and_then(|(_, of)| of);
@@ -197,14 +260,20 @@ impl Search<'_> {
         self.found |= !self.in_core;
     }
 
-    fn nodes(&mut self, statements: &[Stmt], tail: Option<&Expr>) {
-        walk_block_nodes_if(statements, tail, &mut |node| {
+    /// Reads `statements`, up to the first call of a service.
+    fn nodes(&mut self, statements: &[Stmt]) {
+        // The error ends the walk: `found` says all there is to say.
+        let _: Result<(), ()> = walk_statement_nodes_at(statements, 1, &mut |node, _| {
             match node {
-                Node::Statement(Stmt::Unread { .. }) => self.unread(),
-                Node::Statement(_) => {}
+                Node::Statement(statement) => {
+                    note(Work::SearchedStatement);
+                    if matches!(statement, Stmt::Unread { .. }) {
+                        self.unread();
+                    }
+                }
                 Node::Expression(value) => self.value(value),
             }
-            !self.found
+            if self.found { Err(()) } else { Ok(()) }
         });
     }
 
@@ -226,6 +295,7 @@ impl Search<'_> {
     }
 
     fn callee(&mut self, callee: &Callee) {
+        note(Work::SearchedCall);
         match callee {
             Callee::Function { .. } | Callee::Candidate { .. } => {
                 if let Some(declaration) = callee.declaration() {
@@ -236,7 +306,7 @@ impl Search<'_> {
             Callee::DeferredOperator(deferred) => {
                 self.operator((deferred.identity.module, deferred.identity.declaration));
             }
-            Callee::Anonymous(function) => self.nodes(&function.body.statements, None),
+            Callee::Anonymous(function) => self.nodes(&function.body.statements),
             // The call that gives the function shows what it is.
             Callee::Parameter { .. } => {}
             // A value function composes nothing.
