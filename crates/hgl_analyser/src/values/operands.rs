@@ -124,33 +124,49 @@ impl Declaration {
     }
 }
 
-/// NATIVE-2, GEN-3: expose the operands of a single relation to the
-/// signature pass. Only a bare name can be a generic parameter itself.
+/// NATIVE-2, GEN-3c: expose the plain conjuncts of a requirement.
 pub(crate) fn native_relation(
     program: &Program,
     declaration: &Declaration,
-) -> Option<crate::signatures::Relation> {
+) -> Vec<crate::signatures::Relation> {
     use crate::body::terms::Predicate;
     use crate::signatures::Relation;
 
-    let Some(requires) = declaration.requirement(program) else {
-        return Some(Relation::Unrestricted);
-    };
-    let relation = requires.ungrouped();
-    let predicate = relation.predicate()?;
-    let (left, right) = relation.predicate_pair()?;
-    let left = left.ungrouped();
-    let right = right.ungrouped();
-    match predicate {
-        Predicate::Membership if left.is_name() && right.constraint_set() => {
-            let members = right.parts().map(|part| part.ungrouped().used).collect();
-            Some(Relation::Membership(left.used, members))
-        }
-        Predicate::Equal | Predicate::NotEqual if left.is_name() || right.is_name() => {
-            Some(Relation::Comparison(predicate, left.used, right.used))
-        }
-        _ => None,
+    let mut pending: Vec<_> = declaration.written_condition(program).into_iter().collect();
+    let mut clauses = Vec::new();
+    while let Some(condition) = pending.pop() {
+        let condition = condition.ungrouped();
+        let clause = match (condition.predicate(), condition.predicate_pair()) {
+            (Some(Predicate::And), Some((left, right))) => {
+                pending.push(right);
+                pending.push(left);
+                continue;
+            }
+            (Some(Predicate::Membership), Some((left, right))) => {
+                let right = right.ungrouped();
+                if right.constraint_set() {
+                    Relation::Membership(
+                        condition.used,
+                        left.ungrouped().used,
+                        right.parts().map(|part| part.ungrouped().used).collect(),
+                    )
+                } else {
+                    Relation::Other(condition.used)
+                }
+            }
+            (Some(op @ (Predicate::Equal | Predicate::NotEqual)), Some((left, right))) => {
+                Relation::Comparison(
+                    op,
+                    left.ungrouped().used,
+                    right.ungrouped().used,
+                    condition.used,
+                )
+            }
+            _ => Relation::Other(condition.used),
+        };
+        clauses.push(clause);
     }
+    clauses
 }
 
 /// The parts of a retained operand, as of a borrowed one.

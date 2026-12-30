@@ -1,12 +1,13 @@
 //! NATIVE-2 checks that need the completed types of native signatures.
 //! Declaration collection has already checked name and role.
 
-use hgl_diagnostics::{Category, Diagnostics};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::Predicate;
-use crate::body::{BodyStore, Slot, Term, Use};
+use crate::body::{BodyStore, Slot, Term, Use, walk};
+use crate::constant::{self, Constants, Scope};
 use crate::declare::NativeCompletions;
-use crate::declared::{names_parameter, same_type, substitute_within};
+use crate::declared::{same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Signature, Type,
@@ -16,17 +17,17 @@ use crate::{codes, error};
 /// GEN-3 operands read by the shared requirement reader. The signature
 /// pass compares their bindings without depending on value typing.
 pub(crate) enum Relation {
-    /// No written constraint.
-    Unrestricted,
-    /// The two operands of an equality or inequality.
-    Comparison(Predicate, Use, Use),
+    /// A conjunct to compare by its written form or constant value.
+    Other(Use),
+    /// The operands and whole expression of an equality or inequality.
+    Comparison(Predicate, Use, Use, Use),
     /// The subject and the explicitly listed members of a set.
-    Membership(Use, Vec<Use>),
+    Membership(Use, Use, Vec<Use>),
 }
 
 /// The pipeline supplies the reader so signature checking stays below
 /// value typing in the analyser's layer order.
-pub(crate) type ReadRelation = fn(&Program, &Declaration) -> Option<Relation>;
+pub(crate) type ReadRelation = fn(&Program, &Declaration) -> Vec<Relation>;
 
 /// A completing part must match one of the signatures of its name and role.
 pub(super) fn check(
@@ -109,7 +110,8 @@ pub(super) fn check(
                 if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_))
                     && ((difference(contract, written, true).is_none()
                         && constraints == Some(true))
-                        || repeats_signature(store, public, part))
+                        || (constraints == Some(true) && repeats_signature(store, public, part, true))
+                        || repeats_signature(store, public, part, false))
                 {
                     confirmed = Some(index);
                 }
@@ -146,7 +148,12 @@ pub(super) fn check(
 /// NATIVE-2: exact written signatures establish identity even when the
 /// typed comparison defers symbolic parts. Defaults are outside the
 /// comparison (#517), as they are for typed signatures.
-fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration) -> bool {
+fn repeats_signature(
+    store: &BodyStore,
+    public: &Declaration,
+    part: &Declaration,
+    omit_requires: bool,
+) -> bool {
     let header = |declaration: &Declaration| {
         let body = store.owner(declaration.owner?);
         let start = declaration.at.span.start;
@@ -155,6 +162,11 @@ fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration
             .map_or(declaration.span().end, |contract| {
                 body.origin(contract.at).span.start
             });
+        let requires = if omit_requires {
+            body.root(Slot::Requires).map(|used| body.origin(used.at).span.start)
+        } else {
+            None
+        };
         let fields = &body.declaration;
         let defaults: Vec<_> = fields
             .generics
@@ -172,6 +184,7 @@ fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration
             .flat_map(|origin| &origin.tokens)
             .map(|(_, token)| token)
             .filter(|token| token.span.start >= start && token.span.end <= end)
+            .filter(|token| requires.is_none_or(|start| token.span.start < start))
             .filter_map(|token| {
                 let text = if let Some(default) = defaults
                     .iter()
@@ -186,6 +199,9 @@ fn repeats_signature(store: &BodyStore, public: &Declaration, part: &Declaration
             })
             .collect();
         tokens.sort_by_key(|&(start, _)| start);
+        if requires.is_some() && tokens.last().is_some_and(|&(_, text)| text == "requires") {
+            tokens.pop();
+        }
         Some(tokens)
     };
     let (Some(public), Some(part)) = (header(public), header(part)) else {
@@ -246,22 +262,7 @@ fn difference(contract: &Signature, written: &Signature, require_equal: bool) ->
     // the declaration's names and locations, independent of how the
     // provider names a type parameter.
     let generics = contract.generics.iter().zip(&written.generics);
-    let renamed: Vec<_> = generics
-        .clone()
-        .filter(|(public, part)| {
-            !matches!(public.kind, GenericKind::Value(_))
-                && !matches!(part.kind, GenericKind::Value(_))
-        })
-        .map(|(public, part)| {
-            (
-                part.at,
-                Argument::Type(Type::Parameter {
-                    name: public.name.clone(),
-                    at: public.at,
-                }),
-            )
-        })
-        .collect();
+    let renamed = generic_renaming(contract, written);
     let map: Vec<_> = renamed
         .iter()
         .map(|(at, argument)| (*at, argument))
@@ -362,22 +363,7 @@ fn serves_another(
     };
     // GEN-8: a generic parameter is one with the declaration's at its
     // position, whatever name the part gives it.
-    let renamed: Vec<_> = contract
-        .generics
-        .iter()
-        .zip(&written.generics)
-        .map(|(public, part)| {
-            let (name, at) = (public.name.clone(), public.at);
-            let argument = match part.kind {
-                GenericKind::Value(_) => Argument::Constant(Constant {
-                    text: name.clone(),
-                    value: ConstantValue::Parameter { name, at },
-                }),
-                _ => Argument::Type(Type::Parameter { name, at }),
-            };
-            (part.at, argument)
-        })
-        .collect();
+    let renamed = generic_renaming(contract, written);
     let map: Vec<_> = renamed
         .iter()
         .map(|(at, argument)| (*at, argument))
@@ -420,6 +406,29 @@ fn serves_another(
     })
 }
 
+/// GEN-8: put symbolic type and value operands in the declaration's scope.
+fn generic_renaming(
+    contract: &Signature,
+    written: &Signature,
+) -> Vec<(Location, Argument)> {
+    contract
+        .generics
+        .iter()
+        .zip(&written.generics)
+        .map(|(public, part)| {
+            let (name, at) = (public.name.clone(), public.at);
+            let argument = match part.kind {
+                GenericKind::Value(_) => Argument::Constant(Constant {
+                    text: name.clone(),
+                    value: ConstantValue::Parameter { name, at },
+                }),
+                _ => Argument::Type(Type::Parameter { name, at }),
+            };
+            (part.at, argument)
+        })
+        .collect()
+}
+
 /// Structural callback equality cannot compare symbolic parts bound in
 /// different declarations. Leave them for the general NATIVE-2 check.
 fn dependent_signature_part(ty: &Type) -> bool {
@@ -437,57 +446,142 @@ fn dependent_signature_part(ty: &Type) -> bool {
     }
 }
 
-/// NATIVE-2: a known mismatch excludes a candidate. Only a known match
-/// can establish a duplicate. Leave other constraint forms undecided.
+/// NATIVE-2, GEN-3c: compare conjuncts in both directions. An unresolved
+/// comparison can keep a candidate possible, but cannot confirm it.
 fn same_constraints(
     program: &Program,
     read: ReadRelation,
     public: (&Declaration, &Signature),
     part: (&Declaration, &Signature),
 ) -> Option<bool> {
-    let public = constraint(program, public, read(program, public.0)?)?;
-    let part = constraint(program, part, read(program, part.0)?)?;
-    Some(match (public, part) {
-        (Constraint::Unrestricted, Constraint::Unrestricted) => true,
-        (Constraint::Pair(a, b, equal), Constraint::Pair(c, d, other)) => {
-            (a, b, equal) == (c, d, other)
+    let constants = Constants::default();
+    let left: Vec<_> = read(program, public.0)
+        .into_iter()
+        .filter_map(|relation| constraint(program, public, relation, &constants))
+        .collect();
+    let right: Vec<_> = read(program, part.0)
+        .into_iter()
+        .filter_map(|relation| constraint(program, part, relation, &constants))
+        .collect();
+    let renamed = generic_renaming(public.1, part.1);
+    let map: Vec<_> = renamed.iter().map(|(at, argument)| (*at, argument)).collect();
+    let mut unknown = false;
+    for (source, target, reversed) in [(&left, &right, false), (&right, &left, true)] {
+        for atom in source {
+            let mut possible = false;
+            let found = target.iter().any(|other| {
+                let (public, part) = if reversed { (other, atom) } else { (atom, other) };
+                match public.compare(part, &map) {
+                    Some(true) => true,
+                    None => {
+                        possible = true;
+                        false
+                    }
+                    Some(false) => false,
+                }
+            });
+            if !found && !possible {
+                return Some(false);
+            }
+            unknown |= !found;
         }
-        (Constraint::Types(a, types, relation), Constraint::Types(b, other, repeated)) => {
-            // GEN-3: order and repeated members do not change the set.
-            let subset = |left: &[&Type], right: &[&Type]| {
-                left.iter()
-                    .all(|ty| right.iter().any(|other| same_type(ty, other) == Some(true)))
-            };
-            a == b && relation == repeated && subset(&types, &other) && subset(&other, &types)
-        }
-        _ => false,
-    })
+    }
+    (!unknown).then_some(true)
 }
 
-/// A single GEN-3 relation in generic parameter order (GEN-8).
+/// A GEN-3 conjunct. Generic slots are compared by position (GEN-8).
 enum Constraint<'a> {
-    Unrestricted,
-    /// Two positions, with true for equality and false for inequality.
+    False,
     Pair(usize, usize, bool),
-    /// GEN-3c: equality can bind the subject, even for a singleton.
     Types(usize, Vec<&'a Type>, Predicate),
+    Value(usize, ConstantValue, Predicate),
+    Written(Vec<ConstraintToken>),
 }
 
-/// Read only relations whose operands are generic parameters or concrete
-/// types. GEN-3c distinguishes an equality from a membership test.
+#[derive(PartialEq, Eq)]
+enum ConstraintToken {
+    Text(String),
+    Generic(usize),
+    Declaration(usize, Vec<usize>),
+}
+
+impl Constraint<'_> {
+    fn compare(&self, other: &Self, map: &[(Location, &Argument)]) -> Option<bool> {
+        use Constraint::*;
+        match (self, other) {
+            (False, False) => Some(true),
+            (Pair(a, b, op), Pair(c, d, repeated)) => Some((a, b, op) == (c, d, repeated)),
+            (Value(a, value, op), Value(b, other, repeated)) => {
+                if a != b || op != repeated {
+                    return Some(false);
+                }
+                // UNIT-13: the test treats signed zeros alike, and
+                // two spellings of NaN yield the same test.
+                let other = other.substituted(&|at| {
+                    map.iter().find_map(|&(parameter, argument)| match argument {
+                        Argument::Constant(constant) if parameter == at => {
+                            Some(constant.value.clone())
+                        }
+                        _ => None,
+                    })
+                });
+                if value.key().is_some() && other.key().is_some() {
+                    if value.same(&other) == Some(true) {
+                        Some(true)
+                    } else {
+                        value.equals(&other)
+                    }
+                } else {
+                    (value.same(&other) == Some(true)).then_some(true)
+                }
+            }
+            (Types(a, types, op), Types(b, other, repeated)) => {
+                if a != b || op != repeated {
+                    return Some(false);
+                }
+                let right: Vec<_> = other.iter().map(|ty| substitute_within(ty, map)).collect();
+                let right: Vec<_> = right.iter().collect();
+                let mut unknown = false;
+                // GEN-3: order and repeated members do not change the set.
+                for (source, target) in [(types, &right), (&right, types)] {
+                    for ty in source {
+                        let mut possible = false;
+                        let found = target.iter().any(|other| match same_type(ty, other) {
+                            Some(true) => true,
+                            None => {
+                                possible = true;
+                                false
+                            }
+                            Some(false) => false,
+                        });
+                        if !found && !possible {
+                            return Some(false);
+                        }
+                        unknown |= !found;
+                    }
+                }
+                (!unknown).then_some(true)
+            }
+            (Written(left), Written(right)) if !left.is_empty() && left == right => Some(true),
+            (Written(_), _) | (_, Written(_)) => None,
+            _ => Some(false),
+        }
+    }
+}
+
+/// Read a conjunct without resolving its generic parameters (GEN-3c).
+/// No atom is needed for a condition that is always true.
 fn constraint<'a>(
     program: &'a Program,
     (declaration, signature): (&Declaration, &Signature),
     relation: Relation,
+    constants: &Constants,
 ) -> Option<Constraint<'a>> {
     let owner = declaration.owner?;
+    let body = program.body_tree.owner(owner);
+    let position = |at| signature.generics.iter().position(|generic| generic.at == at);
     let slot = |operand: Use| {
-        // UNIT-10 also resolves a callee's name for an application.
-        // Only a reference is the generic parameter itself.
-        if !matches!(
-            program.body_tree.owner(owner).term(operand.term),
-            Term::Ref(_)
-        ) {
+        if !matches!(body.term(operand.term), Term::Ref(_)) {
             return None;
         }
         let Binding::Local {
@@ -497,74 +591,133 @@ fn constraint<'a>(
         else {
             return None;
         };
-        signature
-            .generics
-            .iter()
-            .position(|generic| generic.at == *at)
+        position(*at)
     };
-    let concrete = |operand: Use| {
+    let ty = |operand| {
         let ty = &program.written_of(owner, operand)?.ty;
-        concrete_constraint_member(ty).then_some(ty)
+        comparable_constraint_member(ty).then_some(ty)
     };
-    let (predicate, left, right) = match relation {
-        Relation::Unrestricted => return Some(Constraint::Unrestricted),
-        Relation::Comparison(predicate, left, right) => (predicate, left, right),
-        Relation::Membership(subject, members) => {
-            let position = slot(subject)?;
-            let types = members
-                .into_iter()
-                .map(concrete)
-                .collect::<Option<Vec<_>>>()?;
-            return (!types.is_empty()).then_some(Constraint::Types(
-                position,
-                types,
-                Predicate::Membership,
-            ));
-        }
+    let parameter = |at| match &signature.generics[position(at)?].kind {
+        GenericKind::Value(ty) => Some(ty.clone()),
+        _ => None,
     };
-    let equal = match predicate {
-        Predicate::Equal => true,
-        Predicate::NotEqual => false,
-        _ => return None,
+    let scope = Scope {
+        program,
+        file: declaration.at.file,
+        parameter: &parameter,
+        arguments: &[],
+        type_packs: &[],
+        constants,
     };
-    let (position, operand) = match (slot(left), slot(right)) {
-        (Some(a), Some(b)) => {
-            if equal && a == b {
-                // GEN-3c.4 uses ordinary equality. These scalar domains
-                // have the same equality as in the requirement solver.
-                match &signature.generics[a].kind {
-                    GenericKind::Type
-                    | GenericKind::Value(Type::Scalar(
-                        Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration,
-                    )) => return Some(Constraint::Unrestricted),
-                    // UNIT-13: NaN fails even its own equality.
-                    GenericKind::Value(Type::Scalar(Scalar::F64)) => {}
-                    _ => return None,
-                }
+    let used = match relation {
+        Relation::Membership(used, subject, members) => {
+            let known = slot(subject).and_then(|position| {
+                let types = members.into_iter().map(ty).collect::<Option<Vec<_>>>()?;
+                (!types.is_empty()).then_some(Constraint::Types(
+                    position,
+                    types,
+                    Predicate::Membership,
+                ))
+            });
+            if known.is_some() {
+                return known;
             }
-            return Some(Constraint::Pair(a.min(b), a.max(b), equal));
+            used
         }
-        (Some(a), None) => (a, right),
-        (None, Some(b)) => (b, left),
-        (None, None) => return None,
+        Relation::Other(used) => used,
+        Relation::Comparison(predicate, left, right, used) => {
+            let equal = predicate == Predicate::Equal;
+            match (slot(left), slot(right)) {
+                (Some(a), Some(b)) => {
+                    if equal
+                        && a == b
+                        && matches!(
+                            signature.generics[a].kind,
+                            GenericKind::Type
+                                | GenericKind::Value(Type::Scalar(
+                                    Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration
+                                ))
+                        )
+                    {
+                        return None;
+                    }
+                    return Some(Constraint::Pair(a.min(b), a.max(b), equal));
+                }
+                (Some(a), None) | (None, Some(a)) => {
+                    let operand = if slot(left).is_some() { right } else { left };
+                    let atom = match &signature.generics[a].kind {
+                        GenericKind::Value(expected) => {
+                            constant::read((owner, operand), Some(expected), &scope)
+                                .ok()
+                                .filter(|value| value.same(value) == Some(true))
+                                .map(|value| Constraint::Value(a, value, predicate))
+                        }
+                        _ => ty(operand).map(|ty| Constraint::Types(a, vec![ty], predicate)),
+                    };
+                    if atom.is_some() {
+                        return atom;
+                    }
+                }
+                (None, None) => {}
+            }
+            used
+        }
     };
-    if matches!(signature.generics[position].kind, GenericKind::Value(_)) {
-        return None;
+    // Fold only closed conditions. A symbolic equality can bind, and
+    // an unresolved float can still be NaN (GEN-3c, UNIT-13).
+    let closed = Scope {
+        parameter: &|_| None,
+        ..scope
+    };
+    match constant::read((owner, used), Some(&Type::Scalar(Scalar::Bool)), &closed) {
+        Ok(ConstantValue::Bool(true)) => return None,
+        Ok(ConstantValue::Bool(false)) => return Some(Constraint::False),
+        _ => {}
     }
-    Some(Constraint::Types(
-        position,
-        vec![concrete(operand)?],
-        predicate,
-    ))
+
+    let span = body.origin(used.at).span;
+    let mut references: std::collections::HashMap<_, _> = walk::references(body, used)
+        .filter_map(|used| {
+            let token = walk::name(body, used)?;
+            let binding = match program.binding_of(owner, used)? {
+                Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                } => {
+                    ConstraintToken::Generic(position(*at)?)
+                }
+                Binding::Declarations { module, declarations } => {
+                    ConstraintToken::Declaration(*module, declarations.clone())
+                }
+                _ => return None,
+            };
+            Some((token.span.start, binding))
+        })
+        .collect();
+    let mut tokens: Vec<_> = body.origins[..body.primary]
+        .iter()
+        .flat_map(|origin| &origin.tokens)
+        .map(|(_, token)| token)
+        .filter(|token| token.span.start >= span.start && token.span.end <= span.end)
+        .collect();
+    tokens.sort_by_key(|token| token.span.start);
+    let written = tokens
+        .into_iter()
+        .map(|token| {
+            references
+                .remove(&token.span.start)
+                .unwrap_or_else(|| ConstraintToken::Text(token.text.to_string()))
+        })
+        .collect();
+    Some(Constraint::Written(written))
 }
 
-/// A member whose identity can be compared before specialization.
-fn concrete_constraint_member(ty: &Type) -> bool {
-    !names_parameter(ty)
-        && !ty.any_part(
-            &|part| matches!(part, Type::Unknown) || dependent_signature_part(part),
-            &|constant| constant.value.key().is_none(),
-        )
+/// Unknown types and unresolved reflected packs cannot prove a mismatch.
+fn comparable_constraint_member(ty: &Type) -> bool {
+    !ty.any_part(
+        &|part| matches!(part, Type::Unknown) || dependent_signature_part(part),
+        &|constant| matches!(constant.value, ConstantValue::Unknown),
+    )
 }
 
 #[cfg(test)]
@@ -572,7 +725,7 @@ mod tests {
     use hgl_diagnostics::Location;
     use hgl_source::{SourceMap, Span};
 
-    use super::concrete_constraint_member;
+    use super::comparable_constraint_member;
     use crate::types::{FunctionType, ReflectedPack, Scalar, Type};
 
     /// NATIVE-2 does not compare unresolved GEN-17 packs as concrete members.
@@ -586,7 +739,7 @@ mod tests {
             result_admits_none: false,
             reference: false,
         };
-        assert!(concrete_constraint_member(&Type::Function(Box::new(
+        assert!(comparable_constraint_member(&Type::Function(Box::new(
             template.clone()
         ))));
         let file = SourceMap::new().add("part.hgl", "Ps").unwrap();
@@ -596,6 +749,6 @@ mod tests {
             bounds: (0, None),
         });
         let reflected = Type::Tuple(vec![Type::Function(Box::new(template))]);
-        assert!(!concrete_constraint_member(&reflected));
+        assert!(!comparable_constraint_member(&reflected));
     }
 }

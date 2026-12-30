@@ -1436,6 +1436,56 @@ fn native_parts_match_grouped_memberships() {
     );
 }
 
+/// NATIVE-2, GEN-3c: all plain conjuncts matter, regardless of order,
+/// and dependent types and constants are compared in their own domains.
+#[test]
+fn native_parts_match_compound_constraints() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn omitted<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U && U == V\n",
+                "native const fn nested<T, U>(a: T, b: U) -> i64 requires T == list<U> && U == i64\n",
+                "native const fn changed<T, U>(a: T, b: U) -> i64 requires T == list<U> && U == i64\n",
+                "native const fn count<const N: i64>() -> i64 requires N == 1 + 2\n",
+                "native const fn other<const N: i64>() -> i64 requires N == 1 + 2\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 requires any T in types(Ts) { T == str }\n",
+                "operator pick<T, U, V>(a: T, b: U, c: V) -> i64\n",
+                "native impl const fn pick<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U && U == V\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn omitted<A, B, C>(a: A, b: B, c: C) -> i64 {}\n",
+                "native const fn nested<A, B>(a: A, b: B) -> i64 requires (i64 == B && list<B> == A) {}\n",
+                "native const fn changed<A, B>(a: A, b: B) -> i64 requires A == list<B> && B == str {}\n",
+                "native const fn count<const M: i64>() -> i64 requires 3 == M {}\n",
+                "native const fn other<const M: i64>() -> i64 requires M == 4 {}\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 {}\n",
+                "native impl const fn pick<A, B, C>(a: A, b: B, c: C) -> i64 requires C == B && B == A {}\n",
+                "native impl const fn pick<T, U, V>(a: T, b: U, c: V) -> i64 {}\n",
+                "native impl const fn pick<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U && U == V {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
+            "provider.hgl:9:22 name/native.signature NATIVE-2",
+            "provider.hgl:10:22 name/name.duplicate NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// NATIVE-2 compares known callback types. A symbolic size belongs to
 /// the signature that declares it and leaves that comparison deferred.
 #[test]
@@ -1453,7 +1503,7 @@ fn native_parts_defer_symbolic_callback_sizes() {
             "provider.hgl",
             concat!(
                 "module m part provider\n",
-                "native const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64 {}\n",
+                "native const fn apply<const M: i64>(f: const fn(list<i64, M>) -> i64) -> i64 {}\n",
                 "native const fn concrete(f: const fn(list<i64, 3>) -> i64) -> i64 {}\n",
             ),
         ),
