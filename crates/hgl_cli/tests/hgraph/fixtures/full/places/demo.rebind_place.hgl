@@ -129,10 +129,10 @@ fn marked(book: dict<str, i64>, key: str, value: i64) -> dict<str, i64> {
 
 test moving_entry {
     assert eval marked(
-        book: [["a": 1], ["a": 2], _, _, _],
+        book: [{"a": 1}, {"a": 2}, _, _, _],
         key: ["a", _, "b", "b", "a"],
         value: [9, _, _, _, 8],
-    ) == [["a": 9], _, ["a": 2, "b": 9], _, ["a": 8]]
+    ) == [{"a": 9}, _, {"a": 2, "b": 9}, _, {"a": 8}]
 }
 
 # IDX-7, END-4: withdrawing either input releases the extension.
@@ -174,7 +174,7 @@ fn inserted(book: dict<str, Point>, key: str, value: i64) -> i64 {
 }
 
 test nested_entry {
-    assert eval inserted(book: [["old": Point(x: 1, y: 2)]], key: ["new"], value: [7]) == [7]
+    assert eval inserted(book: [{"old": Point(x: 1, y: 2)}], key: ["new"], value: [7]) == [7]
 }
 
 # IDX-7, SET-1: a missing key belongs to the result only while the
@@ -187,10 +187,10 @@ fn written_keys(book: dict<str, Point>, value: i64) -> set<str> {
 
 test membership_follows_the_written_field {
     let point = Point(x: 1, y: 2)
-    assert eval written_keys(book: [["a": point]], value: [_, 7, 0, 8]) ==
-        [["a"], ["a", "b"], ["a"], ["a", "b"]]
-    assert eval written_keys(book: [["b": point]], value: [_, 7, 0]) == [["b"], _, _]
-    assert eval marked(book: [{:}], key: ["b"], value: [_, 7]) == [{:}, ["b": 7]]
+    assert eval written_keys(book: [{"a": point}], value: [_, 7, 0, 8]) ==
+        [{"a",}, {"a", "b"}, {"a",}, {"a", "b"}]
+    assert eval written_keys(book: [{"b": point}], value: [_, 7, 0]) == [{"b",}, _, _]
+    assert eval marked(book: [{:}], key: ["b"], value: [_, 7]) == [{:}, {"b": 7}]
 }
 
 # eval-run: compiler, 11 tests: EXPR-2, GEN-21e and IDX-7 graph wiring and indexed writes

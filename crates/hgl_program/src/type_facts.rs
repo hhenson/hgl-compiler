@@ -847,6 +847,11 @@ impl Type {
                     _ => format!("rolling_window<{}, {maximum_text}>", one(value)),
                 }
             }
+            Type::Atomic(payload) | Type::Nullable(payload)
+                if matches!(**payload, Type::Keyed(..)) =>
+            {
+                self.to_string()
+            }
             Type::Atomic(payload) => {
                 let normalized = Type::atomic((**payload).clone());
                 if &normalized != self {
@@ -913,6 +918,9 @@ impl Type {
                 }
                 Some(size) => format!("list<{},{}>", one(element)?, size.value.key()?),
             },
+            Type::Keyed(inner, parts) => {
+                format!("{} with key {{{}}}", one(inner)?, parts.join(","))
+            }
             Type::Set(element) => format!("set<{}>", one(element)?),
             Type::Dict { key, value } => format!("dict<{},{}>", one(key)?, one(value)?),
             Type::RollingWindow {
