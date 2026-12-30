@@ -455,10 +455,16 @@ fn core_ties_follow_witnesses_and_requirements() {
         test local {\n\
         impl const fn helper(value: i64) -> i64 => value\n\
         assert true\n}\n";
+    let unrelated = b"module bbb\n\
+        operator other<T>(value: T) -> i64\n\
+        test separate {\n\
+        impl const fn other(value: i64) -> i64 => value\n\
+        assert true\n}\n";
     let inputs = ProgramSources {
         files: vec![
             ("core.hgl".into(), core.to_vec()),
             ("aaa.hgl".into(), user.to_vec()),
+            ("bbb.hgl".into(), unrelated.to_vec()),
         ],
         trees: Default::default(),
     };
@@ -472,8 +478,8 @@ fn core_ties_follow_witnesses_and_requirements() {
         values::take_core_searches();
         analyse_store(
             &store,
-            &[&[], &[]],
-            &[false, false],
+            &[&[], &[], &[]],
+            &[false, false, false],
             cache,
             &mut diagnostics,
             true,
@@ -491,7 +497,10 @@ fn core_ties_follow_witnesses_and_requirements() {
     );
     assert!(full.iter().any(|name| name == "amb"));
     assert!(!searched.iter().any(|name| name == "amb"));
-    assert!(searched.iter().any(|name| name == "choose"));
+    // Only aaa's test supplies helper. Both other views reuse core.
+    assert_eq!(full.iter().filter(|name| *name == "choose").count(), 3);
+    let choices = searched.iter().filter(|name| *name == "choose").count();
+    assert_eq!(choices, 1);
     assert!(searched.iter().any(|name| name == "pick"));
     assert!(searched.iter().any(|name| name == "narrow"));
 }
