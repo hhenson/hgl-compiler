@@ -956,20 +956,22 @@ fn struct_fault(
     let binding = MemberBinding::of(read, arguments, widths.as_deref())?;
     let at = (path, depth);
     read.members.iter().find_map(|member| {
-        if !holds_unknown(&member.ty) {
-            return member_fault(program, &binding, member, at, seen);
+        if !holds_unknown(&member.ty)
+            && let Some(fault) = member_fault(program, &binding, member, at, seen)
+        {
+            return Some(fault);
         }
-        // TYPE-4, GEN-10d: a field that its struct leaves unknown is held in
-        // the parent that has its type, as these arguments apply it.
-        let held = |place: &dyn Fn(&Type) -> Type, seen: &mut Vec<Type>| {
-            let deferred = program.deferred_member(read, member, place, DEPTH)?;
-            member_fault(program, &deferred.binding()?, deferred.member, at, seen)
-        };
-        let fault = held(&|ty| program.specialize_member(&binding, ty), seen)?;
-        // One that the parent has as it is written is reported there.
-        held(&Type::clone, &mut Vec::new())
-            .is_none()
-            .then_some(fault)
+        // TYPE-4, GEN-10d: a field that its struct leaves open is held in each
+        // parent that has its type, as these arguments apply it.
+        let deferred = program.deferred_members(&binding, member);
+        deferred.iter().find_map(|deferred| {
+            let fault = member_fault(program, &deferred.applied()?, deferred.member, at, seen)?;
+            // One that the parent has as it is written is reported there.
+            let written = deferred.written().and_then(|written| {
+                member_fault(program, &written, deferred.member, at, &mut Vec::new())
+            });
+            written.is_none().then_some(fault)
+        })
     })
 }
 
@@ -983,18 +985,25 @@ fn member_fault(
     seen: &mut Vec<Type>,
 ) -> Option<Fault> {
     // A pack passed on past the struct's own leaves open what each takes: that
-    // is held once an instance or a call gives its types.
-    let split = binding.split(program);
-    let (map, packs) = if split {
-        (binding.told_singles(program), Vec::new())
+    // is held once an instance or a call gives its types. What the application
+    // tells all the same is held here: a child has it as a plain size, which
+    // names no parameter to hold it by.
+    let map = if binding.split(program) {
+        binding.told_singles(program)
     } else {
-        (binding.singles().to_vec(), binding.pack_places())
+        binding.singles().to_vec()
+    };
+    let told = !binding.leaves_open(program, &member.ty);
+    let packs = if told {
+        binding.pack_places()
+    } else {
+        Vec::new()
     };
     let own: Vec<Location> = (map.iter().map(|(at, _)| *at))
         .chain(packs.iter().copied())
         .collect();
     let place = |ty: &Type| Some(program.specialize_member(binding, ty));
-    let project = (!split).then_some(SizeProjection {
+    let project = told.then_some(SizeProjection {
         packs: &packs,
         place: &place,
     });

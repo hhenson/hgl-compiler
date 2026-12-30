@@ -1091,6 +1091,58 @@ fn a_deferred_size_is_held_apart_from_its_element_and_other_parents() {
     );
 }
 
+/// GEN-10d, GEN-17c, TYPE-10, ERR-9: a size that a parent's application tells
+/// before the pack passed on in it is given is held there, and once.
+#[test]
+fn a_size_told_beside_a_pack_passed_on_is_held_at_the_parent() {
+    let checked = module(concat!(
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 2}\n",
+        "abstract struct S<A, const K: i64, ...Ps> {\n    first: A\n",
+        "    items: list<i64, WIDTHS[K in arg_keys(Ps)]>\n}\n",
+        "struct Child<...Us{1}> : S<...Us, 0, str, bool> { n: i64 = 0 }\n",
+        "fn once(x: Child<i64>) {}\n",
+        "fn again(x: Child<str>) {}\n",
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [found]
+            if found.starts_with("m.hgl:7:") && found.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: two paths to one field can give its
+/// struct's pack other lengths, and each is held, in either order of the
+/// parents and also beside one that tells the field's type.
+#[test]
+fn a_deferred_size_is_held_on_each_path_to_its_field() {
+    for parents in [
+        "Left<...Us, str>, Right<...Us>",
+        "Right<...Us>, Left<...Us, str>",
+        "Told, Right<...Us>",
+        "Right<...Us>, Told",
+    ] {
+        let checked = module(&format!(
+            "const FIRST: i64 = 0\n\
+             const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
+             abstract struct First<A, ...Ps> {{\n    first: A\n    \
+             items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
+             abstract struct Left<...Ls{{2}}> : First<...Ls> {{ }}\n\
+             abstract struct Right<...Rs{{1}}> : First<...Rs> {{ }}\n\
+             abstract struct Told : First<i64, str> {{ }}\n\
+             struct Both<...Us{{1}}> : {parents} {{ n: i64 = 0 }}\n\
+             fn bad(x: Both<i64>) {{}}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:11 type/list.size TYPE-10"],
+            "{parents}: {}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-10d, GEN-17c, TYPE-10: a constant behind a pack of an exact width is the
 /// parameter's that stands there, so a size that asks for it is told.
 #[test]
