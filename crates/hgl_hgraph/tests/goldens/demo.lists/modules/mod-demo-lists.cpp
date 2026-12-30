@@ -1196,12 +1196,14 @@ void published_whole_and_by_delta_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1242,12 +1244,14 @@ void fixed_list_children_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 3>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 3>>(now_, ::std::move(whole_));
             }
@@ -1387,12 +1391,14 @@ void children_named_in_a_hook_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 3>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 3>>(now_, ::std::move(whole_));
             }
@@ -1470,12 +1476,14 @@ void tuple_positions_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 2>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 2>>(now_, ::std::move(whole_));
             }
@@ -1505,12 +1513,14 @@ void a_list_input_replays_its_cells_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1574,12 +1584,14 @@ void a_list_of_lists_is_replayed_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hglrt::list<::hgraph::Int>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hglrt::list<::hgraph::Int>>>(now_, ::std::move(whole_));
             }
