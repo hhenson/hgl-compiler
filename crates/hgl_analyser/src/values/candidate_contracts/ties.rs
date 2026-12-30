@@ -139,6 +139,21 @@ fn candidate_visible(
 #[derive(Default)]
 pub(crate) struct CoreTies {
     dependents: BTreeMap<usize, BTreeSet<usize>>,
+    named_witnesses: BTreeSet<usize>,
+}
+
+/// GEN-6h: the pinned schedule and convert requirements only test
+/// membership in written sets. The bundle proof checks that resolving
+/// these sets never falls back to enumerating the program's named types.
+fn only_set_bounds(condition: &SourceUse) -> bool {
+    let term = condition.condition_term();
+    match term.predicate() {
+        Some(Predicate::And) => term.parts().all(|part| only_set_bounds(&part)),
+        Some(Predicate::Membership) => term
+            .predicate_pair()
+            .is_some_and(|(_, domain)| domain.constraint_set()),
+        _ => false,
+    }
 }
 
 impl CoreTies {
@@ -157,6 +172,10 @@ impl CoreTies {
             let Some(condition) = item.written_condition(program) else {
                 continue;
             };
+            // Only public requirements reach public_requirement_holds.
+            if item.kind == DeclarationKind::Operator && !only_set_bounds(&condition) {
+                cache.named_witnesses.insert(index);
+            }
             // Include negated and alternative conditions.
             for node in condition.operations() {
                 if let Some(required) = named_operator(program, &node) {
@@ -174,7 +193,7 @@ impl CoreTies {
     /// GEN-6h: prove the empty answer before warning suppression. A new
     /// tie in the pinned bundle must identify both declarations.
     #[cfg(test)]
-    pub(crate) fn assert_no_ties(program: &Program, diagnostics: &Diagnostics) {
+    pub(crate) fn assert_no_ties(&self, program: &Program, diagnostics: &Diagnostics) {
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
         let unit = &program.modules[0];
         let mut searched = 0;
@@ -184,6 +203,7 @@ impl CoreTies {
             };
             searched += 1;
             let mut pairs = Ties::new();
+            NAMED_LOOKUP.set(false);
             search.run(None, &mut pairs);
             for ((_, left), others) in pairs {
                 if let Some(&(_, right)) = others.first() {
@@ -198,6 +218,11 @@ impl CoreTies {
                     panic!("core candidates of {name} tie at {first} and {second}");
                 }
             }
+            assert!(
+                !NAMED_LOOKUP.get() || self.named_witnesses.contains(&key.1),
+                "core operator {} consulted visible named types",
+                unit.declarations[key.1].name
+            );
         }
         assert!(searched > 0);
     }
@@ -270,7 +295,7 @@ pub(super) fn check(
             continue;
         };
         let operator = &program.modules[module].declarations[declaration];
-        let embedded = cache.is_some() && Some(module) == core;
+        let embedded = cache.filter(|_| Some(module) == core);
         let mut ties = Ties::new();
         for &(scope, ref uses, ref affected) in &views {
             if let (Some(test), Some(uses)) = (scope, uses)
@@ -280,11 +305,10 @@ pub(super) fn check(
                 continue;
             }
             // embedded_core_has_no_ties proves the GEN-6h answer for
-            // unchanged views. Only a public requirement can reach
-            // visible_named_types through public_requirement_holds.
-            if embedded
+            // unchanged views, including the named witness dependencies.
+            if let Some(bundle) = embedded
                 && !affected.contains(&declaration)
-                && (operator.requirement(program).is_none()
+                && (!bundle.named_witnesses.contains(&declaration)
                     || !extra_named_types(program, search.operator, scope))
             {
                 continue;
@@ -488,6 +512,7 @@ fn pair_tied(ties: &Ties, left: (usize, usize), right: (usize, usize)) -> bool {
 #[cfg(test)]
 thread_local! {
     static SEARCHES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NAMED_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -2093,6 +2118,8 @@ impl<'a> DomainContext<'a> {
     }
 
     fn visible_named_types(&self, want: Option<NamedKind>) -> Vec<Argument> {
+        #[cfg(test)]
+        NAMED_LOOKUP.set(true);
         let mut results = Vec::new();
         let mut push_type = |ty: Type| {
             let arg = Argument::Type(ty);

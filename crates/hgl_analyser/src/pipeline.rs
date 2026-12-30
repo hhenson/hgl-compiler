@@ -383,8 +383,32 @@ fn embedded_core_has_no_ties() {
     let (mut program, _) = resolve_store(&store, &omitted, &[], None, &mut diagnostics);
     assert_eq!(program.modules.len(), 1);
     assert_eq!(program.core(), Some(0));
+    let dependencies = values::CoreTies::build(&program);
     prepare_signatures(&mut program, &mut diagnostics, false);
-    values::CoreTies::assert_no_ties(&program, &diagnostics);
+    dependencies.assert_no_ties(&program, &diagnostics);
+}
+
+/// GEN-6h, UNIT-11: an unrelated enum cannot extend the written sets
+/// in the public requirements of schedule or convert.
+#[test]
+fn unrelated_enum_preserves_core_set_bounds() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let text = b"module m\nenum Side { buy, sell }\n";
+    let inputs = ProgramSources {
+        files: vec![("m.hgl".into(), text.to_vec())],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    values::take_core_searches();
+    let mut diagnostics = Diagnostics::new();
+    analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+    let searched = values::take_core_searches();
+    assert!(!searched.iter().any(|name| name == "schedule"));
+    assert!(!searched.iter().any(|name| name == "convert"));
 }
 
 /// UNIT-11, TST-13: exercise the process cache itself. Output equality
@@ -434,7 +458,9 @@ fn resolved_core_requires_all_unchanged_inputs() {
         "one-function analysis cold {cold:?}, warm {warm:?}, fresh semantics {:?}",
         start.elapsed()
     );
-    assert!(!values::take_core_searches().is_empty());
+    let searched = values::take_core_searches();
+    assert!(searched.iter().any(|name| name == "schedule"));
+    assert!(searched.iter().any(|name| name == "convert"));
     assert_eq!(second.modules[index].scope, fresh.modules[index].scope);
     drop(second);
     drop(fresh);
