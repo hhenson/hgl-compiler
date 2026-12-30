@@ -2705,7 +2705,8 @@ fn each_selected_member_of_a_tuple_key_is_checked() {
         "m.hgl",
         r#"module m
 struct Pick<...Ts, const k: i64, const n: i64> { value: Ts[k] }
-struct Free<...Ts, U, const k: i64> { value: Ts[k] }
+struct Free<...Ts, U, const k: i64> { value: Ts[k]
+    other: list<U> }
 struct Held<T> { value: T }
 struct Nested<...Ts, const k: i64> { value: Ts[k] }
 struct Through<const k: i64> { inner: Nested<Pick<i64, f64, k, 7>, str, 0> }

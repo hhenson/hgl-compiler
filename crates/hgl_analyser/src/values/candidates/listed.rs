@@ -3,6 +3,7 @@
 //! asked for (GEN-5c, GEN-1a). Part of [`super`].
 
 use super::*;
+use crate::values::unification::key_mentions;
 
 impl<'a> Typer<'a> {
     /// The requested outputs to try a candidate with, in order. GEN-5c,
@@ -263,4 +264,26 @@ pub(super) fn bind_listed<'t>(
         infer(result, listed, &signature.generics, found);
     }
     Some((open?, listed))
+}
+
+/// GEN-2b.8: the parameters in `found`, before an argument is read, whose key
+/// takes no parts from one: all where the call writes a type, and otherwise
+/// those that the result has in a key.
+pub(super) fn fixed_key_parameters(
+    program: &Program,
+    signature: &Signature,
+    wanted: &Wanted,
+    found: &[Option<Argument>],
+) -> Vec<Location> {
+    let mut said = wanted.said.into_iter().flatten().flatten();
+    let written = wanted.explicit_result || said.any(|said| matches!(said, Argument::Type(_)));
+    let in_result = |at: Location| {
+        let result = signature.result.as_ref();
+        result.is_some_and(|result| key_mentions(program, result, at))
+    };
+    let known = signature.generics.iter().zip(found);
+    known
+        .filter(|(generic, known)| known.is_some() && (written || in_result(generic.at)))
+        .map(|(generic, _)| generic.at)
+        .collect()
 }

@@ -138,8 +138,7 @@ use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, infer, infer_key_parts, infer_whole_packs, key_mentions, result_match,
-    type_pack,
+    bare_parameter, infer, infer_key_parts, infer_whole_packs, result_match, type_pack,
 };
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -4989,7 +4988,7 @@ fn candidate_bindings(
             infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
         });
     let program = typer.env.program;
-    let fixed = fixed_key_parameters(program, signature, wanted, &found);
+    let fixed = listed::fixed_key_parameters(program, signature, wanted, &found);
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
@@ -5301,28 +5300,6 @@ fn candidate_bindings(
         type_packs,
         provisional_result.is_some() && !solved_result,
     ))
-}
-
-/// GEN-2b.8: the parameters in `found`, before an argument is read, whose key
-/// takes no parts from one: all where the call writes a type, and otherwise
-/// those that the result has in a key.
-fn fixed_key_parameters(
-    program: &Program,
-    signature: &Signature,
-    wanted: &Wanted,
-    found: &[Option<Argument>],
-) -> Vec<Location> {
-    let mut said = wanted.said.into_iter().flatten().flatten();
-    let written = wanted.explicit_result || said.any(|said| matches!(said, Argument::Type(_)));
-    let in_result = |at: Location| {
-        let result = signature.result.as_ref();
-        result.is_some_and(|result| key_mentions(program, result, at))
-    };
-    let known = signature.generics.iter().zip(found);
-    known
-        .filter(|(generic, known)| known.is_some() && (written || in_result(generic.at)))
-        .map(|(generic, _)| generic.at)
-        .collect()
 }
 
 /// ERR-12 and ERR-15: a result of a nullable value can supply the
