@@ -1539,6 +1539,43 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
     );
 }
 
+/// NATIVE-2, GEN-3c, GEN-10, UNIT-13: binding equalities preserve
+/// constant identity, and an existential compares known type identities.
+#[test]
+fn native_parts_compare_offers_and_existential_types() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn zero<const N: f64>() -> i64 requires N == 0.0\n",
+                "native const fn nonzero<const N: f64>() -> i64 requires N != 0.0\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == i64 }\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn zero<const N: f64>() -> i64 requires N == -0.0 {}\n",
+                "native const fn nonzero<const N: f64>() -> i64 requires N != -0.0 {}\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == str } {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// NATIVE-2, UNIT-10: equal header text does not establish candidate
 /// identity when a deferred constraint refers to different declarations.
 #[test]

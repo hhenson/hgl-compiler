@@ -192,9 +192,9 @@ fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
     let (left, right) = body.predicate_pair()?;
     let left = left.ungrouped();
     let right = right.ungrouped();
-    if left.bare_name() == Some(bound) && right.is_name() {
+    if left.bare_name() == Some(bound) && (right.is_name() || right.named_type()) {
         Some(right.used)
-    } else if right.bare_name() == Some(bound) && left.is_name() {
+    } else if right.bare_name() == Some(bound) && (left.is_name() || left.named_type()) {
         Some(left.used)
     } else {
         None

@@ -514,8 +514,13 @@ enum Constraint<'a> {
     False,
     Pair(usize, usize, bool),
     Types(usize, Vec<&'a Type>, Predicate),
-    Value(usize, Box<Typed>, Predicate),
+    Value(usize, Box<ValueConstraint>, Predicate),
     Written(Shape, Vec<ConstraintToken>),
+}
+
+struct ValueConstraint {
+    tested: Typed,
+    offered: Option<ConstantValue>,
 }
 
 /// The relation and its directly named generic slots, when available.
@@ -531,6 +536,7 @@ enum ConstraintToken {
     Generic(usize),
     Declaration(usize, Vec<usize>),
     Nominal(usize, usize),
+    TypeIdentity(String),
 }
 
 impl Constraint<'_> {
@@ -543,13 +549,10 @@ impl Constraint<'_> {
                 if a != b || op != repeated {
                     return Some(false);
                 }
-                if !constant::box_contents_agree(value, other)? {
+                if !constant::box_contents_agree(&value.tested, &other.tested)? {
                     return Some(false);
                 }
-                let value = &value.value;
-                // UNIT-13: the test treats signed zeros alike, and
-                // two spellings of NaN yield the same test.
-                let other = other.value.substituted(&|at| {
+                let rename = |at| {
                     map.iter()
                         .find_map(|&(parameter, argument)| match argument {
                             Argument::Constant(constant) if parameter == at => {
@@ -557,8 +560,20 @@ impl Constraint<'_> {
                             }
                             _ => None,
                         })
-                });
-                if value.key().is_some() && other.key().is_some() {
+                };
+                // GEN-3c: two tests can admit the same explicit values
+                // yet offer different bindings, such as opposite zeros.
+                let offers_match = match (&value.offered, &other.offered) {
+                    (Some(value), Some(other)) => value.same(&other.substituted(&rename)),
+                    (None, None) => Some(true),
+                    _ => None,
+                };
+                if offers_match == Some(false) {
+                    return Some(false);
+                }
+                let value = &value.tested.value;
+                let other = other.tested.value.substituted(&rename);
+                let test_matches = if value.key().is_some() && other.key().is_some() {
                     if value.same(&other) == Some(true) {
                         Some(true)
                     } else {
@@ -569,6 +584,11 @@ impl Constraint<'_> {
                     }
                 } else {
                     (value.same(&other) == Some(true)).then_some(true)
+                };
+                match (test_matches, offers_match) {
+                    (Some(false), _) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
                 }
             }
             (Types(a, types, op), Types(b, other, repeated)) => {
@@ -585,7 +605,7 @@ impl Constraint<'_> {
                 if !left.is_empty() && left == right {
                     Some(true)
                 } else {
-                    different_declarations(left, right).then_some(false)
+                    different_existential_types(left, right).then_some(false)
                 }
             }
             (Written(shape, _), atom) | (atom, Written(shape, _)) if atom.has_shape(shape) => None,
@@ -604,15 +624,17 @@ impl Constraint<'_> {
     }
 }
 
-/// UNIT-10: identical existential type tests can name distinct nominal
-/// types through their files' imports.
-fn different_declarations(left: &[ConstraintToken], right: &[ConstraintToken]) -> bool {
+/// GEN-10: otherwise identical existential tests can ask for distinct types.
+fn different_existential_types(left: &[ConstraintToken], right: &[ConstraintToken]) -> bool {
     if left.len() != right.len() {
         return false;
     }
     let mut different = false;
     for (left, right) in left.iter().zip(right) {
         match (left, right) {
+            (ConstraintToken::TypeIdentity(left), ConstraintToken::TypeIdentity(right)) => {
+                different |= left != right;
+            }
             (ConstraintToken::Nominal(a, left), ConstraintToken::Nominal(b, right)) => {
                 different |= (a, left) != (b, right);
             }
@@ -712,10 +734,10 @@ fn constraint<'a>(
                     let atom = match &signature.generics[a].kind {
                         // GEN-3 and UNIT-13: compare the expression's
                         // value without changing the arithmetic it uses.
-                        GenericKind::Value(_) => constant::typed((owner, operand), None, &scope)
-                            .ok()
-                            .filter(|read| read.value.same(&read.value) == Some(true))
-                            .map(|value| Constraint::Value(a, Box::new(value), predicate)),
+                        GenericKind::Value(expected) => {
+                            value_constraint(declaration, operand, expected, equal, &scope)
+                                .map(|value| Constraint::Value(a, Box::new(value), predicate))
+                        }
                         _ => ty(operand).map(|ty| Constraint::Types(a, vec![ty], predicate)),
                     };
                     if atom.is_some() {
@@ -741,6 +763,45 @@ fn constraint<'a>(
     Some(Constraint::Written(shape, written))
 }
 
+/// GEN-3c: the test reads unhinted arithmetic, while a positive
+/// equality evaluates its offer at the receiving generic's type.
+fn value_constraint(
+    declaration: &Declaration,
+    operand: Use,
+    expected: &Type,
+    equal: bool,
+    scope: &Scope,
+) -> Option<ValueConstraint> {
+    let owner = declaration.owner?;
+    let body = scope.program.body_tree.owner(owner);
+    let tested = constant::typed((owner, operand), None, scope).ok()?;
+    tested.value.same(&tested.value).filter(|same| *same)?;
+    let candidate = declaration.kind.candidate().is_some()
+        || matches!(
+            declaration.kind,
+            DeclarationKind::NativeCandidateImplementation(_)
+        );
+    let reads_generic = || {
+        walk::references(body, operand).any(|used| {
+            matches!(
+                scope.program.binding_of(owner, used),
+                Some(Binding::Local {
+                    kind: LocalKind::GenericParameter,
+                    ..
+                })
+            )
+        })
+    };
+    // GEN-6e, GEN-6f: a standalone candidate comparison selects an
+    // implementation without offering a value for an omitted option.
+    let offered = if equal && (!candidate || reads_generic()) {
+        constant::read((owner, operand), Some(expected), scope).ok()
+    } else {
+        None
+    };
+    Some(ValueConstraint { tested, offered })
+}
+
 /// UNIT-10: preserve lexical bindings when comparing deferred constraints.
 fn constraint_tokens(
     program: &Program,
@@ -750,6 +811,11 @@ fn constraint_tokens(
     position: impl Fn(Location) -> Option<usize>,
 ) -> Vec<ConstraintToken> {
     let body = program.body_tree.owner(owner);
+    let known_type = nominal.and_then(|used| {
+        let ty = &program.written_of(owner, used)?.ty;
+        let identity = ty.identity()?;
+        Some((body.origin(used.at).span, identity))
+    });
     let nominal = nominal.and_then(|used| walk::name(body, used));
     let mut references: std::collections::HashMap<_, _> = walk::references(body, used)
         .filter_map(|used| {
@@ -783,14 +849,24 @@ fn constraint_tokens(
             Some((token.span.start, binding))
         })
         .collect();
-    walk::subtree_tokens(body, used)
-        .into_iter()
-        .map(|token| {
+    let mut written = Vec::new();
+    for token in walk::subtree_tokens(body, used) {
+        if let Some((span, identity)) = &known_type
+            && token.span.start >= span.start
+            && token.span.end <= span.end
+        {
+            if token.span.start == span.start {
+                written.push(ConstraintToken::TypeIdentity(identity.clone()));
+            }
+            continue;
+        }
+        written.push(
             references
                 .remove(&token.span.start)
-                .unwrap_or_else(|| ConstraintToken::Text(token.text.to_string()))
-        })
-        .collect()
+                .unwrap_or_else(|| ConstraintToken::Text(token.text.to_string())),
+        );
+    }
+    written
 }
 
 /// Unknown types and unresolved reflected packs cannot prove a mismatch.
