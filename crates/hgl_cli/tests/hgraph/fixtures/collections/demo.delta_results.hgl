@@ -1,4 +1,5 @@
 module demo.delta_results
+# eval-run: compiler, 3 tests: hgraph must emit matching trace types for delta results and their written expectations (#4386).
 
 fn book_change(book: dict<str, i64>) -> delta<dict<str, i64>> {
     when modified(book) { return delta_value(book) }
