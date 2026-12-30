@@ -560,6 +560,9 @@ fn check_configured(
                         catalogue::is_warning(code),
                         "`{code}` is a row of the warning catalogue"
                     );
+                } else if matches!(diagnostic.code, hgl_diagnostics::Code::Listed(_)) {
+                    // FN-20: the code of an `expect` line needs no row.
+                    assert_eq!(diagnostic.category, hgl_diagnostics::Category::Constraint);
                 } else {
                     assert!(
                         catalogue::contains(diagnostic.category, code),

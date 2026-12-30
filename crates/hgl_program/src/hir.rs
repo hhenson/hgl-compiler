@@ -776,6 +776,19 @@ pub enum LabelValue {
 }
 
 impl LabelValue {
+    /// The label that the known value `value` matches (CTRL-6); `None` for a
+    /// value no label can have.
+    pub fn of(value: &Expr) -> Option<LabelValue> {
+        match &value.kind {
+            ExprKind::Literal(Value::Int(value)) => Some(LabelValue::Int(*value)),
+            ExprKind::Literal(Value::Bool(value)) => Some(LabelValue::Bool(*value)),
+            ExprKind::Literal(Value::Str(value)) => Some(LabelValue::Str(value.clone())),
+            ExprKind::Literal(Value::Float(value)) => LabelValue::float(*value),
+            ExprKind::EnumMember { member, .. } => Some(LabelValue::Member(*member)),
+            _ => None,
+        }
+    }
+
     /// The value of the float `value`; `None` for a NaN, which is equal
     /// to nothing, itself among them (NUM-5).
     pub fn float(value: f64) -> Option<LabelValue> {
@@ -785,6 +798,21 @@ impl LabelValue {
         let one_zero = if value == 0.0 { 0.0 } else { value };
         Some(LabelValue::Float(one_zero.to_bits()))
     }
+}
+
+/// CTRL-6: which of `cases` the known value `selector` selects, "compared by
+/// resolved value": the position of the first whose label it equals, or
+/// `Some(None)` where it equals none, which `default` takes. `None` where that
+/// is not known here: the selector is no value a label can have, a NaN among
+/// them (NUM-5), or a label before the one selected is not resolved.
+pub fn selected_case(selector: &Expr, cases: &[Case]) -> Option<Option<usize>> {
+    let value = LabelValue::of(selector)?;
+    for (position, case) in cases.iter().enumerate() {
+        if *case.value.as_ref()? == value {
+            return Some(Some(position));
+        }
+    }
+    Some(None)
 }
 
 /// One expression, with its type.
