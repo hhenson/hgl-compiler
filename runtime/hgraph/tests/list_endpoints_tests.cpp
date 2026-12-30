@@ -1270,4 +1270,36 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     CHECK(dropped_keys_seen == std::vector<bool>{true});
 }
 
+struct RestoreNonemptyRow {
+    static constexpr auto name = "test::restore_nonempty_row";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<GrowingRows> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, list<list<i64>>{{7}, {9}});
+            return;
+        }
+        hglrt::publish(out, list<list<i64>>{});
+        hglrt::publish(out, list<list<i64>>{{7}});
+        CHECK(hglrt::checked_whole(out) == list<list<i64>>{{7}});
+        CHECK(hglrt::fn_last_modified(out[0]) == start);
+    }
+};
+
+TEST_CASE("regrowing a non-empty row with its original value is quiet (TIME-7, END-5)") {
+    using Delta = hglrt::endpoint_read<GrowingRows>::delta_type;
+    auto& changes = ObserveChanges<GrowingRows>::changes;
+    changes.clear();
+    list_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto rows = hgraph::wire<RestoreNonemptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        hgraph::wire<ObserveChanges<GrowingRows>>(wiring, rows);
+        hgraph::wire<ReadingsSeen>(wiring, hglrt::element_port(rows, 0));
+    });
+    REQUIRE(changes.size() == 2);
+    CHECK(changes.back() == Delta{.removed = {1}, .size_modified = 1});
+    REQUIRE(list_seen.size() == 1);
+    CHECK(list_seen.front().at == start);
+    CHECK(list_seen.front().valid);
+}
+
 } // namespace
