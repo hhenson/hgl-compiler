@@ -1214,7 +1214,6 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
 #[test]
 fn hook_value_recognises_a_placed_null() {
     use crate::code::{Constant, ValueKind as K};
-    use hgl_analyser::hir::Value as Literal;
 
     let source = "module m
 fn differs<const k: i64?>(x: i64?) -> bool { when { return x != k } }
@@ -1230,7 +1229,7 @@ fn get_limit(x: i64) -> i64? => limit<null>(x)
     let mut limit = checked_node(source, "limit");
     assert!(matches!(
         hook_value(&mut limit, 0).kind,
-        K::Literal(Constant::Written(Literal::Null))
+        K::Literal(Constant::PlacedNull)
     ));
 }
 

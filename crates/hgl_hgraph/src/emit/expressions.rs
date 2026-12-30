@@ -99,6 +99,15 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written
             }
+            // GEN-8, TYPE-14. A specialized null must select the optional
+            // overload even when its payload is read in an untaken branch.
+            K::Literal(Constant::PlacedNull) => {
+                scope.acted |= value.fails;
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                };
+                format!("{ty}{{::std::nullopt}}")
+            }
             K::Literal(Constant::Written(literal)) => {
                 scope.acted |= value.fails;
                 // GEN-8, TYPE-14: a present generic constant can already
@@ -174,9 +183,7 @@ impl Emitter<'_> {
                 if !self.check_boxed_equality(&of.ty, of.at) {
                     return "0".to_string();
                 }
-                // GEN-8, TYPE-8: a specialized null has the parameter's
-                // nullable type. Template deduction cannot recover it
-                // from std::nullopt alone.
+                // TYPE-8. Template deduction needs a type for a bare null.
                 let mut operand = self.code_value(scope, of);
                 if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
                     let Some(ty) = self.written_type(&of.ty, of.at) else {
@@ -289,7 +296,9 @@ impl Emitter<'_> {
         let name = match test {
             Tested::Null | Tested::Present => {
                 let result = (test == Tested::Null) == equal;
-                if let ValueKind::Literal(Constant::Written(Value::Null)) = of.kind {
+                if let ValueKind::Literal(Constant::Written(Value::Null) | Constant::PlacedNull) =
+                    of.kind
+                {
                     return result.to_string();
                 }
                 let tested = match &of.kind {

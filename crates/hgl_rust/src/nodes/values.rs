@@ -111,6 +111,7 @@ impl Writer<'_> {
         let intrinsic = Repr::of(&value.ty);
         let repr = intrinsic.or(expected);
         let rust = match &value.kind {
+            K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
                 let written = self.literal(literal, repr, at);
                 // GEN-8, TYPE-14. The literal already carries its optional place.
