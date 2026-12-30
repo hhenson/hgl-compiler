@@ -204,7 +204,7 @@ impl Typer<'_> {
 
     /// A type equality may supply a value and vice versa. Close both before
     /// choosing a witness and after each offer (GEN-3c).
-    fn close_equalities(
+    pub(super) fn close_equalities(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
@@ -286,9 +286,11 @@ impl Typer<'_> {
             self.close_equalities(declaration, generics, packs, held, state);
         };
         close(found);
-        if !generics.iter().zip(&*found).any(|(generic, value)| {
-            !matches!(generic.kind, GenericKind::Pack { .. }) && value.is_none()
-        }) {
+        if !found
+            .iter()
+            .enumerate()
+            .any(|(i, value)| value.is_none() && !packs.iter().any(|pack| pack.parameter == i))
+        {
             return false;
         }
         let target = std::cell::LazyCell::new(|| super::declaration_index(program, declaration));
@@ -307,7 +309,8 @@ impl Typer<'_> {
         search.settle(&condition, found, &close, &|term, state| {
             let Some(callee) = *target else { return false };
             let holds = |trial: &[Option<Argument>]| {
-                self.condition_holds_for_binding(callee, term, generics, known, trial)
+                let sequences = quantifiers::trial_packs(generics, known, trial);
+                self.condition_holds_for_binding(callee, term, generics, &sequences, trial)
             };
             match holds(state) {
                 Some(verdict) => !verdict,

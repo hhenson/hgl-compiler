@@ -3,10 +3,12 @@
 //! (FN-3, FN-16, TIME-8).
 
 use hgl_analyser::{Injectable, LocalKind};
+use hgl_diagnostics::Diagnostics;
 
-use crate::nodes::{Timer, is_input, is_out, is_reference};
+use crate::code::{Change, StatementKind, Value, ValueKind};
+use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
-use super::{body, program, signature};
+use super::{LIMITS, PASSES, body, declaration, program, signature};
 
 /// FN-3: "a temporal parameter" is an input and a `const` one is not;
 /// FN-16: a `ref` input is a reference. A parameter is the local at its
@@ -77,4 +79,55 @@ fn a_local_is_an_input_by_its_position_and_out_by_its_kind() {
     let mut renamed = body.locals.clone();
     renamed[plain].name = "out".to_string();
     assert!(!is_out(&renamed, plain));
+}
+
+/// EXPR-7, TYPE-11: an element of a window's held list, and of an ordinary one,
+/// has its list and its index beside the typed read. EXPR-2: a key written
+/// first is evaluated first, one that is not constant in a block around the
+/// read. TIME-1: a child of a temporal list has no plan.
+#[test]
+fn an_element_of_a_held_list_has_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn window(w: rolling_window<i64, 2>, i: i64) -> i64 { when { return w[i] } }
+fn keyed(w: rolling_window<i64, 2>, i: i64) -> i64 {
+    when { return getitem_(key: i, container: w) }
+}
+fn first(w: rolling_window<i64, 2>) -> i64 {
+    when { return getitem_(key: 0, container: w) }
+}
+fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let returned = |name: &str| -> &Value {
+        let id = (module, declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        match &handlers[0].body.code.statements[0].kind {
+            StatementKind::Publish {
+                change: Change::Whole(value),
+                ..
+            } => value,
+            other => panic!("{other:?}"),
+        }
+    };
+    let element = |value: &Value| {
+        assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
+        let element = value.element.as_ref().unwrap();
+        assert_eq!(element.list.local(), Some(0));
+        (element.index.local(), element.index_first)
+    };
+    assert_eq!(element(returned("window")), (Some(1), false));
+    assert_eq!(element(returned("first")), (None, true));
+    let ValueKind::Do(block, Some(read), _) = &returned("keyed").kind else {
+        panic!("a block that binds the key");
+    };
+    let StatementKind::Let { local, value, .. } = &block.statements[0].kind else {
+        panic!("the key bound first");
+    };
+    assert_eq!(value.local(), Some(1));
+    assert_eq!(element(read).0, Some(*local));
+    assert!(returned("child").element.is_none());
 }

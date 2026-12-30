@@ -441,6 +441,8 @@ impl Given {
 /// included, and the helper is not invoked." The input of a lifted call's node
 /// that says so of an argument it takes whole, and the test of it in `eval`.
 pub(super) struct HeldBack {
+    /// The name of the input in `eval`.
+    pub(super) name: String,
     /// The parameter of `eval`.
     pub(super) parameter: String,
     /// The connection wired to it.
@@ -482,6 +484,7 @@ impl HeldBack {
             port: format!("::{lib}::{native}({WIRING}, {port}, {at})"),
             admission: format!("{indent}if ({name}.valid() && {held}) return;\n"),
             read,
+            name,
         }
     }
 }

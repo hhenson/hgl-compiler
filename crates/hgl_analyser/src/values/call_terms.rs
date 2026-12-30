@@ -66,6 +66,7 @@ impl Wanted<'_> {
 }
 
 /// A callback must have the template's actual types before ranking (FN-17).
+#[derive(Clone, Copy)]
 pub(super) struct CallbackRequest<'w> {
     /// The operator's compile-time options taken by a candidate that uses them.
     pub(super) values: &'w [CallbackOption<'w>],

@@ -485,6 +485,23 @@ const fn bin_edges<const Edges: i64, const Bins: i64>(
 ) -> list<f64, Bins + 1> requires Edges == Bins + 1 => edges
 ```
 
+The equality in `opening_totals` gives the type of one reading, which no
+argument states by itself. The operator alone states it, and its
+candidate takes `Reading` from there ([GEN-3c][generics]):
+
+```hgl
+/** No running totals yet, for readings that come in pairs. */
+operator opening_totals<Pair, Reading>(pair: Pair) -> list<Reading>
+    requires Pair == list<Reading, 2>
+impl const fn opening_totals<Pair, Reading>(pair: Pair) -> list<Reading> => []
+
+test a_pair_fixes_the_type_of_its_totals {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let totals = opening_totals(pair)
+    assert batch_total(totals) == 0.0
+}
+```
+
 `batch_total` sums the readings in order ([CTRL-12][control]). The
 list written in the first call selects the `list<f64>` candidate.
 The `list<f64>?` candidate would widen it ([GEN-5][generics]).

@@ -33,6 +33,9 @@ hgraph: partial
   child reads use the value's temporal family.
 - A guarded child below a list, fixed or growing, an input or a field, follows its fields and
   positions to its own endpoint. A part of an atomic, a window or a nullable reads that value.
+- So does a guarded child below a dictionary's entry at a key known when compiled,
+  `book["a"].bid`, and an entry of a dictionary that is a field, `desk.quotes["a"]` (#2920):
+  parts of the entry and other entries with no value do not fail it.
 - An admitted read of an optional child that is not valid gives null: a field, a constant tuple
   or list position, at any depth, written there or through an inferred `let` (TIME-9, ERR-14,
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
@@ -121,7 +124,7 @@ hgraph: partial
   passive publication is no wake, and the condition could fail (END-5, #2852).
   The check still applies when one part keeps a struct, tuple or fixed list
   valid while another vacant part changes size (END-7, #2917).
-  END-5 has the wakes of nested parts (#4407, #4469).
+  END-5 and END-7 have the wakes of nested parts (#4407, #4469, #4518).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no
@@ -332,7 +335,8 @@ hgl-rust: partial
 
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A window exposes the latest arrival during the cycle, including a null.
-  Window publication and pass-through emission remain open.
+  A generated node publishes an arrival to its window result (#4507). Reads of that
+  result remain open.
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.

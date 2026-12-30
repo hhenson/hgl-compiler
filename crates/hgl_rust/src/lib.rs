@@ -15,8 +15,9 @@
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
-//!   written in `nodes::format`.
+//!   written in `nodes::format`, and a read of a list or a window in `nodes::lists`.
 //! - `program`: which pieces can be written, the crates and the `main`.
+//! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
@@ -33,6 +34,9 @@ pub mod runtime;
 mod structs_tests;
 #[cfg(test)]
 mod tests;
+mod windows;
+#[cfg(test)]
+mod windows_tests;
 
 use std::time::Duration;
 

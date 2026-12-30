@@ -527,12 +527,12 @@ hgraph: partial
 
 analyser: partial
 
-- Size kind and bounds (`rolling_window.size_kind`, `rolling_window.size_bounds`) of sizes read by the one reader (`constant`): literals, generic value parameters, constants of a module and constant expressions of those, a duration and an `i64` multiplied in either order among them; a size of a type other than `i64` or `duration` is of the wrong kind; an omitted minimum is the maximum in identity. A graph local annotation's size read as a live connection has its resolved type's kind, so a runtime `i64` minimum under a duration maximum is rejected (`rolling_window.size_kind`; `values::sizes`), as is a live connection of neither kind, such as a `str` maximum or minimum. Constant size expressions whose operator pairing has no candidate (`duration // i64`, OPS-1) are diagnosed at the declaration (`operator.no_candidate`).
+- Size kind and bounds (`rolling_window.size_kind`, `rolling_window.size_bounds`) of sizes read by the one reader (`constant`): literals, generic value parameters, constants of a module and constant expressions of those, a duration and an `i64` multiplied in either order among them; a size of a type other than `i64` or `duration` is of the wrong kind. A graph local annotation's size read as a live connection has its resolved type's kind, so a runtime `i64` minimum under a duration maximum is rejected (`rolling_window.size_kind`; `values::sizes`), as is a live connection of neither kind, such as a `str` maximum or minimum. Constant size expressions whose operator pairing has no candidate (`duration // i64`, OPS-1) are diagnosed at the declaration (`operator.no_candidate`).
 - A window inside a dictionary passed to a lifted function contributes its list and holds the call back while valid but below its minimum (FN-11, FN-12).
 - `all_valid` takes a window (TIME-9), and a window's value read in a hook, of an input, of `out` or of a child of either, and given to a value function in composition, is a `list<V>` (FN-12, END-9); that list indexed is no child (TIME-9)
 - Read where the place takes a `result<list<V>, error>`, returned, bound or given, it is of that result (`CheckedWindow`, or `CheckedChild` where it is a child known when the program runs), as ERR-14 has it
-- Its delta is the V that arrived (TYPE-16), and of a nullable V `delta<atomic<V>>` (`delta<V>` for a scalar V by TYPE-9, and the atomic's optional delta for a composite V), which its result takes as well (TIME-7). A duration window's delta takes a result or nullable place and rejects a plain place (`payload.unguarded`); a tick-count window's delta can also take a plain place.
-- Core's `removed_value` is read where its place takes a `result<V, error>` (ERR-14); a read whose place is not a `result` is `payload.unguarded` for every window
+- Its delta is the V that arrived (TYPE-16), and of a nullable V `delta<atomic<V>>`, which its result takes as well (TIME-7). A duration window's delta rejects a plain place (`payload.unguarded`); a tick-count window's takes one. END-9 has its other places.
+- END-9 has the places of `removed_value` (ERR-14).
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
@@ -552,7 +552,7 @@ lowering: partial
 hgraph: partial
 
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
-  with their analysed maximum and minimum, and emits their arrivals, reads and
+  with their analysed bounds, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
   A window of a nullable scalar or enum, a list, a fixed list, a set, a dictionary or a
   tuple holds each value whole, as an `atomic<V>` does. A published null is an
@@ -591,9 +591,7 @@ hgraph: partial
   and a struct that holds one, is declined as a temporal value (#1815).
   The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
   Its C++ list type loses the window bounds and the arrival delta (#1831).
-  Sampling a valid window gives no delta even on a coincident arrival.
-  A continuing selection keeps its first ordinary arrival. A join of a
-  `publish` and its feedback follow SVC-52 and SVC-53.
+  A join of a `publish` and its feedback follow SVC-52 and SVC-53.
   The target also declines an omission-optional window field of a temporal
   struct. Endpoint restrictions are under END-9.
 
@@ -602,7 +600,13 @@ hgl-rust: partial
 - Hand-wired count and duration endpoints carry both bounds in the wire
   type. Readers borrow the held list oldest first under `all_valid` and
   read arrivals and departures separately (#3628, #3798). Duration inputs
-  require a stored value type. Window emission remains open.
+  require a stored value type.
+- Writes a window of a scalar, by count or duration, as a node's result and
+  input, with the analysed bounds. A graph passes one on. A node reads the
+  held list whole, by index and by length, and fails with `value.unset_read`
+  below the minimum (#4507).
+- Left: windows of any other type, `CmpResult` among them, in a struct's field, given to a lifted call,
+  as an input or a result of an `eval`, and their arrival and removed value.
 
 ## TYPE-12
 

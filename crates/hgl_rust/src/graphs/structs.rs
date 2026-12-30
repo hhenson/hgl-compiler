@@ -274,7 +274,7 @@ impl Writer<'_> {
             self.carries(held, at);
             return format!("{WIRE}::default()");
         }
-        format!("wiring.replay::<{}>(vec![])", self.scalar(ty, at))
+        format!("wiring.replay::<{}>(vec![])", self.port(ty, at))
     }
 
     /// FN-3: an ordinary value as a connection publishes once, at the start.
