@@ -20,9 +20,10 @@ const fn checked(cost: i64, limit: i64) -> result<i64, error> {
     return ok(limit - cost)
 }
 
-export adaptor office{prices: dict<str, i64>, limit: i64 = 100} serves fee, price, approve {
+export adaptor office{prices: dict<str, i64>, limit: i64 = 100, on_demand: bool = true} serves fee, price, approve {
     fee = 5
-    price = quoted(price.keys, prices)
+    # SVC-23. Only the first branch reads the keys.
+    price = if on_demand { quoted(price.keys, prices) } else { prices }
     approve = map(fn(cost: i64) => checked(cost, limit), approve.requests)
 }
 

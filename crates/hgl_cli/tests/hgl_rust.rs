@@ -180,7 +180,7 @@ fn emit_attributes_an_unbound_service_to_program_rejection() {
 
 /// SVC-39: a run whose cycle is decided during wiring passes admission.
 #[test]
-fn emit_reports_wired_service_timing_as_a_build_error() {
+fn wired_service_timing_passes_lowering_before_target_checks() {
     let demo = Demo::new("wired_timing");
     let source = write(
         &demo.directory,
@@ -209,7 +209,7 @@ test t {
     );
     let said = text(&output.stderr);
     assert!(
-        said.contains("error[build/services.wired_timing]"),
+        !said.contains("error[build/services.wired_timing]"),
         "{said}"
     );
     assert!(said.contains("error[build/target.unsupported]"), "{said}");
@@ -293,7 +293,7 @@ fn the_other_commands_are_declined() {
             format!("hgl: the hgl-rust target does not write what `{command}` makes yet\n")
         );
     }
-    let mut prepare = std::process::Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut prepare = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     prepare
         .args(["prepare", "--target", "hgl-rust"])
         .current_dir(&project);

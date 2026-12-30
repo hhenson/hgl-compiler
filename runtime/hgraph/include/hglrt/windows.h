@@ -398,10 +398,32 @@ class window_samples {
     iterator begin() const { return {this, 0}; }
     iterator end() const { return {this, size_}; }
 
+    /// FN-7, TYPE-11: an owning result takes the selected samples.
+    operator list<V>() const {
+        list<V> values;
+        values.reserve(size_);
+        for (const auto& value : *this) {
+            values.push_back(value);
+        }
+        return values;
+    }
+
   private:
     hgraph::TSWDataView data_;
     std::size_t size_;
 };
+
+/// EXPR-2: an ordinary list may change during the next operand.
+template <class V>
+list<V> list_operand_snapshot(const list<V>& values) {
+    return values;
+}
+
+/// A borrowed input window is stable throughout synchronous value code.
+template <class V>
+const window_samples<V>& list_operand_snapshot(const window_samples<V>& values) {
+    return values;
+}
 
 /// EXPR-7: use the ordinary list bounds and negative index rules.
 template <class V>

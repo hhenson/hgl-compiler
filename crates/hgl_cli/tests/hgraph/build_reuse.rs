@@ -138,7 +138,7 @@ exec "$HGL_TEST_REAL_NINJA" "$@"
     }
 
     fn hgl(&self, arguments: &[&str]) -> Command {
-        self.command(Path::new(env!("CARGO_BIN_EXE_hgl")), arguments)
+        self.command(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"), arguments)
     }
 
     fn calls(&self) -> usize {
@@ -2338,7 +2338,7 @@ fn build_reuse_tracks_test_coverage_and_invalidates_by_content() {
     {
         // Give the same executable machinery a distinct compiler version.
         // Linux permits a patched version string in this disposable ELF.
-        let compiler = Path::new(env!("CARGO_BIN_EXE_hgl"));
+        let compiler = hgl_test_paths::path!("CARGO_BIN_EXE_hgl");
         let other = root.join("other-hgl");
         let mut bytes = fs::read(compiler).unwrap();
         let version = concat!(env!("CARGO_PKG_VERSION"), " (hgraph ").as_bytes();
@@ -2467,7 +2467,7 @@ fn a_stop_while_preparing_exits_without_waiting_for_the_workspace() {
     let lock = File::create(&lock_path).unwrap();
     lock.lock().unwrap();
     let lock_path = lock_path.canonicalize().unwrap();
-    let mut build = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let mut build = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["build", &source, "--out", &argument(&workspace)])
         .env(super::common::PROGRESS, "off")
         .stdout(Stdio::null())
@@ -2832,7 +2832,7 @@ fn application_launches_preserve_both_explicit_inputs() {
         let result = format!("out/{result}");
         let app = write(&root, &result, APP);
         let invoke = |application: &str| {
-            Command::new(env!("CARGO_BIN_EXE_hgl"))
+            Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
                 .current_dir(&root)
                 .env(super::common::PROGRESS, "off")
                 .args(command)
@@ -3050,7 +3050,7 @@ fn packed_objects_match_uncached_builds() {
         let store = tempfile::tempdir().unwrap();
         let build = |label: &str, enabled: bool| {
             let workspace = root.join(format!("{name}-{label}"));
-            let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+            let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
             command
                 .arg("build")
                 .arg(root.join(name))

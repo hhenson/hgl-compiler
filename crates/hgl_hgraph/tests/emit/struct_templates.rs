@@ -2,7 +2,30 @@
 //! works out from a value parameter (TYPE-10); and an instance whose value
 //! parameter is a struct (GEN-2).
 
-use super::{emit, emit_with};
+use super::{emit, emit_with, module};
+
+/// GEN-8, TYPE-14. Even the untaken branch must resolve the overload
+/// for an optional integer when the argument is a constant null.
+#[test]
+fn a_null_parameter_keeps_its_type_at_a_payload_read() {
+    for argument in ["null", "settings.width", "pair[0]", "items[0]"] {
+        let unit = module(&format!(
+            "module m
+struct Settings {{ width: i64? }}
+const settings: Settings = Settings(width: null)
+const pair: tuple<i64?, i64> = (null, 1)
+const items: list<i64?> = [null, 1]
+const fn counted<const n: i64?>() -> i64 => if n != null {{ n }} else {{ 0 }}
+test t {{ assert counted<{argument}>() == 0 }}
+"
+        ));
+        let read = concat!(
+            "::hglrt::require_non_null<::hgraph::Int>(",
+            "::std::optional<::hgraph::Int>{::std::nullopt},"
+        );
+        assert!(unit.contains(read), "{argument}: {unit}");
+    }
+}
 
 /// TYPE-10, GEN-10 (#2459): a size worked out from a struct's own generic
 /// value parameter is a constant expression of its C++ template. One whose

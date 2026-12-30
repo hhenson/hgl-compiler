@@ -100,6 +100,26 @@ Ran journal(bool fed_back, const std::function<void(Wiring&)>& clients) {
     });
 }
 
+TEST_CASE("a chosen feed output decides the feedback on a publish (SVC-53)") {
+    using Events = services::detail::DictionarySchema<TS<i64>>;
+    const auto selected = [](bool depends) {
+        return ran([=](Wiring& wiring) {
+            const auto events = services::open_wired_publish<TS<i64>>(wiring, audit, false);
+            services::open_feed<Events>("test::posted");
+            services::begin_adaptor({audit, "test::posted"});
+            hgraph::wire<Journal>(wiring, events);
+            services::serve_feed(wiring, "test::posted", depends ? events : hglrt::never<Events>(wiring));
+            services::end_adaptor(wiring);
+            services::Publish<TS<i64>>{audit}(wiring, replayed(wiring, Dense<i64>{10}));
+            services::check_cycles();
+            services::close(wiring, audit);
+            services::close(wiring, "test::posted");
+        });
+    };
+    CHECK(selected(false) == Ran{{"0: holds 1:10, delta 1:10"}, 1});
+    CHECK(selected(true) == Ran{{"0: holds, delta", "1: holds 1:10, delta 1:10"}, 2});
+}
+
 TEST_CASE("a join, a tick and a removal reach the adaptor at once, or a step later (SVC-53, CSVC-46, CSVC-44)") {
     // SVC-53's `journal`: A is in the run's graph, and B in a child built in
     // the second cycle and removed in the fourth.

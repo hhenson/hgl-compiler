@@ -47,14 +47,20 @@ bool holds_value(const hgraph::TSOutputView& part) {
 
 /// Record before the first write, including a shrink. Regrowth reuses the
 /// index and must not replace its initial validity (TIME-7, END-5).
-void remember_position(const hgraph::TSOutputView& storage, std::size_t index) {
+void remember_position(const hgraph::TSOutputView& storage, std::size_t index, bool dropped = false) {
     const auto kind = storage.schema()->element_ts()->kind;
     if (kind != hgraph::TSTypeKind::TSL && kind != hgraph::TSTypeKind::TSB) {
         return;
     }
-    auto* before = detail::ListGrowth::positions(storage.data_view(), storage.evaluation_time(), true);
-    if (before && !before->contains(index)) {
-        before->emplace(index, holds_value(storage.indexed_child_at(index)));
+    auto* positions = detail::ListGrowth::positions(storage.data_view(), storage.evaluation_time(), true);
+    if (!positions) {
+        return;
+    }
+    if (dropped && (!positions->first_dropped || index < *positions->first_dropped)) {
+        positions->first_dropped = index;
+    }
+    if (!positions->before.contains(index)) {
+        positions->before.emplace(index, holds_value(storage.indexed_child_at(index)));
     }
 }
 
@@ -442,7 +448,8 @@ void detail::withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const 
 }
 
 const detail::PositionValues* detail::position_values(const hgraph::TSDataView& list, datetime now) {
-    return ListGrowth::positions(list, now, false);
+    const auto* positions = ListGrowth::positions(list, now, false);
+    return positions ? &positions->before : nullptr;
 }
 
 bool detail::pending_removal(const hgraph::TSOutputView& child) {
@@ -518,7 +525,7 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     std::shared_ptr<EmptyTail> pending;
     for (std::size_t index = size; index < held; ++index) {
         if (storage.bound() && !storage.forwarding()) {
-            remember_position(storage, index);
+            remember_position(storage, index, true);
         }
         auto child = list.indexed_child_at(index);
         if (defer && child.valid() && is_empty_collection(child)) {
