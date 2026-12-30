@@ -311,7 +311,7 @@ fn check_ordinary_inputs(
                 Ok(window) => window.is_some(),
                 Err(_) => {
                     if reported.insert((input.at, "GEN-13")) {
-                        diagnostics.emit(key_types::storage_limit(input.at));
+                        diagnostics.emit(crate::key_types::storage_limit(input.at));
                     }
                     continue;
                 }

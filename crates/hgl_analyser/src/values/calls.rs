@@ -1690,7 +1690,9 @@ impl<'a> Typer<'a> {
                 })
             };
             if limit_reached {
-                self.results.diagnostics.emit(crate::key_types::storage_limit(at));
+                self.results
+                    .diagnostics
+                    .emit(crate::key_types::storage_limit(at));
                 return;
             }
             if !rejected {
