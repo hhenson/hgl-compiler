@@ -42,6 +42,7 @@ docs: partial
 - Recognized headings, including `Options:`, `Rules:` and `Status:`, in JSON and HTML
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line. A heading starts a root Markdown paragraph, so list items, block quotes and paragraph continuations remain prose
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
+- Repeated `Args:` and `Type Args:` sections keep separate JSON entries and ordered prose. HTML combines their descriptions in one row per parameter (#3483).
 - Fenced Markdown preserves literal text in headings and entries
 - Left: key spelling of Requires, Properties and a struct’s Args
 
@@ -56,7 +57,8 @@ docs: done
 - HTML parameter tables show argument modes and pack marks
 - HTML shows a candidate's implementing module and lists its contribution on that module's page; the full article stays with the owning operator
 - Module contents link to declaration articles; signatures link visible names in their source scope
-- Signature binding sites, initializer locals and iteration patterns stay plain, including both dictionary names and list/pack comprehensions
+- Signature binding sites and their scoped uses stay plain. Initializers, loop domains and references after loops and pack comprehensions can link to outer declarations (UNIT-10, UNIT-12, #3483).
+- A formal that shadows an import alias in a comment leaves the alias available in its own type and the result type. Both pages of an external candidate use the same resolved signature sites (#3483).
 - Missing argument tables precede authored sections while introductory prose and explicit table sections keep their order
 - A declaration's `expect` lines stay in its HTML signature, where `expect` links to nothing, and the JSON model lists them as `expects` (`schemaVersion: 3`, FN-20)
 
@@ -82,6 +84,7 @@ parser: done
 docs: done
 
 - The JSON model carries Markdown text, preserving fenced blocks
+- A fence inside the opening list stays in its list item, including after a blank line. Authored headings remove their section margin for both HTML and JSON examples (#3483).
 - HTML renders CommonMark tables and displays authored HTML as text
 - HTML shows Markdown link and image destinations as text, with navigation on HTTP and HTTPS link labels
 - HTML places section titles and Markdown headings beneath their containing module, part or declaration
@@ -93,6 +96,7 @@ docs: done
 
 - HTML links a code span found in its comment's scope to the named declaration, when present in the site
 - A code span stays plain code when a parameter of the documented declaration hides its name or import qualifier (UNIT-10, UNIT-12).
+- A longer visible module path without the named subject leaves a shorter path available for a field or member link. An FN-4 pair occupies its name and prevents that fallback (#3483).
 - A named test's comment and its declarations' comments link to names in that test's scope, including fields reached through their owner (TST-1, #2302).
 - Declaration links use the declared name, with a suffix for repeated names. Module filenames use the module name, including when the name needs a shorter filename.
 - A code span naming an FN-4 pair links to each visible declaration, including through selective imports and aliases.

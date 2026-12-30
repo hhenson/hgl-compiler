@@ -426,16 +426,8 @@ impl<'a> Site<'a> {
     }
 
     fn signature(&self, declaration: &Declaration<'_>, page: &str) -> String {
-        signatures::render(&declaration.signature, |name| {
-            let context = LinkContext {
-                module: declaration.source.module,
-                at: declaration.source.at,
-            };
-            let targets = links::resolve(self.program, context, name)?;
-            let [target] = targets.as_slice() else {
-                return None;
-            };
-            Some(self.destination(self.targets.get(target)?, page))
+        signatures::render(&declaration.signature, |target| {
+            Some(self.destination(self.targets.get(&target)?, page))
         })
     }
 
@@ -503,8 +495,8 @@ impl<'a> Site<'a> {
             );
         } else {
             let no_links = |_: &str| Vec::new();
-            generic_table(output, &declaration.interface, level + 1, None, no_links);
-            parameter_tables(output, &declaration.interface, level + 1, None, no_links);
+            generic_table(output, &declaration.interface, level + 1, &[], no_links);
+            parameter_tables(output, &declaration.interface, level + 1, &[], no_links);
         }
         for (label, nested) in [
             ("Candidates", &declaration.candidates),
@@ -533,6 +525,8 @@ impl<'a> Site<'a> {
 
         render(output, &comment.summary, level, link);
         let section_level = level + 1;
+        // SDOC-3, SDOC-4: all sections of one kind contribute to the
+        // first table. Each section still supplies its own prose in order.
         let mut wrote_generics = false;
         let mut wrote_parameters = false;
         let has_generics = comment
@@ -551,14 +545,14 @@ impl<'a> Site<'a> {
                 && let Some(interface) = interface
             {
                 if !has_generics && !wrote_generics {
-                    generic_table(output, interface, section_level, None, link);
+                    generic_table(output, interface, section_level, &[], link);
                     wrote_generics = true;
                 }
                 if !has_parameters
                     && !wrote_parameters
                     && section.heading.as_deref() != Some("Type Args:")
                 {
-                    parameter_tables(output, interface, section_level, None, link);
+                    parameter_tables(output, interface, section_level, &[], link);
                     wrote_parameters = true;
                 }
             }
@@ -566,18 +560,32 @@ impl<'a> Site<'a> {
                 (Some("Type Args:"), Some(interface))
                     if section.recognized && !interface.generic_parameters.is_empty() =>
                 {
-                    generic_table(output, interface, section_level, Some(section), link);
-                    render(output, &section.prose, section_level, link);
-                    wrote_generics = true;
+                    if !wrote_generics {
+                        generic_table(output, interface, section_level, &comment.sections, link);
+                        wrote_generics = true;
+                    }
+                    render(
+                        output,
+                        section.prose.as_ref().unwrap_or(&section.text),
+                        section_level,
+                        link,
+                    );
                 }
                 (Some("Args:"), Some(interface))
                     if section.recognized
                         && (!interface.parameters.is_empty()
                             || !interface.configuration_parameters.is_empty()) =>
                 {
-                    parameter_tables(output, interface, section_level, Some(section), link);
-                    render(output, &section.prose, section_level, link);
-                    wrote_parameters = true;
+                    if !wrote_parameters {
+                        parameter_tables(output, interface, section_level, &comment.sections, link);
+                        wrote_parameters = true;
+                    }
+                    render(
+                        output,
+                        section.prose.as_ref().unwrap_or(&section.text),
+                        section_level,
+                        link,
+                    );
                 }
                 _ => {
                     let parent_level = if let Some(heading) = &section.heading {
@@ -594,10 +602,10 @@ impl<'a> Site<'a> {
         }
         if let Some(interface) = interface {
             if !wrote_generics {
-                generic_table(output, interface, section_level, None, link);
+                generic_table(output, interface, section_level, &[], link);
             }
             if !wrote_parameters {
-                parameter_tables(output, interface, section_level, None, link);
+                parameter_tables(output, interface, section_level, &[], link);
             }
         }
     }
@@ -677,7 +685,7 @@ fn generic_table(
     output: &mut Markup,
     interface: &Interface<'_>,
     level: usize,
-    section: Option<&Section>,
+    sections: &[Section],
     link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     table(
@@ -693,7 +701,8 @@ fn generic_table(
             })),
             default: parameter.default.as_deref(),
         }),
-        section,
+        sections,
+        "Type Args:",
         link,
     );
 }
@@ -702,7 +711,7 @@ fn parameter_tables(
     output: &mut Markup,
     interface: &Interface<'_>,
     level: usize,
-    section: Option<&Section>,
+    sections: &[Section],
     link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     for (heading, parameters) in [
@@ -735,7 +744,8 @@ fn parameter_tables(
                     default: parameter.default.as_deref(),
                 }
             }),
-            section,
+            sections,
+            "Args:",
             link,
         );
     }
@@ -746,7 +756,8 @@ fn table<'a>(
     heading: &str,
     level: usize,
     rows: impl ExactSizeIterator<Item = Row<'a>>,
-    section: Option<&Section>,
+    sections: &[Section],
+    section_heading: &str,
     link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     if rows.len() == 0 {
@@ -759,6 +770,10 @@ fn table<'a>(
          <th scope=\"col\">Default</th><th scope=\"col\">Description</th></tr></thead><tbody>"
     )
     .unwrap();
+    let entries = sections
+        .iter()
+        .filter(|section| section.recognized && section.heading.as_deref() == Some(section_heading))
+        .flat_map(|section| &section.entries);
     for row in rows {
         write!(
             output.html,
@@ -774,7 +789,7 @@ fn table<'a>(
             output.html.push('—');
         }
         output.html.push_str("</td><td>");
-        for entry in section.into_iter().flat_map(|section| &section.entries) {
+        for entry in entries.clone() {
             if entry.key == row.name {
                 render(output, &entry.text, level, link);
             }
