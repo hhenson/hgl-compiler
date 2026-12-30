@@ -8,13 +8,13 @@ mod signature;
 use std::collections::HashMap;
 
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
-use hgl_analyser::{Declaration, DeclarationKind, Module, ModuleFile, Program, Test, written};
+use hgl_analyser::{Declaration, DeclarationKind, ModuleFile, Program, Test, written};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
-use crate::probe;
+use crate::{LinkContext, links, probe};
 
-pub(crate) use comment::{CommentDocumentation, Fence, Markdown};
+pub(crate) use comment::{CommentDocumentation, Fence, Markdown, Section};
 pub(crate) use signature::{SignaturePart, WrittenSignature};
 
 /// Whether a view builds the SDOC-4 signature with its reference sites,
@@ -77,13 +77,14 @@ impl ItemDocumentation {
         slice: impl Fn(Span) -> &'a str + Copy,
         is_struct: bool,
         signatures: Signatures,
+        resolve: impl Fn(&str) -> Option<Location>,
     ) -> Self {
         Self {
             signature: match signatures {
                 Signatures::Skip => Vec::new(),
                 Signatures::Project => {
                     probe::projected();
-                    signature::read(item, slice)
+                    signature::read(item, slice, resolve)
                 }
             },
             comment: item
@@ -108,6 +109,7 @@ pub(crate) struct WrittenParameter {
 /// the analysed parameters and members used by the documentation model.
 pub(crate) fn declaration(
     program: &Program,
+    module: &str,
     declaration: &Declaration,
     signatures: Signatures,
 ) -> DeclarationDocumentation {
@@ -133,13 +135,15 @@ pub(crate) fn declaration(
             )
         })
         .collect();
+    let resolve =
+        |at| move |name: &str| links::signature(program, LinkContext { module, at }, name);
     let members = view
         .members
         .into_iter()
         .map(|member| {
             (
                 member.at,
-                ItemDocumentation::read(&member.item, slice, false, signatures),
+                ItemDocumentation::read(&member.item, slice, false, signatures, resolve(member.at)),
             )
         })
         .collect();
@@ -149,6 +153,7 @@ pub(crate) fn declaration(
             slice,
             matches!(declaration.kind, DeclarationKind::Struct),
             signatures,
+            resolve(declaration.at),
         ),
         parameters,
         result: view.result.map(text),
@@ -161,12 +166,27 @@ pub(crate) fn declaration(
 }
 
 /// Gives an authored test's signature and comment (SDOC-4).
-pub(crate) fn test(program: &Program, test: &Test, signatures: Signatures) -> ItemDocumentation {
+pub(crate) fn test(
+    program: &Program,
+    module: &str,
+    test: &Test,
+    signatures: Signatures,
+) -> ItemDocumentation {
     ItemDocumentation::read(
         &signatures.view(program, test).item,
         |span| test.written_slice(program, span).expect("test span"),
         false,
         signatures,
+        |name| {
+            links::signature(
+                program,
+                LinkContext {
+                    module,
+                    at: test.at,
+                },
+                name,
+            )
+        },
     )
 }
 
@@ -177,35 +197,28 @@ fn file_comment(program: &Program, part: &ModuleFile, span: Span) -> CommentDocu
     comment::read(text, span.start, false)
 }
 
-/// Gives the module or application header location and attached comment (SDOC-4).
+/// Reads the part and its ERR-16 comments from one SDOC-4 file view.
 pub(crate) fn module_file(
     program: &Program,
     part: &ModuleFile,
+    private: bool,
+    codes: &mut HashMap<Location, CommentDocumentation>,
 ) -> (Location, Option<CommentDocumentation>) {
+    probe::file_read();
     let view = part.written(program);
+    if private {
+        for code in view.error_codes {
+            if let Some(span) = code.comment {
+                codes.insert(code.at, file_comment(program, part, span));
+            }
+        }
+    }
     (
         view.path,
         view.comment.map(|span| file_comment(program, part, span)),
     )
 }
 
-/// Gives each declared error code's attached documentation comment (SDOC-1, ERR-16).
-pub(crate) fn error_codes(
-    program: &Program,
-    module: &Module,
-) -> HashMap<Location, CommentDocumentation> {
-    let Some(first) = module.error_codes.first() else {
-        return HashMap::new();
-    };
-    let part = &module.files[first.file];
-    part.written(program)
-        .error_codes
-        .into_iter()
-        .filter_map(|code| Some((code.at, file_comment(program, part, code.comment?))))
-        .collect()
-}
-
-/// Normalize LEX-15 line breaks without changing other trivia.
 fn line_endings(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
