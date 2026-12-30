@@ -1381,7 +1381,8 @@ fn store_entry_root<'a>(
     remaining: &mut usize,
 ) -> Option<(&'a Expr, Option<Declaration>)> {
     let mut owner = None;
-    for _ in 0..INPUT_DEPTH {
+    // A chain of names is of any length the remaining steps allow (UNIT-13).
+    loop {
         let ExprKind::Constant {
             module,
             declaration,
@@ -1399,29 +1400,14 @@ fn store_entry_root<'a>(
             .as_ref()?
             .value;
     }
-    None
 }
 
-/// TIME-12 follows the calls an instance makes, not all candidates of the
-/// operator it names. Keys stay symbolic here: this graph specializes types
-/// and forwarding shapes, never the values a recursive key can reach.
-fn resolved_store_changes(
+/// The declarations that can reach each declaration by one call, candidate
+/// or selection (TIME-12).
+fn declaration_callers(
     program: &Program,
     legacy: &StoreCalls,
-    conservative: &ChangingSlots,
-    observed: &HashSet<Slot>,
-    dependents: &StoreUses<Declaration>,
-) -> Option<ChangingSlots> {
-    let store = program.capability_type("global_state")?;
-    let borrows_store = |signature: &Signature| {
-        signature
-            .parameters
-            .iter()
-            .any(|parameter| parameter.ty == store)
-    };
-    // Reverse declaration edges find only entries that can reach this cycle.
-    // An unread, unrelated graph (for example a Core map example) must not
-    // discard a proof about the store key of another component.
+) -> HashMap<Declaration, Vec<Declaration>> {
     let mut incoming: HashMap<Declaration, Vec<Declaration>> = HashMap::new();
     for &(caller, called) in &legacy.edges {
         incoming.entry(called).or_default().push(caller);
@@ -1454,6 +1440,30 @@ fn resolved_store_changes(
             }
         }
     }
+    incoming
+}
+
+/// TIME-12 follows the calls an instance makes, not all candidates of the
+/// operator it names. Keys stay symbolic here: this graph specializes types
+/// and forwarding shapes, never the values a recursive key can reach.
+fn resolved_store_changes(
+    program: &Program,
+    legacy: &StoreCalls,
+    conservative: &ChangingSlots,
+    observed: &HashSet<Slot>,
+    dependents: &StoreUses<Declaration>,
+) -> Option<ChangingSlots> {
+    let store = program.capability_type("global_state")?;
+    let borrows_store = |signature: &Signature| {
+        signature
+            .parameters
+            .iter()
+            .any(|parameter| parameter.ty == store)
+    };
+    // Reverse declaration edges find only entries that can reach this cycle.
+    // An unread, unrelated graph (for example a Core map example) must not
+    // discard a proof about the store key of another component.
+    let incoming = declaration_callers(program, legacy);
     let empty = Signature {
         generics: Vec::new(),
         parameters: Vec::new(),

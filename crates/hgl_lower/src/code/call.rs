@@ -75,6 +75,9 @@ impl Target {
 /// A call and what is known of it before a target prints it.
 #[derive(Debug, Clone)]
 pub struct Call {
+    /// ERR-17.3: the operator symbol or callable name, independent of the
+    /// whole expression's span used by conversions and diagnostics.
+    pub site: Location,
     /// What it calls.
     pub target: Result<Target, Open>,
     /// The written binary operator symbol, where the call uses infix syntax.
@@ -520,6 +523,7 @@ impl Values<'_> {
         let selected = pending.selected.take();
         let updating = pending.updating.take();
         let mut call = Call {
+            site: crate::wire::binary_symbol(program, whole).unwrap_or(whole.at),
             target: Target::of(self.calls.operations, callee),
             symbol: whole
                 .kind

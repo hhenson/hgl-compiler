@@ -490,8 +490,8 @@ fn designated(ref xs: list<i64>) -> i64 {
 }
 
 /// UNIT-13: a slice in a constant and in a default. One of a tuple calls
-/// nothing. An end that a call computes is a constant whose value this
-/// compiler does not work out, so it decides no tuple.
+/// nothing. An end that a call computes is its value, and one whose call this
+/// compiler does not follow, a loop's, decides no tuple.
 #[test]
 fn a_slice_stands_in_a_constant_and_a_default() {
     sliced(
@@ -504,11 +504,18 @@ const TWO: list<i64, 2> = THREE[1:]
 const ENDS: tuple<i64, i64> = (1, 2)
 const fn one() -> i64 => 1
 const ONE: i64 = one()
+const fn counted() -> i64 {
+    var n = 0
+    while n < 1 { n += 1 }
+    return n
+}
+const COUNTED: i64 = counted()
 struct Options { row: tuple<str> = ROW[1:2] }
 const fn given(row: tuple<i64> = ROW[2:], name: str = NAME[1:]) -> str => name
 const fn defaults() -> str => given() + Options().row[0]
 const fn by_part() -> tuple<str> => ROW[ENDS[0]:ENDS[1]]
-const fn by_call() -> tuple<str, i64> => ROW[ONE:] #! type/tuple.index EXPR-35
+const fn by_call() -> tuple<str, i64> => ROW[ONE:]
+const fn by_loop() -> tuple<str, i64> => ROW[COUNTED:] #! type/tuple.index EXPR-35
 const fn failing() -> tuple<str, i64> => ROW[THREE[7]:] #! type/constant.failure ERR-9; type/list.index EXPR-7
 "#,
     );
@@ -1100,17 +1107,17 @@ const fn plain_branch(xs: list<i64, 3>, c: bool) -> i64 {
 }
 const fn names_always(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
-    return names(["a": ({
+    return names({"a": ({
         y = 7
         xs
-    })[:2]], y)
+    })[:2]}, y)
 }
 const fn names_branch(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
-    return names(["a": ({
+    return names({"a": ({
         if c { y = 7 }
         xs
-    })[:2]], y) #! name/binding.unassigned EXPR-3
+    })[:2]}, y) #! name/binding.unassigned EXPR-3
 }
 const fn loops_branch(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
@@ -1139,11 +1146,11 @@ operator by_name(v: dict<str, list<i64, 2>>) -> i64
 impl const fn by_name(v: dict<str, list<i64, 2>>) -> i64 => 1
 operator by_any<T>(v: dict<str, list<T, 2>>) -> i64
 impl const fn by_any<T>(v: dict<str, list<T, 2>>) -> i64 => 1
-const fn any_named(xs: list<i64, 3>) -> i64 => by_any<i64>(["a": xs[:2]])
+const fn any_named(xs: list<i64, 3>) -> i64 => by_any<i64>({"a": xs[:2]})
 const fn row(xs: list<i64, 3>) -> i64 => pick((xs[:2], 0))
 const fn listed(xs: list<i64, 3>) -> i64 => each_of([xs[:2], xs[1:]])
 const fn nested(xs: list<i64, 3>) -> i64 => deep(((xs[1:], 1), 0))
-const fn keyed(xs: list<i64, 3>) -> i64 => by_name(["a": xs[1:]])
+const fn keyed(xs: list<i64, 3>) -> i64 => by_name({"a": xs[1:]})
 const fn chosen(xs: list<i64, 3>, c: bool) -> i64 => pick(if c { (xs[:2], 0) } else { ({ xs[1:] }, 1) })
 const fn beside(xs: list<i64, 3>, ys: list<i64, 2>, c: bool) -> i64 => pick((if c { ys } else { xs[:2] }, 0))
 const fn listed_beside(xs: list<i64, 3>, ys: list<i64, 2>) -> i64 => each_of([ys, xs[:2]])
@@ -1265,13 +1272,13 @@ const fn keyed<K, T>(v: dict<K, list<T, 2>>, one: T) -> T => one
 const fn sets<T>(v: set<list<T, 2>>) -> i64 => 1
 const fn nested<T>(v: list<dict<str, list<T, 2>>>) -> i64 => 1
 struct Rows<T> { rows: dict<str, list<T, 2>> }
-const fn in_a_dict(xs: list<i64, 3>) -> i64 => named(["a": xs[:2]])
-const fn in_an_explicit_dict(xs: list<i64, 3>) -> i64 => named<i64>(["a": xs[:2]])
-const fn in_two_entries(xs: list<i64, 3>) -> i64 => keyed(["a": xs[:2], "b": xs[1:]], 3)
-const fn in_a_set(xs: list<i64, 3>) -> i64 => sets([xs[:2]])
-const fn in_a_nested_dict(xs: list<i64, 3>) -> i64 => nested([["a": xs[:2]]])
-const fn in_a_field(xs: list<i64, 3>) -> Rows<i64> => Rows(rows: ["a": xs[:2]])
-const fn in_a_chosen_dict(xs: list<i64, 3>, c: bool) -> i64 => named(if c { ["a": xs[:2]] } else { ["b": xs[1:]] })
+const fn in_a_dict(xs: list<i64, 3>) -> i64 => named({"a": xs[:2]})
+const fn in_an_explicit_dict(xs: list<i64, 3>) -> i64 => named<i64>({"a": xs[:2]})
+const fn in_two_entries(xs: list<i64, 3>) -> i64 => keyed({"a": xs[:2], "b": xs[1:]}, 3)
+const fn in_a_set(xs: list<i64, 3>) -> i64 => sets({xs[:2],})
+const fn in_a_nested_dict(xs: list<i64, 3>) -> i64 => nested([{"a": xs[:2]}])
+const fn in_a_field(xs: list<i64, 3>) -> Rows<i64> => Rows(rows: {"a": xs[:2]})
+const fn in_a_chosen_dict(xs: list<i64, 3>, c: bool) -> i64 => named(if c { {"a": xs[:2]} } else { {"b": xs[1:]} })
 const fn assigned(xs: list<i64, 3>) -> i64 {
     var y: i64
     return beside(({
@@ -1309,8 +1316,8 @@ const fn unsized(xs: list<i64, 3>) -> i64 => all(xs[:2]) + len(whole(xs[1:]))
 const fn fewer(xs: list<i64, 3>) -> i64 => d(xs[2:]) #! type/type.mismatch TYPE-10
 const fn fewer_explicit(xs: list<i64, 3>) -> i64 => d<i64>(xs[2:]) #! type/type.mismatch TYPE-10
 const fn another(xs: list<i64, 3>) -> i64 => d<str>(xs[:2]) #! type/type.mismatch EXPR-5
-const fn fewer_named(xs: list<i64, 3>) -> i64 => named(["a": xs[2:]]) #! type/type.mismatch TYPE-10
-const fn fewer_named_explicit(xs: list<i64, 3>) -> i64 => named<i64>(["a": xs[2:]]) #! type/type.mismatch TYPE-10
+const fn fewer_named(xs: list<i64, 3>) -> i64 => named({"a": xs[2:]}) #! type/type.mismatch TYPE-10
+const fn fewer_named_explicit(xs: list<i64, 3>) -> i64 => named<i64>({"a": xs[2:]}) #! type/type.mismatch TYPE-10
 const fn uncounted(xs: list<i64, 3>) -> i64 => count(xs[:2]) #! type/type.mismatch TYPE-10
 const fn unassigned(xs: list<i64, 3>) -> i64 {
     var y: i64
@@ -1369,9 +1376,9 @@ const fn wrong_text(text: str) -> i64 => slice<str, i64>(text, 2) #! operator/op
 const fn literal() -> list<f64> => slice<list<f64>, list<f64>>([1, 2], 1)
 const fn wrong_result(row: tuple<i64, str>) -> tuple<i64> => slice<tuple<i64, str>, tuple<i64>>(row, 1) #! type/type.mismatch EXPR-5
 const fn wrong_sequence(row: tuple<i64, str>) -> tuple<str> => slice<tuple<str, str>, tuple<str>>(row, 1) #! type/type.mismatch EXPR-5
-const fn text_of_row(row: tuple<i64, str>) -> tuple<str> => slice<str, tuple<str>>(row, 1) #! type/type.mismatch EXPR-5
-const fn text_of_list(xs: list<i64, 3>) -> list<i64, 2> => slice<str, list<i64, 2>>(xs, 1) #! type/type.mismatch EXPR-5
-const fn list_of_row(row: tuple<i64, i64>) -> tuple<i64> => slice<list<i64>, tuple<i64>>(row, 1) #! type/type.mismatch EXPR-5
+const fn text_of_row(row: tuple<i64, str>) -> tuple<str> => slice<str, tuple<str>>(row, 1) #! operator/operator.no_candidate GEN-5
+const fn text_of_list(xs: list<i64, 3>) -> list<i64, 2> => slice<str, list<i64, 2>>(xs, 1) #! operator/operator.no_candidate GEN-5
+const fn list_of_row(row: tuple<i64, i64>) -> tuple<i64> => slice<list<i64>, tuple<i64>>(row, 1) #! operator/operator.no_candidate GEN-5
 const fn sized_of_unsized(xs: list<i64, 3>) -> list<i64, 2> => slice<list<i64>, list<i64, 2>>(xs, 1) #! operator/operator.no_candidate GEN-5
 "#,
     );

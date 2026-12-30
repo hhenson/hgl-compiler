@@ -137,6 +137,9 @@ hgraph: partial
 - A trace of a list or a dictionary that holds an atomic, recorded, written out or
   replayed, and an application's output of one (CRUN-8), has the whole value as
   the atomic's delta (TYPE-16, #1429).
+- A written dense or timed expectation for a function returning a dictionary,
+  list or set delta holds the delta itself in each publication cell (TYPE-16,
+  #4386). A dense `_` remains a gap.
 
 ## TST-6
 
@@ -172,7 +175,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Reads literal duration and datetime keys from the simulation start. Computed keys and instants before the start remain unsupported.
+- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Replay inputs must be at or after the start (CEVAL-2). Computed keys remain unsupported.
 
 ## TST-8
 

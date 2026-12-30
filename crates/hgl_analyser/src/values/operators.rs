@@ -31,16 +31,18 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 use super::call_terms::Wanted;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
+use super::expressions::ExpressionFit;
 use super::fit::{
     accepts_float, fitted_input_pattern, is_integer_literal, no_context, open, placed, whole,
 };
+use super::held::null_is_omission;
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
 use super::lifting::contextual_type_is_pending;
 use super::operands::argument_place;
 use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
 use super::slice_constants::Part;
-use super::slots::{Takes, null_is_omission};
+use super::slots::Takes;
 use super::{Candidate, Typer, Written};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -59,6 +61,8 @@ struct OperatorContext<'a> {
     /// they fix where `generics` is not known (GEN-8).
     said: &'a [Option<Argument>],
     brace_schemas: &'a [Option<Type>],
+    /// GEN-2b: where a written input fit failure belongs in the committed read.
+    call_at: Option<Location>,
     probing_callback: bool,
     /// One for each of the operator's parameters ([`lambda_kinds`]).
     lambda_kinds: &'a [LambdaKind],
@@ -172,7 +176,7 @@ struct OperatorOutput {
     /// The place that lifting serves, as far as the call's result is known
     /// before its arguments (GEN-5c, condition 6).
     lifted: Option<LiftedPlace>,
-    among: Option<Vec<Type>>,
+    result_sets: Vec<Vec<Type>>,
     origins: super::reports::ResultOrigins,
     /// Arguments for the operator's defaults a candidate takes.
     generics: Vec<Argument>,
@@ -204,17 +208,6 @@ impl<'a> Typer<'a> {
             OutputInputs::DeclarationWitness,
         );
         request.unfit.is_none().then_some(request.generics)
-    }
-
-    /// GEN-4: symbols have no written type arguments to trace.
-    pub(super) fn result_among(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        map: &[(Location, &Argument)],
-        own: &[Location],
-    ) -> Option<Vec<Type>> {
-        self.result_intersection(operator, public, map, own, None)
     }
 
     /// A call of the operator `operator` by its name.
@@ -367,7 +360,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit(public, said, &given) {
+        if !self.written_operator_inputs_fit((name, operator), public, said, &given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -672,6 +665,7 @@ impl<'a> Typer<'a> {
                     generics: Some(&inferred),
                     said: &request.explicit,
                     brace_schemas,
+                    call_at: None,
                     probing_callback: true,
                     lambda_kinds: &request.lambda_kinds,
                 },
@@ -965,6 +959,7 @@ impl<'a> Typer<'a> {
                 generics: context.as_deref(),
                 said: &request.explicit,
                 brace_schemas: &brace_schemas,
+                call_at: Some(Location::new(self.env.file, request.call.name.span)),
                 probing_callback: false,
                 lambda_kinds: &request.lambda_kinds,
             },
@@ -1205,7 +1200,7 @@ impl<'a> Typer<'a> {
         let unit = &self.env.program.modules[operator.module];
         let Requested {
             place: mut requested,
-            among,
+            result_sets,
             origins,
             call_generics,
             type_packs: operator_type_packs,
@@ -1253,7 +1248,7 @@ impl<'a> Typer<'a> {
         Some(OperatorOutput {
             requested,
             lifted,
-            among,
+            result_sets,
             origins,
             // Public constraints and pack checks above use the original
             // inference. Only configuration defaults use the fitted argument
@@ -1351,7 +1346,7 @@ impl<'a> Typer<'a> {
         let wanted = Wanted {
             place: requested
                 .or(expected.filter(|ty| binding != PlaceBinding::Open && !no_context(ty))),
-            among: output.among,
+            among: super::requirements::intersect_results(output.result_sets.iter().cloned()),
             explicit_result: result_written,
             lifted: output.lifted.map(|lifted| lifted.asking(requested)),
             said: Some(&said_public),
@@ -1405,6 +1400,7 @@ impl<'a> Typer<'a> {
             operator,
             &given,
             (&wanted, requested, &output.generics),
+            &output.result_sets,
             (Form::Named, list.at(), at),
             (untold, provisional),
         ) {
@@ -1928,6 +1924,7 @@ impl<'a> Typer<'a> {
             generics: context,
             said,
             brace_schemas,
+            call_at,
             probing_callback,
             lambda_kinds,
         }: OperatorContext,
@@ -2260,8 +2257,11 @@ impl<'a> Typer<'a> {
                         explicit: Some(ty.clone()),
                         ..Given::witness(key, value)
                     }
-                } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
-                    let mut given = self.give_in(key, node, Some(schema));
+                } else if let Some(slot) = public_slot
+                    && let Some(Some(schema)) = brace_schemas.get(slot)
+                {
+                    let fit = self.written_brace_fit(operator, public, slot, said, call_at);
+                    let mut given = self.give_in(key, node, Some((schema, fit)));
                     // TYPE-5, FN-17: during a callback probe the schema makes
                     // shorthand readable without fixing neighboring literals.
                     if !probing_callback {
@@ -2291,7 +2291,7 @@ impl<'a> Typer<'a> {
                     }
                 } else {
                     let hint = written_branch_collection(public, said, &key, &node);
-                    self.give_in(key, node, hint.as_ref())
+                    self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
                 }
             })
             .collect()
@@ -2529,6 +2529,27 @@ impl<'a> Typer<'a> {
         self.give_in(key, node, None)
     }
 
+    /// GEN-2b, GEN-8: a brace schema can fit written public input types
+    /// on the first read, before the candidate is selected.
+    fn written_brace_fit(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        slot: usize,
+        said: &[Option<Argument>],
+        call_at: Option<Location>,
+    ) -> ExpressionFit {
+        if let Some(at) = call_at
+            && !super::position_selection::is_position_selection(self.env.program, operator)
+            && public.generics.iter().zip(said).any(|(generic, argument)| {
+                argument.is_some() && mentions(&public.parameters[slot].ty, &[generic.at])
+            })
+        {
+            return ExpressionFit::OperatorInput(at);
+        }
+        ExpressionFit::InputPattern
+    }
+
     /// True when `node` is a call named for an operator, not for a
     /// callback parameter or a function, whose result is its own to
     /// resolve.
@@ -2551,7 +2572,12 @@ impl<'a> Typer<'a> {
 
     /// A first reading with an optional hint. The caller decides which
     /// parts of that hint constrain candidate selection.
-    fn give_in(&mut self, key: Key, node: SourceUse, hint: Option<&Type>) -> Given {
+    fn give_in(
+        &mut self,
+        key: Key,
+        node: SourceUse,
+        hint: Option<(&Type, ExpressionFit)>,
+    ) -> Given {
         if hint.is_none()
             && let Some(given) = self.sliced_operand(&key, &node)
         {
@@ -2560,11 +2586,7 @@ impl<'a> Typer<'a> {
         let mut by_place = typed_by_place(&node);
         let mark = self.mark();
         let value = match hint {
-            Some(ty) => self.read_source_with_fit(
-                &node,
-                Some(ty),
-                super::expressions::ExpressionFit::InputPattern,
-            ),
+            Some((ty, fit)) => self.read_source_with_fit(&node, Some(ty), fit),
             None => self.read_source(&node, Some(&Type::Unknown)),
         };
         // GEN-2e, GEN-5h: a constructor without written generic arguments
@@ -2619,8 +2641,10 @@ impl<'a> Typer<'a> {
     /// GEN-8 and EXPR-5: a written generic argument fixes the public
     /// parameter types it determines. Fit those arguments before trying
     /// candidates, without changing the readings used to choose one.
+    /// GEN-2b: an input mismatch rules out every candidate.
     fn written_operator_inputs_fit(
         &mut self,
+        (name, operator): (&TokenSite, OperatorRef),
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &[Given],
@@ -2672,6 +2696,15 @@ impl<'a> Typer<'a> {
             .filter_map(|(at, value)| value.as_ref().map(|value| (at, value)))
             .collect();
         let mut rejected = Vec::new();
+        let mut mismatches = Vec::new();
+        let selects_position =
+            super::position_selection::is_position_selection(self.env.program, operator);
+        let at = Location::new(self.env.file, name.span);
+        let pattern = if selects_position {
+            super::expressions::ExpressionFit::InputPattern
+        } else {
+            super::expressions::ExpressionFit::OperatorInput(at)
+        };
         for (argument, parameter) in inputs {
             let ty = packs.project(&parameter.ty, &bindings);
             let ty = placed(ty.unwrap_or(Type::Unknown), &own);
@@ -2692,6 +2725,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let mark = self.mark();
+            let mut fit_from = None;
             if argument.by_function {
                 if let Type::Function(template) = &ty {
                     self.operator_function_argument(
@@ -2705,7 +2739,7 @@ impl<'a> Typer<'a> {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
-                        super::expressions::ExpressionFit::InputPattern,
+                        pattern,
                     )
                 } else {
                     argument.value.clone()
@@ -2719,23 +2753,70 @@ impl<'a> Typer<'a> {
                     && !self.lifted_atomic(&ty, true, &value, Takes::Parameters)
                     && !self.lifted_fixed_list(&ty, &value)
                 {
+                    fit_from = Some(self.results.diagnostics.len());
                     let ty = fitted_input_pattern(&value, &ty).unwrap_or(ty);
                     let place = format!("the parameter `{}`", parameter.name);
                     self.fit_input(value, &ty, &place);
                 }
             }
-            rejected.extend(
-                self.results.diagnostics.as_slice()[mark.results.diagnostics..]
-                    .iter()
-                    .filter(|diagnostic| {
-                        diagnostic.severity == Severity::Error
-                            && diagnostic.code.as_str() != codes::READING_LIMIT
-                    })
-                    .cloned(),
-            );
+            let from = mark.results.diagnostics;
+            let reports = self.results.diagnostics.as_slice()[from..].to_vec();
             self.take_back(mark, false);
+            for (index, report) in reports.into_iter().enumerate() {
+                if report.severity != Severity::Error
+                    || report.code.as_str() == codes::READING_LIMIT
+                {
+                    continue;
+                }
+                let signature_fit = if argument.by_function {
+                    report.rule == Some("FN-17")
+                        && report.primary.span.start == argument.source().span().start
+                } else {
+                    fit_from.is_some_and(|fit| from + index >= fit)
+                };
+                if report.primary == at && report.code.as_str() == codes::OPERATOR_NO_CANDIDATE
+                    || !selects_position
+                        && signature_fit
+                        && report.code.as_str() == codes::TYPE_MISMATCH
+                {
+                    mismatches.push(report);
+                } else {
+                    rejected.push(report);
+                }
+            }
         }
-        let fits = rejected.is_empty();
+        self.report_written_input_faults(name, mismatches, rejected)
+    }
+
+    /// GEN-2b, ERR-9: report signature mismatches at the operator and
+    /// preserve diagnostics owned by the operand expressions.
+    fn report_written_input_faults(
+        &mut self,
+        name: &TokenSite,
+        mismatches: Vec<Diagnostic>,
+        rejected: Vec<Diagnostic>,
+    ) -> bool {
+        let fits = rejected.is_empty() && mismatches.is_empty();
+        if !mismatches.is_empty() {
+            let mut report = error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                Location::new(self.env.file, name.span),
+                format!(
+                    "no candidate of `{}` fits the written type arguments and inputs",
+                    name.text
+                ),
+                "GEN-5",
+            );
+            for mismatch in mismatches {
+                if mismatch.code.as_str() == codes::TYPE_MISMATCH {
+                    report = report.with_related(mismatch.primary, mismatch.message);
+                } else {
+                    report.related.extend(mismatch.related);
+                }
+            }
+            self.results.diagnostics.emit(report);
+        }
         for diagnostic in rejected {
             self.results.diagnostics.emit(diagnostic);
         }
@@ -3175,9 +3256,9 @@ impl<'a> Typer<'a> {
         // a position of its own, so the arguments after it keep theirs.
         arguments.retain(|(key, node, forwarded)| {
             forwarded.is_some()
-                || !key
-                    .public_parameter(public)
-                    .is_some_and(|index| null_is_omission(&public.parameters[index]))
+                || !key.public_parameter(public).is_some_and(|index| {
+                    null_is_omission(self.env.program, &public.parameters[index])
+                })
                 || !written_null(node)
         });
         // The complete pack determines its cardinality (FN-8, FN-19).

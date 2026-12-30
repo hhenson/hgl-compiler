@@ -6,8 +6,8 @@
 //! [`super::operators`].
 
 use super::arguments::{applies, given_none};
-use super::held::holds_trace;
 use super::held::{connection_in_ordinary, ordinary_place};
+use super::held::{holds_trace, null_is_omission};
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
     bind_packs, contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern,
@@ -36,7 +36,7 @@ use super::inference::{
 };
 use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
-use super::slots::{Slot, Takes, must_be_given, null_is_omission, present, takes_any_size};
+use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
 use super::unification::{
     TupleSplit, bare_parameter, expanded_pack, tuple_pack_cardinality, tuple_split, type_pack,
 };
@@ -85,10 +85,12 @@ impl FunctionCall<'_, '_> {
     /// one that is not `const`. TST-5: "Each cell is one cycle's
     /// publication: it is read as the `delta<T>` (TYPE-16) of its
     /// parameter's type T". A type that names a generic parameter
-    /// stands for its cells until they say what it is.
-    fn taken(&self, parameter: &Parameter, ty: Type) -> Type {
+    /// stands for its cells until they say what it is. The parts of a
+    /// declared key are none of the caller's (TYPE-25.7).
+    fn taken(&self, program: &Program, parameter: &Parameter, ty: Type) -> Type {
+        let ty = ty.without_declared_key();
         if self.evaluating && !parameter.constant && !matches!(ty, Type::Function(_)) {
-            trace_input_type(ty)
+            trace_input_type(program, ty)
         } else {
             ty
         }
@@ -156,6 +158,28 @@ struct Unstated {
     waiting: Vec<usize>,
 }
 
+/// GEN-2b.8: explicit arguments and a known result key fix key parts.
+fn fixed_key_parameters(
+    signature: &Signature,
+    found: &[Option<Argument>],
+    expected: Option<&Type>,
+) -> Vec<Location> {
+    signature
+        .generics
+        .iter()
+        .zip(found)
+        .filter(|(generic, argument)| {
+            argument.is_some()
+                || expected.is_some_and(|ty| !open(ty))
+                    && signature
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| super::unification::key_mentions(result, generic.at))
+        })
+        .map(|(generic, _)| generic.at)
+        .collect()
+}
+
 /// GEN-7c: whether an argument carries any of the caller's parameters.
 fn forwards_any(argument: &Argument, own: &[Location]) -> bool {
     match argument {
@@ -193,6 +217,8 @@ struct Judgement {
     resolved: bool,
     /// True where this read already reported the unresolved call or its tuple mismatch.
     reports_unresolved: bool,
+    /// True where a resolved type is disallowed by a signature position.
+    invalid_positions: bool,
 }
 
 /// The callee's generic parameters with what the call resolved them to.
@@ -328,6 +354,11 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == reported {
             self.check_unreached_parameters(name, list, (module, declaration));
         }
+        // GEN-7c: the body is judged where it is declared, not in an instance.
+        if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
+            let place = (given, expected);
+            self.pending_call_requires(name, (module, declaration), list, place);
+        }
         Some(call)
     }
 
@@ -450,6 +481,7 @@ impl<'a> Typer<'a> {
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
+        let fixed_keys = fixed_key_parameters(signature, &found, expected);
         let result_fallback = signature
             .result
             .as_ref()
@@ -462,7 +494,7 @@ impl<'a> Typer<'a> {
         let patterns: Vec<Type> = signature
             .parameters
             .iter()
-            .map(|parameter| call.taken(parameter, parameter.ty.clone()))
+            .map(|parameter| call.taken(program, parameter, parameter.ty.clone()))
             .collect();
         let late = expected.is_some_and(|ty| self.place_settles_late(ty));
         let places = Places {
@@ -470,6 +502,7 @@ impl<'a> Typer<'a> {
             patterns: patterns.iter().collect(),
             generics,
             declaration: callee,
+            fixed_keys,
             settled: !computed && !late,
             awaited: signature.result.as_ref().filter(|_| !computed && late),
             aside: &value_names,
@@ -630,14 +663,14 @@ impl<'a> Typer<'a> {
                 name: &parameter.name,
                 configuration: parameter.configuration,
                 constant: parameter.constant,
-                ty: call.taken(parameter, known(&parameter.ty)),
+                ty: call.taken(program, parameter, known(&parameter.ty)),
                 required: must_be_given(parameter),
                 pack: parameter.pack,
                 pack_bounds: call_pack_bounds(parameter, generics, None, enclosing, program).0,
                 written_out: None,
                 type_pack: type_pack(parameter, generics),
                 listed: call.listed,
-                omits_null: null_is_omission(parameter),
+                omits_null: null_is_omission(self.env.program, parameter),
                 any_size: takes_any_size(&parameter.ty),
             })
             .collect();
@@ -732,7 +765,7 @@ impl<'a> Typer<'a> {
                     written_out,
                     type_pack: type_pack(parameter, generics),
                     listed: call.listed,
-                    omits_null: null_is_omission(parameter),
+                    omits_null: null_is_omission(self.env.program, parameter),
                     // GEN-2b: what the call writes and what its place expects
                     // are found already, and no argument is read yet.
                     any_size: takes_any_size(&parameter.ty)
@@ -786,6 +819,23 @@ impl<'a> Typer<'a> {
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
+        // ERR-9: a rejected input cannot make an instance from the
+        // expected result alone.
+        if judgement.invalid_positions
+            || read.read.unknown
+                && read.read.arguments.iter().any(|argument| {
+                    self.flow.reads_rejected_local(&argument.value)
+                        || self.results.diagnostics.as_slice().iter().any(|report| {
+                            report.severity == hgl_diagnostics::Severity::Error
+                                && super::requirements::contains_location(
+                                    argument.value.at,
+                                    report.primary,
+                                )
+                        })
+                })
+        {
+            return (unread_call_kind(read.read.arguments), Type::Unknown);
+        }
         self.finish_function_call(call, read, packs, (judgement, waits))
     }
 
@@ -1255,8 +1305,9 @@ impl<'a> Typer<'a> {
             self.report_unresolved(name, &unresolved, laws);
         }
 
-        if judged && !tuple_rejects {
-            self.check_ordinary_type_arguments(
+        let before_positions = self.results.diagnostics.len();
+        if judged && !tuple_rejects && !reports_unresolved && !requires_rejects {
+            self.check_generic_positions(
                 (name.text.as_ref(), call.listed),
                 Location::new(self.env.file, name.span),
                 signature,
@@ -1267,6 +1318,7 @@ impl<'a> Typer<'a> {
             judged,
             resolved: unresolved.is_empty(),
             reports_unresolved,
+            invalid_positions: self.results.diagnostics.len() != before_positions,
         }
     }
 
@@ -1371,17 +1423,24 @@ impl<'a> Typer<'a> {
         let generics = &signature.generics;
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        let resolved: Vec<Argument> = read
+        let mut resolved: Vec<Argument> = read
             .read
             .found
             .into_iter()
             .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let arguments = read.read.arguments;
+        let mut type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
+        if crate::services::parameter_kind(self.env.program, (module, declaration)).is_some() {
+            self.env.program.normalize_service_arguments(
+                (module, declaration),
+                &mut resolved,
+                &mut type_packs,
+            );
+        }
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
         // TYPE-10, TYPE-11, SVC-42: the sizes and the keys the callee's
         // parameters and result have with what was resolved.
-        let type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
         self.instance_parts(
             (at, name.text.as_ref()),
             (module, declaration),
@@ -1581,8 +1640,9 @@ impl<'a> Typer<'a> {
     /// of a function is an ordinary value type, which a window and an
     /// `atomic` are not. All of a value function's positions are ordinary,
     /// but a native endpoint's payload, and those of a `const fn` that any
-    /// function takes. A change is asked what TYPE-16 asks (`delta<T>`).
-    fn check_ordinary_type_arguments<'g>(
+    /// function takes. Temporal signatures also have ordinary positions,
+    /// such as const inputs and atomic payloads, and restrict ref marks.
+    fn check_generic_positions<'g>(
         &mut self,
         (name, value): (&str, bool),
         at: Location,
@@ -1614,11 +1674,11 @@ impl<'a> Typer<'a> {
             let pack_types =
                 pack.map(|pack| PackTypes::new(&signature.generics, std::slice::from_ref(pack)));
             let program = self.env.program;
-            let unfit = |position: &Type| {
+            let substitute = |position: &Type| {
                 if matches!(position, Type::Endpoint(_)) || !mentions(position, &[generic.at]) {
-                    return false;
+                    return None;
                 }
-                let placed = if let Some(given) = given {
+                Some(if let Some(given) = given {
                     substitute_within(position, &[(generic.at, given)])
                 } else if let Some(pack_types) = &pack_types {
                     // A bare variadic parameter spreads just as it does in a tuple.
@@ -1626,20 +1686,77 @@ impl<'a> Typer<'a> {
                         .project_known(&Type::Tuple(vec![position.clone()]), &constants, &[])
                         .0
                 } else {
-                    return false;
-                };
-                connection_in_ordinary(program, &placed)
-            };
-            let rejected = if value {
-                inputs().chain(&signature.result).any(unfit)
-            } else {
-                inputs().any(|input| {
-                    matches!(input, Type::Function(function) if function.value && function.types().any(unfit))
+                    return None;
                 })
             };
-            if !rejected {
+            let unfit = |position: &Type| {
+                substitute(position).is_some_and(|placed| {
+                    connection_in_ordinary(program, &placed)
+                        || placed.any_part(&|part| matches!(part, Type::Signal), &|_| false)
+                })
+            };
+            let rule = if value {
+                inputs()
+                    .chain(&signature.result)
+                    .any(unfit)
+                    .then_some("FN-1")
+            } else {
+                signature
+                    .parameters
+                    .iter()
+                    .find_map(|parameter| {
+                        if parameter.constant && unfit(&parameter.ty) {
+                            Some("GEN-1a, FN-1")
+                        } else {
+                            nested_ordinary_position_rejection(
+                                &parameter.ty,
+                                !parameter.constant && parameter.pack.is_none(),
+                                &unfit,
+                            )
+                        }
+                    })
+                    .or_else(|| {
+                        signature.result.iter().find_map(|result| {
+                            nested_ordinary_position_rejection(result, false, &unfit)
+                        })
+                    })
+            };
+            let Some(rule) = rule else {
+                // GEN-1a, FN-16: the mark applies to the whole resolved
+                // type. A ref result can be no window, and a ref input
+                // can be neither a window nor a signal.
+                let invalid_ref = |position: &Type, input| {
+                    let forbidden =
+                        |ty: &Type| super::instance_types::invalid_ref_target(ty, input);
+                    !forbidden(position)
+                        && substitute(position).is_some_and(|ty| {
+                            if let (Some(_), Type::Tuple(entries)) = (&pack_types, &ty) {
+                                entries.iter().any(forbidden)
+                            } else {
+                                forbidden(&ty)
+                            }
+                        })
+                };
+                if !value
+                    && (signature
+                        .parameters
+                        .iter()
+                        .any(|parameter| parameter.reference && invalid_ref(&parameter.ty, true))
+                        || signature.reference
+                            && signature
+                                .result
+                                .iter()
+                                .any(|result| invalid_ref(result, false)))
+                {
+                    self.results
+                        .diagnostics
+                        .emit(super::instance_types::ref_position_error(
+                            at,
+                            format!("this call binds `{}` of `{name}` to a type", generic.name),
+                        ));
+                }
                 continue;
-            }
+            };
             let problem = match given {
                 Some(Argument::Type(ty)) => format!("`{ty}` is not an ordinary value type"),
                 _ => "a pack member is not an ordinary value type".to_string(),
@@ -1655,15 +1772,13 @@ impl<'a> Typer<'a> {
                         if value {
                             "value function "
                         } else {
-                            "`const fn` given to "
+                            "temporal declaration "
                         },
                     ),
-                    "FN-1",
+                    rule,
                 )
                 .with_note(
-                    "a value function's parameters and result are ordinary values; a window \
-                     given to one is the `list<V>` it holds (TYPE-11), and an `atomic<V>` its V \
-                     (FN-6)",
+                    "this occurrence of the generic parameter requires an ordinary value type",
                 ),
             );
         }
@@ -1921,12 +2036,17 @@ impl<'a> Typer<'a> {
             .collect();
         let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
         let before = self.results.diagnostics.len();
-        self.check_ordinary_type_arguments(
+        self.check_generic_positions(
             (&declared.name, listed),
             call.at,
             signature,
             (resolved.iter().map(Some), &packs),
         );
+        if self.results.diagnostics.len() != before {
+            call.kind = ExprKind::Unread;
+            call.ty = Type::Unknown;
+            return true;
+        }
         if !sources.is_empty() {
             self.index_instance_locals();
         }
@@ -3009,7 +3129,12 @@ impl<'a> Typer<'a> {
     /// GEN-8: a call of the function `name` leaves the generic parameters
     /// `unresolved` without a value. `laws` has a note for each that is left
     /// so for want of a law.
-    fn report_unresolved(&mut self, name: &TokenSite, unresolved: &[&str], laws: Vec<String>) {
+    pub(super) fn report_unresolved(
+        &mut self,
+        name: &TokenSite,
+        unresolved: &[&str],
+        laws: Vec<String>,
+    ) {
         let report = super::reports::unresolved_call(
             name.text.as_ref(),
             Location::new(self.env.file, name.span),
@@ -4027,13 +4152,17 @@ impl<'a> Typer<'a> {
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
         let inferring = given.is_none() && !read.generics.is_empty();
-        let structure = |arguments, widths| Type::Named {
-            widths,
-            name: declared.name.clone(),
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
+        let structure = |mut arguments: Vec<Argument>,
+                         widths: Option<crate::types::StructWidths>| {
+            program.normalize_key_arguments(module, declaration, &mut arguments, widths.as_deref());
+            Type::Named {
+                widths,
+                name: declared.name.clone(),
+                module,
+                declaration,
+                arguments,
+                kind: NamedKind::Struct,
+            }
         };
         // FN-19: a constructor receives the named entries through its
         // ordinary field binding once the enclosing pack is known.
@@ -4105,6 +4234,7 @@ impl<'a> Typer<'a> {
                     patterns: read.members.iter().map(|member| &member.ty).collect(),
                     generics: &read.generics,
                     declaration: declared,
+                    fixed_keys: Vec::new(),
                     settled,
                     awaited: None,
                     aside: &[],
@@ -4276,6 +4406,7 @@ impl<'a> Typer<'a> {
                     self.env.program,
                     &ty,
                     at,
+                    None,
                     self.results.diagnostics,
                 )
             {
@@ -4292,7 +4423,17 @@ impl<'a> Typer<'a> {
                     inferring,
                 );
             });
-            self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
+            let deferred =
+                self.defer_provisional_use((list, at), (&ty, inferring), &arguments, checked_from);
+            // GEN-3, ERR-9: a rejected application supplies no type to
+            // another call. A provisional read still waits for its instance.
+            if !deferred
+                && self.results.diagnostics.as_slice()[checked_from..]
+                    .iter()
+                    .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+            {
+                return (unread_call_kind(arguments), Type::Unknown);
+            }
         }
         // TST-3: a trace "is stored in no field", bare or inside a
         // value given to one.
@@ -4321,6 +4462,43 @@ impl<'a> Typer<'a> {
         };
         (kind, ty)
     }
+}
+
+/// GEN-1a: test the parts of a temporal signature type that require an
+/// ordinary value type. A nullable temporal input can mark omission.
+fn nested_ordinary_position_rejection(
+    position: &Type,
+    omissible: bool,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    let rule = std::cell::Cell::new(None);
+    position.any_part(
+        &|part| {
+            let rejected = match part {
+                Type::Function(function) if function.value && function.types().any(unfit) => {
+                    Some("FN-1")
+                }
+                Type::Atomic(payload) | Type::Set(payload) if unfit(payload) => {
+                    Some("GEN-1a, TYPE-9")
+                }
+                Type::RollingWindow { value, .. } if unfit(value) => Some("GEN-1a, TYPE-11"),
+                Type::Result { value, error } if unfit(value) || unfit(error) => {
+                    Some("GEN-1a, TYPE-13")
+                }
+                Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
+                Type::Nullable(payload)
+                    if (!omissible || !std::ptr::eq(position, part)) && unfit(payload) =>
+                {
+                    Some("GEN-1a, TYPE-14")
+                }
+                _ => None,
+            };
+            rule.set(rejected);
+            rejected.is_some()
+        },
+        &|_| false,
+    );
+    rule.get()
 }
 
 /// The value a function call gives the parameter `parameter` of its callee.

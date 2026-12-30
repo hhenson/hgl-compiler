@@ -30,16 +30,16 @@ export native adaptor counter serves members
 
 adaptor describing serves channels::heard {
     let shape = Shape(
-        pieces: [piece(1), piece(2)], streams: [7: .high], seen: ["a"], at: (4, .low), two: [piece(3), piece(4)],
+        pieces: [piece(1), piece(2)], streams: {7: .high}, seen: {"a",}, at: (4, .low), two: [piece(3), piece(4)],
         last: piece(5),
     )
     channels::heard = describe(shape)
 }
-fn entries() -> dict<Level, Piece> { yield 1ms: [.high: piece(1), .low: piece(6)] }
+fn entries() -> dict<Level, Piece> { yield 1ms: {.high: piece(1), .low: piece(6)} }
 adaptor keying serves channels::heard { channels::heard = keyed(entries()) }
 fn levels() -> atomic<set<Level>> {
-    yield 1ms: [.high]
-    yield 1ms: [.high]
+    yield 1ms: {.high,}
+    yield 1ms: {.high,}
 }
 adaptor counting_members serves channels::heard { channels::heard = members(levels()) }
 

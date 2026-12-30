@@ -348,7 +348,7 @@ analyser: done
 lowering: done
 
 - Shared value lowering distinguishes testing the declared optional, reading a proved binding and taking a checked payload (#3556). A comparison with null also classifies blocks and conditionals whose only result is null (CTRL-10, TYPE-14, #3813).
-- Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
+- Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`). A composed null guard selects the branch that reads its nullable input (EXPR-6, CTRL-2, #4317).
 - Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
 
 hgraph: partial
@@ -468,14 +468,23 @@ lowering: partial
 
 - Hook values keep the source location of each operation, including a checked result or nullable read (ERR-17.3, #3556).
 - A captured call is at the name it calls, and its boundary at `capture` (ERR-17.3, ERR-17.7, #3381).
-- Left: attributing a failure to the call site (ERR-17.4) and reporting the first failure of a run.
+- Lifted bodies use the operator token or callable name. Attribution through core and run reporting belong to the target.
 
 hgraph: partial
 
 - A captured hook failure keeps its HGL raise site when it escapes during
   teardown or restart, including through an enclosing capture (ERR-8).
-- Left: consistent reporting of the first failure, its file and its line
-  across all targets.
+- Value operations, hooks, yields and writes report their HGL places. A false
+  guard reports its call and declaration. Core inherits the external call.
+- ERR-4: a capture publishes the first place with the error, outside its
+  message and context. Reraising it preserves that place. Bounds name the run
+  and a native adaptor names its bind. Tested by `audit.failure_places`,
+  `expect_guards`, `capture_tests` and `connector_tests`.
+- ERR-4, FN-3: calls whose configurations hold the same errors, their
+  contexts and places included, share a node. Errors that differ only there
+  keep two. Tested by `demo.configurations` and `sources_tests`.
+- Left: user native temporal functions are unsupported by this target.
+  Cross-target coverage still depends on the other targets.
 
 hgl-rust: partial
 

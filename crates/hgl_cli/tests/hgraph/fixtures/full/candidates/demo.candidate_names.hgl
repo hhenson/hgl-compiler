@@ -29,7 +29,7 @@ fn set_kind(items: set<i64>) -> i64 => collection_kind(items)
 
 test generic_temporal_candidates {
     assert eval list_kind(items: [[1], [2, 3]]) == [11, 11]
-    assert eval set_kind(items: [[1], [2, 3]]) == [22, 22]
+    assert eval set_kind(items: [{1,}, {2, 3}]) == [22, 22]
 }
 
 # GEN-5: the integer literal is the i64 candidate's argument.

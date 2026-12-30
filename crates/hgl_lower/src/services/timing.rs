@@ -61,6 +61,8 @@ pub(super) fn settle(
         .map(|run| ((run.module, run.test, run.at), run.call))
         .collect();
     let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
+        timing.flows.set_view((module, test));
+        timing.whole.set_view((module, test));
         if let Some(run) = meshes.run((module, test), plan.at) {
             plan.hosts.clone_from(&run.groups);
         }

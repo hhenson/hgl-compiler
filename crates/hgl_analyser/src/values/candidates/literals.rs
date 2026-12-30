@@ -66,45 +66,75 @@ pub(super) fn widens_an_entry(value: &Expr) -> bool {
 }
 
 /// GEN-5h.2: a constructor takes its contextual fields from the candidate.
-/// A field with a fixed type can already contain a widening in the first read.
+/// Compare the two readings at each literal. Settling an empty list in
+/// one tuple slot says nothing about a fixed float in another (#4394).
 pub(super) fn widens_constructor_fields(original: &Expr, fitted: &Expr) -> bool {
+    widens_in_constructor(original, fitted, false)
+}
+
+fn widens_in_constructor(original: &Expr, fitted: &Expr, in_field: bool) -> bool {
+    let compare = |old: &Expr, new: &Expr| widens_in_constructor(old, new, in_field);
     match (&original.kind, &fitted.kind) {
-        (ExprKind::Tuple(original), ExprKind::Tuple(fitted))
-        | (ExprKind::Sequence(original), ExprKind::Sequence(fitted)) => {
-            return original
-                .iter()
-                .zip(fitted)
-                .any(|(original, fitted)| widens_constructor_fields(original, fitted));
+        // ERR-12: fitting may introduce a read around the conditional.
+        (ExprKind::NullRead { value, .. }, _) => compare(value, fitted),
+        (_, ExprKind::NullRead { value, .. }) => compare(original, value),
+        (ExprKind::Tuple(old), ExprKind::Tuple(new))
+        | (ExprKind::Sequence(old), ExprKind::Sequence(new)) => {
+            old.iter().zip(new).any(|(old, new)| compare(old, new))
         }
-        (ExprKind::Pairs(original), ExprKind::Pairs(fitted)) => {
-            return original
-                .iter()
-                .zip(fitted)
+        // EXPR-9: a dictionary place can turn a sequence of tuples
+        // into pairs. Compare the same keys and values in both readings.
+        (ExprKind::Sequence(_) | ExprKind::Pairs(_), ExprKind::Pairs(_)) => {
+            dictionary_entries(original)
+                .zip(dictionary_entries(fitted))
                 .any(|((key, value), (new_key, new_value))| {
-                    widens_constructor_fields(key, new_key)
-                        || widens_constructor_fields(value, new_value)
-                });
+                    compare(key, new_key) || compare(value, new_value)
+                })
         }
-        _ => {}
+        // CTRL-10: only the value tails have the place of the whole.
+        (_, ExprKind::Block { .. } | ExprKind::If { .. }) => original
+            .kind
+            .branch_values()
+            .zip(fitted.kind.branch_values())
+            .is_some_and(|(old, new)| old.into_iter().zip(new).any(|(a, b)| compare(a, b))),
+        // EXPR-9, CTRL-10: a dictionary or a list containing a block can
+        // reread entries with its own inferred type. That supplies an
+        // expected struct and clears infer_types even in the first reading.
+        // Compare the same declaration's fields in either case. Explicit
+        // type arguments give the same widenings in both readings.
+        (
+            ExprKind::Construct {
+                module,
+                declaration,
+                arguments: old,
+                ..
+            },
+            ExprKind::Construct {
+                module: new_module,
+                declaration: new_declaration,
+                arguments: new,
+                ..
+            },
+        ) => {
+            (module, declaration) == (new_module, new_declaration)
+                && old.iter().zip(new).any(|(old, new)| {
+                    old.parameter == new.parameter
+                        && widens_in_constructor(&old.value, &new.value, true)
+                })
+        }
+        // As in widens_an_entry, core arithmetic shares the literal's
+        // place. A call by name settles its own operands.
+        _ if in_field => {
+            if let Some((a, b)) = negated(original).zip(negated(fitted)) {
+                return compare(a, b);
+            }
+            if let Some(((_, a, b), (_, x, y))) = arithmetic(original).zip(arithmetic(fitted)) {
+                return compare(a, x) || compare(b, y);
+            }
+            widens_an_entry(fitted) && !widens_an_entry(original)
+        }
+        _ => false,
     }
-    let (
-        ExprKind::Construct {
-            infer_types: true,
-            arguments: original,
-            ..
-        },
-        ExprKind::Construct {
-            arguments: fitted, ..
-        },
-    ) = (&original.kind, &fitted.kind)
-    else {
-        return false;
-    };
-    original.iter().zip(fitted).any(|(original, fitted)| {
-        original.parameter == fitted.parameter
-            && ((original.value.ty != fitted.value.ty && widens_an_entry(&fitted.value))
-                || widens_constructor_fields(&original.value, &fitted.value))
-    })
 }
 
 /// GEN-5h.4 (R7) in a value written out: keep in `widest` the candidates
@@ -133,9 +163,15 @@ fn retain_float_entries(
         } else if let Some(values) = value.kind.branch_values() {
             // CTRL-10: each branch has the place of the whole.
             open.extend(values.into_iter().map(|value| (value, operand)));
-        } else if let Some(inner) = negated(value) {
+        } else if value.ty == Type::Scalar(Scalar::I64)
+            && let Some(inner) = negated(value)
+        {
             open.push((inner, true));
-        } else if let Some((_, left, right)) = arithmetic(value) {
+        } else if value.ty == Type::Scalar(Scalar::I64)
+            && let Some((_, left, right)) = arithmetic(value)
+        {
+            // GEN-5h.4: only an integer expression can change reading here.
+            // For example, 1 / 2 already gives f64 with two i64 operands.
             open.extend([(left, true), (right, true)]);
         } else {
             match &value.kind {

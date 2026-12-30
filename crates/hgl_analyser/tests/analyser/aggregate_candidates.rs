@@ -244,8 +244,79 @@ fn the_candidate_that_widens_every_differing_literal_entry_wins() {
             "tuple<dict<str, f64>, i64>",
             dictionary,
         ],
-        &[("label(([\"a\": 1], 1))", Some(dictionary))],
+        &[("label(({\"a\": 1}, 1))", Some(dictionary))],
     );
+}
+
+/// GEN-5h.2 (#4394): the field already reads its second entry as a
+/// float before either candidate settles the empty list's element.
+#[test]
+fn a_fixed_float_does_not_force_the_widening_pass() {
+    let checked = module(
+        r#"struct Mixed<A> {
+    items: tuple<list<A>, f64>
+}
+operator pick<T, N>(v: T, n: N) -> str
+impl const fn pick(v: Mixed<str>, n: i64) -> str => "exact int"
+impl const fn pick(v: Mixed<str>, n: f64) -> str => "widened float"
+
+const fn calls() {
+    let a = pick(Mixed(items: ([], 2)), 1)
+    let b = pick(Mixed(items: ([], 2.0)), 1)
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), ["pick(Mixed<str>, i64)"; 2]);
+}
+
+/// GEN-5h.2, CTRL-10, ERR-12 (#4394): the float candidate would have
+/// to widen the fields of the constructor in each of these positions.
+#[test]
+fn r3_follows_constructor_fields_through_value_tails() {
+    let checked = module(
+        r#"struct Bounds<L, H> {
+    low: L
+    high: H
+}
+operator classify<T>(items: list<T>) -> str
+impl const fn classify(items: list<Bounds<f64, f64>>) -> str => "real"
+impl const fn classify(items: list<any>) -> str => "any"
+
+const fn calls(c: bool) {
+    let a = classify([Bounds(low: 1, high: 2)])
+    let b = classify([{ Bounds(low: 1, high: 2) }])
+    let d = classify([if c { Bounds(low: 1, high: 2) } else { Bounds(low: 3, high: 4) }])
+    let e = classify([if c { Bounds(low: 1, high: 2) }])
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), ["classify(list<any>)"; 4]);
+}
+
+/// GEN-5h.2, EXPR-9, CTRL-10 (#4394): fitting square brackets to a
+/// dictionary changes how the pair is stored, but its value still
+/// needs a widening for the float candidate.
+#[test]
+fn r3_follows_constructor_fields_in_dictionary_values() {
+    let checked = module(
+        r#"struct Bounds<L, H> {
+    low: L
+    high: H
+}
+operator classify<T>(items: T) -> str
+impl const fn classify(items: dict<str, Bounds<f64, f64>>) -> str => "real"
+impl const fn classify(items: dict<str, any>) -> str => "any"
+
+const fn calls() {
+    let a = classify(["x": { Bounds(low: 1, high: 2) }])
+    let b = classify({"x": Bounds(low: 1, high: 2)})
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(selected(&checked, "calls"), ["classify(dict<str, any>)"; 2]);
 }
 
 /// GEN-5h.2,4: a constructor with inferred generics gives each field

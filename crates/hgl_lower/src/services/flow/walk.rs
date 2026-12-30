@@ -261,7 +261,12 @@ impl<'a> Flows<'a> {
     /// CTRL-1: composes one of `arms`, as a value decides that is not known.
     /// Where the arms are `scoped`, what one declares ends with it. The case
     /// of a `switch` leaves its locals to what follows.
-    fn choose(&mut self, path: &mut Path, arms: Vec<Arm<'_, 'a>>, scoped: bool) -> Shape {
+    pub(super) fn choose(
+        &mut self,
+        path: &mut Path,
+        arms: Vec<Arm<'_, 'a>>,
+        scoped: bool,
+    ) -> Shape {
         let start = Path {
             state: path.state.take(),
             ..Path::default()

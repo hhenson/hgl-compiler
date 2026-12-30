@@ -7,6 +7,79 @@ use common::{body, module};
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Node, walk_statement_nodes};
 
+/// GEN-1a: all declared positions constrain the bound type. A temporal
+/// input may bind a connection whose type another position rejects.
+#[test]
+fn temporal_generic_calls_check_ordinary_and_ref_positions() {
+    let checked = module(
+        "struct Quote { bid: f64 }
+fn configured<T>(x: T, const y: T? = null) -> i64 { when { return 1 } }
+fn collected<T>(x: T, const y: list<T> = []) -> i64 { when { return 1 } }
+fn nested<T>(x: T, y: atomic<T>) -> i64 { when { return 1 } }
+fn set_option<T>(x: T, y: set<T>? = null) -> i64 { when { return 1 } }
+fn marked<T>(ref a: T) -> i64 { when { return 1 } }
+fn ordinary(x: i64) -> i64 => configured(x)
+fn optional(x: rolling_window<f64, 3>) -> i64 => configured(x)
+fn collection(x: rolling_window<f64, 3>) -> i64 => collected(x)
+fn const_signal(x: signal) -> i64 => configured(x)
+fn atomic_payload(y: atomic<Quote>) -> i64 => nested(y, y)
+fn set_signal(x: signal) -> i64 => set_option(x)
+fn ref_window(x: rolling_window<f64, 3>) -> i64 => marked(x)
+fn ref_signal(x: signal) -> i64 => marked(x)",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| (finding.code.as_str(), finding.rule))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+            ("function-kind/ref.position", "FN-16"),
+            ("function-kind/ref.position", "FN-16"),
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-2a, GEN-3, ERR-9: each bad application supplies no type to later
+/// checks, so the original diagnostic suffices for a TST-13 annotation.
+#[test]
+fn rejected_struct_applications_do_not_supply_types_to_later_checks() {
+    let checked = module(
+        "struct Two<A, B> {
+    a: A
+    b: B
+}
+struct Number<T> requires T in {i64, f64} { v: T }
+const fn value_of<T>(n: Number<T>) -> T requires T in {i64, f64} => n.v
+const fn short(x: Two<i64, i64>) -> i64 {
+    let z: Two<i64> = x
+    return 1
+}
+const fn unmet() -> str {
+    let n = Number(v: \"a\")
+    let alias = { n }
+    return value_of(alias)
+}",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["type/generic.argument_count", "constraint/requires.unmet"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// EXPR-9: the type of a parameter or a field selects what brackets make,
 /// "whether or not its element types are bound", and "the entries say what
 /// `T`, `K` and `V` are, as a list's do (GEN-2)" (#1317, #1318).
@@ -28,25 +101,25 @@ fn brackets_bind_the_generics_of_a_set_and_a_dictionary() {
         "{shared}{}",
         concat!(
             "const fn bag(x: i64) -> set<i64> {\n",
-            "    let made = Bag(values: [x, 2])\n",
+            "    let made = Bag(values: {x, 2})\n",
             "    return made.values\n",
             "}\n",
             "const fn book(x: i64) -> dict<str, i64> {\n",
-            "    let made = Book(entries: [\"a\": x])\n",
+            "    let made = Book(entries: {\"a\": x})\n",
             "    return made.entries\n",
             "}\n",
             "const fn nest() -> set<i64> {\n",
-            "    let made = Nest(values: [[1, 2], [3]])\n",
+            "    let made = Nest(values: [{1, 2}, {3,}])\n",
             "    return made.values[0]\n",
             "}\n",
             "const fn calls(x: i64) -> i64 =>\n",
-            "    members([1, 2]) + members(([x])) + entries([\"a\": x]) + listed([\"a\": x])\n",
+            "    members({1, 2}) + members(({x,})) + entries({\"a\": x}) + listed([\"a\": x])\n",
             "const fn within(x: i64) -> i64 =>\n",
-            "    optional([x]) + deep([\"a\": [1, 2]]) + beside(([1, 2], 3))\n",
-            "const fn branches(c: bool) -> i64 => members(if c { [1] } else { [2] })\n",
+            "    optional({x,}) + deep({\"a\": {1, 2}}) + beside(({1, 2}, 3))\n",
+            "const fn branches(c: bool) -> i64 => members(if c { {1,} } else { {2,} })\n",
             "const fn is_list() -> list<i64> => bare([1, 2])\n",
-            "fn graph(x: i64) -> i64 => members([1, 2]) + entries([\"a\": 1]) + x\n",
-            "test operand { assert members([1, 2]) == 1 }\n",
+            "fn graph(x: i64) -> i64 => members({1, 2}) + entries({\"a\": 1}) + x\n",
+            "test operand { assert members({1, 2}) == 1 }\n",
         )
     ));
     assert_eq!(accepted.summary(), [""; 0], "{}", accepted.report);
@@ -55,24 +128,24 @@ fn brackets_bind_the_generics_of_a_set_and_a_dictionary() {
         "{shared}{}",
         concat!(
             "const fn bag() -> set<str> {\n",
-            "    let made = Bag(values: [1, 2])\n",
+            "    let made = Bag(values: {1, 2})\n",
             "    return made.values\n",
             "}\n",
             "const fn book() -> dict<i64, bool> {\n",
-            "    let made = Book(entries: [\"a\": 1])\n",
+            "    let made = Book(entries: {\"a\": 1})\n",
             "    return made.entries\n",
             "}\n",
             "const fn nest() -> set<str> {\n",
-            "    let made = Nest(values: [[1, 2]])\n",
+            "    let made = Nest(values: [{1, 2}])\n",
             "    return made.values[0]\n",
             "}\n",
-            "const fn twice() -> i64 => members([1, 1])\n",
-            "const fn again() -> i64 => entries([\"a\": 1, \"a\": 2])\n",
+            "const fn twice() -> i64 => members({1, 1})\n",
+            "const fn again() -> i64 => entries({\"a\": 1, \"a\": 2})\n",
             "const fn pairs() -> i64 => members([\"a\": 1])\n",
             "const fn tuples() -> i64 => entries([(\"a\", 1)])\n",
-            "const fn unknown() -> i64 => members([1, missing])\n",
+            "const fn unknown() -> i64 => members({1, missing})\n",
             "const fn empty_set() -> i64 => members([])\n",
-            "const fn empty_dict() -> i64 => entries([])\n",
+            "const fn empty_dict() -> i64 => entries({:})\n",
         )
     ));
     assert_eq!(
@@ -223,11 +296,11 @@ fn brackets_beside_a_null_and_in_a_branch_bind_the_generics() {
         "const fn optional<T>(values: set<T>?) -> i64 => 1\n",
         "const fn nested<T>(values: list<set<T>?>) -> i64 => 1\n",
         "const fn sets<T>(values: list<set<T>>) -> i64 => 1\n",
-        "const fn first(c: bool) -> i64 => optional(if c { [1] } else { null })\n",
-        "const fn second(c: bool) -> i64 => optional(if c { null } else { [1] })\n",
-        "const fn entries() -> i64 => nested([[1], null]) + nested([null, [1]])\n",
-        "const fn branches(c: bool) -> i64 => sets([if c { [1] } else { [2] }])\n",
-        "const fn block() -> i64 => sets([{ [1] }])\n",
+        "const fn first(c: bool) -> i64 => optional(if c { {1,} } else { null })\n",
+        "const fn second(c: bool) -> i64 => optional(if c { null } else { {1,} })\n",
+        "const fn entries() -> i64 => nested([{1,}, null]) + nested([null, {1,}])\n",
+        "const fn branches(c: bool) -> i64 => sets([if c { {1,} } else { {2,} }])\n",
+        "const fn block() -> i64 => sets([{ {1,} }])\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
@@ -485,10 +558,10 @@ fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
     let checked = module(concat!(
         "const fn deep<K, T>(values: dict<K, set<T>>) -> i64 => 5\n",
         "const fn deep_list<T>(values: list<dict<str, set<T>>>) -> i64 => 6\n",
-        "const fn first(c: bool) -> i64 => deep(if c { [] } else { [\"a\": [1, 2]] })\n",
-        "const fn last(c: bool) -> i64 => deep(if c { [\"a\": [1, 2]] } else { [] })\n",
-        "const fn entry_first() -> i64 => deep_list([[], [\"a\": [1, 2]]])\n",
-        "const fn entry_last() -> i64 => deep_list([[\"a\": [1, 2]], []])\n",
+        "const fn first(c: bool) -> i64 => deep(if c { [] } else { {\"a\": {1, 2}} })\n",
+        "const fn last(c: bool) -> i64 => deep(if c { {\"a\": {1, 2}} } else { [] })\n",
+        "const fn entry_first() -> i64 => deep_list([[], {\"a\": {1, 2}}])\n",
+        "const fn entry_last() -> i64 => deep_list([{\"a\": {1, 2}}, []])\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }

@@ -23,6 +23,16 @@ test literals {
     assert day_of_week(day) == DayOfWeek.friday
 }
 
+# LEX-12: found as the program runs, so no generic value argument.
+const fn hour_of<const at: zoned_datetime>() -> i64 => at.hour
+const fn hour_known() -> i64 => hour_of<written>()
+# expect-error(type, "generic.argument_constant")
+const fn hour_unknown() -> i64 => hour_of<zoned>()
+
+test zoned_constants {
+    assert hour_known() == 12
+}
+
 fn month_of(trade: date) -> i64 => trade.month
 
 test parts {
@@ -69,6 +79,11 @@ fn newest_left_out(price: f64) -> f64 => newest_of()
 # TYPE-11, TYPE-14, FN-12: len lifts over an omissible window.
 fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
 
+# TYPE-14, TYPE-16: the `?` marks omission, so the delta is the list's own.
+fn length_change(xs: list<rolling_window<i64, 2>>?) -> i64? {
+    when modified(xs) { return delta_value(xs).size_modified }
+}
+
 # TYPE-11: a null arrives as any price does, and a set arrives whole.
 fn maybe_prices(price: f64?) -> rolling_window<f64?, 3, 1> {
     when { return price }
@@ -82,7 +97,7 @@ fn count_sets(sizes: atomic<set<i64>>) -> i64 => len(last_sets(sizes))
 # TYPE-11, FN-12: read each window as a list.
 const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])
 fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
-    when { return delta<dict<str, rolling_window<f64, 2>>>(updated: ["a": price]) }
+    when { return delta<dict<str, rolling_window<f64, 2>>>(updated: {"a": price}) }
 }
 fn sum_prices(price: f64) -> f64 => sum_a(prices_by_key(price))
 
@@ -104,6 +119,7 @@ test windows {
     assert eval oldest(price: [1.0, 2.0, 3.0, 4.0]) == [_, 1.0, 1.0, 2.0]
     assert eval newest_given(price: [1.0, 2.0, 3.0]) == [_, 2.0, 3.0]
     assert eval newest_left_out(price: [1.0, 2.0]) == [_, _]
+    assert eval length_change(xs: null) == []
     assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
     assert eval count_maybe(price: [1.0, null, 2.0]) == [1, 2, 3]
     assert eval count_sets(sizes: [{1, 2}, {1, 2}]) == [1, 2]
@@ -131,7 +147,7 @@ fn last_prices(name: str, price: f64) -> dict<str, f64> {
 
 test one_entry {
     assert eval last_prices(name: ["a", "b"], price: [1.0, 2.0]) ==
-        [["a": 1.0], delta<dict<str, f64>>(updated: ["b": 2.0])]
+        [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
 }
 
 /** The price while it is one: a negative price clears the result. */
@@ -162,7 +178,7 @@ fn one_side(price: f64) -> Quote {
 }
 
 test clears_a_field {
-    assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: ["ask"])]
+    assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: {"ask",})]
 }
 
 fn cleared_first(price: f64) -> f64 {

@@ -310,7 +310,7 @@ struct impl_
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"slot", ::hgraph::TS<::hgraph::Int>> slot_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.0", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_0_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         [[maybe_unused]] const bool input_held_0_ = ((input_count_0_.valid() ? static_cast<::hgraph::Int>(input_count_0_.value()) : ::hgraph::Int{0}) - (input_observer_0_.modified() ? 1 : 0)) > 0;
-        if ((input_observer_0_.modified()) && !((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)) || (::hglrt::fn_is_active(slot_hgl) && ::hglrt::ticked(slot_hgl)))) return;
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)) || (::hglrt::fn_is_active(slot_hgl) && ::hglrt::ticked(slot_hgl)))) return;
         // when, line 77 (TIME-3)
         {
             out_.set(::hglrt::checked_whole(::hglrt::child(pair_hgl, ::hglrt::checked_value(slot_hgl))));
@@ -506,7 +506,7 @@ struct impl_
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.0", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_0_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         [[maybe_unused]] const bool input_held_0_ = ((input_count_0_.valid() ? static_cast<::hgraph::Int>(input_count_0_.value()) : ::hgraph::Int{0}) - (input_observer_0_.modified() ? 1 : 0)) > 0;
-        if ((input_observer_0_.modified()) && !((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
         // when, line 109 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 0)))
         {
@@ -568,7 +568,7 @@ struct impl_
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.0", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_0_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
         [[maybe_unused]] const bool input_held_0_ = ((input_count_0_.valid() ? static_cast<::hgraph::Int>(input_count_0_.value()) : ::hgraph::Int{0}) - (input_observer_0_.modified() ? 1 : 0)) > 0;
-        if ((input_observer_0_.modified()) && !((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
         // when, line 116 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 1)))
         {
@@ -657,6 +657,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"parts", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> parts_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(parts_hgl) && ::hglrt::ticked(parts_hgl)))) return;
         // when, line 135 (TIME-3)
         if (::hglrt::fn_all_valid(parts_hgl))
         {
@@ -1191,12 +1192,14 @@ void published_whole_and_by_delta_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1237,12 +1240,14 @@ void fixed_list_children_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 3>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 3>>(now_, ::std::move(whole_));
             }
@@ -1382,12 +1387,14 @@ void children_named_in_a_hook_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 3>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 3>>(now_, ::std::move(whole_));
             }
@@ -1465,12 +1472,14 @@ void tuple_positions_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 2>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 2>>(now_, ::std::move(whole_));
             }
@@ -1500,12 +1509,14 @@ void a_list_input_replays_its_cells_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1569,12 +1580,14 @@ void a_list_of_lists_is_replayed_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hglrt::list<::hgraph::Int>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hglrt::list<::hgraph::Int>>>(now_, ::std::move(whole_));
             }

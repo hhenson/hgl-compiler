@@ -1148,18 +1148,18 @@ fn configurations_are_written() {
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_)",
         "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_)",
         "::hgraph::Scalar<\"ts\", ::hglrt::list<::std::tuple<::hgraph::Int, ::hgraph::Int>>> ts_hgl",
-        // `error` (`hgraph::CanonicalError`) is a direct hgraph scalar
-        // (hgraph#1880), and so are `error?` and `list<error>`.
-        "::hgraph::Scalar<\"failure\", ::hglrt::error> failure_hgl",
-        "::hgraph::Scalar<\"failure\", ::std::optional<::hglrt::error>> failure_hgl",
-        "::hgraph::Scalar<\"failures\", ::hglrt::list<::hglrt::error>> failures_hgl",
+        // FN-3, ERR-4: error configurations are interned by identity.
+        "::hgraph::Scalar<\"failure\", ::hglrt::identified<::hglrt::error>> failure_hgl",
+        "::hgraph::Scalar<\"failure\", ::hglrt::identified<::std::optional<::hglrt::error>>> failure_hgl",
+        "::hgraph::Scalar<\"failures\", ::hglrt::identified<::hglrt::list<::hglrt::error>>> failures_hgl",
+        "::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::mark_hgl::impl_>(",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
     for absent in [
-        "::hglrt::configured<::hglrt::error>",
-        "::hglrt::configured<::std::optional<::hglrt::error>>",
-        "::hglrt::configured<::hglrt::list<::hglrt::error>>",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::error_or_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::errors_first_hgl::impl_)",
+        "add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::mark_hgl::impl_)",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Noted_hgl>",
         "::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>",
@@ -2788,7 +2788,7 @@ fn a_statement_names_its_hgl_file_and_line() {
     // built (FN-9).
     let put = lines
         .iter()
-        .position(|line| line.contains("put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{\"limit\"}), limit_hgl)"))
+        .position(|line| line.contains("put_GlobalState_str_V<::hgraph::Int>("))
         .expect("the graph's put is written");
     assert_eq!(lines[put - 1], "#line 26 \"demo.apps.hgl\"");
     // After each piece the unit's own numbering again, the line after the
@@ -2802,8 +2802,8 @@ fn a_statement_names_its_hgl_file_and_line() {
         }
     }
     assert!(module.contains("\"modules/mod-demo-apps.cpp\""));
-    // The host uses the unit's lines for test statements. The graph call
-    // carries its HGL location for failures during wiring.
+    // The host uses the unit's lines for test statements. Calls set their
+    // own HGL lines, for failures in wiring too (ERR-17).
     let test_unit = text("modules/test-mod-demo-apps.cpp");
     let test = test_unit
         .split("void the_store_is_set_where_the_graph_is_built_hgl()")
@@ -2844,12 +2844,20 @@ fn a_statement_names_its_hgl_file_and_line() {
         .position(|line| line.contains("static const ::hgraph::Int value_ = 2;"))
         .unwrap();
     assert_eq!(lines[constant - 1], "#line 5 \"demo.apps.backtest.hgl\"");
+    // A nested operation can set another HGL line before the unit resumes.
     for mapped in [constant, recorded, stored] {
+        let restore = lines
+            .iter()
+            .enumerate()
+            .skip(mapped + 1)
+            .find(|(_, line)| line.ends_with("\"modules/mod-demo-apps-backtest.cpp\""))
+            .map(|(index, _)| index)
+            .unwrap();
         assert_eq!(
-            lines[mapped + 1],
+            lines[restore],
             format!(
                 "#line {} \"modules/mod-demo-apps-backtest.cpp\"",
-                mapped + 3
+                restore + 2
             )
         );
     }
@@ -2902,7 +2910,15 @@ fn a_tests_lines_are_the_units_after_a_node_written_ahead_of_it() {
         lines[last],
         format!("#line {} \"modules/mod-demo-ahead.cpp\"", last + 2)
     );
-    assert!(!lines[test..].iter().any(|line| line.starts_with("#line ")));
+    assert!(lines[test..].contains(&"#line 5 \"demo.ahead.hgl\""));
+    let restored = lines
+        .iter()
+        .rposition(|line| line.starts_with("#line "))
+        .unwrap();
+    assert_eq!(
+        lines[restored],
+        format!("#line {} \"modules/mod-demo-ahead.cpp\"", restored + 2)
+    );
 }
 
 /// A node whose result is a window writes its handlers inside the
@@ -3006,7 +3022,7 @@ fn an_application_of_a_dictionary_of_atomic_structs_is_written() {
                         "    quantity: i64\n",
                         "}}\n",
                         "fn fills() -> dict<str, atomic<Fill>> {{\n",
-                        "    yield 1s: delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])\n",
+                        "    yield 1s: delta<dict<str, atomic<Fill>>>(updated: {{\"a\": Fill(quantity: 1)}})\n",
                         "}}\n",
                         "{} fills()\n",
                     ),
@@ -3434,11 +3450,11 @@ fn a_nullable_dictionary_value_is_written() {
                 "fn pass_enums(a: dict<str, Side?>) -> dict<str, Side?> => a\n",
                 "\n",
                 "test dict_of_nullable {\n",
-                "    assert eval pass_dict(a: [[\"x\": 1, \"y\": null]]) == [[\"x\": 1, \"y\": null]]\n",
+                "    assert eval pass_dict(a: [{\"x\": 1, \"y\": null}]) == [{\"x\": 1, \"y\": null}]\n",
                 "}\n",
                 "\n",
                 "test enum_of_nullable {\n",
-                "    assert eval pass_enums(a: [[\"x\": Side.buy, \"y\": null]]) == [[\"x\": Side.buy, \"y\": null]]\n",
+                "    assert eval pass_enums(a: [{\"x\": Side.buy, \"y\": null}]) == [{\"x\": Side.buy, \"y\": null}]\n",
                 "}\n",
             ),
         )],
@@ -3507,13 +3523,13 @@ fn a_dictionary_of_atomic_structs_is_written() {
 #[test]
 fn nested_and_atomic_dictionary_writes_stay_staged() {
     for (entry, first, last) in [
-        ("dict<i64, i64>", "out = [1: []]", "[2: []]"),
-        ("dict<i64, atomic<Fill>>", "out = [1: []]", "[2: []]"),
+        ("dict<i64, i64>", "out = {1: {:}}", "{2: {:}}"),
+        ("dict<i64, atomic<Fill>>", "out = {1: {:}}", "{2: {:}}"),
         ("atomic<Fill>", "invalidate(out)", "{:}"),
         (
             "atomic<Fill>",
             "out = {:}",
-            "delta<dict<i64, atomic<Fill>>>(updated: [1: Fill(quantity: step)])",
+            "delta<dict<i64, atomic<Fill>>>(updated: {1: Fill(quantity: step)})",
         ),
     ] {
         let source = format!(
@@ -3551,7 +3567,7 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
     for (read, staged) in [
         ("", true),
-        ("when valid(out) && seen(out) { return [4: []] }\n", false),
+        ("when valid(out) && seen(out) { return {4: {:}} }\n", false),
         ("when step > 1 { let seen = out }\n", false),
         ("stop { let seen = out }\n", true),
     ] {
@@ -3560,8 +3576,8 @@ fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
 const fn seen(values: dict<i64, dict<i64, i64>>) -> bool => true
 export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     inject out
-    when step > 0 {{ out = [1: []] }}
-    when step <= 0 {{ return [2: []] }}
+    when step > 0 {{ out = {{1: {{:}}}} }}
+    when step <= 0 {{ return {{2: {{:}}}} }}
     {read}}}
 "#
         );
@@ -3584,13 +3600,13 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
 /// that assigns `out` and may continue makes two.
 #[test]
 fn handlers_that_only_return_write_directly() {
-    for (first, staged) in [("return [1: []]", false), ("out = [1: []]", true)] {
+    for (first, staged) in [("return {1: {:}}", false), ("out = {1: {:}}", true)] {
         let source = format!(
             r#"module m
 export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
     inject out
     when step > 0 {{ {first} }}
-    when step <= 0 {{ return [2: []] }}
+    when step <= 0 {{ return {{2: {{:}}}} }}
 }}
 "#
         );
@@ -3623,7 +3639,7 @@ fn keyed_unit(source: &str, case: &str) -> String {
 #[test]
 fn a_whole_set_read_of_out_is_reported() {
     for read in [
-        "when valid(out) && seen(out) { return [2] }\n",
+        "when valid(out) && seen(out) { return {2,} }\n",
         "when step > 1 { let seen = out }\n",
         "stop { let seen = out }\n",
     ] {
@@ -3632,7 +3648,7 @@ fn a_whole_set_read_of_out_is_reported() {
 const fn seen(values: set<i64>) -> bool => true
 export fn grow(step: i64) -> set<i64> {{
     inject out
-    when step > 0 {{ return [1] }}
+    when step > 0 {{ return {{1,}} }}
     {read}}}
 "#
         );
@@ -3661,7 +3677,7 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
                 "    quantity: i64\n",
                 "}\n",
                 "fn by_key(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {\n",
-                "    when { return delta<dict<str, atomic<Fill>>>(updated: [\"a\": fill]) }\n",
+                "    when { return delta<dict<str, atomic<Fill>>>(updated: {\"a\": fill}) }\n",
                 "}\n",
                 "fn count(fills: dict<str, atomic<Fill>>) -> i64 {\n",
                 "    when { return 1 }\n",
@@ -3671,11 +3687,11 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
                 "}\n",
                 "test written {\n",
                 "    assert eval by_key(fill: [Fill(quantity: 1)]) == [\n",
-                "        delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)]),\n",
+                "        delta<dict<str, atomic<Fill>>>(updated: {\"a\": Fill(quantity: 1)}),\n",
                 "    ]\n",
                 "}\n",
                 "test replayed {\n",
-                "    assert eval count(fills: [delta<dict<str, atomic<Fill>>>(updated: [\"a\": Fill(quantity: 1)])]) == [1]\n",
+                "    assert eval count(fills: [delta<dict<str, atomic<Fill>>>(updated: {\"a\": Fill(quantity: 1)})]) == [1]\n",
                 "}\n",
             ),
         )],
@@ -3685,6 +3701,40 @@ fn a_trace_of_a_dictionary_of_atomic_structs_is_written() {
     for test in ["recorded", "written", "replayed"] {
         assert_eq!(emitted.blocked(test), None, "{test}");
     }
+}
+
+/// TST-5 to TST-7, TYPE-16: a written expectation uses the recording's
+/// delta value type for both dense and timed cells.
+#[test]
+fn expectations_of_delta_results_are_written_with_delta_cells() {
+    let emitted = emit_with(
+        &[(
+            "demo.delta_results.hgl",
+            include_str!("../../hgl_cli/tests/hgraph/fixtures/collections/demo.delta_results.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in ["dictionary_result", "list_result", "set_result"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+
+    let contains = |part: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .any(|file| file.text.contains(part))
+    };
+    for (form, delta) in [
+        ("Dense", "::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>"),
+        ("Timed", "::hglrt::list_delta<::hglrt::list<::hgraph::Int>>"),
+        ("Dense", "::hglrt::set_delta<::hgraph::Int>"),
+    ] {
+        assert!(contains(&format!("testing::{form}<{delta}>{{")), "{delta}");
+        assert!(contains(&format!("testing::evaluate<{delta}>(")), "{delta}");
+    }
+    assert!(contains("}, ::std::nullopt, ::hglrt::dict_delta<"));
 }
 
 /// The temporal forms of a list and of a tuple (`lists`): published whole
@@ -3848,7 +3898,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
-                "fn constant_members() -> set<i64> => [1, 2]\n",
+                "fn constant_members() -> set<i64> => {1, 2}\n",
                 "\n",
                 "fn entry_a(book: dict<str, dict<str, i64>>) -> i64 {\n",
                 "    when { if valid(book[\"A\"][\"B\"]) { return book[\"A\"][\"B\"] } }\n",
@@ -3857,19 +3907,19 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "fn child_a(book: dict<str, i64>) -> i64 => book[\"A\"]\n",
                 "\n",
                 "test enum_keys {\n",
-                "    assert eval sides(values: [[{Side.buy,}: 1]]) == [1]\n",
+                "    assert eval sides(values: [{{Side.buy,}: 1}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_constant_set {\n",
-                "    assert eval constant_members() == [[1, 2]]\n",
+                "    assert eval constant_members() == [{1, 2}]\n",
                 "}\n",
                 "\n",
                 "test an_entry_of_an_entry {\n",
-                "    assert eval entry_a(book: [[\"A\": [\"B\": 1]]]) == [1]\n",
+                "    assert eval entry_a(book: [{\"A\": {\"B\": 1}}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_child_in_a_graph {\n",
-                "    assert eval child_a(book: [[\"A\": 1]]) == [1]\n",
+                "    assert eval child_a(book: [{\"A\": 1}]) == [1]\n",
                 "}\n",
             ),
         )],
@@ -3908,12 +3958,12 @@ fn nested_dictionary_reads_of_out_are_reported() {
                 "fn output(key: str) -> dict<str, dict<str, i64>> {{\n",
                 "    inject out\n",
                 "    when valid(key) {{\n",
-                "        if valid(out) && {read} == 1 {{ return [\"A\": [\"B\": 2]] }}\n",
-                "        return [\"A\": [\"B\": 1]]\n",
+                "        if valid(out) && {read} == 1 {{ return {{\"A\": {{\"B\": 2}}}} }}\n",
+                "        return {{\"A\": {{\"B\": 1}}}}\n",
                 "    }}\n",
                 "}}\n",
                 "test output_read {{\n",
-                "    assert eval output(key: [\"B\"]) == [[\"A\": [\"B\": 1]]]\n",
+                "    assert eval output(key: [\"B\"]) == [{{\"A\": {{\"B\": 1}}}}]\n",
                 "}}\n",
             ),
             read = read,
@@ -3944,7 +3994,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
                 "    when {\n",
                 "        var held: i64 = 0\n",
                 "        if valid(out) { held = get(out, key, 0) }\n",
-                "        return delta<dict<str, i64>>(updated: [key: held + quantity])\n",
+                "        return delta<dict<str, i64>>(updated: {key: held + quantity})\n",
                 "    }\n",
                 "}\n",
                 "fn grown(value: i64) -> list<i64> {\n",
@@ -3957,7 +4007,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
                 "    }\n",
                 "}\n",
                 "test a_dictionary_out {\n",
-                "    assert eval net(key: [\"a\", \"a\"], quantity: [1, 2]) == [[\"a\": 1], [\"a\": 3]]\n",
+                "    assert eval net(key: [\"a\", \"a\"], quantity: [1, 2]) == [{\"a\": 1}, {\"a\": 3}]\n",
                 "}\n",
                 "test a_list_out { assert eval grown(value: [1, 2]) == [[1], [1, 2]] }\n",
             ),
@@ -3984,7 +4034,7 @@ fn a_dictionary_or_list_out_is_read_whole() {
 #[test]
 fn an_entry_or_element_of_a_collection_out_is_reported() {
     for (result, read, value) in [
-        ("dict<str, i64>", "out[\"A\"]", "[\"A\": 1]"),
+        ("dict<str, i64>", "out[\"A\"]", "{\"A\": 1}"),
         ("list<i64>", "out[0]", "[1]"),
     ] {
         let source = format!(
@@ -4068,10 +4118,10 @@ fn an_instance_only_a_piece_left_out_asks_for_is_not_written() {
     );
 }
 
-/// EXPR-6 and ERR-12: a composed Boolean cannot guard the read of a
-/// nullable connection wired as an independent dependency.
+/// EXPR-6 and ERR-12: temporal Boolean guards wire the nullable read
+/// inside a selected branch.
 #[test]
-fn a_composed_nullable_guard_declines_the_independent_read() {
+fn a_composed_nullable_guard_wires_the_read_in_a_branch() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -4106,24 +4156,12 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
         )],
         &hgl_hgraph::runtime::provides,
     );
-    for (test, operator) in [
-        ("and_chain", "&&"),
-        ("or_chain", "||"),
-        ("pack_chain", "&&"),
-        ("grouped_and", "&&"),
-        ("grouped_or", "||"),
-    ] {
-        let blocked = emitted
-            .blocked(test)
-            .expect("nullable graph guard is declined");
-        assert!(
-            blocked.ends_with(&format!(
-                "the hgraph target does not write a nullable payload read guarded by a composed `{operator}` yet"
-            )),
-            "{blocked}"
-        );
-    }
     for test in [
+        "and_chain",
+        "or_chain",
+        "pack_chain",
+        "grouped_and",
+        "grouped_or",
         "unrelated",
         "grouped_unrelated",
         "mixed_connectives",
@@ -4369,7 +4407,7 @@ fn a_delta_into_a_nested_nullable_tuple_is_reported() {
                 "    when modified(x) {\n",
                 "        let d: delta<tuple<i64, i64>> = (null, x)\n",
                 "        let o: delta<tuple<tuple<i64, i64>?, i64>> = (delta<tuple<i64, i64>?>(value: d), null)\n",
-                "        return delta<list<tuple<tuple<i64, i64>?, i64>>>(updated: [0: o])\n",
+                "        return delta<list<tuple<tuple<i64, i64>?, i64>>>(updated: {0: o})\n",
                 "    }\n",
                 "}\n",
                 "fn drive() -> tuple<tuple<i64, i64>?, i64> {\n",
@@ -4546,7 +4584,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
                 "}\n",
                 "\n",
                 "test a_list {\n",
-                "    assert eval first(values: [[[1, 2]]]) == [1]\n",
+                "    assert eval first(values: [{{1, 2},}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_scheduler {\n",
@@ -5680,7 +5718,15 @@ fn temporal_structs_and_nullables_are_written() {
         ),
         "{types}"
     );
-    let unit = file("modules/mod-demo-structs.cpp");
+    let unit: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| {
+            file.path.starts_with("modules/mod-demo-structs.") && file.path.ends_with(".cpp")
+        })
+        .map(|file| file.text.as_str())
+        .collect();
     assert!(
         unit.contains(
             "::hgraph::Out<::hgraph::NativeTSB<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> out_"
@@ -5977,10 +6023,10 @@ fn atomic_member_deltas_are_written() {
                 "const fn pages(change: delta<Pages>) -> bool => true\n",
                 "const fn plain(change: delta<list<list<i64>>>) -> bool => true\n",
                 "const fn made() -> delta<list<atomic<list<i64>?>>> =>\n",
-                "    delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [1])\n",
-                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]])\n",
+                "    delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>()}, removed: {1,})\n",
+                "const fn bare() -> delta<list<atomic<list<i64>?>>> => delta<list<atomic<list<i64>?>>>(updated: {0: [1, 2]})\n",
                 "const fn made_book() -> delta<dict<str, atomic<list<i64>>>> =>\n",
-                "    delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]])\n",
+                "    delta<dict<str, atomic<list<i64>>>>(updated: {\"a\": [1]})\n",
                 "test atomic_members {\n",
                 "    assert made() == made()\n",
                 "    assert bare() != made()\n",
@@ -6050,7 +6096,7 @@ fn abstract_fields_and_dictionary_entries_are_places() {
             "    return value.x\n",
             "}\n",
             "const fn entry() -> i64 {\n",
-            "    var values: dict<str, i64> = [\"k\": 4]\n",
+            "    var values: dict<str, i64> = {\"k\": 4}\n",
             "    values[\"new\"] = 8\n",
             "    bump(values[\"k\"])\n",
             "    set_with(values[\"k\"], {\n",
@@ -6236,7 +6282,7 @@ fn the_delta_of_a_recursive_struct_is_reported() {
 
 /// EXPR-9: a dictionary literal whose keys may be one at run time is
 /// written, and a key written twice holds the value written last. The
-/// program is the issue's (#942): `[key: 1, "a": 2]` written with a
+/// program is the issue's (#942): `{key: 1, "a": 2}` written with a
 /// parameter `key` that may be `"a"`, so both calls of it read 2.
 #[test]
 fn a_dictionary_literal_with_keys_that_may_be_one_is_written() {

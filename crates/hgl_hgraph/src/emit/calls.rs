@@ -297,6 +297,7 @@ impl Emitter<'_> {
         if call.assigns && !statement {
             return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
         }
+        let mut borrowed = self.borrowed_arguments(scope, call);
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call
@@ -304,6 +305,12 @@ impl Emitter<'_> {
             .as_ref()
             .map_or(call.arguments.len(), |stop| stop.0);
         for (argument, copied) in call.arguments[..bound].iter().zip(&mut copied) {
+            if let Some(samples) = borrowed.remove(&argument.parameter) {
+                scope.read = true;
+                scope.acted = true;
+                written.push(Held::new(samples, "auto"));
+                continue;
+            }
             *copied = self.copies_place(argument);
             match self.argument(scope, argument, *copied, at) {
                 Some(given) => written.push(given),
@@ -326,7 +333,14 @@ impl Emitter<'_> {
             return self.missing_reason(*at, reason);
         }
         scope.acted = true;
-        let hold = call.hold(copied.contains(&true));
+        // ERR-17.3: finish even a single fallible argument before entering
+        // the callee's location. Preserve lowering's copy and ordering rules.
+        let hold = match call.hold(copied.contains(&true)) {
+            Hold::No if self.position.is_some() && call.arguments.iter().any(|arg| arg.fails()) => {
+                Hold::InTurn
+            }
+            hold => hold,
+        };
         // FN-18: each argument stands in its parameter's slot, those of the
         // braces included, whatever the order they are written in.
         let joined = |given: Vec<String>| {
@@ -343,7 +357,7 @@ impl Emitter<'_> {
         };
         if hold == Hold::No {
             let given = written.into_iter().map(|given| given.text).collect();
-            return format!("{called}({})", joined(given));
+            return self.located_call(call.site, format!("{called}({})", joined(given)));
         }
         // C++ evaluates a call's arguments in no order it promises, so each
         // is a statement of its own, before the call; a lambda called where
@@ -388,7 +402,7 @@ impl Emitter<'_> {
             given.push(name);
         }
         steps.push_str(&places);
-        let written = format!("{called}({})", joined(given));
+        let written = self.located_call(call.site, format!("{called}({})", joined(given)));
         if writebacks.is_empty() {
             return format!("[&] {{ {steps}return {written}; }}()");
         }
@@ -474,8 +488,13 @@ impl Emitter<'_> {
         if argument.pass == Pass::Copy {
             self.held_type(&value.ty, at)?;
         }
+        // FN-12: when sequencing a forwarded list, retain its actual
+        // representation (owned list or immutable window view).
+        let forwarded_list =
+            argument.pass == Pass::Refer && scope.window_list(value) && argument.held == value.ty;
         let ty = match adapted_ty {
             Some(ty) => ty,
+            None if forwarded_list => "auto".to_string(),
             None => self.held_type(&argument.held, at)?,
         };
         let text = match argument.pass {

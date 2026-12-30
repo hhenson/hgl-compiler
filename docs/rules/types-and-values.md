@@ -10,6 +10,7 @@ analyser: partial
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
 - A generic field's set element or dictionary key is checked through nested applications, even when another argument is still free (TYPE-14, #3422).
+- So is one inside an `atomic` or a window, in a field and in a call's parameter or result (#2195). A set or a dictionary whose key settles only in a graph instance is checked there, inside a tuple and a pack's capture too (GEN-7, #2115). Tests: `types`.
 - `is_contiguous` is the one member of a `bytes`, a `bool` that is read and never assigned: of a value, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (TYPE-24, #2824). Tests: `bytes_members`.
 - Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 - Rejection and execution failure for unstable whole abstract-struct keys, and the `key.unstable_struct` warning at their written types, remain pending (#3878).
@@ -241,7 +242,10 @@ analyser: partial
   default or generic argument that reads it (UNIT-13, UNIT-8, GEN-8).
   Constant arithmetic and ordering cannot use a box's numeric payload.
   Constant equality distinguishes absence from a boxed typed null and
-  compares contained types, as do duplicate key checks (EXPR-9).
+  compares contained types, as do duplicate key checks (EXPR-9). A box that
+  a value function computes keeps its contained type through parameters,
+  `let`s and results. A choice of boxes with different contained types that
+  waits for an instance has no known comparison (GEN-8).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting
@@ -352,6 +356,11 @@ hgraph: partial
 - Gives concrete struct applications with supported type and value arguments (`i64`,
   `bool`, finite `f64`, enum, and `Type`) their own nominal schemas and maps their
   substituted fields to child endpoints.
+- Reuses a struct application's temporal schema across fields and declarations
+  in one module, including where two fields share the same nested struct (#2821).
+  Each consumer records the types and parent applications the schema needs.
+  Large nominal schemas use a C++ alias so repeated child fields share one
+  definition, including when the leaf has an optional field.
 - Writes a generic struct applied to an atomic struct, `Box<atomic<S>>`, as
   hgraph's held form of the `Box<S>` that a value of it is, each field of `T` one
   endpoint `TS<S>`. A struct, a list or a tuple holds one too, beside a `Box<S>`
@@ -377,9 +386,9 @@ hgraph: partial
 - Holds a struct's field of an optional error or result, `outcome:
   result<i64, error>?`, as hgraph's `Optional` of the atomic it is (#1328).
 - Holds a struct's field that is a `requestor_id` or a `request_id`, or a request's
-  key, the tuple of both (CSVC-6, CSVC-23), as the library's scalar, so such a
-  struct is written wherever one with a `str` field is, and an id alone is a
-  connection of one endpoint (#2832).
+  key (CSVC-6, CSVC-23). Each ID is a scalar endpoint and the key is a tuple
+  of those endpoints. A nullable of the struct holds the required ID or key
+  inside one optional value (TYPE-14, #2832, #2854).
 - Writes a struct and a tuple with a set or a dictionary as a part, each a child
   of its own form, `TSS` or `TSD`: it ticks, is read, published by its own delta
   and wired alone, as `listener.streams` to a `map`. An entry may be what a
@@ -622,6 +631,8 @@ analyser: partial
 
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
+- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
+- Left: a member, an index or a null test of an input whose `?` only a struct's fields show to mark omission still reads it as a nullable.
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - An atomic element that can normalize to an ordinary scalar leaves the enclosing nullable type intact until substitution. A hook reading such a list keeps its nullable value type, and a scalar-list connection widens where the concrete parameter asks for it. A finite membership, struct category or struct bound can prove that the suffix marks omission when reading a hook input, keying a dictionary or lifting a value call. A written null rejects where any admitted held shape of its inferred hook local is non-nullable (TYPE-9, GEN-3, GEN-7d, GEN-21a, FN-12, #3294).
@@ -655,6 +666,10 @@ hgraph: partial
   null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Writes `Asked?` with a required `requestor_id`, `request_id` or
+  `tuple<requestor_id, request_id>` field as `TS<Optional<Asked>>`
+  (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
+  from a delta and routes its reply by that key.
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable
@@ -685,7 +700,9 @@ hgraph: partial
   validity, so an optional field with no value could not be told from a null one. The library fails
   without a code on one that only the run gives, where the nullable has a value. From a null it
   takes nothing (TYPE-16h, TYPE-16i).
-- Left: a nullable of a struct with an optional struct field (deferred in
+- Left: a standalone nullable tuple with service ID positions, a nullable
+  of a struct with a tuple field other than the request key,
+  an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
@@ -755,6 +772,7 @@ analyser: partial
 
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
+- The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), and a property of a struct's own delta for a field `V?`, where V is non-ordinary by a part of it, or by a struct's fields (#4106): both keep the `?`.
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)
 - Each delta that is a type of its own has its properties: a set's `added` and `removed`, a list's `updated`, `removed` and `size_modified`, a dictionary's `updated` and `removed`, a nullable's `value` (`delta<V>?`), an `atomic<W?>`'s `value` (`W?`), a struct's one for each field and `removed` (`set<str>`), but where a field has that name, a tuple's `updated` (a tuple of each position's delta under a `?`) and `removed` (`set<i64>`); none is assigned (`binding.immutable`)
 - It is constructed by them, by name, each a value of the property's type; a name that is none and one given twice are rejected (`delta.argument_name`, `delta.duplicate_argument`)
@@ -778,6 +796,9 @@ hgraph: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
+- In an ordinary generic struct, a field `value: delta<T>` and its optional
+  delta property use the same `hglrt::delta_t<T>`. For `i64` this is `i64`
+  and for `set<str>` it is the set's change (TYPE-16a, #2489).
 - A distinct delta value travels whole on one endpoint (TYPE-16b), including as a struct field or as the payload of a nullable connection. Its own delta is the value it holds.
 - Publishing a struct's or a tuple's delta takes the value of each part in `removed`. A name that is no field fails with `value.no_field`, and a position outside the tuple with `value.index_out_of_range` (TYPE-16i). One that is not valid is left as it is (TYPE-16h). What a read of one names is under END-3.
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
@@ -904,10 +925,15 @@ hgl-rust: partial
 
 ## TYPE-25
 
-parser: planned
+parser: done
 
-- `with key {type, .field}` on a key and within nested tuple, list, dictionary or result keys. A field part can be a path such as `.what.id` (#3884).
+- Collection keys, nested holders, generic and materialization arguments, and the keys of a `subscribe` and a `mesh` accept `with key {type, .what.id}` (#3884).
 
-analyser: planned
+analyser: partial
 
-- Key parts, their type and duplicate checks (`key.form`), and the keyed collection's identity (#3884).
+- Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
+- EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
+
+hgraph: planned
+
+- Compare and hash by the selected parts, retain the first value, and carry those rules through deltas, traces and subscriptions (#3966).

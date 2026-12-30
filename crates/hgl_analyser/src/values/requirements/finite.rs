@@ -83,6 +83,10 @@ impl Typer<'_> {
         let Type::Nullable(payload) = ty else {
             return ty;
         };
+        // TYPE-12: the fields of a struct may make it non-ordinary.
+        if super::super::omission_removed(self.env.program, ty) != ty {
+            return payload;
+        }
         let projections = self.atomic_input_projections(ty);
         if !projections.is_empty()
             && projections
@@ -315,6 +319,7 @@ impl Typer<'_> {
         // known to be no abstract struct. One such bound can settle another.
         loop {
             let mut bounded = domains.clone();
+            self.bound_booleans(&mut bounded, &dependent);
             bounded.add_dependent_memberships(dependent.clone());
             let waiting = open_exact.len();
             open_exact.retain(|(at, only)| {
@@ -369,6 +374,35 @@ impl Typer<'_> {
         exact_with(&of(&|at| named.contains(at))) || {
             let related = self.related_parameters(condition, generics, named.iter().copied());
             exact_with(&of(&|at| related.contains(at)))
+        }
+    }
+
+    /// GEN-3, GEN-7c, condition 2: a `const t: bool` that an alternative names,
+    /// as `A in {Box<t>}` does, is `true` or `false` without a condition that
+    /// says so.
+    fn bound_booleans(
+        &self,
+        domains: &mut FiniteDomains,
+        dependent: &[(Location, Vec<TypeAlternative>)],
+    ) {
+        for generic in &self.env.signature.generics {
+            let named = || {
+                let mut alternatives = dependent.iter().flat_map(|(_, one)| one);
+                alternatives.any(|one| one.parameters().contains(&generic.at))
+            };
+            if generic.kind != GenericKind::Value(Type::Scalar(Scalar::Bool))
+                || !named()
+                || domains.parameter_choices(generic.at).is_some()
+            {
+                continue;
+            }
+            let values = [true, false].map(|value| {
+                Argument::Constant(Constant {
+                    text: value.to_string(),
+                    value: ConstantValue::Bool(value),
+                })
+            });
+            domains.restrict(FiniteSlot::Parameter(generic.at), values.to_vec());
         }
     }
 

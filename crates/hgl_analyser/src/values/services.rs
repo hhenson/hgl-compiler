@@ -46,7 +46,7 @@ impl ServedArguments {
     /// The arguments `served` writes for the interface `signature` is of;
     /// `None` where they do not match its parameters, which is reported
     /// where the adaptor is declared (SVC-35).
-    pub(crate) fn of(served: &Served, signature: &Signature) -> Option<Self> {
+    pub(crate) fn of(program: &Program, served: &Served, signature: &Signature) -> Option<Self> {
         let given = || served.arguments.iter().map(|(_, argument)| argument);
         let pack = signature
             .generics
@@ -69,6 +69,7 @@ impl ServedArguments {
             generics.push(Argument::Type(Type::Unknown));
             type_packs.push(TypePackArgument::positional(pack, types));
         }
+        program.normalize_service_arguments(served.interface?, &mut generics, &mut type_packs);
         (generics.len() == signature.generics.len()).then_some(Self {
             generics,
             type_packs,
@@ -339,7 +340,7 @@ impl<'a> Typer<'a> {
             let Some(signature) = signature_of(program, interface) else {
                 continue;
             };
-            let Some(given) = ServedArguments::of(served, signature) else {
+            let Some(given) = ServedArguments::of(program, served, signature) else {
                 continue;
             };
             let at = bound.unwrap_or(served.at);
@@ -424,7 +425,7 @@ impl<'a> Typer<'a> {
         );
         crate::key_types::call_keys(
             program,
-            (at, name),
+            (at, name, self.modes.graph()),
             signature,
             (own, given, type_packs),
             arguments,
@@ -522,7 +523,7 @@ impl<'a> Typer<'a> {
         let signature = signature_of(program, interface)?;
         // What does not match is reported where it is declared (SVC-35).
         let sent = served.map(|served| {
-            ServedArguments::of(served, signature)
+            ServedArguments::of(program, served, signature)
                 .map_or(Type::Unknown, |given| given.sent(signature))
         });
         let read = if kind == InterfaceKind::Channel {
@@ -615,7 +616,7 @@ impl<'a> Typer<'a> {
             .find(|served| served.interface == Some(interface))?;
         let signature = signature_of(program, interface)?;
         let kind = kind_of(program, interface)?;
-        let ty = match ServedArguments::of(served, signature) {
+        let ty = match ServedArguments::of(program, served, signature) {
             Some(given) => {
                 let result = signature.result.as_ref();
                 let result = result.map_or(Type::Unknown, |ty| given.project(signature, ty));

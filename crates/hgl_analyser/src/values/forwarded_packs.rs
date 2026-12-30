@@ -1,6 +1,10 @@
 //! The calls of a body that forward a pack (FN-19): which of them wait for
 //! an instance, and their check there. `pack_entries` expands the spreads
-//! into entries; `arguments` and `operators` place them.
+//! into entries; `arguments` and `operators` place them. What a callee requires
+//! of a call that waits is judged by [`pending_requires`].
+
+mod pending_requires;
+mod witnesses;
 
 use super::pack_entries::{ForwardedInput, pack_operand, spread_operands};
 use crate::body::{
@@ -23,7 +27,7 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::Typer;
 use super::read_state::BoundPack;
-use super::requirements::{IndependentSourceBodies, PACK_GROWTH, PackShape};
+use super::requirements::{IndependentSourceBodies, PACK_GROWTH, PackShape, unmet_reported};
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
@@ -1061,6 +1065,7 @@ impl ForwardingInstance {
                         | crate::ConstantValue::Entry(..)
                         | crate::ConstantValue::Unary(..)
                         | crate::ConstantValue::Binary(..)
+                        | crate::ConstantValue::Choice(..)
                 ),
             })
         {
@@ -1148,6 +1153,15 @@ struct ForwardingParent {
     shape: PackShape,
 }
 
+/// The `expect` lines of `declaration` as one body, where it writes some
+/// (FN-20).
+fn line_body(unit: &crate::program::Module, declaration: usize) -> Option<crate::hir::Body> {
+    unit.expectations
+        .get(declaration)
+        .filter(|lines| !lines.lines.is_empty())
+        .map(crate::hir::Expectations::as_body)
+}
+
 /// Find declarations that can reach pack or capture checks (FN-19, ERR-7).
 fn forwarding_sites(program: &crate::Program) -> HashSet<(usize, usize)> {
     use std::collections::VecDeque;
@@ -1177,15 +1191,25 @@ fn forwarding_sites(program: &crate::Program) -> HashSet<(usize, usize)> {
             if crate::instance_set::captures_function_parameter(body) {
                 forwarding.insert(owner);
             }
-            walk_nested_calls(&body.statements, &mut |value| {
+            let mut read = |value: &Expr| {
                 if needs_pack_inputs(value) {
                     forwarding.insert(owner);
                 }
                 if let Some(called) = called_or_referenced(value).and_then(Callee::declaration) {
                     callers.entry(called).or_default().push(owner);
                 }
-            });
-            for selected in unit.selecting.get(declaration).into_iter().flatten() {
+            };
+            walk_nested_calls(&body.statements, &mut read);
+            // FN-20, FN-19: an `expect` line reads and forwards entries too.
+            if let Some(lines) = line_body(unit, declaration) {
+                walk_nested_calls(&lines.statements, &mut read);
+            }
+            let selecting = [&unit.selecting, &unit.expect_selecting];
+            for selected in selecting
+                .into_iter()
+                .filter_map(|sites| sites.get(declaration))
+                .flatten()
+            {
                 let operator = (selected.operator.module, selected.operator.declaration);
                 for &(role, candidate) in candidates.get(&operator).into_iter().flatten() {
                     // GEN-5: a call outside graph composition can only run a
@@ -1252,6 +1276,13 @@ pub(super) fn check_instances(
             if let Some(body) = source.body(owner).or(body.as_ref()) {
                 let in_forwarding_body = forwarding.contains(&owner);
                 crate::instance_set::walk_body_calls(body, &mut |value| {
+                    record(value, in_forwarding_body)
+                });
+            }
+            let lines = source.lines(owner).cloned();
+            if let Some(lines) = lines.or_else(|| line_body(unit, declaration)) {
+                let in_forwarding_body = forwarding.contains(&owner);
+                crate::instance_set::walk_body_calls(&lines, &mut |value| {
                     record(value, in_forwarding_body)
                 });
             }
@@ -1373,9 +1404,13 @@ pub(super) fn check_instances(
                 // A callback's computed value can feed a compile-time check
                 // in this body. Recheck it before reusing the source graph,
                 // and retain those selected calls, values and diagnostics.
-                checking.body_calls = checked
-                    .as_ref()
-                    .map(|checked| checked_calls(program, &checked.body));
+                checking.body_calls = checked.as_ref().map(|checked| {
+                    let mut calls = checked_calls(program, &checked.body);
+                    if let Some(lines) = &checked.expectations {
+                        calls.extend(checked_calls(program, &lines.as_body()));
+                    }
+                    calls
+                });
                 checking.body_reports = graph_reports.as_slice().to_vec();
                 checking.body_reports.extend_from_slice(reports.as_slice());
                 if let Some(uses) = checked
@@ -1414,8 +1449,11 @@ pub(super) fn check_instances(
             for report in graph_reports.as_slice() {
                 // A missing member in the written signature rejects the
                 // making call already. Its body supplies no second pack
-                // diagnostic at the same call (ERR-9).
+                // diagnostic at the same call (ERR-9). Nor does a call that
+                // the declaration rejects for what the body states (GEN-7c).
                 if diagnostics.as_slice().contains(report)
+                    || (report.code == Code::Catalogued(codes::REQUIRES_UNMET)
+                        && unmet_reported(diagnostics, report.primary))
                     || (report.code == Code::Catalogued(codes::PACK_NAME)
                         && rejected_pack_calls.contains(&at))
                 {
@@ -1463,7 +1501,7 @@ pub(super) fn check_instances(
                 }
                 let mut link = None;
                 let mut outgrown = false;
-                checked.walk_calls(&mut |value| {
+                checked.walk_calls_with_lines(&mut |value| {
                     // ERR-9: one rejection of a law, where the function was
                     // given or here, is enough of a report of one call.
                     if let Some(report) = super::requirements::given_law_unmet(

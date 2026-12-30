@@ -6,7 +6,7 @@ use hgl_diagnostics::{Category, Location};
 use crate::body::terms::{CollectionMode, Head, IterationKind, Predicate, Primitive, Term};
 use crate::body::walk;
 use crate::body::{Slot, TokenSite, Use, WrittenForm};
-use crate::constant::{Fault, Refused, Scope, Typed};
+use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
@@ -641,15 +641,9 @@ impl Reader<'_> {
                         if !tries.past() && tries.counted != Some(true) {
                             let before = self.diagnostics.len();
                             self.argument_count(name, of, list.as_ref(), position, &mut tries);
-                            // GEN-2a, ERR-9: a bare type missing arguments
-                            // cannot decide equality in a requirement. A
-                            // call would otherwise compare against a
-                            // fictitious application with no arguments.
-                            if list.is_none()
-                                && self.diagnostics.len() != before
-                                && self.body().parents.root(node.term)
-                                    == Some(crate::body::Slot::Requires)
-                            {
+                            // GEN-2a, ERR-9: a rejected application supplies
+                            // no type for inference or conformance checks.
+                            if self.diagnostics.len() != before {
                                 return Type::Unknown;
                             }
                         }
@@ -658,10 +652,16 @@ impl Reader<'_> {
                         if tries.past() {
                             self.take_back_reports(&tries.misplaced);
                             self.length_limit(self.at(name.span), declaration);
+                            return Type::Unknown;
                         }
                         arguments
                     }
                 };
+                let mut arguments = arguments;
+                // TYPE-25.8: a struct's parameter matters to key identity
+                // only if the struct uses it in a collection key.
+                self.program
+                    .normalize_key_arguments(*module, index, &mut arguments, None);
                 let ty = Type::Named {
                     widths: None,
                     name: declaration.name.clone(),
@@ -1170,6 +1170,29 @@ impl Reader<'_> {
             .map(|(_, name, _)| format!("`{}` of `{}`", name.text, parameters.values_name))
     }
 
+    /// Reads a type argument. `unsettled` says that nothing has settled the
+    /// kind of its parameter (GEN-13).
+    ///
+    /// Keep the parts that `argument` writes for the check of key types. An
+    /// argument that is no key loses them before that check (TYPE-25.8).
+    fn keyed_argument(&mut self, argument: Use, position: Position, unsettled: bool) -> Type {
+        let before = std::mem::replace(&mut self.unsettled_target, unsettled);
+        let ty = self.type_argument(argument, position);
+        self.unsettled_target = before;
+        if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+            && ty != ty.without_key_parts()
+        {
+            self.key_type_inputs.push(crate::types::KeyTypeInput {
+                generic: true,
+                key: crate::body::TermKey::new(self.owner, argument.term),
+                at: self.location(argument),
+                ty: ty.clone(),
+                dict: false,
+            });
+        }
+        ty
+    }
+
     /// The arguments of `<...>`: each a type or a constant.
     ///
     /// `target` is the generic type they are given to, when the name
@@ -1492,9 +1515,7 @@ impl Reader<'_> {
                 // kind nothing has settled says nothing of what the
                 // name is (GEN-13).
                 let unsettled = parameter.is_some() && want == Kind::Unknown;
-                let before = std::mem::replace(&mut self.unsettled_target, unsettled);
-                let ty = self.type_argument(argument, position);
-                self.unsettled_target = before;
+                let ty = self.keyed_argument(argument, position, unsettled);
                 // A name that is not known may yet be a constant; one
                 // known to be a type is not: a declared type, or a
                 // generic parameter settled as a type.
@@ -1938,6 +1959,16 @@ impl Reader<'_> {
         read(&scope)
     }
 
+    /// Whether `node` is a generic argument of a function or an operator, and
+    /// not of a struct.
+    fn argument_of_a_call(&self, node: Use) -> bool {
+        self.holds(node) == Holds::GenericArguments
+            && self
+                .parent_use(node)
+                .and_then(|callee| self.callable_named(callee))
+                .is_some()
+    }
+
     /// CTRL-12 and GEN-8: the first binding of an enclosing `for` can
     /// acquire a constant field name when the body types its iterable.
     /// Check binding locations so a shadowing ordinary local stays ordinary.
@@ -2005,6 +2036,15 @@ impl Reader<'_> {
             }
         }
         self.note_held(node, expected);
+        // GEN-8c: what a constant may be computed by may stand in its place
+        // where a call gives the argument (owner's answer O1, #2233).
+        let read = match read {
+            Err(Fault::NotConstant) if self.argument_of_a_call(node) => {
+                let used = (self.owner, node);
+                self.constant_scope(|scope| crate::constant::computed(used, expected, scope))
+            }
+            read => read,
+        };
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let forwarded = expected
             .filter(|_| place.is_some())
@@ -2033,7 +2073,7 @@ impl Reader<'_> {
             Ok(value) if place.is_some() && !crate::constant::worked_out(&value) => {
                 if let Some(place) = place {
                     let used = (self.owner, node);
-                    let why = Refused::unvalued(self.program, used, failed);
+                    let why = Refused::unvalued(self.program, used, failed, &self.constants);
                     let report = why.report(self.location(node), place);
                     self.diagnostics.emit(report);
                 }
@@ -2243,34 +2283,48 @@ impl Reader<'_> {
             );
         };
         bind(&mut arguments);
+        let at_name = self.at(name.span);
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
             if dependencies.iter().any(|&index| arguments[index].is_none()) {
                 return None;
             }
             let given = |at| bare_value(&own, arguments, at);
+            let text = walk::text(body, *default);
+            let rejected =
+                |why: NoDefault| why.report((&forms[position].1.text, &text), "type", at_name);
             let value = if crate::constant::fails_when_given(value, &given) {
-                self.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_CONSTANT,
-                    self.at(name.span),
-                    format!(
-                        "this leaves `{}` to its default, `{}`, which fails when it is evaluated \
-                         for this type: an operation in it is out of its type's range, divides \
-                         by zero or names no member of its enum",
-                        forms[position].1.text,
-                        walk::text(body, *default)
-                    ),
-                    "GEN-8",
-                ));
+                self.diagnostics.emit(rejected(NoDefault::Fails));
                 ConstantValue::Unknown
             } else {
                 value.substituted(&given)
             };
-            Some(Argument::Constant(Constant {
-                text: walk::text(body, *default),
-                value,
-            }))
+            // LEX-12, GEN-2d item 7: a default that another parameter decides
+            // is judged at the application, and any other where it is
+            // declared (`signatures`).
+            let value = if !crate::constant::worked_out(&value)
+                && !crate::constant::has_deferred_type_query(&value)
+                && self
+                    .constants
+                    .reads_left_out(self.program, (owner, *default))
+            {
+                let by_application = walk::references(body, *default).any(|used| {
+                    matches!(
+                        self.program.binding_of(owner, used),
+                        Some(Binding::Local {
+                            kind: LocalKind::GenericParameter,
+                            ..
+                        })
+                    )
+                });
+                if by_application {
+                    self.diagnostics.emit(rejected(NoDefault::LeftOut));
+                }
+                ConstantValue::Unknown
+            } else {
+                value
+            };
+            Some(Argument::Constant(Constant { text, value }))
         };
         crate::constant_terms::take_defaults(&mut arguments, resolve, bind);
         if arguments.iter().any(Option::is_none) {
