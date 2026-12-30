@@ -64,6 +64,8 @@ mod file_order;
 mod fixed_lists;
 #[path = "emit/formatting.rs"]
 mod formatting;
+#[path = "emit/indexed_writes.rs"]
+mod indexed_writes;
 #[path = "emit/input.rs"]
 mod input;
 #[path = "emit/keyed_fields.rs"]
@@ -140,6 +142,17 @@ struct Emitted {
 }
 
 impl Emitted {
+    /// Include numbered translation units when the writer splits a module.
+    fn module_cpp(&self, stem: &str) -> String {
+        let prefix = format!("modules/mod-{stem}.");
+        self.output
+            .files
+            .iter()
+            .filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".cpp"))
+            .map(|file| file.text.as_str())
+            .collect()
+    }
+
     /// A place as `file:line:column`.
     fn place(&self, at: hgl_diagnostics::Location) -> String {
         let source = self.sources.file(at.file);
@@ -1097,16 +1110,7 @@ fn configurations_are_written() {
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
-    // The module is long enough to be written as more than one unit.
-    let unit: String = emitted
-        .output
-        .files
-        .iter()
-        .filter(|file| {
-            file.path.starts_with("modules/mod-demo-configurations.") && file.path.ends_with(".cpp")
-        })
-        .map(|file| file.text.as_str())
-        .collect();
+    let unit = emitted.module_cpp("demo-configurations");
     for written in [
         "::hgraph::Scalar<\"by\", ::std::tuple<::hgraph::Int, ::hgraph::Int>> by_hgl",
         "::hgraph::Scalar<\"members\", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl",
@@ -2089,15 +2093,15 @@ fn references_are_written() {
         // designation when the `return` executes".
         "out_.set(::hglrt::designation(high_hgl));",
         // "a `ref` result is a connection of T to whoever reads it".
-        "(wiring_, flag_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         // An input designated is given again, and followed.
-        "(wiring_, flag_hgl, low_hgl, high_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
+        "(wiring_, flag_hgl, low_hgl, high_hgl, ::hglrt::designated(wiring_, low_hgl), ::hglrt::designated(wiring_, high_hgl)).as<::hgraph::TS<::hgraph::Int>>()",
         "::hgraph::In<\"designated:low\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_",
         "if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))",
         // FN-16: a position of a fixed list designated, `items[idx]`: each
         // position given again, the index checked, and the one it names
         // published.
-        "(wiring_, idx_hgl, items_hgl, ::hglrt::element_port(items_hgl, 0), ::hglrt::element_port(items_hgl, 1))",
+        "(wiring_, idx_hgl, items_hgl, ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 0)), ::hglrt::designated(wiring_, ::hglrt::element_port(items_hgl, 1)))",
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
         "= ::hglrt::designated_position(::hglrt::checked_value(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
@@ -2274,114 +2278,6 @@ fn a_live_index_selects_a_lists_child() {
     assert_eq!(emitted.blocked("observed"), None);
 }
 
-/// EXPR-15: "`point.x = price` rebinds `point` to a new connection". A
-/// field or a tuple position of a `var` connection, at any depth, is a new
-/// structural port that the `var` is given; the `let` taken before keeps
-/// the port it took (#944). A fixed list's element is replaced in the same
-/// way, at the index read before the value (GEN-21e, #1577). An unsized
-/// list's is not written yet.
-#[test]
-fn a_field_assignment_rebinds_the_var() {
-    let emitted = emit_with(
-        &[
-            (
-                "demo.rebind_place.hgl",
-                include_str!(
-                    "../../hgl_cli/tests/hgraph/fixtures/full/places/demo.rebind_place.hgl"
-                ),
-            ),
-            (
-                "m.hgl",
-                concat!(
-                    "module m\n",
-                    "\n",
-                    "fn changed(items: list<i64, 2>, second: i64) -> i64 {\n",
-                    "    var held = items\n",
-                    "    held[0] = second\n",
-                    "    return held[0]\n",
-                    "}\n",
-                    "fn growing(items: list<i64>, second: i64) -> i64 {\n",
-                    "    var held = items\n",
-                    "    held[0] = second\n",
-                    "    return held[0]\n",
-                    "}\n",
-                ),
-            ),
-        ],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:10:5 the hgraph target does not write an assignment to this part of a connection yet"
-        ]
-    );
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-demo-rebind_place.cpp")
-        .unwrap()
-        .text;
-    for written in [
-        "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::rebind_place_hgl::m_::Point_hgl>> alias_hgl = chosen_hgl;",
-        "chosen_hgl = ::hglrt::replaced_field<0>(chosen_hgl, second_hgl);",
-        // The innermost field is replaced first, in the port of its parent.
-        "const auto parent_00_ = ::hglrt::field_port<0>(moved_hgl);",
-        "moved_hgl = ::hglrt::replaced_field<0>(moved_hgl, ::hglrt::replaced_field<1>(parent_00_, height_hgl));",
-        "held_hgl = ::hglrt::replaced_field<1>(held_hgl, second_hgl);",
-    ] {
-        assert!(unit.contains(written), "{written} in\n{unit}");
-    }
-    // GEN-21e.2–3: plain writeback reads after the selection. Compound
-    // writeback must reuse the one path read before it (EXPR-18).
-    let assignment = |name: &str| {
-        let start = unit
-            .split_once(&format!("namespace n_::{name}_hgl\n"))
-            .unwrap()
-            .1;
-        let body = start.split_once("current_hgl = first_hgl;").unwrap().1;
-        body.split_once("current_hgl = ::hglrt::replaced_field")
-            .unwrap()
-    };
-    let (plain, _) = assignment("plain");
-    assert!(
-        plain
-            .split_once("current_hgl = ::hglrt::selection_field")
-            .unwrap()
-            .1
-            .contains("::hglrt::field_port<0>(current_hgl)")
-    );
-    let (compound, writeback) = assignment("compound");
-    let (left, _) = compound
-        .split_once("current_hgl = ::hglrt::selection_field")
-        .unwrap();
-    assert!(left.contains("const auto parent_00_ = current_hgl;"));
-    assert!(left.contains("const auto port_01_ = ::hglrt::field_port<0>(parent_00_);"));
-    assert!(left.contains("::hglrt::field_port<1>(port_01_)"));
-    assert_eq!(compound.matches("::hglrt::field_port<").count(), 2);
-    assert!(writeback.starts_with("<0>(parent_00_, ::hglrt::replaced_field<1>(port_01_,"));
-    // EXPR-2: the first written argument is the last parameter.
-    let ordered = unit.split_once("namespace n_::ordered_hgl\n").unwrap().1;
-    let (before, after) = ordered
-        .split_once("current_hgl = ::hglrt::selection_field")
-        .unwrap();
-    assert!(before.contains("const auto argument_00_ = current_hgl;"));
-    assert!(after.contains("const auto argument_09_ = current_hgl;"));
-    assert!(after.contains("digits_hgl(wiring_, argument_09_, port_08_, argument_00_)"));
-    for test in [
-        "earlier_alias",
-        "nested_field",
-        "tuple_position",
-        "compound_and_constant",
-        "other_field_ticks",
-        "saved_parents",
-        "written_order",
-    ] {
-        assert_eq!(emitted.blocked(test), None, "{test}");
-    }
-}
-
 /// FN-16, TIME-10: an ordinary struct input's field, nested field, or
 /// multiple fields designated by a `ref` result follow `hglrt::field_port`.
 #[test]
@@ -2420,7 +2316,7 @@ fn struct_field_reference_designations_are_written() {
     for written in [
         "::hgraph::In<\"designated:input.0\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f0_",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_f1_",
-        "::hglrt::field_port<0>(input_hgl), ::hglrt::field_port<1>(input_hgl)",
+        "::hglrt::designated(wiring_, ::hglrt::field_port<0>(input_hgl)), ::hglrt::designated(wiring_, ::hglrt::field_port<1>(input_hgl))",
         "::hgraph::In<\"designated:input.0.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f0_1_",
         "::hglrt::field_port<1>(::hglrt::field_port<0>(input_hgl))",
         "::hgraph::In<\"designated:input.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",

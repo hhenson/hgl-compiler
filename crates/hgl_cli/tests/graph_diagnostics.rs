@@ -488,22 +488,13 @@ fn a_plain_replacement_checks_its_parents_before_the_selected_root() {
     ]);
     let errors = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
-    let write = "an assignment to this part of a connection";
     let mut messages = errors.split("error[build/target.unsupported]").skip(1);
-    for (place, reason) in [
-        ("graph_replacements.hgl:10:5", write),
-        ("graph_replacements.hgl:17:5", write),
-        (
-            "graph_replacements.hgl:17:9",
-            "a child of a connection at a connection",
-        ),
-    ] {
-        let message = messages.next().expect(&errors);
-        assert!(
-            message.contains(place) && message.contains(reason),
-            "{errors}"
-        );
-    }
+    let message = messages.next().expect(&errors);
+    assert!(
+        message.contains("graph_replacements.hgl:10:5")
+            && message.contains("an assignment to this part of a connection"),
+        "{errors}"
+    );
     assert!(messages.next().is_none(), "{errors}");
 }
 

@@ -222,7 +222,8 @@ fn remaining_batches_run_exact_cases_and_reject_a_missing_case() {
                echo 'test result: ok. 1 passed; 0 failed;'
            fi"#,
     );
-    let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-hgraph-sdk.sh");
+    let runner =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../scripts/check-hgraph-sdk.sh");
     let run = |jobs, mode, missing| {
         Command::new(&runner)
             .current_dir(root)

@@ -11,6 +11,7 @@
 #include <hglrt/capabilities.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/given.h>
 #include <hglrt/scalar.h>
 #include <hglrt/temporal.h>
 #include <hglrt/values.h>
@@ -108,9 +109,17 @@ hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
         }
         hgraph::NodeBuilder builder;
         builder.implementation<Node>();
-        return hgraph::Port<Schema>{wiring, wiring.add_unique_node(typeid(Node), std::move(builder),
-                                                                   std::span<const hgraph::WiringPortRef>{},
-                                                                   std::move(scalars))};
+        hgraph::Port<Schema> made{wiring, wiring.add_unique_node(typeid(Node), std::move(builder),
+                                                                  std::span<const hgraph::WiringPortRef>{},
+                                                                  std::move(scalars))};
+        // TIME-9a.1: empty literals and zero-iteration lists have no prior
+        // producers. A moving write can supply the only concrete struct.
+        if constexpr (detail::holds_abstract<Schema> && (detail::is_list<T>::value || detail::is_dict<T>::value)) {
+            if (value.empty()) {
+                made.set_parts({}, nullptr);
+            }
+        }
+        return made;
     }
 }
 

@@ -460,19 +460,7 @@ impl Typer<'_> {
                 continue;
             };
             let of_types = view.bare_name() == Some("types");
-            if self.binding(&view).is_some() {
-                continue;
-            }
-            let Some(Binding::Local { at, .. }) = self.binding(&name) else {
-                continue;
-            };
-            let Some(pack) = self
-                .env
-                .signature
-                .generics
-                .iter()
-                .find(|generic| generic.at == *at)
-            else {
+            let Some(pack) = self.viewed_pack(&view, &name) else {
                 continue;
             };
             let bound = Location::new(self.env.file, bound.span);

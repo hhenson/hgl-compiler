@@ -110,10 +110,10 @@ pub enum Position {
     Indexed {
         /// The key or index evaluated before the right hand side.
         key: Box<Result<Operand, Unwritten>>,
+        /// Location of the selector, also used for the intermediate read.
+        at: Location,
         /// Which entries can receive the right hand side.
         source: IndexSource,
-        /// EXPR-7: where a nested write needs a live read of a growing list.
-        live_growing_index: Option<Location>,
     },
 }
 
@@ -567,8 +567,8 @@ impl Builder<'_, '_> {
                 base = parent;
             }
             if base.local_read().is_none() {
-                // Writes through a live index, an unsized list or a
-                // dictionary are unsupported.
+                // Compound writes through a live index, a growing list
+                // or a dictionary have no saved path yet.
                 self.save_parents.clear();
                 parents.clear();
             }
@@ -601,10 +601,8 @@ impl Builder<'_, '_> {
                         }
                         Position::Indexed {
                             key: Box::new(key),
+                            at: index.at,
                             source,
-                            live_growing_index: (index.is_connection()
-                                && super::shape::moving_offset(parent.ty.omission_removed(), None))
-                            .then_some(index.at),
                         }
                     }
                     Level::At(index) => {
