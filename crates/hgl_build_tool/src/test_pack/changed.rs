@@ -6,6 +6,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Seek};
+use std::num::NonZeroU64;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use serde_json::Value;
 use super::{Pack, Program, Report, Result, children, execute_harness, relocate};
 
 const LIMIT: Duration = Duration::from_secs(180);
-const DISCOVERY_LIMIT: Duration = Duration::from_secs(30);
+const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
 
@@ -223,7 +224,12 @@ fn pack_cases_for_diff(
     };
     let files = rust_files(&diff, source);
     let filter = filename_filter(tree, source, &files)?;
-    let deadline = start + DISCOVERY_LIMIT;
+    let list_seconds = match env::var("HGL_CHANGED_TEST_LIST_SECONDS") {
+        Ok(value) => value.parse::<NonZeroU64>()?.get(),
+        Err(env::VarError::NotPresent) => DEFAULT_LIST_SECONDS,
+        Err(error) => return Err(error.into()),
+    };
+    let list_limit = Duration::from_secs(list_seconds);
     let mut plan = Vec::new();
     let mut deferred_harnesses = Vec::new();
     for (index, program) in pack.programs.iter().enumerate() {
@@ -232,13 +238,21 @@ fn pack_cases_for_diff(
         }
         // A source path in a compiled descriptor must contain the file name.
         // This prefilter avoids listing unrelated harnesses, even across crates.
-        if Instant::now() < deadline
-            && let Some(filter) = &filter
-            && !filter.is_match(&fs::read(tree.join(&program.path))?)
-        {
-            continue;
+        if let Some(filter) = &filter {
+            let binary = fs::read(tree.join(&program.path))
+                .map_err(|error| format!("could not read {}: {error}", program.id()))?;
+            if !filter.is_match(&binary) {
+                continue;
+            }
         }
-        if let Some(cases) = discover(tree, program, source, &files, deadline)? {
+        // Both listing commands share this harness's limit. The next
+        // harness gets its own allowance even if this one timed out.
+        let deadline = Instant::now()
+            .checked_add(list_limit)
+            .ok_or("HGL_CHANGED_TEST_LIST_SECONDS is too large")?;
+        let listed = discover(tree, program, source, &files, deadline)
+            .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
+        if let Some(cases) = listed {
             plan.extend(cases.into_iter().map(|name| (index, name)));
         } else {
             deferred_harnesses.push(program.id());
@@ -269,7 +283,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             deferred_harnesses,
         } => {
             for harness in &deferred_harnesses {
-                println!("Deferred discovery: {harness} (case names unavailable)");
+                println!("{harness}: its tests were not listed before the discovery deadline");
             }
             if cases.is_empty() {
                 if deferred_harnesses.is_empty() {
@@ -322,6 +336,29 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_a_stalled_program_does_not_consume_the_next_programs_time() -> Result<()> {
+        let mut stalled = Command::new("sh");
+        stalled.args(["-c", "exec sleep 60"]);
+        let deadline = Instant::now() + Duration::from_millis(50);
+        assert!(discovery_output(&mut stalled, deadline)?.is_none());
+
+        let mut next = Command::new("sh");
+        next.args(["-c", "printf listed"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(discovery_output(&mut next, deadline)?.unwrap(), b"listed");
+        Ok(())
+    }
+
+    #[test]
+    fn listing_errors_are_failures() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 7"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let error = discovery_output(&mut command, deadline).unwrap_err();
+        assert!(error.to_string().contains("could not list sh"));
+    }
 
     #[test]
     fn filename_filter_keeps_the_spelling_of_a_source_alias() -> Result<()> {
