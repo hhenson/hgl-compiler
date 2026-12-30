@@ -178,7 +178,8 @@ fn collect_key_bindings(
                 ..
             },
         ) if (module, declaration) == (actual_module, actual_declaration) => {
-            for (argument, value) in aligned_arguments(arguments, values, generics) {
+            let split = split_arguments(arguments, values, generics);
+            for (argument, value) in split.into_iter().flat_map(|split| split.pairs) {
                 if let (Argument::Type(item), Argument::Type(value)) = (argument, value) {
                     // TYPE-25.8: an application keeps the parts only of an
                     // argument that its struct uses in a key.
@@ -187,6 +188,11 @@ fn collect_key_bindings(
                 }
             }
         }
+        // The written parts are the struct's own. A key inside one of its
+        // arguments still gives that argument's parameter its parts.
+        (Type::Keyed(item, wanted), Type::Keyed(value, parts)) if wanted == parts => {
+            collect_key_bindings(item, value, generics, found, false)
+        }
         (Type::Parameter { .. }, _) if in_key => {
             infer_with_parts(pattern, actual, generics, found, &mut |_, _| {})
         }
@@ -194,24 +200,41 @@ fn collect_key_bindings(
     }
 }
 
-/// The arguments of two applications of one struct that stand in one place:
-/// all, or those before the first and after the last expansion of a pack.
-fn aligned_arguments<'t>(
+/// The arguments of two applications of one struct, by the place each has.
+struct SplitArguments<'t> {
+    /// Those that stand in one place, one for one.
+    pairs: Vec<(&'t Argument, &'t Argument)>,
+    /// From the first expansion of a pack to the last, and what those take.
+    middle: Option<(&'t [Argument], &'t [Argument])>,
+}
+
+/// GEN-31 (proposed): a struct's arguments that expand a pack are matched as
+/// a tuple's elements are. Those before the first expansion and after the
+/// last, a value among them, are matched one for one from the front and from
+/// the back. `None` where `actuals` are too few for those.
+fn split_arguments<'t>(
     patterns: &'t [Argument],
     actuals: &'t [Argument],
     generics: &[GenericParameter],
-) -> Vec<(&'t Argument, &'t Argument)> {
+) -> Option<SplitArguments<'t>> {
     let expands = |argument: &Argument| matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some());
-    let Some(before) = patterns.iter().position(expands) else {
-        return patterns.iter().zip(actuals).collect();
+    let (Some(first), Some(last)) = (
+        patterns.iter().position(expands),
+        patterns.iter().rposition(expands),
+    ) else {
+        return Some(SplitArguments {
+            pairs: patterns.iter().zip(actuals).collect(),
+            middle: None,
+        });
     };
-    let last = patterns.iter().rposition(expands).unwrap_or(before);
     let after = &patterns[last + 1..];
-    let Some(behind) = (actuals.len().checked_sub(after.len())).filter(|end| *end >= before) else {
-        return Vec::new();
-    };
-    let front = patterns[..before].iter().zip(actuals);
-    front.chain(after.iter().zip(&actuals[behind..])).collect()
+    let end = actuals.len().checked_sub(after.len());
+    let end = end.filter(|end| *end >= first)?;
+    let front = patterns[..first].iter().zip(actuals);
+    Some(SplitArguments {
+        pairs: front.chain(after.iter().zip(&actuals[end..])).collect(),
+        middle: Some((&patterns[first..=last], &actuals[first..end])),
+    })
 }
 
 /// Finds what generic parameters stand for from a field's type,
@@ -383,42 +406,16 @@ pub(super) fn infer_with_parts(
                 }
                 _ => {}
             };
-            // GEN-31 (proposed): a struct's arguments that expand a pack
-            // are matched as a tuple's elements are. Those before the
-            // first expansion and after the last, a value among them, are
-            // matched one for one from the front and from the back.
-            let expands = |argument: &Argument| matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some());
-            if let (Some(first), Some(last)) = (
-                arguments.iter().position(expands),
-                arguments.iter().rposition(expands),
-            ) {
-                let after = arguments.len() - last - 1;
-                let Some(middle) = actual_arguments
-                    .len()
-                    .checked_sub(after)
-                    .filter(|end| *end >= first)
-                else {
-                    return;
-                };
-                for (pattern, actual) in arguments[..first].iter().zip(actual_arguments) {
-                    each(pattern, actual);
-                }
-                for (pattern, actual) in arguments[last + 1..]
-                    .iter()
-                    .zip(&actual_arguments[middle..])
-                {
-                    each(pattern, actual);
-                }
-                if let (Some(patterns), Some(actuals)) = (
-                    types_of(&arguments[first..=last]),
-                    types_of(&actual_arguments[first..middle]),
-                ) {
-                    infer_tuple(&patterns, &actuals, generics, found, partial);
-                }
+            let Some(split) = split_arguments(arguments, actual_arguments, generics) else {
                 return;
-            }
-            for (pattern, actual) in arguments.iter().zip(actual_arguments) {
+            };
+            for (pattern, actual) in split.pairs {
                 each(pattern, actual);
+            }
+            if let Some((patterns, actuals)) = split.middle
+                && let (Some(patterns), Some(actuals)) = (types_of(patterns), types_of(actuals))
+            {
+                infer_tuple(&patterns, &actuals, generics, found, partial);
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {

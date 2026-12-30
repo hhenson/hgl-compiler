@@ -3,6 +3,7 @@
 //! asked for (GEN-5c, GEN-1a). Part of [`super`].
 
 use super::*;
+use crate::values::requirements::trial_arguments;
 use crate::values::unification::key_mentions;
 
 impl<'a> Typer<'a> {
@@ -266,24 +267,81 @@ pub(super) fn bind_listed<'t>(
     Some((open?, listed))
 }
 
-/// GEN-2b.8: the parameters in `found`, before an argument is read, whose key
-/// takes no parts from one: all where the call writes a type, and otherwise
-/// those that the result has in a key.
-pub(super) fn fixed_key_parameters(
+/// GEN-2b.1, GEN-8: what the generic arguments that the call writes make of a
+/// candidate's own, told by the types that the operator and the candidate
+/// give one place. Each is read as a key, so that it keeps the parts written.
+fn written_bindings(
     program: &Program,
     signature: &Signature,
-    wanted: &Wanted,
-    found: &[Option<Argument>],
-) -> Vec<Location> {
-    let mut said = wanted.said.into_iter().flatten().flatten();
-    let written = wanted.explicit_result || said.any(|said| matches!(said, Argument::Type(_)));
-    let in_result = |at: Location| {
-        let result = signature.result.as_ref();
-        result.is_some_and(|result| key_mentions(program, result, at))
+    declaration: &Declaration,
+    said: &[Option<Argument>],
+) -> Vec<Option<Argument>> {
+    let mut found = vec![None; signature.generics.len()];
+    let public = declaration
+        .kind
+        .candidate()
+        .and_then(|(_, operator)| operator)
+        .and_then(|of| program.modules[of.module].details.get(of.declaration));
+    let Some(Detail::Callable(public)) = public else {
+        return found;
     };
-    let known = signature.generics.iter().zip(found);
-    known
-        .filter(|(generic, known)| known.is_some() && (written || in_result(generic.at)))
-        .map(|(generic, _)| generic.at)
-        .collect()
+    let arguments = trial_arguments(&public.generics, said);
+    let map: Vec<_> = (public.generics.iter().zip(&arguments))
+        .filter(|(generic, _)| !is_pack(generic))
+        .map(|(generic, argument)| (generic.at, argument))
+        .collect();
+    let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+    let mut learn = |pattern: &Type, written: &Type| {
+        let key = |ty: &Type| Type::Set(Box::new(ty.clone()));
+        let written = placed(substitute_within(&key(written), &map), &own);
+        infer(&key(pattern), &written, &signature.generics, &mut found);
+    };
+    if let (Some(pattern), Some(written)) = (&signature.result, &public.result) {
+        learn(pattern, written);
+    }
+    for (written, slot) in (public.parameters.iter()).zip(public.candidate_parameters(signature)) {
+        if let Some(slot) = slot {
+            learn(&signature.parameters[slot].ty, &written.ty);
+        }
+    }
+    found
+}
+
+/// GEN-2b.8: the parameters whose key takes no parts from an argument, before
+/// one is read: those that the call writes, and those in `found` that the
+/// result has in a key. A type written with parts keeps them in `found`,
+/// where the requested result has none (TYPE-25.8).
+pub(super) fn fix_key_parts(
+    program: &Program,
+    (signature, declaration): (&Signature, &Declaration),
+    said: Option<&[Option<Argument>]>,
+    found: &mut [Option<Argument>],
+) -> Vec<Location> {
+    let writes_type = |said: &&[Option<Argument>]| {
+        (said.iter().flatten()).any(|said| matches!(said, Argument::Type(_)))
+    };
+    let written = said.filter(writes_type).map_or_else(
+        || vec![None; signature.generics.len()],
+        |said| written_bindings(program, signature, declaration, said),
+    );
+    let mut fixed = Vec::new();
+    for ((generic, known), written) in signature.generics.iter().zip(found).zip(written) {
+        let in_result = |result: &Type| key_mentions(program, result, generic.at);
+        if written.is_some() || known.is_some() && signature.result.as_ref().is_some_and(in_result)
+        {
+            fixed.push(generic.at);
+        }
+        if let Some(Argument::Type(written)) = written {
+            let plain = written.without_key_parts();
+            let leaves_open = match &*known {
+                None => true,
+                Some(Argument::Type(known)) => *known == plain,
+                Some(_) => false,
+            };
+            if written != plain && leaves_open {
+                *known = Some(Argument::Type(written));
+            }
+        }
+    }
+    fixed
 }

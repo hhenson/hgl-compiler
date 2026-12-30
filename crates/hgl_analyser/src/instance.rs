@@ -125,26 +125,26 @@ impl InstanceArguments<'_> {
             ty.clone()
         }
     }
-}
 
-/// TYPE-25.7: `ty`, written as a generic argument, as `place` gives it. The
-/// parameter that takes it can stand in a key, so it keeps the parts of one
-/// that the instance has an argument with (`types`).
-fn placed_argument(
-    ty: &Type,
-    types: &[(Location, &Argument)],
-    place: impl Fn(&Type) -> Type,
-) -> Type {
-    let brings_parts = |argument: &Argument| {
-        matches!(argument, Argument::Type(ty)
-            if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false))
-    };
-    if !types.iter().any(|(_, argument)| brings_parts(argument)) {
-        return place(ty);
-    }
-    match place(&Type::Set(Box::new(ty.clone()))) {
-        Type::Set(argument) => *argument,
-        _ => Type::Unknown,
+    /// TYPE-25.7: `ty`, a generic argument or a type of a pack, as `place`
+    /// gives it. The parameter that takes it can stand in a key, so it keeps
+    /// the parts that an argument or a pack of the instance brings.
+    fn place_argument(&self, ty: &Type, place: impl Fn(&Type) -> Type) -> Type {
+        let keyed = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false);
+        let brings_parts = self
+            .types
+            .iter()
+            .any(|(_, argument)| matches!(argument, Argument::Type(ty) if keyed(ty)))
+            || (self.type_packs.iter())
+                .flat_map(TypePackArgument::types_with_prefix)
+                .any(keyed);
+        if !brings_parts {
+            return place(ty);
+        }
+        match place(&Type::Set(Box::new(ty.clone()))) {
+            Type::Set(argument) => *argument,
+            _ => Type::Unknown,
+        }
     }
 }
 
@@ -1090,6 +1090,7 @@ impl Program {
                     instance.packs.place_forwarded(pack);
                 }
             }
+            normalize_service(callee, self);
         }
     }
 }
@@ -1605,7 +1606,7 @@ fn place_callee(
         }
     };
     let place = |argument: &Argument| match argument {
-        Argument::Type(ty) => Argument::Type(placed_argument(ty, instance.types, place_type)),
+        Argument::Type(ty) => Argument::Type(instance.place_argument(ty, place_type)),
         Argument::Constant(c) if matches!(c.value, ConstantValue::Parameter { .. }) => {
             placed(argument, instance.types)
         }
@@ -1619,7 +1620,7 @@ fn place_callee(
     };
     if let Callee::Function { type_packs, .. } | Callee::Candidate { type_packs, .. } = callee {
         for pack in type_packs {
-            pack.place_types(place_type);
+            pack.place_types(|ty| instance.place_argument(ty, place_type));
         }
     }
     if let Callee::Candidate {
@@ -1632,7 +1633,7 @@ fn place_callee(
     } = callee
     {
         for pack in operator_type_packs {
-            pack.place_types(place_type);
+            pack.place_types(|ty| instance.place_argument(ty, place_type));
         }
     }
     if let Callee::Candidate {
@@ -1663,7 +1664,6 @@ fn place_callee(
             for answer in requirements {
                 place_answer(answer, instance);
             }
-            normalize_service(callee, instance.program);
         }
         Callee::Required {
             requirement,
@@ -1710,6 +1710,7 @@ fn place_callee(
 
 /// TYPE-25.8: a service that a generic body calls, or gives as a function,
 /// keeps no part of a key that the body's argument brings and it does not use.
+/// Its packs hold the types that the body passes on by now (GEN-10).
 fn normalize_service(callee: &mut Callee, program: &Program) {
     if let Callee::Function {
         module,
@@ -1742,10 +1743,15 @@ fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
             ..
         } => {
             for argument in generics {
-                *argument = placed(argument, instance.types);
+                *argument = match &*argument {
+                    Argument::Type(ty) => Argument::Type(
+                        instance.place_argument(ty, |ty| substitute_within(ty, instance.types)),
+                    ),
+                    other => placed(other, instance.types),
+                };
             }
             for pack in type_packs {
-                pack.place_types(|ty| instance.project(ty));
+                pack.place_types(|ty| instance.place_argument(ty, |ty| instance.project(ty)));
                 instance.packs.place_forwarded(pack);
             }
             for own in requirements {

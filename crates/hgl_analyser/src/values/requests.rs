@@ -30,6 +30,7 @@ use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::{LiftedPlace, ReflectedCall};
+use crate::substitution::Specialization;
 use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
@@ -617,7 +618,7 @@ impl<'a> Typer<'a> {
                     .as_ref()
                     .map(|result| {
                         let result = with_written_packs(result, &output_map, &written_packs);
-                        placed(result, &own_generics)
+                        placed(program.normalize_keys(result), &own_generics)
                     })
                     .filter(|requested| !matches!(requested, Type::Unknown))
             })

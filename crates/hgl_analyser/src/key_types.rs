@@ -10,6 +10,7 @@ use crate::declared::{MemberTypes, parents_above};
 use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
@@ -219,6 +220,23 @@ impl StoredFloats {
     }
 }
 
+/// The structs whose fields lead to a type, the innermost first.
+struct Through {
+    id: (usize, usize),
+    outer: Option<Rc<Through>>,
+}
+
+/// Whether the fields of the struct `id` are among those that lead `through`.
+fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -> bool {
+    while let Some(at) = through {
+        if at.id == id {
+            return true;
+        }
+        through = at.outer.as_deref();
+    }
+    false
+}
+
 /// What floats each struct stores.
 #[ext(FloatStorageReads)]
 impl FloatStorage {
@@ -254,13 +272,13 @@ impl FloatStorage {
     }
 
     fn holds(&self, program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
-        let mut pending = VecDeque::from([(ty.clone(), Whole)]);
+        let start: (Type, FloatUse, Option<Rc<Through>>) = (ty.clone(), Whole, None);
+        let mut pending = VecDeque::from([start]);
         let mut seen = HashSet::new();
-        let mut unbound = HashSet::new();
         let mut projections = HashSet::new();
         let mut instances = 0;
         let mut open_instances = 0;
-        while let Some((ty, usage)) = pending.pop_front() {
+        while let Some((ty, usage, through)) = pending.pop_front() {
             let summary = StoredFloats::of(&ty, usage, program, self);
             if summary.has_float {
                 return Ok(true);
@@ -280,7 +298,7 @@ impl FloatStorage {
                     }
                     for path in paths {
                         if let Ok(Some(leaf)) = selected_part(program, &base, &path) {
-                            pending.push_back((leaf, Whole));
+                            pending.push_back((leaf, Whole, through.clone()));
                         }
                     }
                 }
@@ -327,13 +345,14 @@ impl FloatStorage {
                         arguments: state,
                         kind: NamedKind::Struct,
                     };
-                    // Two open applications can select different members. A
-                    // later one that grows past a bound is left to the
-                    // instances, which have its arguments (GEN-7).
-                    let later_open =
-                        state.identity().is_none() && !unbound.insert((module, declaration, usage));
+                    // Two open applications can select different members. One
+                    // that its own fields lead back to, and that grows past a
+                    // bound, is left to the instances (GEN-7, TYPE-6).
+                    let id = (module, declaration);
+                    let recursive =
+                        state.identity().is_none() && leads_through(through.as_deref(), id);
                     let Some(key) = key else {
-                        if later_open {
+                        if recursive {
                             continue;
                         }
                         return Err(TypeStorageLimit);
@@ -341,7 +360,7 @@ impl FloatStorage {
                     if !seen.insert((key, usage, widths.clone())) {
                         continue;
                     }
-                    if later_open {
+                    if recursive {
                         open_instances += 1;
                         if open_instances > crate::INSTANCES {
                             continue;
@@ -352,16 +371,17 @@ impl FloatStorage {
                             return Err(TypeStorageLimit);
                         }
                     }
+                    let inside = Rc::new(Through { id, outer: through });
                     for projected in program.project_storage(read, &arguments, widths.as_deref()) {
                         match projected {
-                            Some(ty) => pending.push_back((ty, usage)),
-                            None if later_open => {}
+                            Some(ty) => pending.push_back((ty, usage, Some(inside.clone()))),
+                            None if recursive => {}
                             None => return Err(TypeStorageLimit),
                         }
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {
-                    pending.push_back((part.clone(), used))
+                    pending.push_back((part.clone(), used, through.clone()))
                 }),
             }
         }

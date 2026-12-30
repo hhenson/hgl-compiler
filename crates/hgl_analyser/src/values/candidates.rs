@@ -4988,7 +4988,8 @@ fn candidate_bindings(
             infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
         });
     let program = typer.env.program;
-    let fixed = listed::fixed_key_parameters(program, signature, wanted, &found);
+    let candidate = (signature, declaration);
+    let fixed = listed::fix_key_parts(program, candidate, wanted.said, &mut found);
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];

@@ -2736,6 +2736,11 @@ fn a_struct_holding_a_key_decides_its_parts() {
         "const fn keep_args<T>(a: T, b: Bucket<T>) -> Bucket<T> => b\n",
         "const fn keep_swapped<T>(b: Bucket<T>, a: T) -> Bucket<T> => b\n",
         "const fn wrap_fallback<T>(items: set<T>, fallback: T) -> Box<T> => Box(value: fallback)\n",
+        "const fn keep_nullable<T>(a: T, b: Bucket<T>?) -> i64 => 1\n",
+        "operator op_tag<U, T>(tag: U, items: set<T>, fallback: T) -> Box<T>\n",
+        "impl const fn op_tag<U, T>(tag: U, items: set<T>, fallback: T) -> Box<T> => Box(value: fallback)\n",
+        "struct Named<T> { id: str\n items: set<T> }\n",
+        "const fn inner<T>(a: T, b: set<Named<T> with key {.id}>) -> i64 => 1\n",
         "operator op_keep<T>(a: T, b: Bucket<T>) -> Bucket<T>\n",
         "impl const fn op_keep<T>(a: T, b: Bucket<T>) -> Bucket<T> => b\n",
         "operator op_swapped<T>(b: Bucket<T>, a: T) -> Bucket<T>\n",
@@ -2750,8 +2755,12 @@ fn a_struct_holding_a_key_decides_its_parts() {
         "    let r5 = op_swapped(b, bond)\n",
         "    let r6 = wrap_fallback(items, bond)\n",
         "    let r7 = op_wrap(items, bond)\n",
+        "    let r8 = op_wrap<Bond with key {.id}>(items, bond)\n",
+        "    let r9 = keep_nullable(bond, b)\n",
         "}\n",
         "const fn placed(bond: Bond, items: set<Bond with key {.id}>) -> Box<Bond> => wrap_fallback(items, bond)\n",
+        "const fn tagged(bond: Bond, items: set<Bond with key {.id}>) -> Box<Bond> => op_tag<i64>(1, items, bond)\n",
+        "const fn nested(bond: Bond, b: set<Named<Bond with key {.id}> with key {.id}>) -> i64 => inner(bond, b)\n",
         "const fn op_placed(bond: Bond, items: set<Bond with key {.id}>) -> Box<Bond> => op_wrap(items, bond)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -2764,6 +2773,8 @@ fn a_struct_holding_a_key_decides_its_parts() {
         bucket,
         "Box<Bond>",
         "Box<Bond>",
+        "Box<Bond>",
+        "i64",
     ];
     let expected: Vec<String> = (1..)
         .zip(expected)
@@ -2824,8 +2835,14 @@ fn services_used(
         };
         if let Some((module, declaration)) = callee.declaration() {
             let name = &checked.program.modules[module].declarations[declaration].name;
-            if ["seen", "members"].contains(&name.as_str()) {
-                let generics: Vec<_> = callee.generics().iter().map(ToString::to_string).collect();
+            if ["seen", "members", "packed", "grouped"].contains(&name.as_str()) {
+                let mut generics: Vec<_> =
+                    callee.generics().iter().map(ToString::to_string).collect();
+                for pack in callee.type_packs() {
+                    // The slot of a pack has no type of its own.
+                    let types: Vec<_> = pack.types.iter().map(ToString::to_string).collect();
+                    generics[pack.parameter] = types.join(" + ");
+                }
                 found.push((name.clone(), generics.join(", ")));
             }
         }
@@ -2874,4 +2891,76 @@ fn a_service_given_as_a_function_drops_the_parts_it_does_not_use() {
     let (_, body) = common::instance(&checked.program, declaration, &generics, &[], inputs)
         .expect("the instance of `both` is made");
     assert_eq!(services_used(&checked, &body.statements), [members, seen]);
+}
+
+/// TYPE-25.8, GEN-10: a service that a generic body gives its pack, or one
+/// type of it, is that of a plain call too, once the pack is expanded.
+#[test]
+fn a_service_given_a_pack_keeps_the_parts_it_uses() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "subscribe members<K>(x: atomic<set<K>>) -> i64\n",
+        "feed packed<...Ks>() -> tuple<...Ks>\n",
+        "feed grouped<...Ks>() -> set<tuple<...Ks>>\n",
+        "fn wrapped<...Ts{1:*}>(all: atomic<set<Ts[0]>>) -> tuple<...Ts> {\n",
+        "    let count = members<Ts[0]>(all)\n",
+        "    let group = grouped<...Ts>()\n",
+        "    let one = grouped<Ts[0], i64>()\n",
+        "    return packed<...Ts>()\n",
+        "}\n",
+        "fn outer(all: atomic<set<Bond with key {.id}>>) -> tuple<Bond, i64> => wrapped<Bond with key {.id}, i64>(all)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let mut made = None;
+    hgl_analyser::hir::walk_statements(&common::body(&checked, "outer").statements, &mut |value| {
+        if let hgl_analyser::hir::ExprKind::Call { callee, .. } = &value.kind {
+            made = Some(callee.clone());
+        }
+    });
+    let callee = made.expect("`outer` calls `wrapped`");
+    let inputs = hgl_analyser::InstanceInputs {
+        type_packs: callee.type_packs(),
+        ..hgl_analyser::InstanceInputs::default()
+    };
+    let declaration = callee.declaration().expect("a declared function");
+    let (_, body) = common::instance(
+        &checked.program,
+        declaration,
+        callee.generics(),
+        &[],
+        inputs,
+    )
+    .expect("the instance of `wrapped` is made");
+    let keyed = "Bond with key {.id}";
+    let expected = [
+        ("members", keyed.to_string()),
+        ("grouped", format!("{keyed} + i64")),
+        ("grouped", format!("{keyed} + i64")),
+        ("packed", "Bond + i64".to_string()),
+    ]
+    .map(|(name, generics)| (name.to_string(), generics));
+    assert_eq!(services_used(&checked, &body.statements), expected);
+}
+
+/// GEN-13, TYPE-1: an open application past the size bound is reported, and
+/// is not taken for a stable key where another of its struct comes first.
+#[test]
+fn a_large_open_key_is_reported_in_either_order() {
+    let types = vec!["i64"; 5_000].join(", ");
+    let large = format!("Free<{types}, f64, U, 5000>");
+    let checked = module(&format!(
+        "struct Free<...Ts, U, const k: i64> {{ value: Ts[k]\n other: list<U> }}\n\
+         fn last<U>(x: set<tuple<Free<i64, U, 0>, {large}>>, y: list<U>) {{}}\n\
+         fn first<U>(x: set<tuple<{large}, Free<i64, U, 0>>>, y: list<U>) {{}}\n"
+    ));
+    for line in [4, 5] {
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.code == "type/generic.instance_limit"
+                    && finding.at.starts_with(&format!("m.hgl:{line}:"))
+            }),
+            "line {line}: {:?}",
+            checked.summary()
+        );
+    }
 }
