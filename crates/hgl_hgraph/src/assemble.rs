@@ -45,35 +45,56 @@ struct Blocks {
     instances: Vec<Option<Diagnostic>>,
 }
 
-/// TST-1, TST-14, UNIT-14: a shared constant or helper can be reached
-/// under different candidates and with different concrete leaves. Block
-/// only the entry whose view would lose a selection.
+/// UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
+/// project building core or a library under its own name.
+fn project_root(at: Location, library: &dyn Fn(Location) -> bool) -> bool {
+    at.file.supplied_index().is_none() && !library(at)
+}
+
+/// TST-1, TST-14, UNIT-14, GEN-8: a shared constant or helper can be
+/// reached under different candidates and with different concrete leaves.
+/// Block only the root whose view would lose a selection.
 pub(crate) fn check_entry_boxes(
     program: &Program,
     written: &mut [Written],
     equality: &crate::emit::equality::Boxes<'_>,
+    library: &dyn Fn(Location) -> bool,
     diagnostics: &mut hgl_diagnostics::Diagnostics,
 ) {
+    enum Root {
+        Test(usize),
+        Application,
+        Declaration(usize),
+        Instance(usize),
+    }
+
+    let shared = hgl_analyser::TestCandidateScope::shared(program);
+    let instance_leaves = equality.has_instance_leaves();
     for (index, unit) in program.modules.iter().enumerate() {
         let pieces = &*written;
         let module = &pieces[index];
-        let tests = module
-            .tests
-            .iter()
-            .enumerate()
-            .map(|(test, root)| (Some(test), root));
-        let application = module.application.iter().map(|root| (None, root));
         let mut refusals = Vec::new();
-        for (test, root) in tests.chain(application) {
-            let scope = hgl_analyser::TestCandidateScope::of(program, unit, test.is_some());
-            // None includes the first application's candidates. A test
-            // without candidates can still introduce private applications.
+        let production = if unit.application {
+            hgl_analyser::TestCandidateScope::of(program, unit, false)
+        } else {
+            shared
+        };
+        let tests = hgl_analyser::TestCandidateScope::of(program, unit, true);
+        let mut check = |kind: Root, root: &Piece| {
             if root.reach.broken.is_some() {
-                continue;
+                return;
             }
-            // GEN-2: a specialized definition replaces the ordinary body.
-            // Follow the same exact uses as the linker, including constants.
+            let (scope, test) = match kind {
+                Root::Test(test) => (tests, Some(test)),
+                _ => (production, None),
+            };
+            // GEN-2: follow the selected definitions, including constants.
+            // GEN-8: the root instance has no incoming call to record it.
             let mut reached = BTreeSet::new();
+            if let Root::Instance(position) = kind {
+                let (of, suffix, _) = &module.instances[position];
+                reached.insert((index, *of, Some(suffix.clone())));
+            }
             follow_uses(
                 root.reach.uses.iter().cloned().collect(),
                 &mut reached,
@@ -89,20 +110,40 @@ pub(crate) fn check_entry_boxes(
                 .chain(
                     reached
                         .iter()
-                        .filter_map(|used| selected_piece(pieces, used)),
+                        .filter_map(|used| selected_piece(pieces, used))
+                        .filter(|piece| !std::ptr::eq(*piece, root)),
                 )
                 .find_map(|piece| equality.refusal(piece, view))
             {
-                refusals.push((test, report));
+                refusals.push((kind, report));
+            }
+        };
+        for (test, root) in module.tests.iter().enumerate() {
+            check(Root::Test(test), root);
+        }
+        if let Some(root) = &module.application {
+            check(Root::Application, root);
+        }
+        // Shared definitions already saw module candidates at emission.
+        // Only a concrete leaf from a selected instance can change that
+        // result outside an application or test.
+        if instance_leaves || unit.application {
+            for (of, declared) in unit.declarations.iter().enumerate() {
+                if !declared.test_only && project_root(declared.at, library) {
+                    check(Root::Declaration(of), &module.declarations[of]);
+                }
+            }
+            for position in materialized(module) {
+                check(Root::Instance(position), &module.instances[position].2);
             }
         }
-        for (test, report) in refusals {
-            let root = match test {
-                Some(test) => &mut written[index].tests[test],
-                None => written[index]
-                    .application
-                    .as_mut()
-                    .expect("application entry"),
+        for (kind, report) in refusals {
+            let module = &mut written[index];
+            let root = match kind {
+                Root::Test(test) => &mut module.tests[test],
+                Root::Application => module.application.as_mut().expect("application entry"),
+                Root::Declaration(of) => &mut module.declarations[of],
+                Root::Instance(position) => &mut module.instances[position].2,
             };
             root.reach.broken = Some(report.clone());
             if !diagnostics.as_slice().contains(&report) {
@@ -110,6 +151,16 @@ pub(crate) fn check_entry_boxes(
             }
         }
     }
+}
+
+/// GEN-8: the same explicit instances are roots for checking and output.
+fn materialized(module: &Written) -> impl Iterator<Item = usize> + '_ {
+    module.materialized.iter().filter_map(|(of, suffix)| {
+        module
+            .instances
+            .iter()
+            .position(|(decl, named, _)| decl == of && named == suffix)
+    })
 }
 
 /// The target's output for `program`, whose modules were written as
@@ -162,14 +213,11 @@ pub(crate) fn output(
     let mut production = Vec::new();
     let mut testing = Vec::new();
     for (index, (module, blocked)) in written.iter().zip(&blocks).enumerate() {
-        // UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
-        // project building core or a library under its own name.
         for (declaration, block) in blocked.declarations.iter().enumerate() {
             let declared = &program.modules[index].declarations[declaration];
             if block.is_some()
                 || (!include_tests && declared.test_only)
-                || declared.at.file.supplied_index().is_some()
-                || library(declared.at)
+                || !project_root(declared.at, library)
             {
                 continue;
             }
@@ -187,14 +235,9 @@ pub(crate) fn output(
         }
         // GEN-8: clear instances explicitly requested by `instantiate`
         // survive as production roots without requiring a call or export.
-        for (of, suffix) in &module.materialized {
-            let clear = module
-                .instances
-                .iter()
-                .zip(&blocked.instances)
-                .find(|((decl, named, _), _)| decl == of && named == suffix)
-                .is_some_and(|(_, blocked)| blocked.is_none());
-            if clear {
+        for position in materialized(module) {
+            if blocked.instances[position].is_none() {
+                let (of, suffix, _) = &module.instances[position];
                 production.push((index, *of, Some(suffix.clone())));
             }
         }

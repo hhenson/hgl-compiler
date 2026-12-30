@@ -455,6 +455,43 @@ const fn wrap(value: Carrier<i64>) -> any => value
     );
 }
 
+/// GEN-2, GEN-8, TYPE-8: only a specialized body names Envelope<Grade>.
+/// The root can supply that leaf itself or reach it through a call.
+#[test]
+fn standalone_roots_check_boxes_with_their_selected_instances() {
+    let definitions = r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Shape {}
+struct Envelope<T>: Shape { item: T }
+const fn wrap<T>(x: T) -> any {
+    let s: Shape = Envelope<T>(item: x)
+    return s
+}
+const fn make_shape<T>(x: T) -> Shape => Envelope<T>(item: x)
+const fn pack(x: Shape) -> any => x
+const fn indirect<T>(x: T) -> any => pack(Envelope<T>(item: x))
+"#;
+    for root in [
+        "instantiate wrap<Grade>",
+        "instantiate indirect<Grade>",
+        "const fn ordinary(x: Grade) -> any => indirect(x)",
+    ] {
+        let source = format!("{definitions}{root}\n");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert!(
+            emitted.reported.iter().any(|message| message
+                .contains("boxing `Shape` into `any` with declared equality for `Grade`")),
+            "{root} {:?}",
+            emitted.reported
+        );
+    }
+    // A materialized leaf in an independent root does not flow into pack.
+    let source = format!("{definitions}instantiate make_shape<Grade>, wrap<i64>, indirect<i64>\n");
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+}
+
 /// TST-1, TST-2, TYPE-8: a private leaf affects its own test without
 /// introducing a new operator candidate. All tests use the same helper.
 #[test]

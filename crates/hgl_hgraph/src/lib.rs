@@ -573,7 +573,7 @@ fn transpile_with(
         })
         .collect();
     emit::add_window_overloads(&mut written);
-    assemble::check_entry_boxes(program, &mut written, &equality, diagnostics);
+    assemble::check_entry_boxes(program, &mut written, &equality, library, diagnostics);
     let (output, blocking) = assemble::output(
         program,
         &written,

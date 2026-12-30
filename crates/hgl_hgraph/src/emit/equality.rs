@@ -187,6 +187,17 @@ impl<'a> Boxes<'a> {
         }
     }
 
+    /// GEN-8: only boxes that reached an abstract parent during emission
+    /// can depend on leaves discovered in specialized bodies. That walk
+    /// initializes the index for the whole lowered program.
+    pub(crate) fn has_instance_leaves(&self) -> bool {
+        self.applications.get().is_some_and(|applications| {
+            applications
+                .keys()
+                .any(|origin| matches!(origin, Origin::Instance(_)))
+        })
+    }
+
     /// TST-1, UNIT-14: replay the conversion in the calling entry's
     /// view. A test can introduce leaves even without a new candidate.
     pub(crate) fn refusal(
