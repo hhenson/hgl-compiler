@@ -46,14 +46,15 @@ impl Typer<'_> {
             .alone
             .as_ref()
             .is_some_and(|alone| same_outer(alone, ty))
-            && !self.typed_argument_admits(
-                given,
-                place,
-                ty,
-                (false, true),
-                value_candidate,
-                constant,
-            )
+            && (undecided(given)
+                || !self.typed_argument_admits(
+                    given,
+                    place,
+                    ty,
+                    (false, true),
+                    value_candidate,
+                    constant,
+                ))
     }
 
     /// GEN-5d, GEN-5h: whether `given` is a value of `ty`, read there. Every
@@ -92,6 +93,13 @@ impl Typer<'_> {
         let value = self.read_source(operand.source(), Some(payload));
         Given { value, ..operand }
     }
+}
+
+/// GEN-2e, TYPE-7: whether `given` has a type alone that its parts do not say
+/// all of, as the `Order<_>` of `Order(side: .buy)`. Only a reading in its place
+/// tells whether it is a value of that.
+pub(in crate::values) fn undecided(given: &Given) -> bool {
+    given.alone.as_ref().is_some_and(|alone| !whole(alone))
 }
 
 /// GEN-5h (R3): whether `given` is a value of `ty` only with an integer literal

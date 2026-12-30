@@ -5,7 +5,6 @@
 use super::adapting::{adapted_widening, adapts, alone_match};
 use super::*;
 use crate::body::terms::Operand;
-use crate::layout_queries::LayoutChecks;
 use crate::values::Written;
 use crate::values::operands::SourceOperands;
 use crate::values::shared_packs::dictionary_entries;
@@ -101,15 +100,11 @@ impl<'a> Typer<'a> {
             .filter(|node| node.aggregate().is_some())
             .into_iter()
             .flat_map(Written::entries);
-        let compare = |entry: (&Expr, Option<&Type>),
-                       node: Option<Written<'_>>,
-                       left: &Type,
-                       right: &Type| {
-            let widens = |expected| self.entry_widening(entry, node, expected, widening);
-            widening_order(widens(left), widens(right))
-                .and(self.aggregate_entry_match(entry, node, left, right, widening))
-        };
-        let own = alone.unwrap_or(&value.ty);
+        let compare =
+            |entry: (&Expr, Option<&Type>),
+             node: Option<Written<'_>>,
+             left: &Type,
+             right: &Type| { self.entry_match(entry, node, left, right, widening) };
         let held = not_null(alone);
         match (&value.kind, not_null(Some(left)), not_null(Some(right))) {
             (ExprKind::Tuple(entries), Some(Type::Tuple(left)), Some(Type::Tuple(right)))
@@ -172,49 +167,13 @@ impl<'a> Typer<'a> {
             }
             // GEN-2e: one read for a place no longer infers its types, and its
             // entries do not tell what they were alone.
-            (
-                ExprKind::Construct {
-                    arguments,
-                    infer_types,
-                    ..
-                },
-                Some(left),
-                Some(right),
-            ) if (*infer_types || alone.is_some())
-                && [left, right]
-                    .into_iter()
-                    .all(|place| same_struct(&value.ty, place)) =>
+            (ExprKind::Construct { infer_types, .. }, Some(left), Some(right))
+                if (*infer_types || alone.is_some())
+                    && [left, right]
+                        .into_iter()
+                        .all(|place| same_struct(&value.ty, place)) =>
             {
-                let program = self.env.program;
-                let (Some(lefts), Some(rights)) =
-                    (program.field_types(left), program.field_types(right))
-                else {
-                    // GEN-10d: the arguments alone do not split two packs.
-                    return alone_match(own, left, right);
-                };
-                // Where the struct itself is not known alone, no field is.
-                let owns = alone.map(|_| program.field_types(held?));
-                let nodes: Vec<_> = node
-                    .into_iter()
-                    .flat_map(Written::arguments)
-                    .map(|(_, node)| node)
-                    .collect();
-                let aligned = nodes.len() == arguments.len();
-                (arguments.iter().enumerate()).fold(Specific::Same, |order, (index, argument)| {
-                    let field = |types: &'_ [Type]| types.get(argument.parameter?).cloned();
-                    let (Some(left), Some(right)) = (field(&lefts), field(&rights)) else {
-                        return order;
-                    };
-                    let node = nodes.get(index).copied().filter(|_| aligned);
-                    let alone = (owns.as_ref())
-                        .map(|types| types.as_deref().and_then(field).unwrap_or(Type::Unknown));
-                    order.and(compare(
-                        (&argument.value, alone.as_ref()),
-                        node,
-                        &left,
-                        &right,
-                    ))
-                })
+                self.constructor_match((value, alone), node, left, right, widening)
             }
             // CTRL-10: a block and an `if` come to the constructors they hold,
             // and to what else their branches give.
@@ -234,6 +193,72 @@ impl<'a> Typer<'a> {
             }
             _ => Specific::Same,
         }
+    }
+
+    /// GEN-5l: one entry in its place in either candidate, and then what is
+    /// written in it.
+    fn entry_match(
+        &self,
+        entry: (&Expr, Option<&Type>),
+        node: Option<Written<'_>>,
+        left: &Type,
+        right: &Type,
+        widening: bool,
+    ) -> Specific {
+        let widens = |expected| self.entry_widening(entry, node, expected, widening);
+        widening_order(widens(left), widens(right))
+            .and(self.aggregate_entry_match(entry, node, left, right, widening))
+    }
+
+    /// GEN-2e, GEN-5l.2: the fields of the constructor `value`, whose struct
+    /// `left` and `right` are too, each compared in its place in either.
+    fn constructor_match(
+        &self,
+        (value, alone): (&Expr, Option<&Type>),
+        node: Option<Written<'_>>,
+        left: &Type,
+        right: &Type,
+        widening: bool,
+    ) -> Specific {
+        let ExprKind::Construct {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &value.kind
+        else {
+            return Specific::Same;
+        };
+        let constructor = (*module, *declaration);
+        let fields = |ty: &Type| constructor_field_places(self.env.program, constructor, ty);
+        let (Some(lefts), Some(rights)) = (fields(left), fields(right)) else {
+            // GEN-10d: the arguments alone do not split two packs.
+            return alone_match(alone.unwrap_or(&value.ty), left, right);
+        };
+        // Where the struct itself is not known alone, no field is.
+        let owns = alone.map(fields);
+        let nodes: Vec<_> = node
+            .into_iter()
+            .flat_map(Written::arguments)
+            .map(|(_, node)| node)
+            .collect();
+        let aligned = nodes.len() == arguments.len();
+        (arguments.iter().enumerate()).fold(Specific::Same, |order, (index, argument)| {
+            let field = |types: &'_ [Type]| types.get(argument.parameter?).cloned();
+            let (Some(left), Some(right)) = (field(&lefts), field(&rights)) else {
+                return order;
+            };
+            // Spread fields can lack a separate written operand.
+            let node = if aligned {
+                Some(nodes[index])
+            } else {
+                (nodes.iter().copied()).find(|node| node.ungrouped().at() == argument.value.at)
+            };
+            let alone = (owns.as_ref())
+                .map(|types| types.as_deref().and_then(field).unwrap_or(Type::Unknown));
+            let entry = (&argument.value, alone.as_ref());
+            order.and(self.entry_match(entry, node, &left, &right, widening))
+        })
     }
 
     /// GEN-5l.2,6: whether `expected`, the place of the written `entry`, widens
@@ -360,6 +385,24 @@ impl<'a> Typer<'a> {
                 matches!(expected, Type::Nullable(_) | Type::Scalar(Scalar::Any))
                     || wider_delta(expected),
             ),
+            // GEN-2e, GEN-5l: contextual fields can specialize the same
+            // struct without widening it. Boxing or taking a parent still
+            // widens the constructed value.
+            ExprKind::Construct {
+                module,
+                declaration,
+                infer_types: true,
+                ..
+            } => match not_null(Some(expected)) {
+                Some(Type::Named {
+                    module: m,
+                    declaration: d,
+                    ..
+                }) if (m, d) == (module, declaration) => {
+                    Some(matches!(expected, Type::Nullable(_)))
+                }
+                _ => self.type_widening(&value.ty, expected, false),
+            },
             // CTRL-10: an `if` has the one type of its branches' values,
             // and a null among them makes it a `T?`.
             ExprKind::Block { .. } | ExprKind::If { .. } => self

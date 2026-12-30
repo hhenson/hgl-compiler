@@ -50,10 +50,22 @@ impl Scheduler {
     /// one, but in `start` that is the first evaluation. What is pending then stays. On
     /// the wall clock nothing is dropped: what is due there already comes as soon as it
     /// can, and not before the clock's time.
-    pub fn at(&mut self, time: Time, tag: Option<&str>, on_wall_clock: bool, cx: &Cx<'_>) {
+    /// A wall-clock wake outside the datetime range fails at `place` before
+    /// changing any pending wake (CAP-4, TYPE-2).
+    pub fn at(
+        &mut self,
+        time: Time,
+        tag: Option<&str>,
+        on_wall_clock: bool,
+        cx: &Cx<'_>,
+        place: Place,
+    ) -> Result<(), Fault> {
         cx.may_drop();
         let time = match wall_clock(on_wall_clock, cx) {
-            Some(clock) => time.max(clock).max(self.wakes.earliest()),
+            Some(clock) => {
+                let clock = crate::given::datetime(clock, place)?;
+                crate::given::datetime(time.max(clock).max(self.wakes.earliest()), place)?
+            }
             None => time,
         };
         if self.wakes.takes(time) {
@@ -61,6 +73,7 @@ impl Scheduler {
         } else {
             self.drops.add(time, cx);
         }
+        Ok(())
     }
 
     /// `schedule(scheduler, at, tag: .., on_wall_clock: ..)` with a `duration`, for the

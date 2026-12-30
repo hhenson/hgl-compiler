@@ -10,7 +10,7 @@ use super::braces::{
 use super::call_terms::{OperatorOptions, options_of};
 use super::candidates::{
     Chosen, DependentCallback, DictionaryFallback, Given, Key, Settled, contains_sequence,
-    typed_by_place, unreadable,
+    typed_by_place, undecided, unreadable,
 };
 use super::modes::Modes;
 use super::requests::{
@@ -351,7 +351,7 @@ impl<'a> Typer<'a> {
                     && !self.forwarded_function(given)
                     // GEN-2e: so is a constructor whose field waits for the
                     // candidate alone, `Box(value: .buy)`.
-                    && if given.by_place || given.alone.is_some() && !whole(given.ty()) {
+                    && if given.by_place || undecided(given) {
                         self.contextual_operator_argument_pending(&given.value, false)
                     } else {
                         !whole(given.ty())
@@ -3320,7 +3320,9 @@ impl<'a> Typer<'a> {
 
     /// Reads an argument before its place takes its form.
     pub(super) fn argument_read(&mut self, given: Given, ty: &Type) -> Expr {
-        if given.retried || given.alone.is_some() && !self.admits(ty, given.ty()) {
+        if given.retried
+            || given.alone.is_some() && (undecided(&given) || !self.admits(ty, given.ty()))
+        {
             match argument_place(given.reread_place(ty), given.source()) {
                 Some(ty) => self.committed_expression(given.source(), ty),
                 None => self.read_source(given.source(), None),

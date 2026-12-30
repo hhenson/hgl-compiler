@@ -867,6 +867,61 @@ fn the_candidate_that_widens_every_differing_literal_entry_wins() {
     );
 }
 
+/// GEN-5h.2,4: a constructor with inferred generics gives each field
+/// its own literal place (#2329).
+#[test]
+fn r7_compares_written_constructor_fields() {
+    let checked = module(
+        r#"struct Two<A, B> {
+    a: A
+    b: B
+    fixed: f64
+}
+
+operator label<T>(v: T) -> i64
+impl const fn label(v: Two<f64, i64>) -> i64 => 1
+impl const fn label(v: Two<f64, f64>) -> i64 => 2
+
+const fn calls() {
+    let a = label(Two(a: 1, b: 1, fixed: 1))
+    let b = label(Two<f64, i64>(a: 1, b: 1, fixed: 1))
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["label(Two<f64, f64>)", "label(Two<f64, i64>)"]
+    );
+}
+
+/// GEN-5l.2,6: enum shorthand in a constructor field prefers its exact
+/// enum type, including in a tuple written as the field value.
+#[test]
+fn r5_compares_contextual_constructor_members() {
+    let checked = module(
+        r#"enum Side { buy, sell }
+struct Order<T> { side: T }
+
+operator label<T>(value: T) -> str
+impl const fn label(value: Order<Side>) -> str => "exact"
+impl const fn label(value: Order<Side?>) -> str => "nullable"
+impl const fn label(value: Order<tuple<Side, i64>>) -> str => "exact tuple"
+impl const fn label(value: Order<tuple<Side?, i64>>) -> str => "nullable tuple"
+
+const fn calls() {
+    let direct = label(Order(side: .buy))
+    let nested = label(Order(side: (.buy, 1)))
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["label(Order<Side>)", "label(Order<tuple<Side, i64>>)"]
+    );
+}
+
 /// GEN-5h.4, TYPE-14: a null beside a literal in one list takes no part, and
 /// a place that holds a null alone has no literal for R7 to compare.
 #[test]

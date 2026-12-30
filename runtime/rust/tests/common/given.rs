@@ -204,7 +204,7 @@ node! {
     |_own, out, cx| {
         let clock = cx.clock();
         let spent = clock.cycle_time();
-        let now = clock.now();
+        let now = clock.now(Self::DESC.at)?;
         let bits = [
             spent >= 0,
             now >= clock.evaluation_time() + spent,
@@ -359,7 +359,7 @@ node! {
             if value > 0 {
                 own.timer.after(value, Some("a"), true, cx, Self::DESC.at)?;
             } else {
-                own.timer.at(cx.now() + value, Some("a"), true, cx);
+                own.timer.at(cx.now() + value, Some("a"), true, cx, Self::DESC.at)?;
             }
             out.write(value);
         }
@@ -377,7 +377,7 @@ node! {
     (x: i64) -> i64,
     |own, out, cx| {
         if let Some(&x) = x.value() {
-            own.timer.at(cx.now() - x, None, false, cx);
+            own.timer.at(cx.now() - x, None, false, cx, Self::DESC.at)?;
             out.write(x);
         }
     }
@@ -746,7 +746,7 @@ node! {
         let clock = cx.clock();
         let opening = clock.evaluation_time();
         let spent = clock.cycle_time();
-        let now = clock.now();
+        let now = clock.now(Self::DESC.at)?;
         let next = clock.next_cycle_evaluation_time();
         let bits = [
             opening == clock.evaluation_time(),

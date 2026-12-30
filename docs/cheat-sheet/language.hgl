@@ -26,6 +26,10 @@ test uncovered {
 mesh price(id: str) -> result<f64, error>
 fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
 
+# MESH-8. A run that asks for the price must bind a provider of the rate.
+feed rate() -> f64
+impl fn price(id: str) -> result<f64, error> => ok(rate())
+
 # GEN-40. This key is a `str`, so only the generic arguments choose.
 mesh latest_of<T>(id: str) -> result<T, error>
 impl fn latest_of(id: str) -> result<f64, error> => ok(1.0)
@@ -130,6 +134,28 @@ const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
 const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } && n != 0 => n
 
+# GEN-5h. The inferred constructor fields take their types from the candidate.
+struct Bounds<A, B> {
+    low: A
+    high: B
+}
+
+operator range_kind<T>(bounds: T) -> str
+impl const fn range_kind(bounds: Bounds<f64, i64>) -> str => "mixed"
+impl const fn range_kind(bounds: Bounds<f64, f64>) -> str => "real"
+
+# GEN-5j. A condition on the input size counts with the input type.
+operator batch_precision<T>(data: T) -> str
+impl const fn batch_precision<const N: i64>(data: list<i64, N>) -> str
+    requires N == 2 => "integer pair"
+impl const fn batch_precision(data: list<f64>) -> str => "real batch"
+
+test integer_literal_selection {
+    assert range_kind(Bounds(low: 1, high: 2)) == "real"
+    assert batch_precision([1, 2]) == "integer pair"
+    assert batch_precision([1, 2, 3]) == "real batch"
+}
+
 test operators_and_packs {
     assert held<type(1)>() == 1
     assert from_end<-1>([3.0, 5.0]) == 5.0
@@ -210,9 +236,12 @@ test value_code {
     assert "\u{e9}" == "é"
     let kind: Type = type(42)
     assert kind == type(7) && format("{}", kind) == "i64"
+    # TYPE-8, OPS-2: a box keeps its exact type. HGraph refuses boxing
+    # values containing a struct with program-defined equality.
     let boxed: any = 3
     let other: any = "3"
-    assert boxed != other
+    let pair: any = (3, "3")
+    assert boxed != other && pair != boxed
     assert (2 <=> 3) == CmpResult.less
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3
