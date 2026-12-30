@@ -6,6 +6,7 @@
 #include <hglrt/hglrt.h>
 
 #include <doctest/doctest.h>
+#include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/generated.h>
 
 #include <chrono>
@@ -99,6 +100,75 @@ TEST_CASE("a node that starts as its input's producer clears lost nothing (CTRL-
           std::vector<Loss>{{start, true, true}, {start + 1us, false, false}, {start + 2us, false, false}});
 }
 
+using Bid = hgraph::TS<i64>;
+
+struct SwitchBid {
+    static constexpr auto name = "test::switch_bid";
+
+    static void eval(hgraph::In<"step", Bid> step,
+                     hgraph::In<"old", Bid, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> old,
+                     hgraph::In<"next", Bid, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> next,
+                     hgraph::Out<hgraph::REF<Bid>> out) {
+        if (step.value() == 0) {
+            out.set(old.base().reference());
+        } else if (step.value() == 2) {
+            out.set(next.base().reference());
+        }
+    }
+};
+
+/// Models a failure interrupting a pass before the watch is updated (ERR-8).
+template <class S>
+struct WatchLossAfterStep {
+    static constexpr auto name = "test::watch_loss_after_step";
+    static inline hglrt::InputRecord record;
+    static inline bool skip_step_one = false;
+    static inline void (*check_step_two)(const hgraph::TSInputView&) = nullptr;
+    static inline std::optional<bool> lost_at_step_two;
+
+    static void eval(hgraph::In<"input", S, hgraph::InputValidity::Unchecked> input,
+                     hgraph::In<"step", hgraph::TS<i64>> step) {
+        if (step.value() == 1 && skip_step_one) {
+            hglrt::count_failure();
+            return;
+        }
+        const hglrt::LossWatch loss{input, record, start};
+        if (step.value() == 2) {
+            if (check_step_two) {
+                check_step_two(input.base());
+            }
+            lost_at_step_two = loss.lost();
+        }
+    }
+};
+
+TEST_CASE("a switch loses a value published during a skipped evaluation (TIME-3, TIME-10, ERR-8)") {
+    using Watch = WatchLossAfterStep<Bid>;
+    Watch::record = {};
+    Watch::skip_step_one = true;
+    Watch::lost_at_step_two.reset();
+    Watch::check_step_two = [](const hgraph::TSInputView& input) {
+        CHECK_FALSE(input.valid());
+        const auto endpoint = input.input_data_view();
+        const auto* link = hgraph::detail::target_link_storage(endpoint);
+        REQUIRE(link != nullptr);
+        REQUIRE(link->structural_transition_active());
+        CHECK(link->structural_transition_time() == input.evaluation_time());
+        const auto old = link->previous_target_view();
+        REQUIRE(old.valid());
+        CHECK(old.has_current_value());
+        CHECK(old.last_modified_time() == input.evaluation_time());
+    };
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, hglrt::testing::Dense<i64>{0, 1, 2});
+        const auto old = replayed(wiring, hglrt::testing::Dense<i64>{std::nullopt, 7, 8});
+        const auto next = replayed(wiring, hglrt::testing::Dense<i64>{std::nullopt});
+        const auto switched = hgraph::wire<SwitchBid>(wiring, step, old, next).as<Bid>();
+        hgraph::wire<Watch>(wiring, switched, step);
+    });
+    CHECK(Watch::lost_at_step_two == true);
+}
+
 using Growing = hgraph::TSL<hgraph::TS<i64>>;
 using WithList = hgraph::UnNamedTSB<hgraph::Field<"items", Growing>>;
 
@@ -132,40 +202,21 @@ struct GrowVacant {
     }
 };
 
-/// Separates a skipped reader evaluation from a capture's lifetime (ERR-8).
-template <class S>
-struct WatchGrowth {
-    static constexpr auto name = "test::watch_growth";
-    static inline hglrt::InputRecord record;
-    static inline std::optional<bool> lost_at_growth;
-
-    static void eval(hgraph::In<"items", S, hgraph::InputValidity::Unchecked> items,
-                     hgraph::In<"step", hgraph::TS<i64>> step) {
-        if (step.value() == 1 && GrowVacant<S>::before != BeforeGrowth::Cleared) {
-            // Model a pass cut short by a failure before the watch was updated.
-            hglrt::count_failure();
-            return;
-        }
-        const hglrt::LossWatch loss{items, record, start};
-        if (step.value() == 2) {
-            lost_at_growth = loss.lost();
-        }
-    }
-};
-
 template <class S>
 std::optional<bool> loss_at_growth(BeforeGrowth before) {
+    using Watch = WatchLossAfterStep<S>;
     GrowVacant<S>::before = before;
-    WatchGrowth<S>::record = {};
-    WatchGrowth<S>::lost_at_growth.reset();
+    Watch::record = {};
+    Watch::skip_step_one = before != BeforeGrowth::Cleared;
+    Watch::lost_at_step_two.reset();
     (void)hglrt::testing::run(
         [](hgraph::Wiring& wiring, datetime) {
             const auto step = replayed(wiring, hglrt::testing::Dense<i64>{0, 1, 2});
             const auto items = hgraph::wire<GrowVacant<S>>(wiring, step);
-            hgraph::wire<WatchGrowth<S>>(wiring, items, step);
+            hgraph::wire<Watch>(wiring, items, step);
         },
         {});
-    return WatchGrowth<S>::lost_at_growth;
+    return Watch::lost_at_step_two;
 }
 
 TEST_CASE("vacant growth loses an empty publication across a skipped evaluation (TIME-3, END-7, ERR-8)") {

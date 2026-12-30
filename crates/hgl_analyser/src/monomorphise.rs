@@ -45,8 +45,8 @@
 //!
 //! It ends: an instance is made once for its key; no more instances of
 //! one declaration are made from one call than [`crate::INSTANCES`]; and
-//! the target's limits ([`CallableLimits`]) bound the size, depth and
-//! growth of the function arguments an instance is specialised with
+//! the target's limits ([`CallableLimits`]) bound the copies per request and
+//! across the pass, the depth and the growth of function arguments
 //! (FN-17), so a request past them is declined with its reason
 //! ([`Monomorphised::callable_limit`]). Whether the program checks does
 //! not depend on these limits: an instance the pass makes that the
@@ -127,8 +127,8 @@ pub struct Monomorphised {
     requiring: BTreeSet<(usize, usize)>,
     /// The target's limits the pass ran under.
     limits: CallableLimits,
-    /// The exact instances that exceeded the target's growth limit.
-    growing: HashSet<InstanceKey>,
+    /// Limits that depend on the search, recorded by exact instance key.
+    limited: HashMap<InstanceKey, CallableLimit>,
     /// The instances asked for past what is followed (GEN-13).
     unfollowed: HashSet<InstanceKey>,
     /// Each request written outside every instance, a root, with the
@@ -204,6 +204,7 @@ pub fn monomorphise_with(
         .collect();
     let mut made: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
     let mut chain = Vec::new();
+    let mut remaining = limits.total;
     // The roots whose request makes each instance, by its position in
     // `set.made`; [`Monomorphised::reaching`] adds those that reach a
     // rejected one through other instances once the search is done.
@@ -245,11 +246,18 @@ pub fn monomorphise_with(
             set.edge(from, next.at, existing);
             continue;
         }
-        if exceeds_growth(declaration, &next.depths, &chain, parent, set.limits.growth) {
-            set.growing.insert(key);
-            set.declined
-                .borrow_mut()
-                .push((next.at, CallableLimit::Growth));
+        // FN-17: only a new instance spends the shared budget. Check it
+        // before making the instance, and charge only a successful request.
+        let limit = if exceeds_growth(declaration, &next.depths, &chain, parent, limits.growth) {
+            Some(CallableLimit::Growth)
+        } else if next.nodes > remaining {
+            Some(CallableLimit::Total)
+        } else {
+            None
+        };
+        if let Some(limit) = limit {
+            set.limited.insert(key, limit);
+            set.declined.borrow_mut().push((next.at, limit));
             continue;
         }
         // No rule says a program whose instances never end is
@@ -263,12 +271,15 @@ pub fn monomorphise_with(
             continue;
         }
         *count += 1;
+        // FN-17: the queue holds shared targets. Only an admitted new
+        // instance needs the owned inputs the instance reader can change.
+        let functions = owned_functions(&next.functions);
         let Some(id) = program.make_instance(
             declaration,
             &next.generics,
             &next.requirements,
             crate::InstanceInputs {
-                functions: &next.functions,
+                functions: &functions,
                 type_packs: &next.type_packs,
                 pack_inputs: Some(&next.captures.inputs()),
                 constants: &next.constants,
@@ -278,6 +289,7 @@ pub fn monomorphise_with(
             set.unfollowed.insert(key);
             continue;
         };
+        remaining -= next.nodes;
         let instance = program.instance(id);
         let (mut signature, mut body) = (instance.signature().clone(), instance.body().clone());
         // FN-20, FN-8, FN-17: the `expect` lines read the parameters as
@@ -354,6 +366,11 @@ pub fn monomorphise_with(
 }
 
 impl Monomorphised {
+    /// The limits used by this pass, for reporting a refusal (FN-17).
+    pub fn callable_limits(&self) -> CallableLimits {
+        self.limits
+    }
+
     /// The instances made, in the order first asked for.
     pub fn instances(&self) -> &[Made] {
         &self.made
@@ -565,6 +582,7 @@ impl Monomorphised {
                         test_candidates: None,
                         functions: Vec::new(),
                         depths: Vec::new(),
+                        nodes: 0,
                         materialized: false,
                         at: run.call.at,
                     });
@@ -608,6 +626,7 @@ impl Monomorphised {
                         test_candidates: request.test_candidates,
                         functions: Vec::new(),
                         depths: Vec::new(),
+                        nodes: 0,
                         materialized: true,
                         at: request.at,
                     });
@@ -710,6 +729,7 @@ impl Monomorphised {
                     test_candidates: None,
                     functions: Vec::new(),
                     depths: Vec::new(),
+                    nodes: 0,
                     materialized: false,
                     at: value.at,
                 })
@@ -910,10 +930,11 @@ impl Monomorphised {
         if !self.instanced_call(program, callee) {
             return None;
         }
-        // FN-17: check borrowed arguments before copying them into a request.
-        let depths = request_depths(program, declaration_id, arguments, &self.limits)
-            .map_err(|limit| self.declined.borrow_mut().push((at, limit)))
-            .ok()?;
+        // FN-17: forecast from borrowed arguments before queueing their handles.
+        let RequestCost { depths, nodes } =
+            request_cost(program, declaration_id, arguments, &self.limits)
+                .map_err(|limit| self.declined.borrow_mut().push((at, limit)))
+                .ok()?;
         let constants = program.call_const_inputs(callee, arguments).ok()?;
         Some(Asked {
             module: *module,
@@ -926,6 +947,7 @@ impl Monomorphised {
             test_candidates: callee.test_candidates(),
             functions: functions_of(arguments),
             depths,
+            nodes,
             materialized: false,
             at,
         })
@@ -1012,7 +1034,7 @@ impl Monomorphised {
         arguments: &[Argument],
     ) -> Option<usize> {
         let (module, declaration) = callee.declaration()?;
-        request_depths(program, (module, declaration), arguments, &self.limits).ok()?;
+        request_cost(program, (module, declaration), arguments, &self.limits).ok()?;
         let key = call_key(program, callee, arguments)?;
         self.by_key.get(&key).copied()
     }
@@ -1078,15 +1100,14 @@ impl Monomorphised {
         arguments: &[Argument],
     ) -> Option<CallableLimit> {
         let (module, declaration) = callee.declaration()?;
-        if let Err(limit) = request_depths(program, (module, declaration), arguments, &self.limits)
-        {
+        if let Err(limit) = request_cost(program, (module, declaration), arguments, &self.limits) {
             return Some(limit);
         }
-        if self.growing.is_empty() {
+        if self.limited.is_empty() {
             return None;
         }
         let key = call_key(program, callee, arguments)?;
-        self.growing.contains(&key).then_some(CallableLimit::Growth)
+        self.limited.get(&key).copied()
     }
 }
 
@@ -1156,6 +1177,8 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
 pub struct CallableLimits {
     /// Copied targets, statements, expressions and locals allowed in one request.
     pub size: usize,
+    /// Copied nodes allowed across all instances in one monomorphisation pass.
+    pub total: usize,
     /// Nested nodes allowed on one path through the specialized body.
     pub depth: usize,
     /// Deeper requests for the same declaration allowed on one request chain.
@@ -1167,6 +1190,8 @@ pub struct CallableLimits {
 pub enum CallableLimit {
     /// The request would copy too many nodes to specialize its body.
     Size,
+    /// The request would exceed the pass-wide copy budget.
+    Total,
     /// The resulting body would nest too deeply to copy or emit safely.
     Depth,
     /// The same declaration was requested too often with a deeper argument.
@@ -1191,10 +1216,13 @@ struct Asked {
     requirements: Vec<Answer>,
     /// The test module's candidate scope, if this body is called while testing.
     test_candidates: Option<crate::TestCandidateScope>,
-    /// Its static callable targets, by the argument's original slot.
-    functions: Vec<(usize, Callee)>,
+    /// Shared targets by original slot, even for a synthesized call whose
+    /// expression goes out of scope before its request is reached.
+    functions: Vec<(usize, Arc<Callee>)>,
     /// The anonymous target depth of each of those arguments.
     depths: Vec<(usize, usize)>,
+    /// The forecast cost of this specialization, zero without callable arguments.
+    nodes: usize,
     /// True when this request comes directly from an `instantiate` declaration (GEN-8).
     materialized: bool,
     /// Where the request is written: the call, eval, run or `instantiate`.
@@ -1291,7 +1319,7 @@ fn wiring(
     let instance = if generics.is_empty() {
         None
     } else {
-        let functions = functions_of(arguments);
+        let functions = owned_functions(&functions_of(arguments));
         let pack_inputs = captures.inputs();
         let request = crate::instance_set::Request {
             declaration: (*module, *declaration),
@@ -1433,21 +1461,30 @@ fn generic(program: &Program, module: usize, declaration: usize) -> bool {
 }
 
 /// Read the static callable arguments by the original parameter index.
-fn function_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize, &Callee)> + Clone {
+fn function_arguments(
+    arguments: &[Argument],
+) -> impl Iterator<Item = (usize, &Arc<Callee>)> + Clone {
     arguments.iter().filter_map(|argument| {
         let ExprKind::StaticCallable(target) = &argument.value.kind else {
             return None;
         };
-        Some((argument.parameter?, target.as_ref()))
+        Some((argument.parameter?, target))
     })
 }
 
-fn functions_of(arguments: &[Argument]) -> Vec<(usize, Callee)> {
+fn functions_of(arguments: &[Argument]) -> Vec<(usize, Arc<Callee>)> {
     let mut functions: Vec<_> = function_arguments(arguments)
-        .map(|(slot, target)| (slot, target.clone()))
+        .map(|(slot, target)| (slot, Arc::clone(target)))
         .collect();
     functions.sort_by_key(|(slot, _)| *slot);
     functions
+}
+
+fn owned_functions(functions: &[(usize, Arc<Callee>)]) -> Vec<(usize, Callee)> {
+    functions
+        .iter()
+        .map(|(slot, target)| (*slot, (**target).clone()))
+        .collect()
 }
 
 fn called_or_supplied(value: &Expr) -> Option<&Callee> {
@@ -1548,15 +1585,21 @@ fn body_shape(
     Ok(shape)
 }
 
+/// A request's anonymous nesting by slot and its forecast copy cost.
+struct RequestCost {
+    depths: Vec<(usize, usize)>,
+    nodes: usize,
+}
+
 /// Check the borrowed arguments and the body that their instance would
 /// own. Neither a wide copy nor a deeply nested copy may be constructed
 /// first and checked only when it makes its next request.
-fn request_depths(
+fn request_cost(
     program: &Program,
     (module, declaration): (usize, usize),
     arguments: &[Argument],
     limits: &CallableLimits,
-) -> Result<Vec<(usize, usize)>, CallableLimit> {
+) -> Result<RequestCost, CallableLimit> {
     let mut budget = CopyBudget {
         remaining: limits.size,
         depth_limit: limits.depth,
@@ -1580,7 +1623,10 @@ fn request_depths(
     {
         body_shape(body, 1, &mut budget, &costs)?;
     }
-    Ok(depths)
+    Ok(RequestCost {
+        depths,
+        nodes: limits.size - budget.remaining,
+    })
 }
 
 fn exceeds_growth(
@@ -1667,7 +1713,7 @@ fn key(
     generics: &[GenericArgument],
     type_packs: &[TypePackArgument],
     captures: &Captures,
-    functions: &[(usize, Callee)],
+    functions: &[(usize, Arc<Callee>)],
     (requirements, constants, test_candidates): (
         &[Answer],
         &[crate::ConstInput],
@@ -1682,17 +1728,67 @@ fn key(
     else {
         return None;
     };
-    let key = program.instance_key(
+    let packs = captures.inputs();
+    let inputs = crate::InstanceInputs {
+        type_packs,
+        pack_inputs: Some(&packs),
+        constants,
+        test_candidates,
+        ..Default::default()
+    };
+    let request = crate::instance_set::Request {
         declaration,
         generics,
         requirements,
-        crate::InstanceInputs {
-            functions,
-            type_packs,
-            pack_inputs: Some(&captures.inputs()),
-            constants,
-            test_candidates,
-        },
+        inputs: program.relevant_inputs(declaration, inputs),
+    };
+    let key = request.key_with_functions(
+        program,
+        functions
+            .iter()
+            .map(|(slot, target)| (*slot, target.as_ref())),
     );
     key.is_whole().then_some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FN-17: gathering a batch of requests must not copy their bodies,
+    /// even when the pass has no budget for any of them.
+    #[test]
+    fn queued_requests_share_their_anonymous_arguments() {
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n\
+             const fn first() -> i64 => apply(fn(x) => x, 1)\n\
+             const fn second() -> i64 => apply(fn(x) => x, 2)\n",
+        );
+        let pass = Monomorphised {
+            // The first declaration, apply, is written by instance.
+            requiring: BTreeSet::from([(0, 0)]),
+            limits: CallableLimits {
+                size: 100,
+                depth: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut layouts = program.prepare_layout_queries();
+        let requests = pass.root_requests(&program, &mut layouts);
+        assert_eq!(requests.len(), 2);
+        let mut targets = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::StaticCallable(target) = &value.kind {
+                    targets.push(Arc::clone(target));
+                }
+            });
+        }
+        assert_eq!(targets.len(), requests.len());
+        for (request, target) in requests.iter().zip(targets) {
+            assert!(Arc::ptr_eq(&request.functions[0].1, &target));
+        }
+    }
 }

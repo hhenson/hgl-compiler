@@ -796,9 +796,8 @@ impl<'a> Typer<'a> {
     /// EXPR-5, GEN-7d.2: whether an integer literal is a value of `expected`
     /// with each type that the `requires` leaves, widened or not.
     fn literal_fits_as_listed(&self, expected: &Type) -> bool {
-        self.holds_as_listed([expected, expected], |map| {
-            let expected = substitute_within(expected, map);
-            accepts_float(&expected) || self.admits(&expected, &Type::Scalar(Scalar::I64))
+        self.holds_as_listed([expected, expected], |ty, _| {
+            accepts_float(ty) || self.admits(ty, &Type::Scalar(Scalar::I64))
         })
     }
 
@@ -806,11 +805,8 @@ impl<'a> Typer<'a> {
     /// type that the `requires` leaves written for the parameters the two
     /// name. Each instance then fits its own (GEN-7e, I1).
     fn converts_as_listed(&self, expected: &Type, ty: &Type) -> bool {
-        self.holds_as_listed([expected, ty], |map| {
-            self.admits(
-                &substitute_within(expected, map),
-                &substitute_within(ty, map),
-            )
+        self.holds_as_listed([expected, ty], |expected, actual| {
+            self.admits(expected, actual)
         })
     }
 
@@ -822,37 +818,70 @@ impl<'a> Typer<'a> {
         }
         let of = |function: &FunctionType| Type::Function(Box::new(function.clone()));
         let (expected, actual) = (of(expected), of(actual));
-        self.holds_as_listed([&expected, &actual], |map| {
+        self.holds_as_listed([&expected, &actual], |expected, actual| {
             matches!(
-                (substitute_within(&expected, map), substitute_within(&actual, map)),
+                (expected, actual),
                 (Type::Function(expected), Type::Function(actual))
-                    if matches_template(self.env.program, &expected, &actual)
+                    if matches_template(self.env.program, expected, actual)
             )
         })
     }
 
-    /// Whether `holds` with each combination that the `requires` leaves for
-    /// the parameters of the declaration that `types` name. Where it does, the
-    /// body is read again in an instance.
-    fn holds_as_listed(
+    /// GEN-7d.1: a written equality can supply a literal's context even
+    /// when the type on its other side still names an open parameter.
+    pub(super) fn symbolic_conversion_type(&self, ty: &Type) -> Option<Type> {
+        let bindings = self.flow.conversion_types();
+        if !bindings.iter().any(|(at, _)| mentions(ty, &[*at])) {
+            return None;
+        }
+        let map: Vec<_> = bindings
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some(substitute_within(ty, &map))
+    }
+
+    /// GEN-7d: check each admitted finite trial with the exact type
+    /// relationships in place. The relationships may introduce parameters
+    /// that the original types did not name. A successful proof is revisited
+    /// on concrete instances (GEN-7e).
+    pub(super) fn holds_as_listed(
         &self,
         types: [&Type; 2],
-        holds: impl Fn(&[(Location, &Argument)]) -> bool,
+        holds: impl Fn(&Type, &Type) -> bool,
     ) -> bool {
+        let [left, right] = types;
+        let projected = types.map(|ty| self.symbolic_conversion_type(ty));
+        let symbolic = projected.iter().any(Option::is_some);
+        let [equated_left, equated_right] =
+            std::array::from_fn(|side| projected[side].as_ref().unwrap_or(types[side]));
         let mut named = self.env.generic_locations();
         // GEN-10h: a selected field participates like a type parameter.
         named.extend(self.flow.fields().iter().map(|field| field.at));
-        named.retain(|at| types.iter().any(|ty| mentions(ty, &[*at])));
-        let holds = self.flow.stated_trials(&named).is_some_and(|trials| {
-            trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
-                holds(&map)
-            })
+        named.retain(|at| {
+            [left, right, equated_left, equated_right]
+                .into_iter()
+                .any(|ty| mentions(ty, &[*at]))
         });
-        if holds {
+        let holds_symbolically = |map: &[(Location, &Argument)]| {
+            let left = substitute_within(equated_left, map);
+            let right = substitute_within(equated_right, map);
+            whole(&left) && whole(&right) && holds(&left, &right)
+        };
+        let proven = match self.flow.stated_trials(&named) {
+            Some(trials) => trials.iter().all(|trial| {
+                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
+                holds(
+                    &substitute_within(left, &map),
+                    &substitute_within(right, &map),
+                ) || symbolic && holds_symbolically(&map)
+            }),
+            None => symbolic && holds_symbolically(&[]),
+        };
+        if proven {
             self.results.defer_type_fit();
         }
-        holds
+        proven
     }
 
     /// True when the struct type `ty` inherits from `expected`, through
@@ -1597,6 +1626,79 @@ fn reads_delta(value: &Expr) -> bool {
             ..
         }
     )
+}
+
+/// FN-17c, CTRL-10: a nullable place with an unknown payload supplies
+/// no evidence for T. TYPE-14: point to the literal when one is written.
+pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
+    /// A returning branch contributes no value. Stop at any other value.
+    fn only_null(value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
+        match &value.kind {
+            ExprKind::Literal(Value::Null) => {
+                at.get_or_insert(value.at);
+                true
+            }
+            ExprKind::Block { value, .. } => value
+                .as_deref()
+                .is_none_or(|tail| only_null(tail, implicit, at)),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                if !only_null(then, implicit, at) {
+                    return false;
+                }
+                if let Some(otherwise) = otherwise {
+                    return only_null(otherwise, implicit, at);
+                }
+                if implicit {
+                    at.get_or_insert(value.at);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+    if not_null(Some(&value.ty)) != Some(&Type::Unknown) {
+        return None;
+    }
+    let mut at = None;
+    only_null(value, implicit, &mut at).then_some(at).flatten()
+}
+
+/// CTRL-10: in an explicit `return if ...`, a returning branch gives
+/// no value and the missing else gives null on the false path.
+pub(super) fn null_alone(value: &Expr) -> Option<Location> {
+    null_site(value, true)
+}
+
+/// FN-17c, TYPE-14: the null returns of one callback. The walk visits
+/// an outer return before its branches, so compare literal positions
+/// within the body and use an implicit null only as a fallback.
+#[derive(Default)]
+pub(super) struct NullReturns {
+    literal: Option<Location>,
+    fallback: Option<Location>,
+}
+
+impl NullReturns {
+    /// Record a return that gives only null and say whether it did.
+    pub(super) fn record(&mut self, value: &Expr) -> bool {
+        let Some(at) = null_alone(value) else {
+            return false;
+        };
+        self.fallback.get_or_insert(at);
+        if let Some(literal) = null_site(value, false)
+            && self.literal.is_none_or(|first| literal.span < first.span)
+        {
+            self.literal = Some(literal);
+        }
+        true
+    }
+
+    /// The site to report if these returns supply no payload type.
+    pub(super) fn site(&self) -> Option<Location> {
+        self.literal.or(self.fallback)
+    }
 }
 
 /// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.

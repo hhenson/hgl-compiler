@@ -446,11 +446,13 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// Checks explicit `instantiate` requests once `values` has populated function
-/// bodies and inferred key expressions (TYPE-1). Selected branches are
-/// checked separately with each pass's bindings (GEN-7j, GEN-17).
-pub(crate) fn check_instantiations(
+/// TYPE-1, GEN-7j, GEN-17: check a request's signature and selected body
+/// branches inside the trial for its callable role.
+pub(crate) fn check_instantiation(
     program: &Program,
+    check: &crate::types::InstantiationCheck,
+    signature: &Signature,
+    arguments: &[Argument],
     check_branches: impl Fn(
         &Program,
         (usize, usize),
@@ -460,85 +462,60 @@ pub(crate) fn check_instantiations(
     ) -> Vec<Site>,
     diagnostics: &mut Diagnostics,
 ) {
-    for module in &program.modules {
-        for check in &module.instantiation_checks {
-            if diagnostics.as_slice().iter().any(|existing| {
-                [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
-                    .map(hgl_diagnostics::Code::Catalogued)
-                    .contains(&existing.code)
-                    && existing.primary.file == check.at.file
-                    && check.at.span.start <= existing.primary.span.start
-                    && existing.primary.span.end <= check.at.span.end
-            }) {
-                continue;
-            }
-            let Some(Detail::Callable(signature)) = program
-                .modules
-                .get(check.callee.0)
-                .and_then(|unit| unit.details.get(check.callee.1))
-            else {
-                continue;
-            };
-            let callee = &program.modules[check.callee.0].declarations[check.callee.1];
-            // GEN-8b: no written argument is a named pack's.
-            let slots = signature.written_generics();
-            let fixed_own: Vec<Location> = slots
+    let callee = &program.modules[check.callee.0].declarations[check.callee.1];
+    // GEN-8b: no written argument is a named pack's.
+    let slots = signature.written_generics();
+    let fixed_own: Vec<Location> = slots
+        .iter()
+        .map(|&slot| &signature.generics[slot])
+        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .collect();
+    let fixed_args = &arguments[..fixed_own.len().min(arguments.len())];
+    let (map, type_packs) = split_generic_arguments(&signature.generics, &slots, arguments);
+
+    call_keys(
+        program,
+        (check.at, &callee.name),
+        signature,
+        (&fixed_own, fixed_args, &type_packs),
+        &[],
+        diagnostics,
+    );
+    if diagnostics.has_errors() {
+        return;
+    }
+    let packs = PackTypes::new(&signature.generics, &type_packs);
+    let mut body_reports = Diagnostics::new();
+    let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
+    let judged =
+        |key| !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key));
+    instance_key_types(
+        program,
+        check.callee,
+        judged,
+        |ty| packs.project(ty, &map).ok(),
+        true,
+        &mut body_reports,
+    );
+    for mut body_report in body_reports.as_slice().iter().cloned() {
+        if body_report.primary != check.at {
+            let body_at = body_report.primary;
+            body_report.primary = check.at;
+            if !body_report
+                .related
                 .iter()
-                .map(|&slot| &signature.generics[slot])
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .collect();
-            let fixed_args = &check.arguments[..fixed_own.len().min(check.arguments.len())];
-            let (map, type_packs) =
-                split_generic_arguments(&signature.generics, &slots, &check.arguments);
-            let mut report = Diagnostics::new();
-            call_keys(
-                program,
-                (check.at, &callee.name),
-                signature,
-                (&fixed_own, fixed_args, &type_packs),
-                &[],
-                &mut report,
-            );
-            if let Some(first) = report.as_slice().first() {
-                if !diagnostics.as_slice().contains(first) {
-                    diagnostics.emit(first.clone());
-                }
-                continue;
+                .any(|label| label.location == body_at)
+            {
+                body_report = body_report.with_related(body_at, "the instance's body rejects here");
             }
-            let packs = PackTypes::new(&signature.generics, &type_packs);
-            let mut body_reports = Diagnostics::new();
-            let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
-            let judged = |key| {
-                !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key))
-            };
-            instance_key_types(
-                program,
-                check.callee,
-                judged,
-                |ty| packs.project(ty, &map).ok(),
-                true,
-                &mut body_reports,
-            );
-            for mut body_report in body_reports.as_slice().iter().cloned() {
-                if body_report.primary != check.at {
-                    let body_at = body_report.primary;
-                    body_report.primary = check.at;
-                    if !body_report
-                        .related
-                        .iter()
-                        .any(|label| label.location == body_at)
-                    {
-                        body_report =
-                            body_report.with_related(body_at, "the instance's body rejects here");
-                    }
-                }
-                if !diagnostics.as_slice().iter().any(|existing| {
-                    existing.code == body_report.code && existing.primary == check.at
-                }) {
-                    diagnostics.emit(body_report);
-                }
-            }
+        }
+        if !diagnostics
+            .as_slice()
+            .iter()
+            .any(|existing| existing.code == body_report.code && existing.primary == check.at)
+        {
+            diagnostics.emit(body_report);
         }
     }
 }

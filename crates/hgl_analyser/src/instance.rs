@@ -731,15 +731,7 @@ impl Program {
         functions: &[(usize, Callee)],
     ) {
         expression.ty = instance.project(&expression.ty);
-        // TYPE-14: a `T` marked widened to a `T?` is no `T` where this
-        // instance makes `T` a nullable itself.
-        // Nor is one where the instance makes that `?` a mark of omission,
-        // which is no part of what the place takes.
-        if expression.widened
-            && (matches!(expression.ty, Type::Nullable(_)) || never_nullable(self, &expression.ty))
-        {
-            expression.widened = false;
-        }
+        settle_widened(self, expression);
         // TYPE-18: a generic query holds the instance's operand type,
         // even though the literal's own type is always `Type`.
         if let ExprKind::Literal(Value::Type(ty)) = &mut expression.kind {
@@ -868,6 +860,7 @@ impl Program {
                 **expected = substitute_within(expected, instance.types);
             }
             ExprKind::StaticCallable(callee) => {
+                let callee = std::sync::Arc::make_mut(callee);
                 self.place_target(callee, instance, functions);
                 self.place_path(callee, instance, functions);
             }
@@ -1230,6 +1223,18 @@ impl Program {
             }
             ConstantValue::Field(of, name) => {
                 let base = self.declared_constant(of, at)?;
+                // TYPE-2: a property of a date that a call computes.
+                if let Type::Scalar(scalar) = base.ty {
+                    let (member, property) = scalar.property(name)?;
+                    let base = Box::new(base);
+                    return Some(Expr {
+                        kind: ExprKind::Field { base, member },
+                        ty: property.ty(),
+                        at,
+                        category: ValueCategory::Unsettled,
+                        widened: false,
+                    });
+                }
                 let Type::Named {
                     module,
                     declaration,
@@ -1311,6 +1316,16 @@ impl Program {
 pub(crate) fn never_nullable(program: &Program, ty: &Type) -> bool {
     let optional = Type::Nullable(Box::new(ty.clone()));
     *crate::values::omission_removed(program, &optional) != optional
+}
+
+/// TYPE-14: a `T` marked widened to a `T?` is no `T` where the instance makes
+/// `T` a nullable itself. Nor is one where it makes that `?` a mark of
+/// omission, which is no part of what the place takes.
+fn settle_widened(program: &Program, expression: &mut Expr) {
+    let ty = &expression.ty;
+    if expression.widened && (matches!(ty, Type::Nullable(_)) || never_nullable(program, ty)) {
+        expression.widened = false;
+    }
 }
 
 /// TYPE-14, ERR-12: a generic graph reads a `list<T>?` given where a `list<T>`

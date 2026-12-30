@@ -28,18 +28,19 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("keyed.rs", 86, 17),
     ("nodes.rs", 17, 10),
     ("scheduling.rs", 6, 3),
-    // N2 starts at 64ef43f29 (#3296).
-    ("statements.rs", 24, 9),
+    // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
+    ("statements.rs", 24, 10),
     ("statements/hooks.rs", 0, 0),
-    ("calls.rs", 27, 4),
+    // GEN-20g follows a nullable receiver to check for abstract fields.
+    ("calls.rs", 27, 5),
     // Includes the typed leaf for a materialized nullable generic value (GEN-8).
     ("expressions.rs", 77, 34),
     ("values.rs", 2, 0),
     ("windows.rs", 25, 15),
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),
-    // TYPE-16 starts at 9105421ef (#3585).
-    ("composites/construction.rs", 11, 9),
+    // TYPE-16 starts at 9105421ef (#3585). GEN-20g visits nullable var arguments.
+    ("composites/construction.rs", 11, 10),
     ("store.rs", 32, 2),
     // Child paths start at 0148ccf85 (#3582).
     ("endpoints.rs", 38, 16),
@@ -65,7 +66,7 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     ("composites/layouts.rs", 113, 63),
     // TYPE-16 starts at 9105421ef (#3585).
-    ("composites/construction.rs", 70, 28),
+    ("composites/construction.rs", 70, 27),
 ];
 
 #[derive(Clone, Copy)]

@@ -23,6 +23,17 @@ test literals {
     assert day_of_week(day) == DayOfWeek.friday
 }
 
+fn month_of(trade: date) -> i64 => trade.month
+
+test parts {
+    assert day.year == 2026
+    assert noon.hour == 12
+    assert offset.hour == 8
+    assert written.hour == 12
+    assert getattr_(day, "month") == 7
+    assert eval month_of([@2024-02-28, @2024-02-29]) == [2, 2]
+}
+
 fn last_three(price: f64) -> rolling_window<f64, 3> {
     when { return price }
 }
