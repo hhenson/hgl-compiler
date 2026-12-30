@@ -7,6 +7,79 @@ use common::{body, module};
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Node, walk_statement_nodes};
 
+/// GEN-1a: all declared positions constrain the bound type. A temporal
+/// input may bind a connection whose type another position rejects.
+#[test]
+fn temporal_generic_calls_check_ordinary_and_ref_positions() {
+    let checked = module(
+        "struct Quote { bid: f64 }
+fn configured<T>(x: T, const y: T? = null) -> i64 { when { return 1 } }
+fn collected<T>(x: T, const y: list<T> = []) -> i64 { when { return 1 } }
+fn nested<T>(x: T, y: atomic<T>) -> i64 { when { return 1 } }
+fn set_option<T>(x: T, y: set<T>? = null) -> i64 { when { return 1 } }
+fn marked<T>(ref a: T) -> i64 { when { return 1 } }
+fn ordinary(x: i64) -> i64 => configured(x)
+fn optional(x: rolling_window<f64, 3>) -> i64 => configured(x)
+fn collection(x: rolling_window<f64, 3>) -> i64 => collected(x)
+fn const_signal(x: signal) -> i64 => configured(x)
+fn atomic_payload(y: atomic<Quote>) -> i64 => nested(y, y)
+fn set_signal(x: signal) -> i64 => set_option(x)
+fn ref_window(x: rolling_window<f64, 3>) -> i64 => marked(x)
+fn ref_signal(x: signal) -> i64 => marked(x)",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| (finding.code.as_str(), finding.rule))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+            ("function-kind/ref.position", "FN-16"),
+            ("function-kind/ref.position", "FN-16"),
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-2a, GEN-3, ERR-9: each bad application supplies no type to later
+/// checks, so the original diagnostic suffices for a TST-13 annotation.
+#[test]
+fn rejected_struct_applications_do_not_supply_types_to_later_checks() {
+    let checked = module(
+        "struct Two<A, B> {
+    a: A
+    b: B
+}
+struct Number<T> requires T in {i64, f64} { v: T }
+const fn value_of<T>(n: Number<T>) -> T requires T in {i64, f64} => n.v
+const fn short(x: Two<i64, i64>) -> i64 {
+    let z: Two<i64> = x
+    return 1
+}
+const fn unmet() -> str {
+    let n = Number(v: \"a\")
+    let alias = { n }
+    return value_of(alias)
+}",
+    );
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["type/generic.argument_count", "constraint/requires.unmet"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// EXPR-9: the type of a parameter or a field selects what brackets make,
 /// "whether or not its element types are bound", and "the entries say what
 /// `T`, `K` and `V` are, as a list's do (GEN-2)" (#1317, #1318).
