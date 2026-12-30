@@ -46,8 +46,8 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::substitute_within;
-use crate::type_facts::symbolic;
-use crate::types::{Argument, Constant, Detail, NamedKind, Scalar, Type};
+use crate::type_facts::{symbolic, temporal_type};
+use crate::types::{Argument, Constant, Detail, NamedKind, Scalar, ScalarProperty, Type};
 
 /// How deep one part's reading may lead to another's through the
 /// defaults of structs. The parts a constant's own expression reads are
@@ -415,6 +415,11 @@ fn type_of_read<'s>(
     if reads_an_octet(&place, last, scope) {
         return Some((Type::Scalar(Scalar::I64), None));
     }
+    if let Step::Field(name) = last
+        && let Some(property) = property(&place, name, scope)
+    {
+        return Some((property.ty(), None));
+    }
     let place = place_of_part(place, last, scope)?;
     Some((place_type(&place, scope)?, Some(place)))
 }
@@ -663,6 +668,13 @@ fn reads_an_octet<'s>(place: &Place<'s>, step: &Step, scope: &Scope<'s>) -> bool
         && scalar(place.clone().resolved(scope).at) == Some(Scalar::Bytes)
 }
 
+/// The property `name` of a scalar (TYPE-2, TYPE-24). As an octet's, its
+/// type is written nowhere and has no part of its own.
+fn property<'s>(place: &Place<'s>, name: &str, scope: &Scope<'s>) -> Option<ScalarProperty> {
+    let scalar = scalar(place.clone().resolved(scope).at)?;
+    Some(scalar.property(name)?.1)
+}
+
 /// The written type of the part of a value of type `place` that `step`
 /// takes (TYPE-4, EXPR-7). `None` where such a value has no such part, or
 /// where its type is not told by what is written there, as that of an
@@ -901,7 +913,10 @@ fn followed(
                     Selected::Outside => return Ok(Some(failed)),
                     Selected::Untold => return Ok(None),
                 },
-                Some(Step::Field(_)) => return Ok(None),
+                Some(Step::Field(name)) => match property_of(&value, &name) {
+                    Some(value) => Source::Value(value),
+                    None => return Ok(None),
+                },
             },
             Source::Written((at, file), place, given) => {
                 let inner = plain_scope(program, file, scope.constants);
@@ -960,7 +975,12 @@ fn followed(
                         .clone()
                         .and_then(|place| place_of_part(place, taken, &inner));
                     let selected = match taken {
-                        Step::Field(name) => argument(at, name, place, &given, &inner),
+                        Step::Field(name) => {
+                            match written_property(at, name, &place, &given, &inner)? {
+                                Some(selected) => selected,
+                                None => argument(at, name, place, &given, &inner),
+                            }
+                        }
                         Step::Entry(key) => with_supplied(&given, &inner, |values| {
                             entry(at, key, place, &given, (&inner, values))
                         })?,
@@ -1212,6 +1232,46 @@ pub(super) fn elements<'s>(at: At<'s>, expected: Option<&Type>) -> Option<Inside
         ),
         _ => None,
     }
+}
+
+/// The date or clock property `name` of `value`, an `i64` (TYPE-2). `None`
+/// for any other member, and of a value that is not known.
+fn property_of(value: &ConstantValue, name: &str) -> Option<ConstantValue> {
+    let ConstantValue::Temporal(parts) = value else {
+        return None;
+    };
+    let (_, property) = temporal_type(parts).property(name)?;
+    parts.property(property).map(ConstantValue::Int)
+}
+
+/// The property `name` of the scalar written at `at`, whose place has the
+/// written type `place`: the scalar is worked out first, as a `str` is for
+/// its character. `None` where the place is no scalar with that property.
+fn written_property<'s>(
+    at: At<'s>,
+    name: &str,
+    place: &Option<Place<'s>>,
+    given: &Given<'s>,
+    scope: &Scope<'s>,
+) -> Result<Option<Selected<Source<'s>>>, Fault> {
+    let Some(place) = place else {
+        return Ok(None);
+    };
+    if property(place, name, scope).is_none() {
+        return Ok(None);
+    }
+    let Some(of) = scalar(place.clone().resolved(scope).at) else {
+        return Ok(None);
+    };
+    let read = with_supplied(given, scope, |values| whole(at, &Type::Scalar(of), values))?;
+    Ok(Some(match read {
+        Some(read) if read.failed => Selected::Outside,
+        Some(read) => match property_of(&read.value, name) {
+            Some(value) => Selected::Value(Source::Value(value)),
+            None => Selected::Untold,
+        },
+        None => Selected::Untold,
+    }))
 }
 
 /// What the constructor `at` gives the field `name`: its argument, or the
@@ -1578,8 +1638,12 @@ impl ConstantValue {
         }
     }
 
-    /// `of.name`, held as it is: no struct's value is held here.
+    /// `of.name`: a date's or a clock's property, or the read held as it is,
+    /// since no struct's value is held here.
     pub(crate) fn field_of(of: &ConstantValue, name: &str) -> ConstantValue {
+        if let Some(value) = property_of(of, name) {
+            return value;
+        }
         match of {
             ConstantValue::Unknown => ConstantValue::Unknown,
             of if of.unsettled() => ConstantValue::Field(Box::new(of.clone()), name.to_string()),

@@ -960,7 +960,6 @@ impl<'a> Typer<'a> {
         &mut self,
         node: Written<'_>,
         value: Expr,
-        fit: super::read_state::ExpressionFit,
         names_fields: bool,
         requires_whole_admission: fn(&Self, &Type) -> bool,
     ) -> Expr {
@@ -1052,11 +1051,7 @@ impl<'a> Typer<'a> {
                     ty: held_type(self.env.program, &value.ty),
                     ..value
                 };
-                // ERR-14, FN-14: a null test of a checked whole read needs
-                // the endpoint in the body. A lifted snapshot loses that form.
-                let checked_here = fit == super::read_state::ExpressionFit::NullTest
-                    && self.takes_nullable_form(&read);
-                if !checked_here && let Some(input) = self.lift_child(&path, whole, &read) {
+                if let Some(input) = self.lift_child(&path, whole, &read) {
                     return Expr {
                         kind: ExprKind::Local(input),
                         ..read
@@ -1134,6 +1129,12 @@ impl<'a> Typer<'a> {
         read: &Expr,
     ) -> Option<LocalId> {
         let first = self.env.anonymous.as_ref()?.first_local;
+        // ERR-14, FN-14: an admitted collection can still have a gap or
+        // a window too few values. Keep its endpoint so the body decides
+        // whether to read it and which form (value, null or result) to take.
+        if self.takes_nullable_form(read) {
+            return None;
+        }
         let lift = self.anonymous_flow.as_mut()?.lift.as_mut()?;
         if path.input >= first || path.entry.is_some() {
             return None;

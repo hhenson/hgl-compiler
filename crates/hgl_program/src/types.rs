@@ -109,6 +109,96 @@ impl Scalar {
     }
 }
 
+/// A read-only member that a scalar type has: a date or clock property
+/// (TYPE-2, core's IDX-8), or the one of a `bytes` (TYPE-24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarProperty {
+    /// `is_contiguous`: whether the octets are in one block.
+    IsContiguous,
+    /// `year`: the Gregorian year, 1 to 9999.
+    Year,
+    /// `month`: 1 for January to 12.
+    Month,
+    /// `day`: the day of the month, from 1.
+    Day,
+    /// `hour`: the hour of the day, 0 to 23.
+    Hour,
+    /// `minute`: the minute of the hour, 0 to 59.
+    Minute,
+    /// `second`: the second of the minute, 0 to 59.
+    Second,
+    /// `microsecond`: the microseconds since the start of the second, 0 to
+    /// 999,999.
+    Microsecond,
+}
+
+impl ScalarProperty {
+    /// The name a member read writes, `trade.year`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ScalarProperty::IsContiguous => "is_contiguous",
+            ScalarProperty::Year => "year",
+            ScalarProperty::Month => "month",
+            ScalarProperty::Day => "day",
+            ScalarProperty::Hour => "hour",
+            ScalarProperty::Minute => "minute",
+            ScalarProperty::Second => "second",
+            ScalarProperty::Microsecond => "microsecond",
+        }
+    }
+
+    /// The type of what it gives.
+    pub fn ty(self) -> Type {
+        Type::Scalar(match self {
+            ScalarProperty::IsContiguous => Scalar::Bool,
+            _ => Scalar::I64,
+        })
+    }
+
+    /// The rule of the language that gives it.
+    pub fn rule(self) -> &'static str {
+        match self {
+            ScalarProperty::IsContiguous => "TYPE-24",
+            _ => "TYPE-2",
+        }
+    }
+}
+
+impl Scalar {
+    /// Every member a value of this type has (GEN-19, condition 6). A member
+    /// read holds the position in this list. Empty for a type with none.
+    pub fn properties(self) -> &'static [ScalarProperty] {
+        use ScalarProperty::{Day, Hour, IsContiguous, Microsecond, Minute, Month, Second, Year};
+        match self {
+            Scalar::Bytes => &[IsContiguous],
+            Scalar::Date => &[Year, Month, Day],
+            Scalar::Time | Scalar::ZonedTime => &[Hour, Minute, Second, Microsecond],
+            Scalar::CivilDatetime | Scalar::Datetime | Scalar::ZonedDatetime => {
+                &[Year, Month, Day, Hour, Minute, Second, Microsecond]
+            }
+            _ => &[],
+        }
+    }
+
+    /// The member `name` of a value of this type, and its position in
+    /// [`Scalar::properties`].
+    pub fn property(self, name: &str) -> Option<(usize, ScalarProperty)> {
+        (self.properties().iter().copied().enumerate())
+            .find(|(_, property)| property.name() == name)
+    }
+}
+
+impl Type {
+    /// The members of a value of this type, where it is a scalar type that
+    /// has any ([`Scalar::properties`]).
+    pub fn scalar_properties(&self) -> &'static [ScalarProperty] {
+        match self {
+            Type::Scalar(scalar) => scalar.properties(),
+            _ => &[],
+        }
+    }
+}
+
 /// How a trace is written (TST-7): "Within one eval all inputs and
 /// expectation use the same dense/timed style."
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

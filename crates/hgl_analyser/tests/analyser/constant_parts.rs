@@ -990,6 +990,26 @@ fn a_part_of_a_time_stands_in_a_constant_expression() {
         )),
         [""; 0]
     );
+    // One whose offset is written is worked out here (TYPE-2, ERR-9).
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const closes: zoned_datetime = @2026-09-03T17:30+01:00[Europe/London]\n\
+             const fn a() -> i64 => pick(1 // (closes.hour - 17))\n\
+             const fn b() -> i64 => pick(1 // (closes.hour - 16))\n"
+        )),
+        ["37 type/constant.failure"]
+    );
+    // GEN-2: a field's default may read one of the struct's own parameter.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}struct Dated<const D: date> {{\n    day: date = D\n    n: i64 = D.day\n}}\n\
+             const LEAP: Dated<@2024-02-29> = Dated<@2024-02-29>()\n\
+             const fn a() -> i64 => sized<f64, LEAP.day.day>(1.0) + sized<f64, LEAP.n>(1.0)\n\
+             const fn b() -> i64 => pick(1 // (LEAP.day.day - 29))\n\
+             const fn c() -> i64 => pick(1 // (LEAP.n - 29))\n"
+        )),
+        ["42 type/constant.failure", "43 type/constant.failure"]
+    );
     // A part of what one evaluation gives is no constant.
     assert_eq!(
         found(&format!(

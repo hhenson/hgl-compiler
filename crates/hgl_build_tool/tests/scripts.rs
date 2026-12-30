@@ -1,4 +1,4 @@
-//! The release tooling's shell helper `check_archive_checksums`, which
+//! Publication provenance (#3975) and the shell helper `check_archive_checksums`, which
 //! `scripts/check-debug-release.sh` checks the two archives with before it
 //! unpacks either (hgl-compiler#1819). The function is taken from that script
 //! as written, so the test runs the code the release check runs.
@@ -83,6 +83,48 @@ fn digest(tool: &str, bytes: &[u8]) -> String {
 
 const RELEASE: &str = "hgl-9.9.9-linux-x86_64.tar.gz";
 const DEBUG: &str = "hgl-debug-9.9.9-linux-x86_64.tar.gz";
+
+#[test]
+fn provenance_names_the_tag_and_build_commits_and_binds_all_four_archives() {
+    // The publish job runs on Ubuntu and uses sha256sum.
+    if !runs("sha256sum") {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let archives = [
+        "hgl-9.9.9-macos-arm64.tar.gz",
+        RELEASE,
+        "hgl-debug-9.9.9-macos-arm64.tar.gz",
+        DEBUG,
+    ];
+    for archive in archives {
+        std::fs::write(directory.path().join(archive), archive).unwrap();
+    }
+    let tag = "a".repeat(40);
+    let merge = "b".repeat(40);
+    let manifest = |build: &str| {
+        shell()
+            .current_dir(directory.path())
+            .arg(workspace().join("scripts/release-provenance.sh"))
+            .args([&tag, build])
+            .args(archives)
+            .output()
+            .unwrap()
+    };
+    for build in [&tag, &merge] {
+        let output = manifest(build);
+        assert!(output.status.success(), "{output:?}");
+        let mut expected = format!("# tag-commit={tag}\n# build-commit={build}\n");
+        for archive in archives {
+            let sum = digest("sha256sum", archive.as_bytes());
+            expected.push_str(&format!("{sum}  {archive}\n"));
+        }
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    assert!(!manifest("").status.success());
+    std::fs::remove_file(directory.path().join(DEBUG)).unwrap();
+    assert!(!manifest(&merge).status.success());
+}
 
 /// A release's two archives, each with the checksum file packaging writes
 /// for it.

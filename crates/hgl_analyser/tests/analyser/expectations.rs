@@ -1302,6 +1302,7 @@ fn an_instance_places_its_lines_with_its_pack_entries() {
     assert_eq!(checked.summary(), NONE);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
+        total: 2_000_000,
         depth: 512,
         growth: 64,
     };

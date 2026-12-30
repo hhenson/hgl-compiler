@@ -27,7 +27,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::candidates::{is_integer_written, typed_by_place};
+use super::candidates::{is_integer_written, reads_open_value, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, pack_and_callback};
 use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
 use super::forms::Taken;
@@ -825,11 +825,26 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-10: expand the packs alone. Substituting the inferred value
+    /// as well would erase the slot whose declared type we need.
+    pub(super) fn inferred_slot_type(
+        &self,
+        at: Location,
+        pattern: &Type,
+        actual: &Type,
+        packs: &PackTypes<'_>,
+    ) -> Option<Type> {
+        if packs.bindings().is_empty() {
+            return self.slot_type(at, pattern, actual);
+        }
+        self.slot_type(at, &packs.project(pattern, &[]).ok()?, actual)
+    }
+
     /// GEN-13: the type a struct declares for the value parameter that
     /// takes, in `actual`, what `pattern` names the parameter at `at` for:
     /// the `list<str>` of `Fixed<list<str>, []>` for the `K` of
     /// `Fixed<T, K>`. `None` where no struct says it.
-    pub(super) fn slot_type(&self, at: Location, pattern: &Type, actual: &Type) -> Option<Type> {
+    fn slot_type(&self, at: Location, pattern: &Type, actual: &Type) -> Option<Type> {
         let part = |pattern: &Type, actual: &Type| self.slot_type(at, pattern, actual);
         match (pattern, actual) {
             (Type::Nullable(pattern), Type::Nullable(actual))
@@ -1005,7 +1020,9 @@ impl<'a> Typer<'a> {
             let Some((pattern, actual, source)) = source else {
                 continue;
             };
-            let slot = self.slot_type(generic.at, pattern, actual);
+            let packs = tuple_pack_bindings(generics, &mut said, &self.env.signature.generics);
+            let packs = PackTypes::new(generics, &packs);
+            let slot = self.inferred_slot_type(generic.at, pattern, actual, &packs);
             let Some(described) = self.unfit_inferred(&value.value, slot, &expected) else {
                 continue;
             };
@@ -1108,17 +1125,30 @@ impl<'a> Typer<'a> {
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
-                                self.results.diagnostics.emit(error(
-                                    Category::Type,
-                                    codes::GENERIC_ARGUMENT_CONSTANT,
+                                // EXPR-6: a skipped operand can lack a constant
+                                // value and still have a known type. Report an
+                                // invalid operator before the fallback GEN-8 error.
+                                let before = self.results.diagnostics.len();
+                                self.check_default_operators(
                                     at,
-                                    format!(
-                                        "this leaves `{}` to its default, `{}`, which gives no \
-                                         compile-time constant for this call",
-                                        generic.name, constant.text
-                                    ),
-                                    "GEN-8",
-                                ));
+                                    declaration,
+                                    generics,
+                                    &[index],
+                                    found,
+                                );
+                                if self.results.diagnostics.len() == before {
+                                    self.results.diagnostics.emit(error(
+                                        Category::Type,
+                                        codes::GENERIC_ARGUMENT_CONSTANT,
+                                        at,
+                                        format!(
+                                            "this leaves `{}` to its default, `{}`, which gives no \
+                                             compile-time constant for this call",
+                                            generic.name, constant.text
+                                        ),
+                                        "GEN-8",
+                                    ));
+                                }
                                 constant.value = ConstantValue::Unknown;
                             }
                             found[index] = Some(Argument::Constant(constant));
@@ -1149,6 +1179,87 @@ impl<'a> Typer<'a> {
         for (index, argument) in provisional {
             found[index].get_or_insert(argument);
         }
+        if self.results.diagnostics.len() == before_reports {
+            self.check_default_operators(at, declaration, generics, defaulted, found);
+        }
+    }
+
+    /// GEN-8: the declaration pass handles defaults independent of
+    /// generics. Check the others once their argument types are known.
+    fn check_default_operators(
+        &mut self,
+        at: Location,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        defaulted: &[usize],
+        found: &[Option<Argument>],
+    ) {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        for &index in defaulted {
+            let generic = &generics[index];
+            let GenericKind::Value(ty) = &generic.kind else {
+                continue;
+            };
+            let Some(default) = generic_default(self.env.program, declaration, generic) else {
+                continue;
+            };
+            let expected = generic_value_place(ty, &own, found);
+            if whole(&expected)
+                && !names_parameter(&expected)
+                && (names_parameter(ty) || reads_open_value(self.env.program, generics, &default))
+                && default.has_value_operator()
+                && crate::laws::predicate(default.body(), default.used).is_none()
+                && let Some(mut report) =
+                    self.omitted_operator_error(&default, ty, &expected, &own, found)
+            {
+                let site = report.primary;
+                report.primary = at;
+                let note = format!("operator in the default of `{}`", generic.name);
+                self.results
+                    .diagnostics
+                    .emit(report.with_related(site, note));
+                break;
+            }
+        }
+    }
+
+    /// GEN-13, EXPR-6: use the written operands, including any skipped
+    /// by evaluation. The folded argument no longer records those reads.
+    fn omitted_operator_error(
+        &self,
+        default: &SourceUse,
+        declared: &Type,
+        expected: &Type,
+        own: &[Location],
+        found: &[Option<Argument>],
+    ) -> Option<hgl_diagnostics::Diagnostic> {
+        if self.checking_defaults.contains(&default.at()) {
+            return None;
+        }
+        let _apart = self.env.program.read_apart();
+        let module = self.env.program.module_of(default.owner)?;
+        let (index, owner) = module
+            .declarations
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.owner == Some(default.owner))?;
+        let structure;
+        let signature = match &module.details[index] {
+            Detail::Callable(signature) => signature,
+            Detail::Struct(read) => {
+                structure = Signature::of_struct(read);
+                &structure
+            }
+            _ => return None,
+        };
+        let map: Vec<_> = own
+            .iter()
+            .zip(found)
+            .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
+            .collect();
+        self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
+            reader.default_operator_error(default, expected, Some((&signature.generics, declared)))
+        })
     }
 
     /// GEN-2d.7: check the dependencies of the default and its place,

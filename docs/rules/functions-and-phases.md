@@ -12,7 +12,7 @@ analyser: partial
 - A `const fn` parameter marked `ref` is `ref.position` (FN-16)
 - A generic parameter of a value function that a call's place, or what the call writes, binds to a type that holds a window is `type.not_ordinary`; one given a window binds to the `list<V>` it holds (GEN-1, TYPE-11)
 - In a hook, a source and a value function a `const` parameter is given a constant expression (`argument.constant`); in a graph, no connection (`connection.as_constant`)
-- What a constant may be computed by may be written there: a call of a value function, a constructor and an `if`, of constants and of the enclosing function's own `const` parameters, and an operator on a part of a date and time constant, whose value waits for the property (#2499) (UNIT-13; owner's answer O1 on #2233, #2414). It is evaluated as the program runs. One that fails whatever the call is made with is `constant.failure` at the argument (ERR-9), where this compiler evaluates it: `pick(4 // 0)`, and a field a constructor there is given, `Settings(width: 4 // 0)`. One that names a generic value parameter is judged so in each instance, in each part of it that is evaluated (GEN-7l). The base of a field, a part of a time or an index is still a named fixed value or such a read: `pick([1][0])` is refused. The pattern of a `format` is read where the program is compiled and takes none of these (FMT-1). Tested in `constant_parts`.
+- What a constant may be computed by may be written there: a call of a value function, a constructor and an `if`, of constants and of the enclosing function's own `const` parameters, their date and clock properties among them, `pick(closes.hour + 1)` (UNIT-13, TYPE-2; owner's answer O1 on #2233, #2414). It is evaluated as the program runs. One that fails whatever the call is made with is `constant.failure` at the argument (ERR-9), where this compiler evaluates it: `pick(4 // 0)`, and a field a constructor there is given, `Settings(width: 4 // 0)`. One that names a generic value parameter is judged so in each instance, in each part of it that is evaluated (GEN-7l). The base of a field, a part of a time or an index is still a named fixed value or such a read: `pick([1][0])` is refused. The pattern of a `format` is read where the program is compiled and takes none of these (FMT-1). Tested in `constant_parts`.
 - A constant, generic value parameter, or enclosing `const` parameter can be read by field or at a constant index in a constant expression; an octet of a `bytes` is an `i64`, and a position of a tuple that a call computes is one of its entries (EXPR-7, #3211). An admitted read can serve as the base of the next read.
 - A candidate must keep its operator's `const` parameter mark (`impl.parameter`). Calls in bodies follow FN-3 and FN-4.
 
@@ -173,7 +173,8 @@ analyser: partial
 - No value of a type is a function: a call of one, `plus_one(x)()`, `[x][0]()` or `(1 + 2)()`, is `type.mismatch`
 - Calling an `any` value is also `type.mismatch` (TYPE-8). A call gives its callee no literal type context, so `null()` and `[]()` report their literal context errors (TYPE-14, EXPR-9).
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
-- A callback whose result the receiving type leaves open takes its result from the body. An empty collection, an unplaced null inside a tuple, or a generic call that needs a result type reports at that expression if the result remains incomplete. A nullable place alone leaves a bare result parameter open. Returns that all yield null need a type from their place (FN-17c, GEN-2b, GEN-2c, EXPR-9, TYPE-14, GEN-8, #2453, #2479).
+- A callback whose result the receiving type leaves open takes its result from the body. An empty collection, an unplaced null inside a tuple, or a generic call that needs a result type reports at that expression if the result remains incomplete. A nullable place alone leaves a bare result parameter open (FN-17c, GEN-2b, GEN-2c, EXPR-9, TYPE-14, GEN-8, #2453).
+- With a callback result written `R?`, a null return leaves the other returns to decide `R`. A returned `if` with no `else` whose branch returns supplies the implicit null on the false path. Nulls alone need a type from their place. Two null-only callbacks sharing the same open result report `null.context_type` once, at the first literal (FN-17c, CTRL-10, TYPE-14, ERR-9, #2479, tested in `analyser_values`).
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and in value code a `return` with no value is `type.mismatch`, also where the result is written `any`; in a graph a bare `return` is accepted (CTRL-14). A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
 - A graph's direct call that is given a connection checks the anonymous function as a `fn`: each parameter is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3).
 - Left: a graph's direct call given ordinary values alone is still checked as value code (#2448).
@@ -391,6 +392,8 @@ hgraph: partial
 - Gives a dictionary's entry as `hglrt::entry_at`, which fails with
   `value.missing_key` where the key is not there; beside an argument that runs
   statements, the key is held and the entry taken at the call.
+- Checks nullable receivers of a `var` argument after argument evaluation
+  (GEN-20g). Tests include `examples.assignment_through`.
 - Left: C++ declines a call that assigns a place inside an expression (#774).
 
 ## FN-16
@@ -520,7 +523,7 @@ hgraph: partial
 - A static target specializes the called body. The hgraph target emits ordinary value helpers and composed graph calls; anonymous functions carry their permitted lexical captures as inputs.
 - A resultless specialization emits its callback invocation and side effects without a result port (GEN-7).
 - An anonymous target's identity also carries the normalized const inputs of its enclosing instance when those inputs determined its code (FN-1, FMT-3).
-- The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
+- The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It allows 200,000 copied nodes per request and 2,000,000 across all instances in one pass. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
 - The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
 - An endpoint operation on an input that a value callback captures asks the caller's endpoint, and a read it guards waits for the answer (FN-14, TIME-9, #397).
 

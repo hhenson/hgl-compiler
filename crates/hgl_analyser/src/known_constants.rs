@@ -504,6 +504,14 @@ impl<'a> Reader<'a> {
                     pending: crate::hir::PendingFields::default(),
                 }
             }
+            // TYPE-2: a date or clock property of a known value.
+            ExprKind::Field { base, member } if !base.ty.scalar_properties().is_empty() => {
+                let ConstantValue::Temporal(parts) = self.scalar(base, next, generics)? else {
+                    return Err(Unread);
+                };
+                let property = base.ty.scalar_properties().get(*member).ok_or(Unread)?;
+                ExprKind::Literal(Value::Int(parts.property(*property).ok_or(Unread)?))
+            }
             ExprKind::Field { base, member } => {
                 let ExprKind::Construct { arguments, .. } = self.read(base, next, generics)?.kind
                 else {

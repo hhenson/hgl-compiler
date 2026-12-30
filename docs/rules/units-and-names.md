@@ -46,6 +46,7 @@ analyser: done
 analyser: done
 
 - Duplicate functions of one role, parameters, parts and locals rejected
+- Repeated names in a written function type report `name.duplicate` at each repeat (FN-17).
 
 ## UNIT-6
 
@@ -125,6 +126,7 @@ analyser: partial
 - A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
 - An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
 - A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
+- Functions and operators named `type` report `name.reserved` at the declaration. Constants, structs, enums and members may use the name (TYPE-18).
 
 ## UNIT-11
 
@@ -142,7 +144,8 @@ analyser: done
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
 - A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
-- Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. Module declaration and import collisions keep their existing checks.
+- Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. A function-typed parameter named `type` reports `name.duplicate`.
+- A named-test helper cannot take a name selectively imported or used as an import alias in any file of its module (TST-2).
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
 
 lowering: partial
@@ -223,6 +226,7 @@ hgraph: done
 
 ## UNIT-15
 
-analyser: unscheduled
+analyser: partial
 
-- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+- An import alias named `scheduled` reports `name.duplicate`.
+- Left: the proposed reservation on other declaration kinds.

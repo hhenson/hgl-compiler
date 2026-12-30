@@ -15,10 +15,9 @@ use super::held::holds_trace;
 use super::slots::Takes;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
-use crate::body::terms::Operand;
 use crate::declared::substitute_within;
 use crate::hir::{Callee, Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
-use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role};
+use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Argument, ConstantValue, Detail, NamedKind, Parameter, Scalar, Type};
 use crate::{codes, error};
 
@@ -907,9 +906,6 @@ impl<'a> Typer<'a> {
                 .iter()
                 .all(|(key, value)| constant(key) && constant(value)),
             ExprKind::Field { .. } | ExprKind::Index { .. } => self.is_constant_read(value),
-            // A part of a time, `closes.hour`, is left to a later part
-            // (#2499): what it reads says whether it is fixed.
-            ExprKind::Unread => self.names_what_is_fixed(value.at),
             _ => false,
         }
     }
@@ -930,41 +926,9 @@ impl<'a> Typer<'a> {
                 )
             },
             index: &|index| self.is_constant_expression(index),
-            name: &|base| match base.kind {
-                ExprKind::Unread => self.names_what_is_fixed(base.at),
-                _ => self.is_fixed_name(base, &[]),
-            },
+            name: &|base| self.is_fixed_name(base, &[]),
         };
         admitted.admits(value)
-    }
-
-    /// Whether the expression written at `at` reads parts of a name, and each
-    /// local it names is a generic parameter, or a `const` parameter of the
-    /// enclosing function.
-    fn names_what_is_fixed(&self, at: Location) -> bool {
-        let program = self.env.program;
-        let owner = program.body_tree.owner(self.env.read_root().owner);
-        let Some(node) = (owner.sites.at(at)).and_then(|site| program.at_site(site)) else {
-            return false;
-        };
-        let mut base = node.own();
-        while let Some(of) = base.operand(Operand::Base) {
-            base = of.ungrouped().own();
-        }
-        if !matches!(base.term(), crate::body::Term::Ref(_)) {
-            return false;
-        }
-        crate::body::walk::references(node.body(), node.used).all(|used| {
-            match program.binding_of(node.owner, used) {
-                Some(Binding::Local { at, kind }) => {
-                    *kind == LocalKind::GenericParameter
-                        || (self.env.signature.parameters.iter())
-                            .any(|parameter| parameter.constant && parameter.at == *at)
-                }
-                Some(Binding::Declarations { .. }) => true,
-                None => false,
-            }
-        })
     }
 
     /// Whether `callee` is a value function or a value candidate.
@@ -1138,16 +1102,16 @@ pub(crate) fn fixed_expression(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bo
 /// A read of what is fixed that is written with literals, names and symbols.
 fn fixed_read(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bool) -> bool {
     let admitted = Projection {
-        // Native properties also use Field in HIR (NATIVE-6). That of
-        // a `bytes` is the language's own (TYPE-24).
+        // Native properties also use Field in HIR (NATIVE-6). Those of a
+        // scalar are the language's own (TYPE-2, TYPE-24).
         field: &|of| {
             matches!(
                 of,
                 Type::Named {
                     kind: NamedKind::Struct,
                     ..
-                } | Type::Scalar(Scalar::Bytes)
-            )
+                }
+            ) || !of.scalar_properties().is_empty()
         },
         index: &|index| fixed_expression(index, fixed_binding),
         name: fixed_binding,

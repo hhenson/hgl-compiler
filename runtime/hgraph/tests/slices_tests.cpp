@@ -338,12 +338,23 @@ TEST_CASE("a slice of a bytes shares its blocks, but for a short end of one (hgl
         CHECK(lies_in(blocks[0], whole[0]));
         CHECK(lies_in(blocks[1], whole[1]));
     }
-    SUBCASE("an eighth of a block is copied, and more is not") {
+    SUBCASE("an eighth of a single block is copied, and more is shared") {
         const bytes eighth = slice(none, block / 8);
         CHECK_FALSE(lies_in(blocks_of(eighth).at(0), whole[0]));
         CHECK(eighth.memory() < static_cast<std::size_t>(block) / 2);
-        const bytes more = slice(none, block / 4);
+        const bytes more = slice(none, block / 8 + 1);
         CHECK(lies_in(blocks_of(more).at(0), whole[0]));
+    }
+    SUBCASE("both ends of a slice follow the one-eighth cutoff") {
+        for (const i64 length : {block / 8, block / 8 + 1}) {
+            const bytes part = slice(block - length, block + length);
+            const auto blocks = blocks_of(part);
+            REQUIRE(blocks.size() == 2);
+            CHECK(blocks[0].size() == static_cast<std::size_t>(length));
+            CHECK(blocks[1].size() == static_cast<std::size_t>(length));
+            CHECK(lies_in(blocks[0], whole[0]) == (length > block / 8));
+            CHECK(lies_in(blocks[1], whole[1]) == (length > block / 8));
+        }
     }
     SUBCASE("the short end of a long slice is copied alone") {
         const bytes part = slice(none, block + 10);
@@ -360,6 +371,30 @@ TEST_CASE("a slice of a bytes shares its blocks, but for a short end of one (hgl
             CHECK_FALSE(lies_in(piece, whole[1]));
         }
     }
+}
+
+TEST_CASE("a bytes slice uses the capacity of a partially filled flat block (hgl-compiler#2823)") {
+    constexpr std::size_t live = 128;
+    // Appending to an empty value requests twice the live length. Abseil rounds
+    // this small allocation up by fewer than eight octets, so its eighth is 32.
+    constexpr std::size_t cutoff = (2 * live) / 8;
+    const std::string octets(live, 'x');
+    bytes data;
+    data += bytes{std::string_view{octets}};
+    const auto whole = blocks_of(data);
+    REQUIRE(whole.size() == 1);
+    REQUIRE(whole[0].size() == live);
+
+    const bytes eighth = data.slice(0, cutoff);
+    const bytes more = data.slice(0, cutoff + 1);
+    const auto copied = blocks_of(eighth);
+    const auto shared = blocks_of(more);
+    REQUIRE(copied.size() == 1);
+    REQUIRE(shared.size() == 1);
+    CHECK(copied[0] == whole[0].substr(0, cutoff));
+    CHECK(shared[0] == whole[0].substr(0, cutoff + 1));
+    CHECK(copied[0].data() != whole[0].data());
+    CHECK(shared[0].data() == whole[0].data());
 }
 
 TEST_CASE("ClosedEnds has core's members in core's order (TYPE-7)") {
