@@ -296,6 +296,34 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 }
 ```
 
+An audit export excludes binary columns. The outer `each` guarantees
+that each record meets the inner requirement of `columns`
+([GEN-7][generics], [GEN-10][generics]). Two amounts give four columns.
+
+```hgl
+# GEN-7c, GEN-10h. Count columns in audit records that exclude binary data.
+const fn columns<T>(record: T) -> i64
+    requires each F in field_types(T) { F != bytes }
+{
+    var count = 0
+    for name in record { count += 1 }
+    return count
+}
+
+const fn audit_columns<S>(rows: S) -> i64
+    requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
+{
+    var count = 0
+    for name, record in rows { count += columns(record) }
+    return count
+}
+
+struct AuditPair {
+    opening: Money
+    closing: Money
+}
+```
+
 To audit one part of an amount, `amount_field_changed` compares the
 field named by its generic argument. For `"minor"`, only the pass for
 the minor-unit field compares values ([CTRL-16][control]).
@@ -600,6 +628,7 @@ test changed_fields_compares_each_field_by_name {
     let other = Money(currency: "EUR", minor: 250)
     assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
     assert changed_fields(before, before) == ""
+    assert audit_columns(AuditPair(opening: before, closing: after)) == 4
 }
 ```
 
@@ -915,6 +944,26 @@ test a_ratio_check_runs_alongside_raw_fills {
 }
 ```
 
+A set of abstract quotes checks the concrete quote when it is inserted.
+`SymbolQuote` can be a key. `PricedQuote` fails with `key.unstable`
+because its price is an `f64`. The set's type also warns that a known
+quote type can fail this check. [TYPE-1][types]
+
+```hgl
+/** The number of distinct quotes in a single-quote basket. */
+const fn quote_count(quote: MarketQuote) -> i64 {
+    let basket: set<MarketQuote> = {quote,}
+    return len(basket)
+}
+
+test keys_check_the_concrete_quote {
+    assert quote_count(SymbolQuote(symbol: "GBP")) == 1
+    assert raises("key.unstable") {
+        assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
+    }
+}
+```
+
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
 ([GEN-8][generics]):
@@ -1042,6 +1091,7 @@ passed   executable  examples.generic_stats::only_positive_fills_have_a_count
 passed   executable  examples.generic_stats::reverse_active_fills
 passed   executable  examples.generic_stats::begins_batches_with_the_first_reading
 passed   executable  examples.generic_stats::a_ratio_check_runs_alongside_raw_fills
+passed   executable  examples.generic_stats::keys_check_the_concrete_quote
 passed   executable  examples.generic_stats::an_update_to_the_backup_does_not_publish_the_primary
 passed   executable  examples.generic_stats::publishes_the_named_field
 passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
@@ -1052,7 +1102,7 @@ passed   executable  examples.generic_stats::reads_a_fill_side_member
 passed   executable  examples.generic_stats::audit_headings_follow_the_update_key
 passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
-executable cases: 30 passed, 0 failed, 0 not run
+executable cases: 32 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
@@ -1066,7 +1116,7 @@ uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 3 files in 2 modules: no errors
+checked 3 files in 2 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```

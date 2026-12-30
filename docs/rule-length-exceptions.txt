@@ -10,6 +10,7 @@ UNIT-11
 UNIT-13
 UNIT-14
 # rules/types-and-values.md
+TYPE-1
 TYPE-3
 TYPE-7
 TYPE-8

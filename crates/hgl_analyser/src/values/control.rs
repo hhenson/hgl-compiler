@@ -1076,7 +1076,8 @@ impl<'a> Typer<'a> {
                 });
             return pass_block(statements, at);
         }
-        let (names, outer, _, generic_fields) = self.bind_iteration(&domain, &sequence, &names);
+        let (names, outer, _, generic_fields) =
+            self.bind_iteration(&domain, &sequence, &names, !self.modes.graph());
         let body = self.with_iteration_admission(generic_fields, |typer| {
             typer.loop_body(node.iteration_body().as_ref())
         });
@@ -1109,11 +1110,15 @@ impl<'a> Typer<'a> {
         domain: &SourceUse,
         sequence: &Expr,
         names: &[TokenSite],
+        supports_fields: bool,
     ) -> (Vec<LocalId>, LoopMark, ValueCategory, bool) {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        let generic_fields = matches!(names.len(), 1 | 2)
+        // CTRL-15: defer only where the instance expands field passes.
+        // Graph statements still lack that expansion (#373).
+        let generic_fields = supports_fields
+            && matches!(names.len(), 1 | 2)
             && matches!(
                 sequence.ty,
                 Type::Parameter { .. } | Type::PackMember { .. }
@@ -1231,9 +1236,20 @@ impl<'a> Typer<'a> {
         }
         // GEN-7: the passes exist only where the pack is known.
         let Some(pack) = self.iterable_pack(iterable) else {
-            self.name_pass_tests(name, node.iteration_body(), |typer, body| {
-                typer.loop_body(Some(body));
-            });
+            // GEN-7b.3: the instance unrolls the loop, but the declaration
+            // must already justify operations on an arbitrary entry.
+            if let Some(crate::program::Binding::Local { at: pack, .. }) = self.binding(&pack) {
+                let key = Location::new(self.env.file, name.span);
+                self.read_deferred_arms(
+                    node.iteration_body(),
+                    ArmAdmission::Whole,
+                    |typer, body| {
+                        typer.declare(&name.text, key, LocalKind::Iteration, Type::Unknown, true);
+                        typer.flow.bind_symbolic_key(key, *pack);
+                        typer.loop_body(Some(body));
+                    },
+                );
+            }
             return Stmt::Expr(Expr {
                 kind: ExprKind::DeferredPackKeyLoop,
                 ty: Type::Unknown,
@@ -1677,7 +1693,9 @@ impl<'a> Typer<'a> {
                 ));
                 None
             });
-        if element.is_none() && expected.is_none() {
+        // EXPR-9: as for [], an any context supplies no element type.
+        if element.is_none() && not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any))
+        {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::SEQUENCE_CONTEXT,
@@ -1738,7 +1756,7 @@ impl<'a> Typer<'a> {
             );
         }
         let (bindings, outer, over, generic_fields) =
-            self.bind_iteration(&sequence_node, &sequence, &names);
+            self.bind_iteration(&sequence_node, &sequence, &names, true);
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
@@ -1817,6 +1835,13 @@ impl<'a> Typer<'a> {
                 })
             };
         }
+        // EXPR-17, GEN-7 I6: a connected field list is fixed even
+        // before the instance supplies the layout and hence its count.
+        let size = if generic_fields && category == Some(ValueCategory::Connection) {
+            Some(super::inference::unsaid())
+        } else {
+            size
+        };
         let ty = if pending
             || self.modes.graph() && !sequence_reported && size.is_none() && open(&sequence.ty)
         {

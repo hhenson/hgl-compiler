@@ -150,6 +150,21 @@ void restore_history(const hgraph::TSOutputView& target, hgraph::Value values, s
     hgraph::restore_ts_checkpoint(owner.data_view(), history);
 }
 
+/// Drop the keys of `target` that `wanted` has not.
+void drop_absent(const hgraph::TSOutputView& target, const hgraph::TSDInputView& wanted,
+                 const hgraph::ValueView& retained) {
+    const auto entries = target.as_dict();
+    std::vector<hgraph::Value> gone;
+    for (const auto key : entries.keys()) {
+        if (!(retained.valid() && key == retained) && !wanted.contains(key)) {
+            gone.emplace_back(key);
+        }
+    }
+    for (const auto& key : gone) {
+        drop_key(target, key.view());
+    }
+}
+
 namespace {
 
 /// Whether some entry has a value. This asks the entries themselves, as an
@@ -199,20 +214,6 @@ void forward_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView&
                 hold_keys(hold_key(target, data.key_at_slot(slot)), child);
             }
         }
-    }
-}
-
-/// Drop the keys of `target` that `wanted` has not.
-void drop_absent(const hgraph::TSOutputView& target, const hgraph::TSDInputView& wanted) {
-    const auto entries = target.as_dict();
-    std::vector<hgraph::Value> gone;
-    for (const auto key : entries.keys()) {
-        if (!wanted.contains(key)) {
-            gone.emplace_back(key);
-        }
-    }
-    for (const auto& key : gone) {
-        drop_key(target, key.view());
     }
 }
 
