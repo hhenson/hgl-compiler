@@ -46,11 +46,11 @@ test a_candidate {
 }
 
 fn first<T>(a: atomic<T>, b: atomic<T>) -> atomic<T> { when { return a } }
-fn mixed(a: i64?, b: i64) -> i64? => first(a, b)
+fn mixed(b: i64, a: i64?) -> i64? => first(a, b)
 fn absent<T>(x: atomic<T?>) -> bool { when { return x == null } }
 fn is_absent(x: i64?) -> bool => absent(x)
 test two_arguments_and_a_written_nullable {
-    assert eval mixed([1, null], [5, 6]) == [1, null]
+    assert eval mixed([5, 6], [1, null]) == [1, null]
     assert eval is_absent([1, null]) == [false, true]
 }
 

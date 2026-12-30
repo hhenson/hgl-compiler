@@ -325,7 +325,7 @@ fn atomic_parameter(ty: &Type) -> Option<&Type> {
 
 /// TYPE-9: true for a nullable that `atomic<...>` normalizes to, an `i64?`,
 /// and not for a `Quote?`, whose atomic is another type.
-fn own_atomic_nullable(ty: &Type) -> bool {
+pub(super) fn own_atomic_nullable(ty: &Type) -> bool {
     matches!(ty, Type::Nullable(_)) && !matches!(Type::atomic(ty.clone()), Type::Atomic(_))
 }
 

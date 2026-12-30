@@ -327,10 +327,10 @@ fn atomic_arguments_decide_as_bare_ones_do() {
         "fn whole<T>(a: atomic<T>, b: atomic<T>) -> atomic<T> { when { return a } }
 fn bare<T>(a: T, b: T) -> T => a
 fn under<T>(x: atomic<T?>) -> bool { when { return x == null } }
-fn whole_first(n: i64?, v: i64) -> i64? => whole(n, v)
-fn whole_last(n: i64?, v: i64) -> i64? => whole(v, n)
-fn bare_first(n: i64?, v: i64) -> i64? => bare(n, v)
-fn bare_last(n: i64?, v: i64) -> i64? => bare(v, n)
+fn whole_first(v: i64, n: i64?) -> i64? => whole(n, v)
+fn whole_last(v: i64, n: i64?) -> i64? => whole(v, n)
+fn bare_first(v: i64, n: i64?) -> i64? => bare(n, v)
+fn bare_last(v: i64, n: i64?) -> i64? => bare(v, n)
 fn stripped(x: i64?) -> bool => under(x)
 ",
     );

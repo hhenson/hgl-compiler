@@ -40,7 +40,8 @@ use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
 use super::unification::{
-    TupleSplit, bare_parameter, expanded_pack, tuple_pack_cardinality, tuple_split, type_pack,
+    TupleSplit, bare_parameter, expanded_pack, own_atomic_nullable, tuple_pack_cardinality,
+    tuple_split, type_pack,
 };
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
@@ -1540,13 +1541,20 @@ impl<'a> Typer<'a> {
             return (kind, Type::Unknown);
         }
         // An already-rejected bare success supplies no result type for
-        // the nullable place to check again (ERR-9).
-        if judgement.reports_unresolved
-            && read
-                .result_fallback
-                .is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
-            && matches!(&ty, Type::Result { value, .. } if **value == Type::Unknown)
-        {
+        // the nullable place to check again (ERR-9). Nor does an atomic of
+        // a type unknown, where the place left that type open (GEN-2c).
+        let atomic_of_unknown =
+            |ty: &Type| matches!(ty, Type::Atomic(inner) if **inner == Type::Unknown);
+        let rejected = match &ty {
+            Type::Result { value, .. } => {
+                (**value == Type::Unknown || atomic_of_unknown(value))
+                    && read
+                        .result_fallback
+                        .is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
+            }
+            ty => atomic_of_unknown(ty) && call.expected.is_some_and(own_atomic_nullable),
+        };
+        if judgement.reports_unresolved && rejected {
             return (kind, Type::Unknown);
         }
         (kind, ty)
