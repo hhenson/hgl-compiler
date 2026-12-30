@@ -1078,6 +1078,16 @@ the address and undefined-behaviour sanitizers. macOS runs Core with
 those sanitizers too.
 The generated code compiles with `-Wall -Wextra -Werror`.
 
+On a pull request, `run-changed-fixtures` (`macos-run-changed-fixtures` on
+macOS) runs the cases of each `.hgl` file that the change adds or edits
+under `hgraph/fixtures/`, once `check-changed-fixtures` has passed. It starts
+the file's suite with `HGL_FIXTURE_FILE` naming the file. The suite's folder
+is still the program, so companion modules resolve, and only that file's
+tests are built and run. The step's log names as "not run here" a file with
+no case of its own, one in a folder that no suite runs, and one that does
+not fit in ten minutes. It also gives the time of each file and the number
+of runtime libraries built.
+
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
 step also checks the Core documentation on Linux. The SDK step runs

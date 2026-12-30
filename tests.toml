@@ -74,7 +74,7 @@ parser = "lines"
 needs = ["tool:tar"]
 
 # Check only the changed Rust test sources before they join the landing stack.
-# SDK fixtures stay on the stack. The Ready probe for struct_connections
+# `run-changed-fixtures` runs changed SDK fixtures. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
 # Before-and-after Ready times for one edited Rust test file await
 # activation of the recipe that supplies the comparison base.
@@ -92,6 +92,45 @@ memcap_gb = 8
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]
+
+# Run the cases of each changed SDK fixture before it joins the landing stack
+# (#4478), through the gate's own harness and with the gate's settings.
+# `check-changed-fixtures` comes first: a fixture that does not check is not run.
+# At ten minutes the launcher stops the fixture that runs and starts no other.
+# It names each as "not run here". The rest of `time` is for unpacking.
+# Where the host sets HGL_NATIVE_LIBRARIES, hgl takes the kept runtime library
+# from there. The step's log counts the runtime libraries built.
+[[step]]
+name = "run-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk-fixtures"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "15m"
+parser = "cargo"
+needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "macos-run-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/hgl_cli/tests/hgraph/fixtures/**"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk-fixtures"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk-fixtures"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 10240
+memcap_gb = 14
+time = "15m"
+parser = "cargo"
+needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
 
 # --- The workspace's tests ---
 # `check-lists` has passed the static list checks on this same pack, so `test` leaves them

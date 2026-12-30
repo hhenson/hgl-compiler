@@ -30,7 +30,7 @@ fn check_rejections(root: &std::path::Path) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    check_results(root, &json, Suite::Rejections);
+    check_results(root, &json, Suite::Rejections, None);
 }
 
 /// A program of rejection cases that pass, with one test to run.

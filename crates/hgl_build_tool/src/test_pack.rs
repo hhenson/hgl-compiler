@@ -25,6 +25,7 @@ const MANIFEST: &str = "target/debug/programs.json";
 
 mod changed;
 mod fixtures;
+mod sdk_fixtures;
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -45,6 +46,8 @@ pub(crate) enum PackCommand {
     Changed,
     /// Check changed HGL fixture programs with the packed compiler.
     CheckFixtures,
+    /// Run each changed SDK fixture through the harness of the SDK gate.
+    SdkFixtures,
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate, integration or full suite of SDK cases.
@@ -601,6 +604,13 @@ fn read_pack(tree: &Path) -> Result<Pack> {
     Ok(serde_json::from_slice(&fs::read(tree.join(MANIFEST))?)?)
 }
 
+fn sdk_harness(pack: &Pack) -> Result<&Program> {
+    pack.programs
+        .iter()
+        .find(|p| p.path.ends_with("hgl_cli-test-hgraph"))
+        .ok_or_else(|| "pack has no SDK harness".into())
+}
+
 /// Relocate the pack once, then run programs with libtest's fixed thread count.
 pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
@@ -621,6 +631,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let programs = match mode {
         PackCommand::Changed => unreachable!(),
         PackCommand::CheckFixtures => return fixtures::run(&tree),
+        PackCommand::SdkFixtures => return sdk_fixtures::run(&tree, &pack),
         PackCommand::All { shard, shards, .. } => {
             report = Report::from_env()?;
             if shard == 0 || shard > shards {
@@ -640,12 +651,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
                 .collect()
         }
         PackCommand::Sdk { suite } => {
-            let program = pack
-                .programs
-                .iter()
-                .find(|p| p.path.ends_with("hgl_cli-test-hgraph"))
-                .ok_or("pack has no SDK harness")?;
-            return packed::sdk(suite, &tree, Some(&program.path));
+            return packed::sdk(suite, &tree, Some(&sdk_harness(&pack)?.path));
         }
         PackCommand::Run { command } => {
             // Resolve a program path against the relocated pack before exec searches PATH.

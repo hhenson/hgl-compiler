@@ -18,7 +18,7 @@ use crate::Result;
 #[cfg(unix)]
 pub(super) mod objects;
 pub(crate) mod programs;
-mod timing;
+pub(crate) mod timing;
 
 #[cfg(unix)]
 pub(crate) mod children;

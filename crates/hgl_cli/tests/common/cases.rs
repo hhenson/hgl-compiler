@@ -18,7 +18,8 @@ pub enum Suite {
 }
 
 /// TST-12 to TST-15, TST-17: account for each selected case exactly once.
-pub fn check_results(root: &Path, report: &Path, suite: Suite) {
+/// `only` names the one file of `root` whose cases the command selected.
+pub fn check_results(root: &Path, report: &Path, suite: Suite, only: Option<&Path>) {
     // UNIT-1: don't let the CLI's directory walk determine what we expect.
     let files: Vec<_> = walkdir::WalkDir::new(root)
         .sort_by_file_name()
@@ -38,6 +39,10 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite) {
     )
     .into_iter()
     .collect();
+    if let Some(only) = only {
+        let only = only.display().to_string();
+        expected.retain(|(_, place)| place.file == only);
+    }
     if matches!(suite, Suite::Rejections) {
         expected.retain(|(kind, _)| *kind == hgl_runner::CaseKind::Rejection);
         // Count these five fixtures independently of the runner's owner
