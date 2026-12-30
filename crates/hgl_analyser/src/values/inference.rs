@@ -14,7 +14,7 @@ use super::unification::{
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
-    settle_tuple_inputs, tuple_pack_bindings, tuple_pack_fits,
+    settle_tuple_inputs, tuple_pack_bindings,
 };
 use crate::body::TokenSite;
 use crate::body::terms::Aggregate;
@@ -2704,10 +2704,7 @@ impl<'a> Typer<'a> {
         }
         // A pack that holds the caller's holds as many as that one
         // may (GEN-29a, GEN-32); another, as many as it captured.
-        let forwarded = pack
-            .forwarded_from
-            .is_some()
-            .then(|| tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program));
+        let forwarded = pack.forwarded_from.map(|_| self.call_pack_widths(&pack));
         let callback_names = names_pack(places.patterns.iter().copied(), generic.at).is_some();
         for (slot, input) in places.slots.iter().enumerate() {
             if input.type_pack == Some(pack.parameter) {
@@ -2730,7 +2727,10 @@ impl<'a> Typer<'a> {
                     .collect();
                 let length = match forwarded {
                     Some(caller) => {
-                        if !given.computed {
+                        let spread = input.pack == Some(Pack::Named)
+                            && self.env.inputs.pack_inputs.is_none()
+                            && list.spreads().next().is_some();
+                        if !given.computed && !spread {
                             self.check_written_out_count(list, &generic.name, caller, &sites);
                         }
                         caller.1.filter(|most| *most == caller.0)
@@ -2768,13 +2768,8 @@ impl<'a> Typer<'a> {
                     && !callback_names
                     && (given.computed || self.env.inputs.pack_inputs.is_none())
                 {
-                    pack.keys_forwarded |= self.forwards_named_spread(
-                        list,
-                        places.slots,
-                        &given.assigned,
-                        slot,
-                        &pack,
-                    );
+                    pack.keys_forwarded |=
+                        self.forwards_named_spread(list, places, &given.assigned, slot, &pack);
                 }
             }
         }
@@ -3191,6 +3186,24 @@ impl<'a> Typer<'a> {
         rejected
     }
 
+    /// GEN-17c, GEN-32. A tuple holding the caller's whole named pack
+    /// has the same width as the spread, including its required keys.
+    pub(super) fn call_pack_widths(&self, pack: &hir::TypePackArgument) -> (u64, Option<u64>) {
+        let signature = self.env.signature;
+        if let [Type::Parameter { at, .. }] = pack.types.as_slice()
+            && pack.forwarded_from == Some(*at)
+            && signature.parameters.iter().any(|input| {
+                input.pack == Some(Pack::Named)
+                    && input
+                        .type_pack(&signature.generics)
+                        .is_some_and(|index| signature.generics[index].at == *at)
+            })
+        {
+            return self.stated_widths(*at);
+        }
+        tuple_pack_cardinality(pack, &signature.generics, self.env.program)
+    }
+
     /// GEN-10: every length the enclosing tuple admits must fit the
     /// callee's pack, rather than counting one symbolic marker as one type.
     pub(super) fn check_tuple_pack(
@@ -3210,19 +3223,13 @@ impl<'a> Typer<'a> {
         pack: &hir::TypePackArgument,
         takes: Takes,
     ) -> bool {
-        if tuple_pack_fits(
-            pack,
-            generic,
-            &self.env.signature.generics,
-            self.env.program,
-        ) {
-            return true;
-        }
         let GenericKind::Pack { minimum, maximum } = generic.kind else {
             return true;
         };
-        let (lower, upper) =
-            tuple_pack_cardinality(pack, &self.env.signature.generics, self.env.program);
+        let (lower, upper) = self.call_pack_widths(pack);
+        if super::unification::widths_fit((lower, upper), (minimum, maximum)) {
+            return true;
+        }
         let code = match takes {
             Takes::Fields => codes::GENERIC_ARGUMENT_COUNT,
             Takes::Parameters => codes::PACK_CARDINALITY,

@@ -40,6 +40,7 @@ use exact::callback_input_from_arguments;
 mod listed;
 use listed::enum_conversion_destination;
 mod literals;
+mod packs;
 mod parent_order;
 use parent_order::parent_order;
 mod public_conditions;
@@ -136,16 +137,12 @@ pub(super) use super::selection::Settled;
 use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
-use super::unification::{
-    bare_parameter, infer, infer_whole_packs, result_match, tuple_pack_cardinality, type_pack,
-};
+use super::unification::{bare_parameter, infer, infer_whole_packs, result_match, type_pack};
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
 use crate::body::{
     Site, Term,
-    terms::{
-        Aggregate, CollectionMode, CoreName, Head, Literal, Operand, Primitive, TypeConstructor,
-    },
+    terms::{Aggregate, CollectionMode, CoreName, Head, Literal, Operand},
 };
 use crate::constant::Fault;
 use crate::signals::is_signal;
@@ -768,6 +765,7 @@ impl<'a> Typer<'a> {
                             .as_ref()
                             .and_then(|request| request.trial_guard(wanted.said));
                         let reflected = trial.request.as_ref().map(|request| Wanted {
+                            named_spread: wanted.named_spread,
                             said: guard.as_deref().or(wanted.said),
                             place: request.place.as_ref().or(wanted.place),
                             among: intersect_results(request.result_sets.iter().cloned()),
@@ -944,6 +942,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let plain = Wanted {
+            named_spread: wanted.named_spread,
             said: wanted.said,
             place: Some(payload),
             among: wanted.among.clone(),
@@ -1066,6 +1065,7 @@ impl<'a> Typer<'a> {
             })
         {
             let payload = Wanted {
+                named_spread: wanted.named_spread,
                 place: Some(value),
                 among: wanted.among.clone(),
                 explicit_result: false,
@@ -1918,8 +1918,7 @@ impl<'a> Typer<'a> {
             // GEN-10: how many types a pack has, where that is one number.
             // One that holds a pack of the caller's has as many as it takes.
             let width = |pack: &hir::TypePackArgument| {
-                let caller = &self.env.signature.generics;
-                let (low, high) = tuple_pack_cardinality(pack, caller, self.env.program);
+                let (low, high) = self.call_pack_widths(pack);
                 (Some(low) == high).then_some(low)
             };
             add_value_packs(public, (taken, places), given, &width, &mut packs);
@@ -2603,7 +2602,10 @@ impl<'a> Typer<'a> {
             if place == Place::OperatorGeneric {
                 continue;
             }
-            let ty = argument_place_type(signature, type_packs, place);
+            let projected = self.tuple_argument_type(signature, type_packs, place);
+            let ty = projected
+                .as_ref()
+                .or_else(|| argument_place_type(signature, type_packs, place));
             let Some(ty) = ty else {
                 return false;
             };
@@ -2626,12 +2628,18 @@ impl<'a> Typer<'a> {
             .enumerate()
             .filter(|(_, parameter)| parameter.pack.is_some())
             .all(|(index, parameter)| {
+                let bounds = pack_bounds(parameter, &signature.generics, None);
+                if wanted.named_spread.is_some()
+                    && let Some(pack) = packs::forwarded(signature, type_packs, index)
+                {
+                    let widths = self.call_pack_widths(pack);
+                    return super::unification::widths_fit(widths, bounds);
+                }
                 let count = bound
                     .iter()
                     .filter(|place| place.parameter() == Some(index))
                     .count() as u64;
-                let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
-                count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
+                super::unification::widths_fit((count, Some(count)), bounds)
             })
             && self.fixed_candidate_inputs_supplied(
                 (signature, written),
@@ -2699,42 +2707,7 @@ impl<'a> Typer<'a> {
             return if counted { Admits::Yes } else { Admits::No };
         }
         self.solver.testing_candidate(options.frame, id);
-        let option_guard = literals::option_locations(written).any(|option| {
-            condition
-                .generic_reads(self.env.program)
-                .any(|at| at == option)
-        });
-        let pack_operand = |node: SourceUse| match node.term() {
-            Term::Iterate {
-                collect: CollectionMode::All | CollectionMode::Any,
-                ..
-            }
-            | Term::Apply {
-                head: Head::Primitive(Primitive::Type(TypeConstructor::PackMember)),
-                ..
-            } => true,
-            // A bare member in a constraint can also be an index.
-            Term::Apply {
-                head: Head::Identity(CoreName::GetItem),
-                ..
-            } => self
-                .env
-                .program
-                .written_of(node.owner, node.used)
-                .is_some_and(|read| matches!(read.ty, Type::PackMember { .. })),
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } => super::requirements::pack_view(node)
-                .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys")),
-            _ => false,
-        };
-        // GEN-10: the `field_types(S)` view is read of the candidate's
-        // generic arguments, a pack or none.
-        let quantified = (!type_packs.is_empty() && condition.operations().any(pack_operand))
-            || condition
-                .operations()
-                .any(|node| super::requirements::over_fields(&node));
+        let guarded = self.has_value_guard(written, &condition, !type_packs.is_empty());
         let facts = self.guard_facts(
             (candidate, signature, (module, declaration)),
             (operator, public),
@@ -2773,7 +2746,7 @@ impl<'a> Typer<'a> {
                 }
                 Admits::Yes
             }
-            Some(false) if option_guard || quantified => {
+            Some(false) if guarded => {
                 // GEN-5i, GEN-5j: a failed guard can settle R3 only if
                 // the types alone do not rule out the integer reading.
                 // The written signature distinguishes sizes from options.
@@ -3461,10 +3434,25 @@ impl<'a> Typer<'a> {
             .iter()
             .cloned()
             .map(|mut given| {
-                given.explicit = given.explicit.as_ref().map(in_place);
+                // GEN-7e, GEN-8: an inferred brace schema still lets the
+                // candidate type the literal. A written symbolic collection
+                // needs its entries read in the projected type even when
+                // the candidate takes any (EXPR-5).
+                let mut fixed_collection = false;
+                if let Some(schema) = &given.explicit {
+                    let projected = in_place(schema);
+                    if super::fit::collection_pattern(&projected) {
+                        if names_parameter(schema) && !given.by_place {
+                            given.by_place = super::fit::has_any_slot(&projected);
+                            fixed_collection = !given.by_place;
+                        }
+                    } else {
+                        given.by_place = false;
+                    }
+                    given.explicit = Some(projected);
+                }
                 given.spelled = given.spelled.as_ref().map(in_place);
                 given.alone = given.alone.as_ref().map(in_place);
-                given.by_place &= given.explicit.is_none();
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
                 given.gives_on = given.function_parameter();
@@ -3479,7 +3467,7 @@ impl<'a> Typer<'a> {
                         ty: in_place(&given.value.ty),
                         ..given.value.clone()
                     });
-                given.retried &= given.by_function;
+                given.retried &= given.by_function || fixed_collection;
                 if let Some(callback) = &mut given.dependent_callback {
                     if let Type::Function(template) =
                         in_place(&Type::Function(Box::new(callback.template.clone())))
@@ -3527,6 +3515,7 @@ impl<'a> Typer<'a> {
             return AtInstance::Rejected(crate::key_types::storage_limit(selecting.name));
         };
         let wanted = Wanted {
+            named_spread: None,
             said: said.as_deref(),
             place: place.as_ref(),
             among,
@@ -3602,7 +3591,7 @@ impl<'a> Typer<'a> {
             // written out is read again as the parameter (GEN-3, GEN-7).
             for (given, &place) in given.iter_mut().zip(&chosen.bound) {
                 if !given.by_function {
-                    given.retried = given.by_place
+                    given.retried |= given.by_place
                         && parameter_type(&chosen.taken, &chosen.type_packs, place)
                             .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
                 }
@@ -4347,9 +4336,9 @@ fn add_value_packs(
         let Some(generic) = type_pack(parameter, &public.generics) else {
             continue;
         };
-        if slot.is_none() {
+        let Some(candidate_slot) = slot else {
             continue;
-        }
+        };
         if let Some(pack) = packs.iter_mut().find(|pack| pack.parameter == generic) {
             if parameter.pack == Some(Pack::Named) {
                 let names: Vec<_> = given
@@ -4358,7 +4347,13 @@ fn add_value_packs(
                     .filter(|(_, place)| place.parameter() == slot)
                     .map(|(argument, _)| argument.key.name())
                     .collect();
-                if width(pack) == Some(names.len() as u64) {
+                if names.is_empty()
+                    && let Some(source) = packs::forwarded(taken, type_packs, candidate_slot)
+                    && pack.forwarded_from == source.forwarded_from
+                    && pack.types == source.types
+                {
+                    pack.keys_forwarded = true;
+                } else if width(pack) == Some(names.len() as u64) {
                     super::arguments::capture_named_pack_keys(pack, names.into_iter());
                 }
             }
@@ -4474,7 +4469,9 @@ pub(super) fn bound<'g>(
             {
                 Some(&index) => Place::Parameter(index),
                 None => {
-                    let index = positional_pack.or(dependent)?;
+                    let index = positional_pack.or(dependent).or_else(|| {
+                        super::arguments::tuple_named_parameter(signature, |i| taken[i])
+                    })?;
                     Place::Pack(index, captured[index])
                 }
             },
@@ -4486,7 +4483,9 @@ pub(super) fn bound<'g>(
                 {
                     Place::Parameter(index)
                 } else {
-                    let index = positional_pack.or(dependent)?;
+                    let index = positional_pack.or(dependent).or_else(|| {
+                        super::arguments::tuple_named_parameter(signature, |i| taken[i])
+                    })?;
                     Place::Pack(index, captured[index])
                 }
             }
@@ -5058,7 +5057,10 @@ fn candidate_bindings(
                     });
                 entries.push((key, read.as_ref().unwrap_or(given.ty()).clone()));
             }
-            found[generic] = Some(Argument::Type(Type::Unknown));
+            // GEN-32. Leave a named pack open for the tuple equations.
+            if parameter.pack != Some(Pack::Named) {
+                found[generic] = Some(Argument::Type(Type::Unknown));
+            }
             type_packs.push(hir::TypePackArgument::keyed(generic, entries));
             continue;
         }
@@ -5147,16 +5149,20 @@ fn candidate_bindings(
     for pack in
         super::inference::tuple_pack_bindings(generics, &mut found, &typer.env.signature.generics)
     {
-        if !super::inference::tuple_pack_fits(
-            &pack,
-            &generics[pack.parameter],
-            &typer.env.signature.generics,
-            typer.env.program,
-        ) {
-            return None;
-        }
+        let reflected = reflected_slots.contains(&pack.parameter);
+        let pack = packs::bind_tuple_pack(
+            typer,
+            signature,
+            (given, bound),
+            wanted.named_spread,
+            reflected,
+            pack,
+        )?;
         type_packs.retain(|other| other.parameter != pack.parameter);
         type_packs.push(pack);
+    }
+    for pack in &type_packs {
+        found[pack.parameter] = Some(Argument::Type(Type::Unknown));
     }
     for slot in reflected_slots {
         found[slot] = Some(Argument::Type(Type::Unknown));

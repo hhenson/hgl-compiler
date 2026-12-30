@@ -421,9 +421,7 @@ impl Typer<'_> {
         let width = if pack.forwarded_from.is_none() {
             Some(pack.types.len() as u64)
         } else {
-            let range = settled.unwrap_or_else(|| {
-                tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program)
-            });
+            let range = settled.unwrap_or_else(|| self.call_pack_widths(&pack));
             match range {
                 (low, Some(high)) if low == high => Some(low),
                 _ => None,
@@ -592,30 +590,40 @@ impl Typer<'_> {
         let [Type::Parameter { at: source, .. }] = pack.types.as_slice() else {
             return false;
         };
-        let own = &self.env.signature.parameters;
-        let receiver = shared.generics[pack.parameter].at;
-        let naming = names_pack(shared.patterns.iter().copied(), receiver);
-        let named = names_pack(own.iter().map(|own| &own.ty), *source);
-        let (Some(callback), Some(named)) = (callbacks.first(), named) else {
+        let Some(callback) = callbacks.first() else {
             return false;
         };
-        // The function type of each takes as many fixed inputs, so that what
-        // is left of the function is the same.
-        let whole = callback.reflected.is_some_and(|reflected| {
-            reflected.types.is_empty()
-                && reflected.forwarded_from == Some(*source)
-                && (reflected.reflected.as_ref())
-                    .is_some_and(|inputs| inputs.prefix.len() == inputs.fixed)
-        });
-        // One left to its default gives no names at a call that omits it.
         let given = (shared.assigned.iter().zip(shared.values))
             .find(|(entry, _)| entry.slot == Some(callback.slot))
             .and_then(|(_, value)| value.as_ref());
+        let receiver = shared.generics[pack.parameter].at;
+        names_pack(shared.patterns.iter().copied(), receiver) == Some(callback.slot)
+            && self.callback_forwards_keys(*source, callback.reflected, given)
+    }
+
+    /// GEN-17a. Passing the caller's naming callback with the same
+    /// fixed prefix preserves the names of its whole remaining pack.
+    fn callback_forwards_keys(
+        &self,
+        source: Location,
+        reflected: Option<&TypePackArgument>,
+        given: Option<&Expr>,
+    ) -> bool {
+        let own = &self.env.signature.parameters;
+        let Some(named) = names_pack(own.iter().map(|own| &own.ty), source) else {
+            return false;
+        };
+        let whole = reflected.is_some_and(|reflected| {
+            reflected.types.is_empty()
+                && reflected.forwarded_from == Some(source)
+                && (reflected.reflected.as_ref())
+                    .is_some_and(|inputs| inputs.prefix.len() == inputs.fixed)
+        });
         let passed = given.is_some_and(|value| {
             matches!(&value.kind, ExprKind::StaticCallable(callee)
                 if matches!(**callee, Callee::Parameter { parameter, .. } if parameter == named))
         });
-        whole && passed && naming == Some(callback.slot) && !own[named].has_default
+        whole && passed && !own[named].has_default
     }
 
     /// GEN-10: no count of the other arguments can satisfy this callback.
@@ -909,7 +917,7 @@ impl Typer<'_> {
         Shape {
             front: settled(&mut pack.types.iter()),
             back: settled(&mut pack.types.iter().rev()),
-            range: tuple_pack_cardinality(pack, enclosing, self.env.program),
+            range: self.call_pack_widths(pack),
             open: pack.types.iter().any(splice),
         }
     }
@@ -924,6 +932,26 @@ impl Typer<'_> {
             packs.place_forwarded(&mut written);
         }
         written
+    }
+
+    /// GEN-32. A symbolic splice stands for a sequence of argument places.
+    /// Keep the marker in the tuple while fitting each supplied entry.
+    pub(super) fn tuple_argument_type(
+        &self,
+        signature: &Signature,
+        packs: &[TypePackArgument],
+        place: Place,
+    ) -> Option<Type> {
+        let Place::Pack(slot, position) = place else {
+            return None;
+        };
+        let generic = type_pack(&signature.parameters[slot], &signature.generics)?;
+        let pack = packs.iter().find(|pack| pack.parameter == generic)?;
+        if pack.tuple_sources.is_empty() {
+            return None;
+        }
+        let position = i64::try_from(position).ok()?;
+        super::pack_lengths::tuple_element(self.env.program, &pack.types, position)
     }
 
     /// GEN-10, EXPR-5: compare the fixed positions of a tuple with a
@@ -1371,6 +1399,16 @@ impl Typer<'_> {
                 // candidate fitting check the literal in those places.
                 if slot < tuple && given[argument].by_place {
                     self.fit_leading(capture, &[&pack]);
+                }
+                if let [Type::Parameter { at: source, .. }] = capture.types.as_slice()
+                    && names_pack(signature.parameters.iter().map(|p| &p.ty), generic.at)
+                        == Some(slot)
+                {
+                    capture.keys_forwarded = self.callback_forwards_keys(
+                        *source,
+                        Some(&pack),
+                        Some(&given[callback].value),
+                    );
                 }
                 let tuple_shape = self.tuple_shape(capture);
                 // Keep the first tuple conflict until the remaining

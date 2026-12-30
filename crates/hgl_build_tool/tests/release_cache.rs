@@ -5,19 +5,12 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// The build tool under test.
-fn tool() -> PathBuf {
-    // Packed tests carry the tool one directory above the test programs.
-    let program = std::env::current_exe().unwrap();
-    let packed = program.parent().unwrap().join("../hgl_build_tool");
-    if packed.is_file() {
-        packed
-    } else {
-        env!("CARGO_BIN_EXE_hgl_build_tool").into()
-    }
+fn tool() -> &'static Path {
+    hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")
 }
 
 /// #3706: the audit's path walk is shared, and lies outside the build
@@ -26,7 +19,7 @@ fn tool() -> PathBuf {
 fn native_key_tracks_the_shared_path_resolver() {
     let scratch = tempfile::tempdir().unwrap();
     let copy = scratch.path();
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
     fs::create_dir(copy.join("crates")).unwrap();
     for entry in fs::read_dir(&checkout).unwrap() {
         let name = entry.unwrap().file_name();
@@ -75,7 +68,7 @@ fn native_key_tracks_the_shared_path_resolver() {
 fn package_restores_only_the_snapshot_that_was_built() {
     let scratch = tempfile::tempdir().unwrap();
     let output = Command::new("/bin/bash")
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .current_dir(hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../.."))
         .args(["-c", include_str!("release_cache.sh"), "release_cache.sh"])
         .arg(tool())
         .arg(scratch.path().canonicalize().unwrap())

@@ -17,7 +17,7 @@ fn emit_case(name: &str, body: &str, provider: Option<&str>) -> String {
         &format!("module probe\nconst BIG: bytes = convert<bytes>(\"{block}\")\n{body}"),
     );
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(&root)
             .args(args)
             .output()
