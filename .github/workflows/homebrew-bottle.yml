@@ -1,7 +1,7 @@
 name: Homebrew bottle
 
-# scripts/release-tap.sh finds its dispatched run by this title.
-run-name: Homebrew bottle ${{ inputs.release_tag || 'rehearsal' }} ${{ inputs.tap_sha }}
+# Tagged release scripts may still look for the original title.
+run-name: Homebrew bottle ${{ inputs.release_tag || 'rehearsal' }} ${{ inputs.tap_sha }}${{ inputs.mark_publish && inputs.publish && ' publish' || '' }}
 
 on:
   pull_request:
@@ -19,6 +19,10 @@ on:
         type: string
       publish:
         description: Upload the bottle to that release (main only)
+        type: boolean
+        default: false
+      mark_publish:
+        description: Mark publishing runs in the title for release automation
         type: boolean
         default: false
 

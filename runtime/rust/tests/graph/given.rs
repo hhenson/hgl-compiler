@@ -112,6 +112,32 @@ fn a_duration_on_the_wall_clock_is_checked_from_there() {
     assert_eq!(wakes(LATE, last - 1, script, false), [""; 0]);
 }
 
+/// TYPE-2, CAP-3, CAP-4, CAP-8. Neither a read nor a dated wall wake
+/// can expose an instant outside the datetime domain.
+#[test]
+fn wall_clock_estimates_must_be_datetimes() {
+    const FIRST: Time = -62_135_596_800_000_000;
+    const LAST: Time = 253_402_300_799_999_999;
+    let script = &[AtClock(0, None)];
+    for utc in [FIRST - 1, LAST + 10] {
+        assert_eq!(wakes(LATE, utc, script, false), ["numeric.out_of_range"]);
+        let mut wiring = Wiring::new();
+        let x = row(&mut wiring, "1");
+        wiring.node::<Reads>((), (x,));
+        let given = Given::real_time().clock(Script::new(utc));
+        let bounds = Bounds {
+            start: START,
+            end: FOREVER,
+        };
+        let result = Run::start_with(&Arc::new(wiring.plan()), bounds, given);
+        let failed = result.err().expect("the read in start fails").first;
+        assert_eq!(failed.code, "numeric.out_of_range");
+        assert_eq!(failed.phase, Phase::Start);
+    }
+    assert_eq!(wakes(LATE, FIRST, script, false), ["1001"]);
+    assert!(wakes(LATE, LAST, script, false).is_empty());
+}
+
 const START: Time = 1000;
 
 fn given_run(plan: &Arc<Plan>, given: Given) -> Run {
@@ -129,12 +155,13 @@ stored! {
     struct Reads {}
 }
 impl Reads {
-    fn tell(cx: &Cx<'_>) {
+    fn tell(cx: &Cx<'_>) -> Result<(), Fault> {
         let clock = cx.clock();
-        let [now, spent] = [clock.now(), clock.cycle_time()];
+        let [now, spent] = [clock.now(Self::DESC.at)?, clock.cycle_time()];
         let next = clock.next_cycle_evaluation_time() - clock.evaluation_time();
         let text = format!("now {now}, spent {spent}, next {next}");
         cx.logger().message(Level::Info, &text);
+        Ok(())
     }
 }
 impl Piece for Reads {
@@ -152,8 +179,7 @@ impl Piece for Reads {
     }
 
     fn start(&mut self, (): &(), cx: &mut Cx<'_>) -> Result<(), Fault> {
-        Self::tell(cx);
-        Ok(())
+        Self::tell(cx)
     }
 
     fn run(
@@ -163,8 +189,7 @@ impl Piece for Reads {
         _: &mut Out<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        Self::tell(cx);
-        Ok(())
+        Self::tell(cx)
     }
 
     fn stop(
@@ -174,8 +199,7 @@ impl Piece for Reads {
         _: In<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        Self::tell(cx);
-        Ok(())
+        Self::tell(cx)
     }
 }
 
@@ -282,10 +306,12 @@ macro_rules! untold {
                 cx: &mut Cx<'_>,
             ) -> Result<(), Fault> {
                 match what {
-                    0 => assert!(cx.clock().now() > 0),
+                    0 => assert!(cx.clock().now(Self::DESC.at)? > 0),
                     1 => assert!(cx.clock().cycle_time() >= 0),
-                    2 => self.timer.at(cx.now(), None, false, cx),
-                    _ => self.timer.at(cx.now() + 1, None, false, cx),
+                    2 => self.timer.at(cx.now(), None, false, cx, Self::DESC.at)?,
+                    _ => self
+                        .timer
+                        .at(cx.now() + 1, None, false, cx, Self::DESC.at)?,
                 }
                 Ok(())
             }
@@ -564,8 +590,10 @@ impl Piece for Ends {
     }
 
     fn start(&mut self, _: &Ending, cx: &mut Cx<'_>) -> Result<(), Fault> {
-        self.timer.at(cx.now() - 1, None, false, cx);
-        self.timer.at(cx.now() - 2, Some("a"), false, cx);
+        self.timer
+            .at(cx.now() - 1, None, false, cx, Self::DESC.at)?;
+        self.timer
+            .at(cx.now() - 2, Some("a"), false, cx, Self::DESC.at)?;
         Ok(())
     }
 
@@ -576,7 +604,7 @@ impl Piece for Ends {
         _: &mut Out<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        self.timer.at(cx.now(), None, false, cx);
+        self.timer.at(cx.now(), None, false, cx, Self::DESC.at)?;
         Self::ends(ending, How::RunFails, How::RunPanics)
     }
 
