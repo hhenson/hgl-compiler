@@ -270,6 +270,7 @@ impl Given {
             node: None,
             constant: None,
             by_place: false,
+            alone: None,
             by_function: false,
             type_evidence: true,
             gives_on: None,

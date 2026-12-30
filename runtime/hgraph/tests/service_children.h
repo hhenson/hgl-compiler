@@ -138,7 +138,7 @@ struct Scale {
         for (const i64 key : change.removed) {
             delta.removed.insert(key);
         }
-        hglrt::keyed_publish(out, delta);
+        hglrt::publish(out, delta);
     }
 };
 

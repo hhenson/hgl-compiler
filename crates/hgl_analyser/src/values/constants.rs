@@ -28,7 +28,7 @@ use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_ele
 use super::{PackInputs, PackTypes, Typer};
 use crate::constant::{Constants, Fault, Refused, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{DefaultExpr, Expr, ExprKind, Value, ValueCategory};
+use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
@@ -355,8 +355,8 @@ impl<'a> Typer<'a> {
             })
     }
 
-    /// The type of a generic value parameter or pending field name,
-    /// by where it is declared (GEN-7j, CTRL-16).
+    /// The type of a generic value parameter, or of a loop's name whose
+    /// passes an instance has, by where it is declared (GEN-7j, CTRL-16).
     pub(super) fn value_parameter(&self, at: Location) -> Option<Type> {
         self.env
             .signature
@@ -384,6 +384,25 @@ impl<'a> Typer<'a> {
                 let arguments = self.flow.bound().iter().map(|(at, value)| (*at, value));
                 bound_constant_type(self.env.program, at, arguments)
             })
+            .or_else(|| {
+                self.pending_range_names()
+                    .any(|declared| declared == at)
+                    .then(|| INTEGER.clone())
+            })
+    }
+
+    /// The names that an instance's passes will supply: those of a struct's
+    /// fields and those of a range (CTRL-16, GEN-7j).
+    pub(super) fn pending_pass_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.pending_field_names().chain(self.pending_range_names())
+    }
+
+    /// The names of the ranges that an instance's arguments will bound.
+    fn pending_range_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.flow
+            .pending_ranges()
+            .iter()
+            .map(|&name| self.flow.locals()[name].at)
     }
 
     /// The field names that an instance's struct layout will supply (CTRL-16).
@@ -532,7 +551,7 @@ impl<'a> Typer<'a> {
         deferred
     }
 
-    /// True where `value` names a generic argument or a field name
+    /// True where `value` names a generic argument or a loop's name
     /// that the instance still has to supply (GEN-7j, CTRL-16).
     pub(super) fn left_to_instances(&self, value: &ConstantValue) -> bool {
         let given = self.env.instance();
@@ -541,7 +560,7 @@ impl<'a> Typer<'a> {
             .generic_locations()
             .into_iter()
             .filter(|at| !given.iter().any(|(declared, _)| declared == at))
-            .chain(self.pending_field_names())
+            .chain(self.pending_pass_names())
             .collect();
         value.names_one_of(&own)
     }
@@ -1026,6 +1045,26 @@ impl<'a> Typer<'a> {
         Type::Unknown
     }
 
+    /// Whether the operators of `value`, as it was read, are those that the
+    /// constant reader works out. One that a program adds is the program's own
+    /// code (GEN-4a), and what it gives is not known here.
+    pub(super) fn answered_by_core(&self, value: &Expr) -> bool {
+        let program = self.env.program;
+        let mut core = true;
+        value.walk(&mut |part| {
+            if matches!(
+                part.kind,
+                ExprKind::Call {
+                    form: Form::Binary(_) | Form::Unary(_),
+                    ..
+                }
+            ) {
+                core &= crate::known_constants::builtin_operation(program, part);
+            }
+        });
+        core
+    }
+
     /// EXPR-7, UNIT-13: use the same integer constants for lists and tuples.
     pub(super) fn constant_index(
         &self,
@@ -1038,6 +1077,11 @@ impl<'a> Typer<'a> {
         }
         match index.kind {
             ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
+            // CTRL-16: in a range's pass the name is a constant, and an operator
+            // of the program's own over it still is not worked out here.
+            _ if !self.flow.range_counts().is_empty() && !self.answered_by_core(index) => {
+                Err(Fault::NotConstant)
+            }
             _ => self
                 .index_source(index, written)
                 .map_or(Err(Fault::Reported), |node| {

@@ -17,7 +17,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 5 (TIME-3)
         {
-            out_.set(::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"})), ::std::source_location::current()));
+            ::hglrt::publish(out_, ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"})), ::std::source_location::current()));
             return;
         }
     }
@@ -61,7 +61,7 @@ struct impl_
         [[maybe_unused]] auto& seen_hgl = kept_.seen_hgl;
         // when, line 12 (TIME-3)
         {
-            out_.set(seen_hgl);
+            ::hglrt::publish(out_, seen_hgl);
             return;
         }
     }
@@ -664,7 +664,7 @@ struct impl_
     {
         // when, line 144 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(pulse_hgl), extra_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(pulse_hgl), extra_hgl.value()));
             return;
         }
     }

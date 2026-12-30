@@ -576,7 +576,7 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<hgraph::CanonicalError>> 
     // The old initial host can still wake when its inputs change. It
     // must never end a successor now running in the switch (ERR-8.3).
     if (part && part->view().as_nested().parent_node().graph_value() == node.graph_value()) {
-        finish(selector, error::from_sdk(failure.value()), now);
+        finish(selector, error::from_sdk(checked_whole(failure)), now);
     }
 }
 

@@ -45,7 +45,7 @@ fn a_default_stands_for_an_input_with_no_value() {
         &[
             "::hgraph::In<\"value\", ::hgraph::TS<::hgraph::Float>> value_hgl",
             "::hgraph::In<\"factor\", ::hgraph::TS<::hgraph::Float>, ::hgraph::InputValidity::Unchecked> input_00_",
-            "::hglrt::fn_valid(input_00_) ? ::hgraph::Float{::hglrt::checked_value(input_00_)} : ::hgraph::Float{2.0}",
+            "::hglrt::fn_valid(input_00_) ? ::hgraph::Float{::hglrt::checked_whole(input_00_)} : ::hgraph::Float{2.0}",
         ],
         &["start(", "fn_admitted"],
     );
@@ -218,10 +218,10 @@ fn an_identity_difference_negates_a_right_operand_alone() {
             "if (::hglrt::fn_valid(lhs_hgl) && ::hglrt::fn_valid(rhs_hgl))",
             "::difference_unless_null_",
             "if (::hglrt::fn_valid(lhs_hgl))",
-            "checked_value(lhs_hgl)",
+            "checked_whole(lhs_hgl)",
             "if (::hglrt::fn_valid(rhs_hgl))",
             "::negation_unless_null_",
-            "checked_value(rhs_hgl)",
+            "checked_whole(rhs_hgl)",
             "::hglrt::fn_invalidate(out_)",
         ],
     );
@@ -233,20 +233,20 @@ fn an_identity_difference_negates_a_right_operand_alone() {
 /// the output invalidated.
 #[test]
 fn an_identity_operation_of_nullables_gives_null_for_no_value() {
-    let left = "out_, ::hglrt::nullable_value(lhs_hgl)));";
-    let both = "::of_i64_hgl(::hglrt::nullable_value(lhs_hgl), ::hglrt::nullable_value(rhs_hgl))";
+    let left = "out_, ::hglrt::checked_whole(lhs_hgl)));";
+    let both = "::of_i64_hgl(::hglrt::checked_whole(lhs_hgl), ::hglrt::checked_whole(rhs_hgl))";
     for (symbol, node, value, right) in [
         (
             "+",
             "sum_of_valid",
             "// sum_unless_null<T>(lhs: T?, rhs: T?)",
-            "out_, ::hglrt::nullable_value(rhs_hgl)));",
+            "out_, ::hglrt::checked_whole(rhs_hgl)));",
         ),
         (
             "-",
             "difference_of_valid",
             "// difference_unless_null<T>(lhs: T?, rhs: T?)",
-            "::of_i64_hgl(::hglrt::nullable_value(rhs_hgl))));",
+            "::of_i64_hgl(::hglrt::checked_whole(rhs_hgl))));",
         ),
     ] {
         let core = identity_core("i64?", symbol);

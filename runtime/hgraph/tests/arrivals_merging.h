@@ -486,7 +486,7 @@ struct Publish {
         if (which.value() == 1 && !given.empty()) {
             hglrt::channels::publish_net(out, given, std::source_location::current());
         } else if (!given.empty()) {
-            hglrt::publish_as_form(out, given.front(), std::source_location::current());
+            hglrt::publish(out, given.front(), std::source_location::current());
         }
         side.held.push_back(held(out));
         side.changed.push_back(side.held.back() != before);

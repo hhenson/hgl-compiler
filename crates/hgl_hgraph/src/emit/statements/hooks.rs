@@ -5,6 +5,7 @@
 use super::{Alternatives, Emitter, INDENT, Scope};
 use crate::emit::given::local_leaf;
 use crate::emit::{losses, nullables, windows};
+use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over};
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
 
 impl Emitter<'_> {
@@ -49,6 +50,115 @@ impl Emitter<'_> {
         match &statement.kind {
             StatementKind::Let { local, bind, value } => {
                 self.declare(scope, *local, Some(*bind), value, indent, text)
+            }
+            StatementKind::Var { local, value } => match value {
+                Some(value) => self.declare(scope, *local, None, value, indent, text),
+                None => self.reserve_local(scope, *local, indent, text),
+            },
+            StatementKind::Set { local, value }
+            | StatementKind::Do {
+                effect: Effect::Store(local),
+                value,
+            } => {
+                if self.accepts(&scope.body.locals[*local].ty, value) {
+                    let name = scope.local(*local);
+                    let value = self.code_value(scope, value);
+                    text.push_str(&format!("{indent}{name} = {value};\n"));
+                }
+            }
+            StatementKind::Do { value, effect } => {
+                scope.statement_call = true;
+                let written = self.code_value(scope, value);
+                scope.statement_call = false;
+                if matches!(effect, Effect::Void) {
+                    text.push_str(&format!("{indent}{written};\n"));
+                } else {
+                    text.push_str(&format!("{indent}static_cast<void>({written});\n"));
+                }
+            }
+            StatementKind::Append { local, kind, parts } => {
+                let name = scope.local(*local);
+                for part in parts {
+                    let more = self.code_value(scope, part);
+                    let written = match kind {
+                        Append::Text => format!("{name}.append({more})"),
+                        Append::Bytes(at) => self.append_bytes(scope, &name, more, *at),
+                    };
+                    text.push_str(&format!("{indent}{written};\n"));
+                }
+            }
+            StatementKind::While {
+                cond,
+                returning,
+                body,
+            } => {
+                let Some(header) = self
+                    .code_condition(scope, cond)
+                    .and_then(|cond| self.while_loop(scope, cond, statement.at, || *returning))
+                else {
+                    return false;
+                };
+                text.push_str(&format!("{indent}{header}\n{indent}{{\n"));
+                self.code_block(scope, body, depth + 1, text);
+                text.push_str(&format!("{indent}}}\n"));
+            }
+            StatementKind::For { binds, over, body } => {
+                let names: Vec<_> = binds.iter().map(|&(id, _)| scope.local(id)).collect();
+                let header = match over {
+                    Over::Range { from, to } => {
+                        let int = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::I64);
+                        if !self.accepts(&int, from) || !self.accepts(&int, to) {
+                            "for (;;) { break;".to_string()
+                        } else {
+                            self.range_loop(scope, from, to, &names[0], |e, s, v| {
+                                e.code_value(s, v)
+                            })
+                        }
+                    }
+                    Over::Values { value, temporary } => {
+                        let copied = binds.iter().any(|&(_, bind)| bind == Bind::Copy);
+                        let Some(header) = self.collection_loop(
+                            scope,
+                            &names,
+                            &value.ty,
+                            copied,
+                            *temporary,
+                            statement.at,
+                            indent,
+                            |e, s| e.code_value(s, value),
+                        ) else {
+                            return false;
+                        };
+                        header
+                    }
+                };
+                text.push_str(&format!("{indent}{header}\n"));
+                self.code_block(scope, body, depth + 1, text);
+                text.push_str(&format!("{indent}}}\n"));
+            }
+            StatementKind::Switch {
+                reserve,
+                on,
+                cases,
+                otherwise,
+            } => {
+                self.code_block(scope, reserve, depth, text);
+                let otherwise = match otherwise {
+                    Otherwise::Default(body) => super::Otherwise::Default(body),
+                    Otherwise::Covered => super::Otherwise::Covered,
+                    Otherwise::Unmatched => super::Otherwise::Unmatched,
+                };
+                self.switch_text(
+                    scope,
+                    (&on.ty, statement.at, Vec::new()),
+                    |e, s| e.code_value(s, on),
+                    cases.iter().map(|(label, body)| (label, body)),
+                    |e, s, label| e.code_value(s, label),
+                    otherwise,
+                    |e, s, body, depth, text| e.code_block(s, body, depth, text),
+                    depth,
+                    text,
+                );
             }
             StatementKind::If(choice) => self.if_text(scope, choice.as_ref(), depth, text),
             StatementKind::Publish {

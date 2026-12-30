@@ -34,7 +34,7 @@ use crate::read::written_type;
 use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
-    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, Type,
+    GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, StructWidths, Type,
 };
 use crate::{codes, error};
 
@@ -719,6 +719,34 @@ pub(crate) fn parents_above(
 /// The members and parents of a struct for its arguments.
 #[ext(MemberTypes)]
 impl Program {
+    /// GEN-10d: a flat list gives every pack after the first one argument.
+    /// The widths of the inferred `packs` of `read`, each with its parameter,
+    /// where that would change the split, including an empty later pack.
+    pub(crate) fn inferred_widths(
+        &self,
+        read: &StructType,
+        packs: &[(usize, &[Type])],
+    ) -> Option<StructWidths> {
+        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
+        let first = read.generics.iter().position(is_pack)?;
+        let split = packs.iter().any(|(slot, types)| {
+            *slot > first
+                && match types {
+                    [Type::Parameter { at, .. }] => self.is_type_pack(*at),
+                    [ty] => matches!(ty, Type::Expansion { .. }),
+                    _ => true,
+                }
+        });
+        if !split {
+            return None;
+        }
+        let mut counts = vec![1; read.generics.len()];
+        for (slot, types) in packs {
+            *counts.get_mut(*slot)? = types.len();
+        }
+        Some(StructWidths::inferred(first, counts.into_boxed_slice()))
+    }
+
     /// The type of each member of the struct `read`, with the struct's
     /// generic `arguments` in place, in the members' order. See
     /// [`Program::specialized_member`]; `None` where a pack's arguments are
