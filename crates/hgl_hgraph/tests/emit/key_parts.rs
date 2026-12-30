@@ -1,6 +1,6 @@
 //! A set and a dictionary whose key goes by parts of a struct (TYPE-25).
 
-use super::emit;
+use super::emit_with;
 
 const TYPES: &str = concat!(
     "module m\n",
@@ -10,7 +10,10 @@ const TYPES: &str = concat!(
 );
 
 fn unit(body: &str) -> String {
-    let emitted = emit(&[("m.hgl", &format!("{TYPES}{body}"))]);
+    let emitted = emit_with(
+        &[("m.hgl", &format!("{TYPES}{body}"))],
+        &hgl_hgraph::runtime::provides,
+    );
     assert_eq!(emitted.reported, [] as [&str; 0]);
     let files = emitted.output.files.iter();
     files.map(|file| file.text.as_str()).collect()
@@ -52,7 +55,7 @@ fn a_loop_binds_the_value_without_its_key() {
 #[test]
 fn a_joined_map_takes_the_first_arguments_key() {
     let unit = unit(concat!(
-        "fn rate(key: atomic<Bond>, a: i64, b: i64) -> f64 { when { return key.rate } }\n",
+        "fn rate(key: Bond, a: i64, b: i64) -> f64 { when all_valid(key) { return key.rate } }\n",
         "fn rates(a: dict<Bond with key {.id}, i64>, b: dict<Bond with key {.id}, i64>) ",
         "-> dict<Bond with key {.id}, f64> => map(rate, a, b)\n",
         "fn plain(key: str, a: i64, b: i64) -> i64 { when { return a + b } }\n",

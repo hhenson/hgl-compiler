@@ -8,7 +8,7 @@
 // whose own `==` and hash do not change.
 //
 // A container keeps the value that brought the key for as long as the key is
-// there (TYPE-25.4), as `insert`, `try_emplace` and `insert_or_assign` do.
+// there (TYPE-25.4, core's COLL-11), as `insert`, `try_emplace` and `insert_or_assign` do.
 #pragma once
 
 #include <hglrt/collections.h>
