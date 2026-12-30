@@ -28,7 +28,7 @@ impl<'a> Typer<'a> {
             // TST-3, TST-16: a value candidate sees the trace's ordinary
             // publication list during inference and admission.
             if candidate.kind.role() == Some(Role::Value)
-                && matches!(argument.value.ty, Type::Trace { .. })
+                && super::super::held::trace_result(&argument.value)
             {
                 let argument = &mut with_results.to_mut()[position];
                 argument.value = super::super::held::publications(argument.value.clone());

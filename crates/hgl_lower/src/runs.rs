@@ -64,6 +64,9 @@ pub struct TestPlan {
     // Only additional passes need the typed input to distinguish copies.
     passes: HashMap<Location, Vec<(Stmt, TestStatement)>>,
     pass_evals: HashMap<Location, Vec<(Expr, Planned)>>,
+    // CTRL-10: a nullable recording is an ordinary binding in the plan,
+    // but its storage still needs the run's original result (TST-16).
+    optional_sources: HashMap<LocalId, Expr>,
     evals: Vec<Planned>,
 }
 
@@ -175,6 +178,13 @@ impl TestPlan {
     /// diagnostic to the initializer at its own place (TST-14).
     pub fn trace_origin(&self, mut local: LocalId, locals: &[Local]) -> Option<TraceOrigin<'_>> {
         loop {
+            if let Some(source) = self.optional_sources.get(&local) {
+                if let Some(earlier) = source.local_read() {
+                    local = earlier;
+                    continue;
+                }
+                return self.recording(source.at, Node::Expression(source));
+            }
             let at = locals.get(local)?.at;
             let declaration = Stmt::Declare { local, value: None };
             let (source, action) = match self.pass(at, &declaration) {
@@ -196,21 +206,42 @@ impl TestPlan {
                         kind: TraceKind::of_cells(cells),
                     });
                 }
-                Side::Eval(place) => {
-                    let run = self
-                        .eval_in(*place, Node::Statement(source))?
-                        .as_ref()
-                        .ok()?;
-                    let record = run.record.as_ref()?;
-                    record.record.as_ref().ok()?;
-                    return Some(TraceOrigin {
-                        at: run.call_at,
-                        ty: &record.ty,
-                        kind: TraceKind::Recording,
-                    });
-                }
+                Side::Eval(place) => return self.recording(*place, Node::Statement(source)),
             }
         }
+    }
+
+    fn recording(&self, at: Location, source: Node<'_>) -> Option<TraceOrigin<'_>> {
+        let run = self.eval_in(at, source)?.as_ref().ok()?;
+        let record = run.record.as_ref()?;
+        record.record.as_ref().ok()?;
+        Some(TraceOrigin {
+            at: run.call_at,
+            ty: &record.ty,
+            kind: TraceKind::Recording,
+        })
+    }
+
+    /// CTRL-10, TST-16: the runs supplying a possibly absent recording.
+    /// Leave storage compatibility to the target. A window and its
+    /// arrival type can share a representation (TYPE-11).
+    /// An unresolved non-null arm leaves the choice without a plan.
+    pub fn recording_origins(&self, value: &Value, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
+        let mut origins = Vec::new();
+        let unresolved = value.any_result(&mut |arm| {
+            let next = if let Some(local) = arm.local() {
+                self.trace_origin(local, locals)
+            } else {
+                arm.expression()
+                    .and_then(|expr| self.recording(expr.at, Node::Expression(expr)))
+            };
+            let Some(next) = next else {
+                return !arm.null_only;
+            };
+            origins.push(next);
+            false
+        });
+        if unresolved { Vec::new() } else { origins }
     }
 
     /// The run here, or its first copy for an unrolled loop (CTRL-12).
@@ -274,6 +305,15 @@ impl TestPlan {
     }
 
     fn insert(&mut self, statement: &Stmt, values: &Values) {
+        if let Stmt::Declare {
+            local,
+            value: Some(value),
+        } = statement
+            && crate::types::is_optional_trace(&values.locals[*local].ty)
+            && let Some(source) = recording_source(value)
+        {
+            self.optional_sources.insert(*local, source.clone());
+        }
         let at = statement_at(statement, values.locals);
         let action = TestStatement::of(statement, values);
         match self.by_place.entry(at) {
@@ -301,6 +341,18 @@ impl TestPlan {
             self.discarded(value);
         }
     }
+}
+
+/// CTRL-10: follow only result arms. A missing arm supplies no recording.
+fn recording_source(value: &Expr) -> Option<&Expr> {
+    if value.local_read().is_some() || matches!(value.kind, ExprKind::Eval { .. }) {
+        return Some(value);
+    }
+    value
+        .kind
+        .branch_values()?
+        .into_iter()
+        .find_map(recording_source)
 }
 
 /// What a test does at one place (TST-3). A run is named by its place

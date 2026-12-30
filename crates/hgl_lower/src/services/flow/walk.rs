@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{
-    Argument, BinaryOperator, Case, Expr, ExprKind, LocalId, ServiceMember, Stmt, Value,
+    Argument, BinaryOperator, Case, Expr, ExprKind, LabelValue, LocalId, ServiceMember, Stmt, Value,
 };
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Type};
 
@@ -13,7 +13,6 @@ use super::shape::{Flow, Join, Shape, Source};
 use super::state::{Known, Path, State};
 use super::{Children, Flows};
 use crate::references::passes::{PassCount, pass_count};
-use crate::services::ordinary::label;
 use crate::types::fixed_list_size;
 use crate::work::{Work, note_all};
 
@@ -318,7 +317,7 @@ impl<'a> Flows<'a> {
         let flow = self.expression(selector, path).whole();
         // CTRL-6: with no default a value that no label has fails, so
         // nothing is composed after it.
-        if let Some(label) = known.and_then(|known| label(&known.value))
+        if let Some(label) = known.and_then(|known| LabelValue::of(&known.value))
             && cases.iter().all(|case| case.value.is_some())
         {
             let case = cases

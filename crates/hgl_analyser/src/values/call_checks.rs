@@ -721,7 +721,7 @@ impl<'a> Typer<'a> {
         };
         let escaped: Vec<Location> = arguments
             .iter()
-            .filter(|argument| holds_trace(&argument.value.ty))
+            .filter(|argument| holds_trace(&argument.value))
             .filter(|argument| {
                 // An eval's own trace, given to a parameter that takes
                 // one.

@@ -84,7 +84,7 @@ impl<'d> Told<'d> {
     pub(super) fn of(diagnostics: &'d mut Diagnostics) -> Self {
         let mut known: HashMap<_, HashSet<String>> = HashMap::new();
         for told in diagnostics.as_slice() {
-            let messages = known.entry((told.code, told.primary)).or_default();
+            let messages = known.entry((told.code.clone(), told.primary)).or_default();
             messages.insert(told.message.clone());
         }
         Told { diagnostics, known }
@@ -94,7 +94,10 @@ impl<'d> Told<'d> {
     pub(super) fn tell(&mut self, reports: Vec<Diagnostic>) {
         for report in reports {
             note(Work::ReportLookup);
-            let known = self.known.entry((report.code, report.primary)).or_default();
+            let known = self
+                .known
+                .entry((report.code.clone(), report.primary))
+                .or_default();
             if !known.contains(&report.message) {
                 known.insert(report.message.clone());
                 self.diagnostics.emit(report);

@@ -19,12 +19,13 @@
 //! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
 //!
-//! Every other type is not written yet: a window, a trace and anything
-//! temporal.
+//! Test-local optional recordings are written by [`Emitter::storage_type`].
+//! Other temporal types have no ordinary value type here.
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::types::{fixed_list_size, visit_applied_structs};
+use hgl_lower::runs::{TestPlan, TraceOrigin};
+use hgl_lower::types::{fixed_list_size, is_optional_trace, visit_applied_structs};
 
 use super::Emitter;
 use super::composites;
@@ -265,6 +266,33 @@ pub(super) fn enum_member(
 }
 
 impl Emitter<'_> {
+    /// CTRL-10, TST-16: an optional recording needs the same template
+    /// arguments as the eval that produced it, before TYPE-16 took its delta.
+    pub(super) fn storage_type(
+        &mut self,
+        ty: &Type,
+        at: Location,
+        origins: impl FnOnce(&TestPlan) -> Vec<TraceOrigin<'_>>,
+    ) -> Option<String> {
+        if is_optional_trace(ty)
+            && let Some(plan) = self.test.and_then(|test| self.runs.test(self.module, test))
+            && let [source, others @ ..] = origins(plan).as_slice()
+        {
+            let (_, types) = self.trace_types(source.ty, source.at)?;
+            // TYPE-11, TYPE-16: a window records its arrivals, while a
+            // list and its delta can have the same cells but distinct storage.
+            for other in others {
+                let (_, arguments) = self.trace_types(other.ty, other.at)?;
+                if source.kind != other.kind || types != arguments {
+                    return self.written_type(ty, at);
+                }
+            }
+            let recording = names::testing("Recording");
+            return Some(format!("::std::optional<{recording}<{types}>>"));
+        }
+        self.written_type(ty, at)
+    }
+
     /// The C++ type of `ty`, or, for one not written yet, the reason
     /// reported at `at` and `None`.
     pub(super) fn written_type(&mut self, ty: &Type, at: Location) -> Option<String> {
