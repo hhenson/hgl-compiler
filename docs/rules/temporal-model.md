@@ -86,13 +86,13 @@ hgl-rust: partial
 analyser: partial
 
 - A `when` inside another block is rejected
-- A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name: `valid(a, b)` each input it names, `valid([])` none
+- A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name
 - `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order; with `valid([])` beside it none is (#2392, #2496)
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
-- The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. Neither operand of a configured `&&` is a top-level conjunct, so selectors there leave the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
+- The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. A selector in a configured `&&` leaves the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
 - `modified(a, b)` names the inputs it subscribes to, each by its name, and `modified([])` none: where that leaves the handler dormant, the selector is warned of (`node.no_activation`) and the source accepted; `@suppress_warning("node.no_activation")` before the function acknowledges it
-- `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
+- `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of
 - A sequence that names inputs is no selector's form (`endpoint.argument`)
 
 driver: done
@@ -119,6 +119,8 @@ hgraph: partial
   (CTRL-2, FN-20, TIME-10, #2053, #2089). So does one whose `modified` selector
   names an input a hook can passivate, or stands after another condition: a
   passive publication is no wake, and the condition could fail (END-5, #2852).
+  The check still applies when one part keeps a struct, tuple or fixed list
+  valid while another vacant part changes size (END-7, #2917).
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
   though hgraph reports one as modified, or as held before, once a write reached
   it. Resizing a list in it, clearing it, or a switch from it to another with no

@@ -1,9 +1,9 @@
-// Unit tests of the temporal forms of a struct, a tuple, an atomic struct and
-// a nullable scalar (structs.h, nullables.h), on nodes written by hand as the
-// compiler writes them, with hgraph's front end for generated code alone,
-// each run in an hgraph graph in simulation. The struct is written as the
-// compiler writes one: an aggregate, its delta, `hglrt::fields` of each, and
-// `hgraph::native_bundle` of it.
+// Unit tests of the temporal forms of a struct, a tuple and an atomic struct
+// (structs.h), on nodes written by hand as the compiler writes them, with
+// hgraph's front end for generated code alone, each run in an hgraph graph in
+// simulation. The struct is written as the compiler writes one: an aggregate,
+// its delta, `hglrt::fields` of each, and `hgraph::native_bundle` of it. The
+// published forms of nullables are tested in structs_nullable_tests.cpp.
 #include "structs_quote.h"
 
 #include <array>

@@ -151,7 +151,7 @@ impl<'a> Emitter<'a> {
         };
         let mut scope = Scope::with_names(self.program, &body, names.clone());
         if let Some(function) = function {
-            scope = scope.propagating(function.propagates);
+            scope = scope.for_function(function);
         }
         let raises = function.map_or(Raises::Fails, |function| function.raises);
         let indent = INDENT.repeat(depth);

@@ -64,7 +64,7 @@ test generics { assert eval generic<i64>([1, 2]) == [1, 2] }
 test named_ones { assert eval named(a: [1], b: [5]) == [4] }
 test loops { assert eval looped([[1, 2, 3]]) == [6] }
 test inners { assert eval inner([1]) == [2] }
-test maps { assert eval mapped([["a": 1]]) == [["a": 2]] }
+test maps { assert eval mapped([{"a": 1}]) == [{"a": 2}] }
 test conditionals { assert eval conditional(c: [true, false], a: [1, _]) == [2, 0] }
 test field { assert eval fields([P(x: 1, y: 2)]) == [P(x: 2, y: 1)] }
 test return_arms { assert eval returns([1, 2]) == [10, 2] }
