@@ -282,6 +282,14 @@ fn listing_deadline(now: Instant, limit: Duration, discovery_end: Instant) -> In
     now + limit.min(discovery_end.saturating_duration_since(now))
 }
 
+/// Read the same comparison as Rust test discovery, including its no-base fallback.
+pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
+    match Plan::read(tree)? {
+        Plan::NoBase => Ok(None),
+        Plan::Compared { .. } => Ok(Some(fs::read(tree.join(CHANGED_PATHS))?)),
+    }
+}
+
 /// Run exact cases from the plan and report the cases deferred at the deadline.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     let plan = match Plan::read(&root.join("tree"))? {
@@ -416,6 +424,7 @@ mod tests {
         let pack = pack_without_harnesses();
         pack_cases_for_diff(&tree, root.path(), &pack, None)?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
+        assert_eq!(super::super::fixtures::run(&tree)?, 0);
         assert_eq!(run(root.path(), &pack)?, 0);
         Ok(())
     }
@@ -427,6 +436,10 @@ mod tests {
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
         pack_cases_for_diff(&tree, root.path(), &pack, Some(b"README.md\0".to_vec()))?;
+        assert_eq!(
+            fixture_paths(&tree)?.as_deref(),
+            Some(b"README.md\0".as_slice())
+        );
         assert_eq!(
             Plan::read(&tree)?,
             Plan::Compared {
