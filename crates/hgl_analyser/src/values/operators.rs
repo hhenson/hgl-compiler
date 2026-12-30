@@ -2808,8 +2808,7 @@ impl<'a> Typer<'a> {
                     // GEN-2b, ERR-9: the call owns this mismatch. Recover
                     // the operand without fitting its entries a second time
                     // against the rejected collection type in unselected.
-                    if argument.retried
-                        && argument.explicit.as_ref().is_some_and(aggregate_pattern)
+                    if argument.retried && argument.explicit.as_ref().is_some_and(aggregate_pattern)
                     {
                         argument.explicit = None;
                         argument.symbolic_place = None;
