@@ -331,6 +331,9 @@ hgraph: partial
 
 - Lifts whole list, dictionary, struct, tuple and window reads using the input's
   eligibility for a whole read.
+- Borrows a window for synchronous list readers, including captures of value callbacks
+  (FN-14). A return that selects the source list takes ownership when that branch runs
+  (FN-7, CTRL-6, CTRL-10).
 - A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole.
 - Left: whole reads of the forms TYPE-9 does not write.
 

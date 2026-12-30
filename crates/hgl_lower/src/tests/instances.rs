@@ -28,9 +28,9 @@ fn call(body: &hgl_analyser::hir::Body) -> (&Callee, &[Argument]) {
 }
 
 /// FN-12, FN-20, GEN-2: a guard and body can both forward the borrowed
-/// list to a concrete reader. Returning the list needs ownership.
+/// list to a concrete reader. Direct results can take ownership at return.
 #[test]
-fn list_reads_record_the_selected_instance_and_reject_escaping_lists() {
+fn list_reads_record_the_selected_instance_and_accept_list_results() {
     let program = program(&[(
         "m.hgl",
         r#"module m
@@ -69,11 +69,11 @@ const fn mixed(xs: list<i64>, saved: list<i64>) -> list<i64> {
     let oldest = declaration(&program.modules[module], "oldest");
     assert_eq!(calls[0].function.declaration, (module, oldest));
     assert!(calls[0].function.instance.is_some());
-    assert!(find("kept").list_calls[0].is_none());
+    assert!(find("kept").list_calls[0].as_ref().unwrap().is_empty());
     // EXPR-3, EXPR-17: immutable aliases inherit the use of their source.
     let mixed = find("mixed");
     assert!(mixed.list_calls[0].is_some());
-    assert!(mixed.list_calls[1].is_none());
+    assert!(mixed.list_calls[1].as_ref().unwrap().is_empty());
 }
 
 /// TST-1 and UNIT-13: enum constants from different tests identify

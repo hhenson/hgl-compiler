@@ -1,6 +1,6 @@
 module demo.window_arguments
 
-# eval-run: compiler, 8 tests: list bindings in helpers called with a window (#4397)
+# eval-run: compiler, 9 tests: list bindings in helpers called with a window (#4397)
 # TYPE-11, FN-12, EXPR-17: a lifted value call visits the samples oldest first
 # and publishes an owning result on each tick.
 const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
@@ -47,14 +47,14 @@ test nesting {
 
 # FN-14, FN-17: a callback reads its enclosing list.
 const fn invoke(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
-const fn captured(xs: list<i64>) -> i64 => invoke(fn(n) => n + xs[0], len(xs))
+const fn captured(xs: list<i64>) -> i64 => invoke(fn(n) => n + xs[0] + len(xs), 0)
 fn capture_reads(w: rolling_window<i64, 2, 1>) -> i64 => captured(w)
 
 test capture {
     assert eval capture_reads([2, 3, 4]) == [3, 4, 5]
 }
 
-# CTRL-6, CTRL-10, FN-8: selected branches give ordinary lists and a call
+# CTRL-6, CTRL-10, FN-18, UNIT-8: selected branches give lists and a call
 # takes a list through a named option.
 const fn option{xs: list<i64> = []}(offset: i64) -> i64 => offset + xs[0]
 const fn forwarded(xs: list<i64>) -> i64 => option{xs: xs}(len(xs))
@@ -91,4 +91,17 @@ fn collections(w: rolling_window<i64, 2, 1>) -> list<i64> => collection_entries(
 
 test set_and_dictionary_iterables {
     assert eval collections([2, 3, 4]) == [[4, 10, 1], [4, 10, 2], [6, 13, 2]]
+}
+
+# CTRL-17: mutation during an entry changes the local, not the pass count.
+const fn mutated() -> list<i64> {
+    var xs: list<i64> = [1, 2]
+    return [for x in xs: {
+        append(xs, 3)
+        x
+    }]
+}
+
+test changing_source {
+    assert mutated() == [1, 2]
 }

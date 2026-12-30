@@ -55,6 +55,23 @@ impl Head {
         for &slot in slots {
             parameters[slot] = self.borrowed[slot].clone().expect("a list parameter");
         }
+        self.with_parameters(&parameters)
+    }
+
+    /// FN-14: the same private callback serves both representations of
+    /// a list slot that its caller can borrow.
+    pub(super) fn render_callback(&self, slots: &[usize]) -> String {
+        let mut parameters = self.parameters.clone();
+        for &slot in slots {
+            let (_, name) = parameters[slot]
+                .rsplit_once(' ')
+                .expect("a named parameter");
+            parameters[slot] = format!("const auto& {name}");
+        }
+        self.with_parameters(&parameters).1
+    }
+
+    fn with_parameters(&self, parameters: &[String]) -> (String, String) {
         let defined: Vec<_> = parameters
             .iter()
             .map(|parameter| format!("[[maybe_unused]] {parameter}"))
@@ -227,14 +244,12 @@ impl Emitter<'_> {
     /// propagation. The caller has already written the head.
     pub(super) fn value_body(
         &mut self,
-        body: &Body,
-        local_names: &names::LocalNames,
+        scope: Scope<'_>,
         result: Option<&Type>,
         at: Location,
         text: &mut String,
     ) -> Option<()> {
-        let typed = self.value_block(&body.statements, &body.locals);
-        let scope = Scope::with_names(self.program, body, local_names.clone());
+        let typed = self.value_block(&scope.body.statements, &scope.body.locals);
         self.guarded_value_body(scope, result, at, &typed, None, text)
     }
 

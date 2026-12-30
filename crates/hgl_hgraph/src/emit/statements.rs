@@ -49,7 +49,7 @@ pub(super) struct Scope<'b> {
     pub(super) copies: Cow<'b, Copies>,
     /// FN-12: list parameters that may receive a window view and their
     /// immutable aliases in the shared body of a value function.
-    window_lists: std::collections::BTreeSet<LocalId>,
+    pub(super) window_lists: std::collections::BTreeSet<LocalId>,
     /// The body plans for target-independent optimisations.
     optimisations: Optimisations,
     /// True in a named test, where a statement is a test's (TST-3).
