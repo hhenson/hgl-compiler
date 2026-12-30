@@ -2572,19 +2572,6 @@ impl<'a> Typer<'a> {
             return Ok(false);
         }
         let value_candidate = candidate.kind.role() == Some(Role::Value);
-        if requirement_probe
-            && value_candidate
-            && super::held::candidate_holds_connection(
-                self.env.program,
-                signature,
-                bound.iter().filter_map(|&place| match place {
-                    Place::Pack(..) => parameter_type(signature, type_packs, place),
-                    _ => None,
-                }),
-            )?
-        {
-            return Ok(false);
-        }
         // Match each supplied argument, including every entry a pack captures.
         for (given, &place) in given.iter().zip(bound) {
             if place == Place::OperatorGeneric {
@@ -2607,7 +2594,7 @@ impl<'a> Typer<'a> {
                 return Ok(false);
             }
         }
-        Ok(signature
+        let packs_fit = signature
             .parameters
             .iter()
             .enumerate()
@@ -2619,8 +2606,9 @@ impl<'a> Typer<'a> {
                     .count() as u64;
                 let (minimum, maximum) = pack_bounds(parameter, &signature.generics, None);
                 count >= minimum && maximum.is_none_or(|maximum| count <= maximum)
-            })
-            && self.fixed_candidate_inputs_supplied(
+            });
+        if !packs_fit
+            || !self.fixed_candidate_inputs_supplied(
                 (signature, written),
                 (operator, public),
                 bound,
@@ -2628,7 +2616,25 @@ impl<'a> Typer<'a> {
                     .callback
                     .as_ref()
                     .and_then(|callback| callback.reflected),
-            ))
+            )
+        {
+            return Ok(false);
+        }
+        // Only an otherwise fitting candidate can be unjudged by this walk.
+        if requirement_probe
+            && value_candidate
+            && super::held::candidate_holds_connection(
+                self.env.program,
+                signature,
+                bound.iter().filter_map(|&place| match place {
+                    Place::Pack(..) => parameter_type(signature, type_packs, place),
+                    _ => None,
+                }),
+            )?
+        {
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// True when the candidate `signature`, of an operator whose public
