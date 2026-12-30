@@ -36,6 +36,37 @@ struct WitnessInputs<'a> {
     packs: &'a [TypePackArgument],
 }
 
+/// GEN-7c, GEN-7d: parameters whose choices must be tried together.
+#[derive(Default)]
+pub(super) struct ParameterLinks(HashMap<Location, Vec<Location>>);
+
+impl ParameterLinks {
+    /// Link a conjunct or equality class through its first parameter.
+    pub(super) fn connect(&mut self, mut reads: impl Iterator<Item = Location>) {
+        let Some(first) = reads.next() else {
+            return;
+        };
+        for at in reads.filter(|at| *at != first) {
+            self.0.entry(first).or_default().push(at);
+            self.0.entry(at).or_default().push(first);
+        }
+    }
+
+    /// All parameters reachable from the given ones, including themselves.
+    pub(super) fn related(&self, seeds: impl IntoIterator<Item = Location>) -> HashSet<Location> {
+        let mut pending: Vec<_> = seeds.into_iter().collect();
+        let mut related = HashSet::new();
+        while let Some(at) = pending.pop() {
+            if related.insert(at)
+                && let Some(next) = self.0.get(&at)
+            {
+                pending.extend(next);
+            }
+        }
+        related
+    }
+}
+
 impl Typer<'_> {
     /// The generic value parameter of the declaration being read that
     /// `operand`, a lone name, is.
@@ -73,24 +104,24 @@ impl Typer<'_> {
         generics: &[GenericParameter],
         seeds: impl IntoIterator<Item = Location>,
     ) -> HashSet<Location> {
+        self.parameter_links(condition, generics).related(seeds)
+    }
+
+    /// The dependencies between parameters read by the declaration.
+    pub(super) fn parameter_links(
+        &self,
+        condition: &SourceUse,
+        generics: &[GenericParameter],
+    ) -> ParameterLinks {
         let mut terms = Vec::new();
         super::conjoined_terms(
             condition,
             &|term| term.predicate() != Some(Predicate::And),
             &mut terms,
         );
-        let mut links = HashMap::<Location, Vec<Location>>::new();
+        let mut links = ParameterLinks::default();
         for term in terms {
-            let mut reads = term.generic_reads(self.env.program);
-            let Some(first) = reads.next() else {
-                continue;
-            };
-            // Linking each read to the first connects the whole conjunct
-            // without constructing a pair for every two reads.
-            for at in reads.filter(|at| *at != first) {
-                links.entry(first).or_default().push(at);
-                links.entry(at).or_default().push(first);
-            }
+            links.connect(term.generic_reads(self.env.program));
         }
         // GEN-13a, GEN-17a: a key offered for `const n: S` depends
         // on S even when only n appears in the requirement.
@@ -102,19 +133,10 @@ impl Typer<'_> {
                     .iter()
                     .map(|g| g.at)
                     .filter(|at| mentions(ty, &[*at]));
-                links.entry(generic.at).or_default().extend(types);
+                links.0.entry(generic.at).or_default().extend(types);
             }
         }
-        let mut pending: Vec<_> = seeds.into_iter().collect();
-        let mut related = HashSet::new();
-        while let Some(at) = pending.pop() {
-            if related.insert(at)
-                && let Some(next) = links.get(&at)
-            {
-                pending.extend(next);
-            }
-        }
-        related
+        links
     }
 
     /// GEN-3c, GEN-10b: which parameters a positive equality or an
@@ -435,7 +457,8 @@ impl Typer<'_> {
                 }
             }
         }
-        resolve_nested_shapes(generics, &mut shapes);
+        let locations: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        resolve_nested_shapes(&locations, &mut shapes);
         shapes
     }
 
@@ -448,8 +471,31 @@ impl Typer<'_> {
         // Judged with what is bound in place.
         let structs = self.structs_stated();
         self.flow.state_structs(structs);
-        let trials = self.trials_stated();
+        self.refresh_conversion_bounds();
+    }
+
+    /// GEN-7d, GEN-10h: refresh the conversion bounds at body entry and
+    /// when a field loop introduces a new type for the current field.
+    pub(in crate::values) fn refresh_conversion_bounds(&mut self) {
+        let domains = self.conversion_domains();
+        let slots: Vec<_> = self
+            .env
+            .signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Type | GenericKind::Plain))
+            .map(|generic| (generic.at, generic.name.as_str()))
+            .chain(
+                self.flow
+                    .fields()
+                    .iter()
+                    .map(|field| (field.at, field.label.as_str())),
+            )
+            .collect();
+        let symbolic = domains.symbolic_types(&slots);
+        let trials = self.trials_stated(&domains, &symbolic);
         self.flow.state_trials(trials);
+        self.flow.state_conversion_types(symbolic);
     }
 
     /// The constants that the `requires` says are the same: a generic value
@@ -558,7 +604,7 @@ fn itself(generic: &GenericParameter) -> ConstantValue {
 /// GEN-3c: substitute inner shapes before their enclosing patterns.
 /// Only a slot with no remaining dependencies enters the queue. A cycle
 /// thus keeps its written outer shapes without expanding recursively.
-fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Argument>]) {
+pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option<Argument>]) {
     let mut dependents = vec![Vec::new(); shapes.len()];
     let mut needs = vec![Vec::new(); shapes.len()];
     let mut ready = Vec::new();
@@ -567,8 +613,8 @@ fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Arg
             continue;
         };
         if mentions_any(ty) {
-            for (inner, generic) in generics.iter().enumerate() {
-                if shapes[inner].is_some() && mentions(ty, &[generic.at]) {
+            for (inner, at) in locations.iter().enumerate() {
+                if shapes[inner].is_some() && mentions(ty, std::slice::from_ref(at)) {
                     needs[slot].push(inner);
                     dependents[inner].push(slot);
                 }
@@ -587,7 +633,7 @@ fn resolve_nested_shapes(generics: &[GenericParameter], shapes: &mut [Option<Arg
             {
                 let map: Vec<_> = needs[slot]
                     .iter()
-                    .filter_map(|&i| Some((generics[i].at, shapes[i].as_ref()?)))
+                    .filter_map(|&i| Some((locations[i], shapes[i].as_ref()?)))
                     .collect();
                 let resolved = strip_null_where_resolved(substitute_within(ty, &map));
                 shapes[slot] = Some(Argument::Type(resolved));

@@ -1677,6 +1677,37 @@ mod tests {
         assert_eq!(ninja_path("/a|b/$c"), "/a${pipe}b/$$c");
     }
 
+    /// NATIVE-7: provider input scans and workspace cleanup agree on
+    /// ownership of headers containing test-only leaf registrations.
+    #[test]
+    fn generated_test_leaf_headers_are_workspace_outputs() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        fs::create_dir(root.join("modules")).unwrap();
+        let generated = std::path::Path::new("modules/test-leaves-suite.h");
+        let handwritten = std::path::Path::new("modules/test-leaves-local.h");
+        fs::write(
+            root.join(generated),
+            format!("{}\n#pragma once\n", hgl_hgraph::GENERATED_HEADER),
+        )
+        .unwrap();
+        fs::write(root.join(handwritten), "#pragma once\n").unwrap();
+        assert!(crate::hgraph::clean::is_output(
+            &root.join(generated),
+            generated,
+            |_| false
+        ));
+        assert!(!crate::hgraph::clean::is_output(
+            &root.join(handwritten),
+            handwritten,
+            |_| false
+        ));
+        crate::hgraph::clean::workspace(&workspace, None).unwrap();
+        assert!(!root.join(generated).exists());
+        assert!(root.join(handwritten).is_file());
+    }
+
     /// NATIVE-7, #2800: recording object outputs captures arbitrary compiler
     /// side products written beside planned objects (such as GCC's
     /// `-fdump-rtl-final` dumps) while leaving pre-existing user files and

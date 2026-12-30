@@ -183,7 +183,9 @@ reference. `table` is the identity of the dictionary: one that is an entry itsel
 generations again (hgl-compiler#3177). It holds no offset, and none is made from it. It is the second output of the resolver, beside the
 value, so it has the stamp and the link of any output. The generation is raised after an entry left, not where its key was removed and
 set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stays within its 950 lines.
-What a reference names by key has keys of `i64` yet: one of another type does not fit the 24 bytes (left of hgl-compiler#3724).
+A node may name an entry by a key of any type (hgl-compiler#3724). An `i64` lies in the 24 bytes, and a key of another type behind a shared
+pointer, one allocation each time a node names by it. What a resolver gives has no key, so it is copied and needs no `drop`. A graph that
+selects by `d[key]` reads the key where it lies and allocates nothing.
 The maps by number (times, wants) and the table hash with the last step of SplitMix64: the standard hash took 10 to 20% of a cycle's instructions, and
 more wherever the compiler did not write it out in place.
 
@@ -217,8 +219,9 @@ checks it by layout id. A nested graph's plan is assembled once per call site; i
 - A record is called through the one function before it, which knows its type. 64 bytes of the plan for a node with one
   input and one `const`: 48 in the block, 4 each for its place in the frame, its place in the block, the block's
   order by `seq`, and the `seq` of its wire. `drop`s are a list of their own.
-- The due words lie in the head of the frame, a level of words above each 64 (R1b.1, hgl-compiler#3037). Set bits are the only
-  record of what is left, so an instance may be walked more than once at one `now`.
+- In R1a.2, the single root instance kept its due words in a separate `Due` allocation. R1b.1
+  (hgl-compiler#3037) moved them into the frame header for roots and members, with their levels recorded in the plan.
+  Set bits are the only record of what is left, so an instance may be walked more than once at one `now`.
 
 ## 7. Values, validity, deltas
 **Behaviour.** A reader sees value, `valid`, `modified`, `last_modified`, and the NET change of the evaluation (END-3 to
@@ -312,10 +315,11 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
 - A dictionary that members read by key (`inner.outer_dict(d)`) makes the host due when it changes, and no member by itself. A
   resolver in a member *wants* a key: a node of a member, a dictionary, a key. It asks in the run in which it
   reads the dictionary, for a key that is there as for one that is not, so nothing happens in between.
-- The wants lie in the host, not in `Sched`: 24 B each, in a list by key and one by member. What a member wants goes when it
-  stops. A nested host wants of the host around it each key that its own members want, once.
+- The wants lie in the host, not in `Sched`: 24 B each, in a list by key and one by member. The keys of each dictionary have their own type,
+  which only who asks and who looks knows (hgl-compiler#3724). What a member wants goes when it stops.
+  A nested host wants of the host around it each key that its own members want, once.
 - The host's turn goes through the keys touched now or the keys wanted, whichever are fewer, and wakes for each one that has news.
-  `wake_wanting` (whoever wants this key) stands alone and needs no other step, so it can be called between two members (#3022).
+  `Wants::of` with `wake_wanting` (whoever wants this key) stands alone and needs no other step, so it can be called between two members (#3022).
 - A key that ticks runs as many resolvers as members select it: 1, 10 and 1,000 are counted, and none for another key.
 - **Limit, accepted:** a candidate from around that is no entry, as `bid` in `pick(flag, bid, ask)`, wakes that resolver in every member,
   whichever they name.
@@ -479,7 +483,7 @@ pack, record; Miri: a stale designation never reaches a new occupant.
 - Through a feedback the value crosses, not the designation: the far reader ticks one step later (CSVC-5) [S].
 
 **As built (R1b.2, hgl-compiler#3040): references to scalars and to entries, in a graph and in the members of a `map`.**
-- A node names with `out.name(..)` what a `ref` parameter gives (`Named<T>`: `valid`, `modified`, `get`) or an entry (`Keyed<T>`: `dict`,
+- A node names with `out.name(..)` what a `ref` parameter gives (`Named<T>`: `valid`, `modified`, `get`) or an entry (`Keyed<K, T>`: `dict`,
   `at(key)`). `wiring.follow(w)` wires the one resolver of a `ref` result, and `wiring.select(d, key)` that of `d[key]`; both give
   a plain `Wire<T>`. A member takes a dictionary with `inner.outer_dict(d)`, and what a reference outside leads to with `inner.outer_ref(w)`.
 - The value is always copied (`T: Copy`). Reading through, and the delta at a move, are later slices.
@@ -496,7 +500,7 @@ pack, record; Miri: a stale designation never reaches a new occupant.
   Only the hook uses this stamp. The resolver publishes nothing and wakes no readers.
 - A selected key without a value is named, and its reader is invalid; a key that is missing gives the empty designation (TIME-10, MAP-10).
 - Not built: structs, lists and dictionaries through a reference, paths of more than one step, `switch` and `if`, a member that
-  returns a reference, a reference in a `mesh`, and keys other than `i64`.
+  returns a reference, and a reference in a `mesh`.
 
 ## 11. State, timers, windows, sources
 **Behaviour.** `state` keeps its value and has a first or restored one, `cache` its first at every start (TIME-6); a

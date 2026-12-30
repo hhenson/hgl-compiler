@@ -10,6 +10,7 @@ use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
+use super::lifting::reference_connection;
 use super::operands::SourceUse;
 use super::operands::written_default_at;
 use super::{Selected, Typer, Written};
@@ -222,6 +223,7 @@ pub(super) fn core_type(program: &Program, name: &str) -> Type {
             declaration.is_public().then_some((index, kind))
         })?;
         Some(Type::Named {
+            widths: None,
             name: name.to_string(),
             module,
             declaration,
@@ -822,23 +824,8 @@ impl<'a> Typer<'a> {
             let read = self.read_source(&value, Some(&parameter.ty));
             let read = self.fit(read, &parameter.ty, &format!("the option `{word}`"));
             if self.category(&read) == ValueCategory::Connection {
-                self.results.diagnostics.emit(error(
-                    Category::Phase,
-                    codes::CONNECTION_AS_CONSTANT,
-                    value.at(),
-                    format!(
-                        "the option `{word}` of `{}` is fixed when the graph is built, and this \
-                         is a connection",
-                        name.text
-                    ),
-                    if mesh {
-                        "MESH-9"
-                    } else if word == INTERFACE_PATH {
-                        "SVC-3"
-                    } else {
-                        "SVC-7"
-                    },
-                ));
+                let report = reference_connection(&name.text, mesh, word, value.at());
+                self.results.diagnostics.emit(report);
                 continue;
             }
             if mesh && word != INTERFACE_PATH {
@@ -913,15 +900,15 @@ impl<'a> Typer<'a> {
     /// Reports the options `node` writes for `name`, a function that is no
     /// service (SVC-3a item 3).
     pub(super) fn options_of_no_service(&mut self, node: &SourceUse, name: &TokenSite) {
-        self.results.diagnostics.emit(local_error(
+        self.results.diagnostics.emit(error(
             Category::Type,
-            codes::local::SERVICE_REFERENCE,
+            codes::FUNCTION_ARGUMENT,
             node.at(),
             format!(
                 "`{}` is neither a service nor a mesh, so it takes no options here",
                 name.text
             ),
-            "SVC-3a",
+            "FN-17",
         ));
     }
 

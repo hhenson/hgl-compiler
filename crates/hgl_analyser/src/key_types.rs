@@ -79,6 +79,7 @@ impl StoredFloats {
                 result.keys.extend(key_parameters(&key.value));
             }
             Type::Named {
+                widths,
                 module,
                 declaration,
                 arguments,
@@ -97,7 +98,7 @@ impl StoredFloats {
                 for key in &info.keys {
                     if let Some(slot) = read.generics.iter().position(|generic| generic.at == *key)
                         && let [Argument::Constant(argument)] =
-                            &arguments[read.taken(slot, arguments.len())]
+                            read.taken_in(slot, arguments, widths.as_deref())
                     {
                         result.keys.extend(key_parameters(&argument.value));
                     }
@@ -106,7 +107,7 @@ impl StoredFloats {
                     let Some(slot) = read.generics.iter().position(|p| p.at == at) else {
                         continue;
                     };
-                    for argument in &arguments[read.taken(slot, arguments.len())] {
+                    for argument in read.taken_in(slot, arguments, widths.as_deref()) {
                         if let Argument::Type(ty) = argument {
                             result.include(Self::of(ty, used, program, storage));
                         }
@@ -170,6 +171,7 @@ impl FloatStorage {
             }
             match ty {
                 Type::Named {
+                    widths,
                     name,
                     module,
                     declaration,
@@ -200,6 +202,7 @@ impl FloatStorage {
                     )
                     .ok_or(TypeStorageLimit)?;
                     let state = Type::Named {
+                        widths: widths.clone(),
                         name,
                         module,
                         declaration,
@@ -207,7 +210,7 @@ impl FloatStorage {
                         kind: NamedKind::Struct,
                     };
                     if state.identity().is_some() {
-                        if !seen.insert((key, usage)) {
+                        if !seen.insert((key, usage, widths.clone())) {
                             continue;
                         }
                     } else if !unbound.insert((module, declaration, usage)) {
@@ -217,7 +220,7 @@ impl FloatStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    for projected in program.project_storage(read, &arguments) {
+                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
                         pending.push_back((projected.ok_or(TypeStorageLimit)?, usage));
                     }
                 }
@@ -443,11 +446,13 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// Checks explicit `instantiate` requests once `values` has populated function
-/// bodies and inferred key expressions (TYPE-1). Selected branches are
-/// checked separately with each pass's bindings (GEN-7j, GEN-17).
-pub(crate) fn check_instantiations(
+/// TYPE-1, GEN-7j, GEN-17: check a request's signature and selected body
+/// branches inside the trial for its callable role.
+pub(crate) fn check_instantiation(
     program: &Program,
+    check: &crate::types::InstantiationCheck,
+    signature: &Signature,
+    arguments: &[Argument],
     check_branches: impl Fn(
         &Program,
         (usize, usize),
@@ -457,85 +462,60 @@ pub(crate) fn check_instantiations(
     ) -> Vec<Site>,
     diagnostics: &mut Diagnostics,
 ) {
-    for module in &program.modules {
-        for check in &module.instantiation_checks {
-            if diagnostics.as_slice().iter().any(|existing| {
-                [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
-                    .map(hgl_diagnostics::Code::Catalogued)
-                    .contains(&existing.code)
-                    && existing.primary.file == check.at.file
-                    && check.at.span.start <= existing.primary.span.start
-                    && existing.primary.span.end <= check.at.span.end
-            }) {
-                continue;
-            }
-            let Some(Detail::Callable(signature)) = program
-                .modules
-                .get(check.callee.0)
-                .and_then(|unit| unit.details.get(check.callee.1))
-            else {
-                continue;
-            };
-            let callee = &program.modules[check.callee.0].declarations[check.callee.1];
-            // GEN-8b: no written argument is a named pack's.
-            let slots = signature.written_generics();
-            let fixed_own: Vec<Location> = slots
+    let callee = &program.modules[check.callee.0].declarations[check.callee.1];
+    // GEN-8b: no written argument is a named pack's.
+    let slots = signature.written_generics();
+    let fixed_own: Vec<Location> = slots
+        .iter()
+        .map(|&slot| &signature.generics[slot])
+        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .collect();
+    let fixed_args = &arguments[..fixed_own.len().min(arguments.len())];
+    let (map, type_packs) = split_generic_arguments(&signature.generics, &slots, arguments);
+
+    call_keys(
+        program,
+        (check.at, &callee.name),
+        signature,
+        (&fixed_own, fixed_args, &type_packs),
+        &[],
+        diagnostics,
+    );
+    if diagnostics.has_errors() {
+        return;
+    }
+    let packs = PackTypes::new(&signature.generics, &type_packs);
+    let mut body_reports = Diagnostics::new();
+    let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
+    let judged =
+        |key| !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key));
+    instance_key_types(
+        program,
+        check.callee,
+        judged,
+        |ty| packs.project(ty, &map).ok(),
+        true,
+        &mut body_reports,
+    );
+    for mut body_report in body_reports.as_slice().iter().cloned() {
+        if body_report.primary != check.at {
+            let body_at = body_report.primary;
+            body_report.primary = check.at;
+            if !body_report
+                .related
                 .iter()
-                .map(|&slot| &signature.generics[slot])
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .collect();
-            let fixed_args = &check.arguments[..fixed_own.len().min(check.arguments.len())];
-            let (map, type_packs) =
-                split_generic_arguments(&signature.generics, &slots, &check.arguments);
-            let mut report = Diagnostics::new();
-            call_keys(
-                program,
-                (check.at, &callee.name),
-                signature,
-                (&fixed_own, fixed_args, &type_packs),
-                &[],
-                &mut report,
-            );
-            if let Some(first) = report.as_slice().first() {
-                if !diagnostics.as_slice().contains(first) {
-                    diagnostics.emit(first.clone());
-                }
-                continue;
+                .any(|label| label.location == body_at)
+            {
+                body_report = body_report.with_related(body_at, "the instance's body rejects here");
             }
-            let packs = PackTypes::new(&signature.generics, &type_packs);
-            let mut body_reports = Diagnostics::new();
-            let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
-            let judged = |key| {
-                !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key))
-            };
-            instance_key_types(
-                program,
-                check.callee,
-                judged,
-                |ty| packs.project(ty, &map).ok(),
-                true,
-                &mut body_reports,
-            );
-            for mut body_report in body_reports.as_slice().iter().cloned() {
-                if body_report.primary != check.at {
-                    let body_at = body_report.primary;
-                    body_report.primary = check.at;
-                    if !body_report
-                        .related
-                        .iter()
-                        .any(|label| label.location == body_at)
-                    {
-                        body_report =
-                            body_report.with_related(body_at, "the instance's body rejects here");
-                    }
-                }
-                if !diagnostics.as_slice().iter().any(|existing| {
-                    existing.code == body_report.code && existing.primary == check.at
-                }) {
-                    diagnostics.emit(body_report);
-                }
-            }
+        }
+        if !diagnostics
+            .as_slice()
+            .iter()
+            .any(|existing| existing.code == body_report.code && existing.primary == check.at)
+        {
+            diagnostics.emit(body_report);
         }
     }
 }
@@ -973,13 +953,54 @@ pub(crate) fn struct_packs(
     read: &StructType,
     arguments: &[Argument],
 ) -> Vec<crate::hir::TypePackArgument> {
+    applied_packs(read, arguments, None)
+}
+
+/// The packs of an inferred struct whose flat arguments alone lose the split.
+pub(crate) fn retained_packs(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<crate::hir::TypePackArgument> {
+    construction_packs(program, (module, declaration), arguments, widths, false)
+}
+
+/// GEN-10d: an inferred construction knows the split even when every
+/// later pack has one type and the type itself needs no stored widths.
+/// A written application still goes through the ordinary spread checks.
+pub(crate) fn construction_packs(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+    inferred: bool,
+) -> Vec<crate::hir::TypePackArgument> {
+    let Detail::Struct(read) = &program.modules[module].details[declaration] else {
+        return Vec::new();
+    };
+    let mut packs = read
+        .generics
+        .iter()
+        .filter(|p| matches!(p.kind, GenericKind::Pack { .. }));
+    if widths.is_some() || inferred && packs.nth(1).is_some() {
+        applied_packs(read, arguments, widths)
+    } else {
+        Vec::new()
+    }
+}
+
+/// GEN-10d: each pack gets its own range, including an empty one.
+pub(crate) fn applied_packs(
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<crate::hir::TypePackArgument> {
     read.generics
         .iter()
         .enumerate()
         .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
-        .filter_map(|(slot, _)| {
-            type_pack_argument(slot, &arguments[read.taken(slot, arguments.len())])
-        })
+        .filter_map(|(slot, _)| type_pack_argument(slot, read.taken_in(slot, arguments, widths)))
         .collect()
 }
 
@@ -1014,11 +1035,13 @@ pub(crate) fn split_generic_arguments<'a>(
     (map, type_packs)
 }
 
+type AppliedKey = (String, Option<crate::types::StructWidths>);
+
 /// Each application needs checking once, even if some arguments are still
 /// symbolic. A different argument can already decide a key (TYPE-1, TYPE-14).
 #[derive(Default)]
 struct KeyWalk {
-    seen: HashMap<(usize, usize), HashSet<String>>,
+    seen: HashMap<(usize, usize), HashSet<AppliedKey>>,
     path: Vec<((usize, usize), String)>,
 }
 
@@ -1047,6 +1070,7 @@ impl KeyWalk {
             module,
             declaration,
             arguments,
+            widths,
             kind: NamedKind::Struct,
             ..
         } = application
@@ -1062,7 +1086,7 @@ impl KeyWalk {
         // application once, including a recursive return to the root.
         if let Some(key) = crate::instance_set::bounded_instance_key(id, arguments, &[], &[]) {
             let instances = self.seen.entry(id).or_default();
-            if !instances.insert(key) {
+            if !instances.insert((key, widths.clone())) {
                 return None;
             }
             if instances.len() > crate::INSTANCES {
@@ -1074,8 +1098,8 @@ impl KeyWalk {
             return Some(KeyFault::Limit);
         }
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-        let map = read.single_arguments(arguments);
-        let packs_vec = struct_packs(read, arguments);
+        let map = read.single_arguments_in(arguments, widths.as_deref());
+        let packs_vec = applied_packs(read, arguments, widths.as_deref());
         let packs = PackTypes::new(&read.generics, &packs_vec);
         // A chain of distinct structs can be arbitrarily deep. Give the
         // field walk more stack on demand, as in ordinary::fields.

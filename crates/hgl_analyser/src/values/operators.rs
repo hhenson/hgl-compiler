@@ -989,16 +989,17 @@ impl<'a> Typer<'a> {
         if let Some(pack) = &request.pack {
             self.note_written_pack(public, pack, &mut given);
         }
-        self.type_written_sequences(public, &request.explicit, &mut given);
+        self.type_written_collections(public, &request.explicit, &mut given);
         let sequence = request.explicit.first().and_then(Option::as_ref);
         self.read_sliced_row(request.signature.0, public, sequence, &mut given);
+        self.note_symbolic_places(public, &request.found, &mut given);
         given
     }
 
     /// EXPR-9: a known public collection selects which reading of the
     /// literal the candidate can take. GEN-8 fixes the element types only
     /// where a written argument determines the collection.
-    fn type_written_sequences(
+    fn type_written_collections(
         &mut self,
         public: &Signature,
         explicit: &[Option<Argument>],
@@ -1014,33 +1015,50 @@ impl<'a> Typer<'a> {
             if fixed {
                 self.type_written_literal(parameter, &public_bindings, argument);
             }
-            if !argument.by_place || argument.explicit.is_some() {
+            if !argument.by_place {
                 continue;
             }
             let pattern = substitute_within(&parameter.ty, &public_bindings);
+            if !known_collection(&pattern) {
+                continue;
+            }
+            // TYPE-5: a braced operand may already have its public schema.
+            // GEN-5h: keep the written element types even through an any
+            // candidate. GEN-5g leaves an any slot to the candidate.
+            let keep = fixed && !has_any_slot(&pattern);
+            if let Some(schema) = &argument.explicit
+                && (!keep || *schema != pattern)
+            {
+                continue;
+            }
             // ERR-2, GEN-8: a written type can complete the result
             // place of ok or err even when the payload is a variable.
-            let tagged = !public_bindings.is_empty()
+            let tagged = argument.explicit.is_none()
+                && !public_bindings.is_empty()
                 && argument.source().ungrouped().result_tag().is_some()
                 && matches!(
                     super::fit::not_null(Some(&pattern)),
                     Some(Type::Result { .. })
                 );
-            let tuple = fixed && written_tuple_tail(&pattern, argument.source());
-            if !tagged && !tuple && !contains_sequence(argument.source().view()) {
+            if argument.explicit.is_none()
+                && !tagged
+                && !written_collection_literal(&pattern, argument.source(), fixed)
+            {
                 continue;
             }
-            if known_collection(&pattern) {
-                // GEN-5g: an `any` slot leaves its literals to the candidate.
-                // Keep the public pattern for checking the other slots.
-                // GEN-5h: a fully fixed input keeps its written element types
-                // even when a wider candidate takes the whole value.
-                if fixed && !tagged && !has_any_slot(&pattern) {
-                    argument.by_place = false;
+            let pattern = if keep && !tagged {
+                argument.by_place = false;
+                // GEN-5k, GEN-5l: the public place can take null without
+                // making a literal nullable. Only a nullable arm needs R4.
+                match pattern {
+                    Type::Nullable(payload) if !may_be_null(&argument.value) => *payload,
+                    _ => pattern,
                 }
-                argument.explicit =
-                    Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
-            }
+            } else {
+                pattern
+            };
+            argument.explicit =
+                Some(fitted_input_pattern(&argument.value, &pattern).unwrap_or(pattern));
         }
     }
 
@@ -2153,22 +2171,14 @@ impl<'a> Typer<'a> {
                         explicit: explicit.cloned(),
                         retried: by_place || by_function,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else if let Some(value) = ready {
                     let (value, explicit) = self.fit_spread_entry(value, explicit);
                     Given {
-                        constant: None,
-                        key,
                         node: Some(node),
-                        value,
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
                         explicit,
-                        retried: false,
-                        spelled: None,
+                        ..Given::witness(key, value)
                     }
                 } else if dependent_callback.is_none()
                     && context.is_some()
@@ -2215,6 +2225,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: by_function,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else if by_function {
                     // Read this callback under the candidate's
@@ -2239,23 +2250,15 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: true,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else if let Some(ty) = explicit {
                     let value = self.read_source(&node, argument_place(ty, &node));
                     let value = self.fit_input(value, ty, "the explicitly typed pack argument");
                     Given {
-                        constant: None,
-                        key,
                         node: Some(node),
-                        value,
-                        by_place: false,
-                        by_function: false,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback: None,
                         explicit: Some(ty.clone()),
-                        retried: false,
-                        spelled: None,
+                        ..Given::witness(key, value)
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     let mut given = self.give_in(key, node, Some(schema));
@@ -2284,6 +2287,7 @@ impl<'a> Typer<'a> {
                         explicit: None,
                         retried: false,
                         spelled: None,
+                        symbolic_place: None,
                     }
                 } else {
                     let hint = written_branch_collection(public, said, &key, &node);
@@ -2563,6 +2567,16 @@ impl<'a> Typer<'a> {
             ),
             None => self.read_source(&node, Some(&Type::Unknown)),
         };
+        // GEN-2e, GEN-5h: a constructor without written generic arguments
+        // can take the type of its fields from a candidate's input.
+        by_place |= hint.is_none()
+            && matches!(
+                value.kind,
+                ExprKind::Construct {
+                    infer_types: true,
+                    ..
+                }
+            );
         // GEN-2, GEN-5: a nested call whose result nothing but its place
         // says, and which reported nothing, is read as the type the
         // candidate's input fixes, as a literal is.
@@ -2596,6 +2610,7 @@ impl<'a> Typer<'a> {
             value,
             explicit: None,
             spelled: None,
+            symbolic_place: None,
             retried,
             node: Some(node.clone()),
         }
@@ -3458,12 +3473,17 @@ fn has_any_slot(pattern: &Type) -> bool {
     pattern.any_part(&any, &|_| false)
 }
 
-/// GEN-8, EXPR-5: tuples can contain literals without brackets.
-fn written_tuple_tail(pattern: &Type, node: &SourceUse) -> bool {
-    matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
-        && super::operands::branch_has_tail(node, |tail| {
-            tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
-        })
+/// GEN-8, EXPR-9: brackets can need a public reading even without a
+/// written generic. Braces name their kind, but their entries, like a
+/// tuple's (EXPR-5), can still need the types the call writes.
+fn written_collection_literal(pattern: &Type, node: &SourceUse, fixed: bool) -> bool {
+    contains_sequence(node.view())
+        || fixed
+            && (contains_braced_literal(node.view())
+                || matches!(super::fit::not_null(Some(pattern)), Some(Type::Tuple(_)))
+                    && super::operands::branch_has_tail(node, |tail| {
+                        tail.view().aggregate() == Some(crate::body::terms::Aggregate::Product)
+                    }))
 }
 
 /// CTRL-10, GEN-8: the first read joins the arms before candidate selection.
@@ -3489,7 +3509,7 @@ fn written_branch_collection(
         return None;
     }
     let pattern = substitute_within(&parameter.ty, &bindings);
-    if !contains_sequence(node.view()) && !written_tuple_tail(&pattern, &node) {
+    if !written_collection_literal(&pattern, &node, true) {
         return None;
     }
     (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)

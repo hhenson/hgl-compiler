@@ -1,6 +1,7 @@
 //! Forward cancellation of a packed step to its active process groups.
 //! In particular the SDK supervisor must get TERM to stop its own workers.
 
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Mutex;
@@ -29,6 +30,51 @@ struct Groups {
     stop_deadline: Option<Instant>,
 }
 
+impl Groups {
+    fn signal_active(
+        &self,
+        signal: Signal,
+        mut send: impl FnMut(Pid, Signal) -> rustix::io::Result<()>,
+        diagnostics: &mut impl Write,
+    ) {
+        for &(group, ref owner) in &self.active {
+            if signal == Signal::KILL && matches!(owner, Escalation::Sdk) {
+                continue;
+            }
+            let _ = group_operation(group, signal_name(signal), send(group, signal), diagnostics);
+        }
+    }
+}
+
+fn signal_name(signal: Signal) -> &'static str {
+    if signal == Signal::TERM {
+        "TERM"
+    } else {
+        "KILL"
+    }
+}
+
+// Keep the diagnostic best-effort so even a closed stderr cannot stop cancellation.
+fn group_operation(
+    group: Pid,
+    operation: &str,
+    result: rustix::io::Result<()>,
+    diagnostics: &mut impl Write,
+) -> rustix::io::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(Errno::SRCH) => Ok(false),
+        Err(error) => {
+            let _ = writeln!(
+                diagnostics,
+                "packed process group {}: {operation}: {error}",
+                group.as_raw_pid()
+            );
+            Err(error)
+        }
+    }
+}
+
 // None for ordinary check-lists, where Cargo shares the terminal's group.
 static GROUPS: Mutex<Option<Groups>> = Mutex::new(None);
 
@@ -40,19 +86,16 @@ pub(crate) fn watch() -> Result<()> {
             let mut groups = GROUPS.lock().unwrap();
             let groups = groups.as_mut().unwrap();
             groups.stop_deadline = Some(Instant::now() + GRACE);
-            for &(group, _) in &groups.active {
-                let _ = kill_process_group(group, Signal::TERM);
-            }
+            groups.signal_active(Signal::TERM, kill_process_group, &mut io::stderr());
         }
         // A leader ignoring TERM can still be blocking waitid. Leave
         // the registry unlocked so cooperative groups can be reaped.
         sleep(GRACE);
         let groups = GROUPS.lock().unwrap();
-        for (group, owner) in &groups.as_ref().unwrap().active {
-            if matches!(owner, Escalation::Launcher) {
-                let _ = kill_process_group(*group, Signal::KILL);
-            }
-        }
+        groups
+            .as_ref()
+            .unwrap()
+            .signal_active(Signal::KILL, kill_process_group, &mut io::stderr());
     })?;
     Ok(())
 }
@@ -109,42 +152,168 @@ pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
         // Signal a failed build before reaping its leader, while its
         // process group ID is still reserved. Cancellation already sent TERM.
         if groups.stop_deadline.is_none() && ended.and_then(|s| s.exit_status()) != Some(0) {
-            let _ = kill_process_group(group, Signal::TERM);
+            let _ = group_operation(
+                group,
+                "TERM",
+                kill_process_group(group, Signal::TERM),
+                &mut io::stderr(),
+            );
         }
         groups.active.retain(|(pid, _)| *pid != group);
         (child.wait()?, groups.stop_deadline)
     };
-    if !status.success() || stop_deadline.is_some() {
+    finish_wait(status, stopped, || {
+        if status.success() && stop_deadline.is_none() {
+            return Ok(());
+        }
+        let tick = Duration::from_secs(1) / u32::try_from(rustix::param::clock_ticks_per_second())?;
         drain(
             group,
             stop_deadline.unwrap_or_else(|| Instant::now() + GRACE),
-        )?;
-    }
-    if stop_deadline.is_some() {
+            |escalate| {
+                if escalate {
+                    kill_process_group(group, Signal::KILL)
+                } else {
+                    test_kill_process_group(group)
+                }
+            },
+            stopped,
+            || sleep(tick),
+        )
+    })
+}
+
+/// Report an interruption even if the process group has already exited.
+fn finish_wait(
+    status: ExitStatus,
+    stopped: impl FnOnce() -> bool,
+    drain: impl FnOnce() -> Result<()>,
+) -> Result<ExitStatus> {
+    let drained = drain();
+    // The stop handler can run after the leader exits, while its group drains.
+    if stopped() {
         return Err("packed tests interrupted".into());
     }
+    drained?;
     Ok(status)
 }
 
 /// A failed leader can leave hgl or Ninja using its slots and writing
 /// the log. Hold the slots until the last process in the group has gone.
-fn drain(group: Pid, deadline: Instant) -> Result<()> {
-    let tick = Duration::from_secs(1) / u32::try_from(rustix::param::clock_ticks_per_second())?;
+fn drain(
+    group: Pid,
+    deadline: Instant,
+    mut poll: impl FnMut(bool) -> rustix::io::Result<()>,
+    stopped: impl Fn() -> bool,
+    mut pause: impl FnMut(),
+) -> Result<()> {
     loop {
         let now = Instant::now();
-        let result = if now < deadline {
-            test_kill_process_group(group)
-        } else {
-            kill_process_group(group, Signal::KILL)
+        let escalate = now >= deadline;
+        let operation = if escalate { "KILL" } else { "probe" };
+        let result = poll(escalate);
+        if !group_remains(group, operation, result, stopped(), &mut io::stderr())? {
+            return Ok(());
+        }
+        // Refuse to start the next build if the group still hasn't exited.
+        if now >= deadline + GRACE {
+            return Err("packed process group did not exit".into());
+        }
+        pause();
+    }
+}
+
+fn group_remains(
+    group: Pid,
+    operation: &str,
+    result: rustix::io::Result<()>,
+    stopping: bool,
+    diagnostics: &mut impl Write,
+) -> rustix::io::Result<bool> {
+    match group_operation(group, operation, result, diagnostics) {
+        // During cancellation, leave the interruption as the primary error.
+        Err(Errno::PERM) if stopping => Ok(false),
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn drain_observes_a_stop_between_polls() {
+        let stopping = Cell::new(false);
+        let mut results = [Ok(()), Err(Errno::PERM)].into_iter();
+        let result = finish_wait(
+            ExitStatus::from_raw(1 << 8),
+            || stopping.get(),
+            || {
+                drain(
+                    Pid::from_raw(101).unwrap(),
+                    Instant::now() + GRACE,
+                    |_| results.next().unwrap(),
+                    || stopping.get(),
+                    || assert!(!stopping.replace(true)),
+                )
+            },
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "packed tests interrupted");
+        assert!(stopping.get());
+        assert_eq!(results.next(), None);
+    }
+
+    #[test]
+    fn denied_signal_still_reaches_the_other_group() {
+        let first = Pid::from_raw(101).unwrap();
+        let second = Pid::from_raw(102).unwrap();
+        let groups = Groups {
+            active: vec![
+                (first, Escalation::Launcher),
+                (second, Escalation::Launcher),
+            ],
+            ..Groups::default()
         };
-        match result {
-            Err(Errno::SRCH) => return Ok(()),
-            Err(error) => return Err(error.into()),
-            // Refuse to start the next build if cleanup cannot be verified.
-            Ok(()) if now >= deadline + GRACE => {
-                return Err("packed process group did not exit".into());
-            }
-            Ok(()) => sleep(tick),
+        for (signal, name) in [(Signal::TERM, "TERM"), (Signal::KILL, "KILL")] {
+            let mut sent = Vec::new();
+            let mut diagnostics = Vec::new();
+            groups.signal_active(
+                signal,
+                |group, signal| {
+                    sent.push((group, signal));
+                    if group == first {
+                        Err(Errno::PERM)
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut diagnostics,
+            );
+            assert_eq!(sent, [(first, signal), (second, signal)]);
+            assert!(String::from_utf8(diagnostics).unwrap().contains(&format!(
+                "packed process group 101: {name}: {}",
+                Errno::PERM
+            )));
+        }
+    }
+
+    #[test]
+    fn denied_drain_during_stop_leaves_the_interruption_as_the_error() {
+        let group = Pid::from_raw(101).unwrap();
+        for operation in ["probe", "KILL"] {
+            let mut diagnostics = Vec::new();
+            assert_eq!(
+                group_remains(group, operation, Err(Errno::PERM), true, &mut diagnostics),
+                Ok(false)
+            );
+            assert!(String::from_utf8(diagnostics).unwrap().contains(operation));
+            assert_eq!(
+                group_remains(group, operation, Err(Errno::PERM), false, &mut io::sink()),
+                Err(Errno::PERM)
+            );
         }
     }
 }

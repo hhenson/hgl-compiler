@@ -154,6 +154,18 @@ export fn accepted(order: atomic<Order>) -> i64 => checked(order)
 - `accepted` expects `i64`, so a refusal raises its error and fails the
   node in that cycle ([ERR-5][errors]).
 
+An order update can carry an order or hold null. A quantity revision writes
+through the nullable field in a local copy. An update with no order fails
+with `value.null` ([GEN-20g][generics]).
+
+```hgl
+const fn revised(update: OrderUpdate, quantity: i64) -> OrderUpdate {
+    var amended = update
+    amended.order.quantity = quantity
+    return amended
+}
+```
+
 A connection of a result does not go where one of a plain value is expected
 ([ERR-15][errors]). Core's filters give a reader one side of it, with no
 `use` ([FILT-1][filters]):

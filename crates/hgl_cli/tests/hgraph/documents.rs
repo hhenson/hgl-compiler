@@ -59,6 +59,7 @@ sdk_tests! {
     the_rolling_average_example_runs_as_shown: "examples/rolling-average/README.md";
     the_positions_example_runs_as_shown: "examples/positions/README.md";
     the_order_validation_example_runs_as_shown: "examples/order-validation/README.md";
+    the_order_side_replay_example_runs_as_shown: "examples/order-side-replay/README.md";
     the_order_lifecycle_example_runs_as_shown: "examples/order-lifecycle/README.md";
     the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
     the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
@@ -67,6 +68,7 @@ sdk_tests! {
     the_payments_desk_example_runs_as_shown: "examples/payments-desk/README.md";
     the_weather_station_example_runs_as_shown: "examples/weather-station/README.md";
     the_message_frames_example_runs_as_shown: "examples/message-frames/README.md";
+    the_settlement_dates_example_runs_as_shown: "examples/settlement-dates/README.md";
     the_venue_link_example_runs_as_shown: "examples/venue-link/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
     the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";
@@ -88,9 +90,8 @@ sdk_tests! {
     the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
 }
 
-/// The tests `gate.txt` names that are compiled on Unix alone. The gate
-/// runs on Unix; elsewhere the listing does not have these.
-const UNIX_GATE_TESTS: &[&str] = &[
+/// The listed SDK cases that are compiled on Unix alone.
+const UNIX_SDK_TESTS: &[&str] = &[
     "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
     "build_reuse::named_tests_extend_partial_builds",
@@ -114,24 +115,27 @@ fn every_checked_document_has_an_ignored_test() {
     assert!(listed.status.success());
     let ignored = String::from_utf8_lossy(&listed.stdout);
     // An exact libtest filter with no match succeeds. Check the
-    // SDK gate's list here so a rename cannot silently narrow coverage.
+    // SDK lists here so a rename cannot silently narrow coverage.
     let gate = include_str!("gate.txt");
+    let integration = include_str!("integration.txt");
     assert!(!gate.is_empty());
-    for test in UNIX_GATE_TESTS {
+    assert!(!integration.is_empty());
+    let sdk_tests = || gate.lines().chain(integration.lines());
+    for test in UNIX_SDK_TESTS {
         assert!(
-            gate.lines().any(|line| line == *test),
-            "{test} is not gated"
+            sdk_tests().any(|line| line == *test),
+            "{test} is missing from the SDK lists"
         );
     }
-    for test in gate.lines() {
-        if !cfg!(unix) && UNIX_GATE_TESTS.contains(&test) {
+    for test in sdk_tests() {
+        if !cfg!(unix) && UNIX_SDK_TESTS.contains(&test) {
             continue;
         }
         assert!(
             ignored
                 .lines()
                 .any(|line| line.strip_suffix(": test") == Some(test)),
-            "missing SDK gate test {test}"
+            "missing ignored SDK test {test}"
         );
     }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);

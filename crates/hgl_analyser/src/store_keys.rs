@@ -21,8 +21,8 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
-use crate::hir::{Argument as CallArgument, Body, Callee, Expr, ExprKind, walk_statements};
-use crate::instance_set::CheckedInstance;
+use crate::hir::{Argument as CallArgument, Body, Callee, Expr, ExprKind};
+use crate::instance_set::{CheckedInstance, visit_anonymous_bodies, walk_body_calls};
 use crate::program::Program;
 use crate::type_facts::{mentions_any, type_has_instance_query};
 use crate::types::{Argument, Detail, Type};
@@ -51,7 +51,7 @@ impl KeyUses {
     /// payload of a generic type are read from the declaration, with what the
     /// instance gives its generic parameters. `paths` tells the calls that
     /// make the instance, a path for each call outside every instance that
-    /// leads to it.
+    /// leads to it. Returns whether the instance has any key uses.
     pub(crate) fn in_instance(
         &mut self,
         program: &Program,
@@ -59,7 +59,7 @@ impl KeyUses {
         (checked, declared_uses): (Option<&CheckedInstance>, bool),
         given: &[(Location, &Argument)],
         paths: &dyn Fn() -> Vec<Vec<MakingCall>>,
-    ) {
+    ) -> bool {
         let mut found = Vec::new();
         match checked {
             Some(instance) => instance.walk_calls_with_lines(&mut |expression| {
@@ -73,7 +73,7 @@ impl KeyUses {
             None => {}
         }
         if found.is_empty() {
-            return;
+            return false;
         }
         for made_by in paths() {
             self.0.extend(found.iter().map(|used| KeyUse {
@@ -83,6 +83,7 @@ impl KeyUses {
                 made_by: made_by.clone(),
             }));
         }
+        true
     }
 }
 
@@ -119,8 +120,9 @@ pub(crate) fn key_types(
                     .zip(&module.bind_bodies)
                     .filter_map(|(bind, body)| body.as_ref().map(|body| (Some(bind.owner), body))),
             );
+        // TIME-12 includes anonymous bodies in both statements and entry arguments.
         let mut read = |owner: Option<OwnerId>, body: &Body| {
-            walk_statements(&body.statements, &mut |expression| {
+            walk_body_calls(body, &mut |expression| {
                 uses.extend(key_use(program, owner, expression, &[]));
             });
         };
@@ -132,6 +134,13 @@ pub(crate) fn key_types(
             if !lines.lines.is_empty() {
                 read(declaration.owner, &lines.as_body());
             }
+        }
+        if let Some(run) = &module.run_body {
+            run.call.walk(&mut |value| {
+                visit_anonymous_bodies(value, &mut |expression| {
+                    uses.extend(key_use(program, None, expression, &[]));
+                });
+            });
         }
     }
     let position = |at: Location| (file_order.get(&at.file).copied(), at.span.start);

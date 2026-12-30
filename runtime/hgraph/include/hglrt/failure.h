@@ -124,10 +124,12 @@ class Failure : public hgraph::ExecutionFailure {
     std::source_location where_;
 };
 
-/// How many failures this thread, which runs one graph, has raised. A node
-/// that kept the number at its last evaluation tells by it that a pass may
-/// have ended before the node since (ERR-8).
+/// How many failures this thread has raised, including failures that were handled.
 [[nodiscard]] std::uint64_t failures_raised() noexcept;
+
+/// Failure count for detecting a potentially skipped evaluation (ERR-8).
+/// A failure contained by a capture is excluded once the boundary handles it.
+[[nodiscard]] std::uint64_t failures_interrupting_evaluation() noexcept;
 
 /// ERR-4, ERR-17: discard a locally handled raise without disturbing
 /// a failure already pending when the handled operation began.
@@ -207,11 +209,21 @@ T require_non_null(std::optional<T> held,
 }
 
 /// What the place `held` of a nullable holds, to be written where it is, as
-/// `data += piece` does (EXPR-3): a null raises `value.null` (ERR-12).
-template <class T>
-T& non_null_place(std::optional<T>& held, std::source_location where = std::source_location::current()) {
-    if (!held) {
+/// `data += piece` does (EXPR-3, GEN-20g): a null raises `value.null` (ERR-12).
+/// Both std::optional and recursive<T> provide mutable payload access.
+template <class Nullable>
+auto& non_null_place(Nullable& held, std::source_location where = std::source_location::current()) {
+    if (!held.has_value()) {
         fail(codes::null_read, "a null value was read", where);
+    }
+    return *held;
+}
+
+/// GEN-20g, ERR-12: mutable payload access in a fallible value function.
+template <class Nullable>
+auto& propagate_non_null_place(Nullable& held) {
+    if (!held.has_value()) {
+        throw return_error<error>{make_error("a null value was read", std::string{codes::null_read})};
     }
     return *held;
 }

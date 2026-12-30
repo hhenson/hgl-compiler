@@ -20,8 +20,8 @@ use super::pack_entries::{pack_operand, spread_operands};
 use super::pack_lengths::{keyed_by_name, only_bounded, pack_lengths};
 use super::typer::allowance;
 use super::{SourceUse, Typer};
-use crate::body::terms::{CoreName, Head, Operand};
-use crate::body::{Term, TokenSite};
+use crate::body::TokenSite;
+use crate::body::terms::Operand;
 use crate::declared::names_parameter;
 use crate::hir::{BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, PackKey, ValueCategory};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef};
@@ -29,17 +29,6 @@ use crate::program_tables::Given;
 use crate::selections::{Basis, Outcome};
 use crate::types::{CallArguments, Detail, Pack, Scalar, Signature, Type};
 use crate::values::fit::{is_integer_literal, whole};
-
-/// Whether `node` is a symbol with its operands, grouping aside.
-fn is_operation(node: &SourceUse) -> bool {
-    matches!(
-        node.term(),
-        Term::Apply {
-            head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
-            ..
-        }
-    )
-}
 
 impl Typer<'_> {
     /// A comparison with the key of a pass over a pack. In the condition
@@ -137,7 +126,7 @@ impl Typer<'_> {
     /// constant expression in each pass.
     fn selects_pass_branch(&self, node: &SourceUse) -> bool {
         let mut condition = node.clone();
-        while let Some(parent) = condition.parent().filter(is_operation) {
+        while let Some(parent) = condition.parent().filter(SourceUse::is_operation) {
             condition = parent;
         }
         let guards = condition
@@ -152,7 +141,7 @@ impl Typer<'_> {
     /// in an instance.
     fn constant_in_pass(&self, node: &SourceUse) -> bool {
         let node = node.ungrouped();
-        if Self::holds_pack_membership(&node) && is_operation(&node) {
+        if Self::holds_pack_membership(&node) && node.is_operation() {
             return [Operand::Left, Operand::Right, Operand::Sole]
                 .into_iter()
                 .filter_map(|slot| node.operand(slot))
