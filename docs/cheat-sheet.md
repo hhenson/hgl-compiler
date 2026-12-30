@@ -5,9 +5,8 @@ For somebody who has forgotten the spelling. The code is in [tested sources](che
 
 ## Native commands
 
-| Write | Get |
-| --- | --- |
-| `hgl run --optimise full` | Build and run at the highest optimisation level. See the [checked payments desk example](../examples/payments-desk/README.md). |
+Use `hgl run . --optimise full` to build and run at the highest optimisation
+level. See the [checked payments desk example](../examples/payments-desk/README.md).
 
 ## Which spelling
 

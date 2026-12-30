@@ -1597,13 +1597,14 @@ mod tests {
 
     #[test]
     fn optimisation_levels_and_debug_requirements() {
+        let target = Target::default().to_possible_value().unwrap();
         for name in ["build", "run", "test"] {
             let help = refusal(&["hgl", name, "--help"]).unwrap();
             assert!(help.contains("--optimise <LEVEL>"), "{help}");
             assert!(help.contains("none, normal, full"), "{help}");
             assert!(refusal(&["hgl", name, "--optimise", "fast"]).is_some());
 
-            let mut line = vec!["hgl", name, "--target", "hgraph"];
+            let mut line = vec!["hgl", name, "--target", target.get_name()];
             if name == "build" {
                 line.push("--debug");
             } else {
