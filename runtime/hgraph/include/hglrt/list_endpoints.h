@@ -715,11 +715,14 @@ void resized(const O& out, std::size_t size) {
     }
 }
 
-/// Record the position before descending into a composite write (END-5).
+/// Record the position before descending into a composite write (END-5), and
+/// before the first value of any other (CTRL-13.2).
 template <class O>
 auto written_position(const O& out, std::size_t index) {
     using C = typename list_schema<schema_of<O>>::element;
     if constexpr (has_parts<C>) {
+        writing_position(out.base(), index, PositionWrite::Supply);
+    } else if (!out.base().indexed_child_at(index).valid()) {
         writing_position(out.base(), index, PositionWrite::Supply);
     }
     return out[index];

@@ -285,12 +285,12 @@ void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgr
     const auto written = [copied](const hgraph::TSInputView& part) {
         return part.valid() && (copied == Copied::All || part.modified());
     };
-    switch (source.schema()->kind) {
-    case hgraph::TSTypeKind::TS:
-        if (!target.valid()) {
-            remember_vacant(target);
-        }
-        return;
+    const auto kind = source.schema()->kind;
+    // The parts of a struct, a tuple or a list answer for it (`held_before`).
+    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL && !target.valid()) {
+        remember_vacant(target);
+    }
+    switch (kind) {
     case hgraph::TSTypeKind::TSB:
     case hgraph::TSTypeKind::TSL: {
         if (target.schema()->is_unbounded_tsl()) {
@@ -336,6 +336,13 @@ namespace {
 
 using TargetLink = hgraph::detail::TSInputTargetLinkStorage;
 
+/// Whether `link` was given another producer in the cycle, or sampled its own.
+bool moved_in(const TargetLink& link, hgraph::DateTime now) {
+    return link.structural_transition_time() == now;
+}
+
+bool part_held_before(const hgraph::TSDataView& part, hgraph::DateTime now);
+
 /// CTRL-13.2: whether `shown`, the data a reader followed as the cycle `now`
 /// began, held a value then. What its producer did to it in the cycle does not
 /// count. A first value that no HGL writer recorded cannot be told from a held
@@ -344,12 +351,35 @@ bool held_before(const hgraph::TSDataView& shown, hgraph::DateTime now) {
     if (!shown.valid() || detail::ListGrowth::was_vacant(shown, now)) {
         return false;
     }
+    const auto* schema = shown.schema();
+    if (schema->is_unbounded_tsl()) {
+        // The writer noted it before its first write of the cycle.
+        if (const auto held = detail::ListGrowth::was_valid(shown, now)) {
+            return *held;
+        }
+    } else if (schema->kind == hgraph::TSTypeKind::TSB || schema->kind == hgraph::TSTypeKind::TSL) {
+        // END-7: each part says it, as a copy notes the first value of a part
+        // and not of what holds it.
+        const auto count = shown.indexed_child_count();
+        for (std::size_t index = 0; index < count; ++index) {
+            if (part_held_before(shown.indexed_child_at(index), now)) {
+                return true;
+            }
+        }
+        if (count != 0) {
+            return false;
+        }
+    }
     return holds_value(shown) || had_value(shown, now, false).value_or(true);
 }
 
-/// Whether `link` was given another producer in the cycle, or sampled its own.
-bool moved_in(const TargetLink& link, hgraph::DateTime now) {
-    return link.structural_transition_time() == now;
+/// `held_before` of a part of a source, which can follow a source of its own.
+bool part_held_before(const hgraph::TSDataView& part, hgraph::DateTime now) {
+    const auto* link = hgraph::detail::target_link_storage(part);
+    return held_before(link == nullptr        ? part.borrowed_ref()
+                       : moved_in(*link, now) ? link->previous_target_view()
+                                              : link->producer_view(),
+                       now);
 }
 
 /// What the reader held through `link`, which moved in the cycle, and whose
@@ -467,11 +497,7 @@ std::optional<detail::ListBefore> detail::list_before(const hgraph::TSInputView&
     for (std::size_t index = 0; index < result.size; ++index) {
         // A position cut off keeps its value to the cycle's end.
         const auto child = index < live ? before.indexed_child_at(index) : items.retained_at(index);
-        const auto* link = hgraph::detail::target_link_storage(child);
-        const auto shown = link == nullptr        ? child.borrowed_ref()
-                           : moved_in(*link, now) ? link->previous_target_view()
-                                                  : link->producer_view();
-        if (held_before(shown, now)) {
+        if (part_held_before(child, now)) {
             result.held.push_back(index);
         }
     }

@@ -749,15 +749,15 @@ struct ListBefore {
 /// nothing.
 [[nodiscard]] std::optional<ListBefore> list_before(const hgraph::TSInputView& list);
 
-/// Keeps, for the cycle, that `part` of the output of a struct or a tuple, which
-/// holds no value now and was not cleared in the cycle, held none before it. A
+/// Keeps, for the cycle, that `part` of the output of a struct, a tuple or a
+/// list, which holds no value now and was not cleared in the cycle, held none before it. A
 /// reader that moves asks it once the part is written (END-3, CTRL-13.2).
 void remember_vacant(const hgraph::TSOutputView& part);
 
 /// Which parts of its source a copy writes.
 enum class Copied { Changed, All };
 
-/// [`remember_vacant`] of each scalar that a copy of `source` to `target`, an
+/// [`remember_vacant`] of each part with none of its own that a copy of `source` to `target`, an
 /// output with storage of its own, is about to write. hgraph writes it, with no
 /// view of a part that the library makes.
 void remember_vacant_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Copied copied);
