@@ -611,6 +611,105 @@ test ordinary {
     }
 }
 
+/// FN-17, GEN-2, TYPE-8, OPS-2 (#4467): the callback alone constructs
+/// the inferred leaf. Until boxes can retain its equality, refuse the
+/// conversion instead of running the assertion with memberwise equality.
+#[test]
+fn boxing_checks_the_leaf_in_a_callback() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Shape {}
+struct Envelope<T>: Shape { item: T }
+const fn apply(f: const fn() -> Shape) -> Shape => f()
+const fn wrap(x: Shape) -> any => x
+
+test callback_leaf {
+    let a = wrap(apply(fn() => Envelope(item: Grade(rank: 1))))
+    let b = wrap(apply(fn() => Envelope(item: Grade(rank: 2))))
+    assert a == b
+}
+test nested_callback {
+    let a = wrap(apply(fn() => (fn() -> Shape => Envelope(item: Grade(rank: 3)))()))
+    assert a == a
+}
+test plain_callback {
+    let a = wrap(apply(fn() => Envelope(item: 1)))
+    assert a == a
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("plain_callback"), None);
+    for test in ["callback_leaf", "nested_callback"] {
+        assert!(
+            emitted.blocked(test).is_some_and(|message| {
+                message.contains("boxing `Shape` into `any` with declared equality for `Grade`")
+            }),
+            "{test} {:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// UNIT-8, TYPE-4, FN-20, GEN-2, TYPE-8 (#4467): the applied default
+/// or guard is the only place that constructs the concrete descendant.
+/// A sibling test reaches the same box without that constructor.
+#[test]
+fn boxing_checks_specialized_defaults_and_expect_conditions() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+abstract struct Shape {}
+struct Plain: Shape { n: i64 }
+struct Envelope<T>: Shape { item: T? }
+struct Holder<T> { value: Shape = Envelope<T>() }
+const fn choose<T>(value: Shape = Envelope<T>()) -> Shape => value
+const fn wrap(x: Shape) -> any => x
+const fn accepted(x: Shape) -> bool {
+    let a = wrap(x)
+    return a == a
+}
+const fn guarded<T>(x: T) -> bool
+    expect accepted(Envelope<T>(item: x)) raises "numeric.out_of_range"
+=> true
+test parameter_default {
+    assert accepted(choose<Grade>())
+}
+test field_default {
+    assert accepted(Holder<Grade>().value)
+}
+test guard {
+    assert guarded(Grade(rank: 1))
+}
+test supplied {
+    assert accepted(choose<Grade>(Plain(n: 1)))
+    assert accepted(Holder<Grade>(value: Plain(n: 2)).value)
+    assert guarded(3)
+}
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("supplied"), None);
+    for test in ["parameter_default", "field_default", "guard"] {
+        assert!(
+            emitted.blocked(test).is_some_and(|message| {
+                message.contains("boxing `Shape` into `any` with declared equality for `Grade`")
+            }),
+            "{test} {:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// GEN-2, TST-1, TYPE-8: the test-specific instance calls the exact
 /// candidate. The ordinary definition alone reaches a box.
 #[test]

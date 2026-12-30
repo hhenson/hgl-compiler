@@ -92,6 +92,18 @@ impl Emitter<'_> {
         let Some(field_types) = program.field_types(&value.ty) else {
             return self.missing_reason(value.at, &reasons::STRUCT_CONSTRUCTION);
         };
+        // FN-17, FN-20, UNIT-8, TYPE-4: a callback, guard or applied
+        // default can construct a leaf absent from the enclosing body.
+        // Keep it with the piece that actually evaluates the constructor.
+        if !read.parents.is_empty()
+            && !read.generics.is_empty()
+            && let Some(key) = value.ty.identity()
+        {
+            self.piece
+                .constructed_leaves
+                .entry(key)
+                .or_insert_with(|| value.ty.clone());
+        }
         let one_field = read.members.len() == 1;
         let mut given = Vec::new();
         for argument in arguments {

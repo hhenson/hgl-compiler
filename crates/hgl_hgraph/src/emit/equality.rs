@@ -109,6 +109,7 @@ impl Emitter<'_> {
             module: self.module,
             test: self.test,
             reached: None,
+            constructed: &[],
         };
         if let Some(reason) = self.equality.box_refusal(ty, view) {
             self.report_unsupported(at, reason);
@@ -133,6 +134,8 @@ pub(crate) struct View<'a> {
     pub(crate) test: Option<usize>,
     /// Definitions selected by this entry, known during assembly.
     pub(crate) reached: Option<&'a BTreeSet<Used>>,
+    /// Concrete constructors in the root and its selected definitions.
+    pub(crate) constructed: &'a [&'a Type],
 }
 
 /// GEN-2, TST-1, UNIT-14: even a public generic leaf can have an
@@ -188,13 +191,19 @@ impl<'a> Boxes<'a> {
     }
 
     /// GEN-8: only boxes that reached an abstract parent during emission
-    /// can depend on leaves discovered in specialized bodies. That walk
-    /// initializes the index for the whole lowered program.
-    pub(crate) fn has_instance_leaves(&self) -> bool {
+    /// can depend on leaves introduced by a selected definition. That
+    /// walk initializes the index for the whole lowered program.
+    pub(crate) fn needs_root_check(&self, written: &[super::Written]) -> bool {
         self.applications.get().is_some_and(|applications| {
             applications
                 .keys()
                 .any(|origin| matches!(origin, Origin::Instance(_)))
+                || written.iter().any(|unit| {
+                    unit.declarations
+                        .iter()
+                        .chain(unit.instances.iter().map(|(_, _, piece)| piece))
+                        .any(|piece| !piece.constructed_leaves.is_empty())
+                })
         })
     }
 
@@ -283,6 +292,7 @@ impl<'a> Boxes<'a> {
             .iter()
             .filter(|(origin, _)| origin.visible(view))
             .flat_map(|(_, types)| types.values())
+            .chain(view.constructed.iter().copied())
         {
             if let Type::Named {
                 module,
