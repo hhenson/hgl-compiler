@@ -20,21 +20,41 @@
 namespace hglrt::keyed_detail {
 namespace {
 
+/// Give the empty `target` the samples that `source` held before this cycle's
+/// arrival, with no tick, after the one that left in the cycle if `departed`.
+void restore_prior(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source, bool departed) {
+    const auto data = source.data_view();
+    const auto now = target.evaluation_time();
+    hgraph::ListBuilder values{target.as_window().data_view().layout().element_binding};
+    std::vector<hgraph::DateTime> times;
+    if (departed) {
+        values.push_back(data.removed_value(now));
+        times.push_back(*data.removed_value_times(now).begin());
+    }
+    const std::size_t arrived = detail::window_has_arrival(source) ? 1 : 0;
+    for (std::size_t i = 0; i + arrived < source.size(); ++i) {
+        values.push_back(source.at(i));
+        times.push_back(source.time_at(i));
+    }
+    if (!times.empty()) {
+        restore_history(target, values.build(), std::move(times));
+    }
+}
+
+/// END-9: whether a value left `source` in the cycle, by displacement or by age,
+/// for a reader that follows it. A sample has no departure (CTRL-2, TYPE-11),
+/// and what a clear discarded is not brought back (END-4).
+bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
+    const auto data = source.data_view();
+    return !detail::window_sampled(source) && !data.cleared(now) && data.has_removed_value(now);
+}
+
 /// A returning child can still hold earlier samples. Import that history
 /// quietly into the fresh slot before publishing the one arrival. Replaying
 /// the source delta alone would assume the dictionary still had its history.
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
-    const auto output = target.as_window();
-    if (source.size() > 1) {
-        hgraph::ListBuilder values{output.data_view().layout().element_binding};
-        std::vector<hgraph::DateTime> times;
-        for (std::size_t i = 0; i + 1 < source.size(); ++i) {
-            values.push_back(source.at(i));
-            times.push_back(source.time_at(i));
-        }
-        restore_history(target, values.build(), std::move(times));
-    }
-    output.begin_mutation(target.evaluation_time()).push(source.delta_value());
+    restore_prior(target, source, false);
+    target.as_window().begin_mutation(target.evaluation_time()).push(source.delta_value());
 }
 
 /// The storage that `target` writes. A child's result can be a link to its
@@ -498,6 +518,13 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
     const auto now = target.evaluation_time();
     if (schema->kind == hgraph::TSTypeKind::TSW) {
         const auto window = source.as_window();
+        if (window.modified() && has_departure(window, now)) {
+            // END-9: the fresh slot has to hold what leaves, or neither the
+            // arrival nor the expiry takes anything out of it.
+            restore_prior(target, window, true);
+            hgraph::forward_delta(target, source);
+            return;
+        }
         if (window.modified() && detail::window_has_arrival(window)) {
             publish_arrival(target, window);
             return;
@@ -688,14 +715,20 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
     };
     // SET-1: a child's struct, tuple or list can have a dictionary in it whose
     // keys changed with no tick. Its writer told the map of that.
-    const bool part_keys = !is_dictionary(target.schema()->element_ts()) && holds_dictionary(*target.schema()->element_ts());
+    const auto* element = target.schema()->element_ts();
+    const bool dictionary_rows = is_dictionary(element);
+    const bool part_keys = !dictionary_rows && holds_dictionary(*element);
+    bool scan_rows = silent_rows;
     const auto forward_part_keys = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
         if (part_keys && result.contains(key)) {
             forward_silent_keys(result.at(key), child);
         }
     };
     if (data.structural_delta_current(now)) {
-        lost = lost || data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
+        const bool left = data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
+        lost = lost || left;
+        scan_rows = scan_rows || part_keys || left ||
+                    data.next_membership_added_slot() != hgraph::TS_DATA_NO_CHILD_ID;
         // MAP-7, SET-1: a key enters as its child starts and leaves as it stops.
         forward_keys(target, children);
         // END-4, END-5, END-9: a child can clear its window without
@@ -706,6 +739,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             if (data.slot_live(slot)) {
                 const auto child = input.at_slot(slot);
                 if (!child.valid()) {
+                    scan_rows = scan_rows || dictionary_rows;
                     withdraw(data.key_at_slot(slot), child);
                 }
             }
@@ -721,6 +755,7 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
             const auto key = data.key_at_slot(slot);
             const auto source = input.at_slot(slot);
             if (!source.valid()) {
+                scan_rows = scan_rows || dictionary_rows;
                 withdraw(key, source);
                 forward_part_keys(key, source);
                 continue;
@@ -738,10 +773,15 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
                 publish_map_entry(entry, source);
             }
             forward_part_keys(key, source);
+            if (dictionary_rows && !scan_rows) {
+                silent_rows = forward_silent_row(entry, source, Keys::Changed) || silent_rows;
+            }
         }
     }
-    // Look for rows without a value only while there may be one.
-    if (silent_rows || data.structural_delta_current(now)) {
+    // Value writes also open a structural delta. On a value-only update,
+    // visit the modified rows above; rescan after membership or validity
+    // changes, or while a previously silent row can change keys off-delta.
+    if (scan_rows) {
         silent_rows = forward_silent_rows(target, children);
     }
     if (result.empty()) {

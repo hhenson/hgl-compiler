@@ -170,11 +170,19 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
-            K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => format!(
-                "::{}::any::box_nullable({})",
-                runtime::NAMESPACE,
-                self.code_value(scope, of)
-            ),
+            K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
+                // GEN-8, TYPE-8: a specialized null has the parameter's
+                // nullable type. Template deduction cannot recover it
+                // from std::nullopt alone.
+                let mut operand = self.code_value(scope, of);
+                if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
+                    let Some(ty) = self.written_type(&of.ty, of.at) else {
+                        return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                    };
+                    operand = format!("{ty}{{{operand}}}");
+                }
+                format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
+            }
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
                 self.code_value(scope, of)

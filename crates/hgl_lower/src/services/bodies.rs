@@ -444,15 +444,13 @@ pub struct Sites {
     pub clients: Vec<Client>,
     /// The graphs it composes, in order.
     ///
-    /// A call of a mesh or a dispatch is among them with its default block, as
-    /// admission does not follow the choice yet (#3902). [`Sites::asks`] and
-    /// `Sites::dispatched` have what is chosen from.
+    /// Meshes and dispatches are reached through their program-specific choices.
     pub calls: Vec<GraphCall>,
     /// Its asks of meshes, in the order composed.
     pub asks: Vec<AskSite>,
     /// Of each of its calls of a dispatch, what each program chooses from
     /// (GEN-39c).
-    pub(crate) dispatched: Vec<Vec<Chosen>>,
+    pub(crate) dispatched: Vec<(Location, Id, Vec<Chosen>)>,
     /// True where a graph that it calls has no instance, whatever that one may
     /// call. [`Sites::unmade`] has those that may call a service.
     pub(crate) calls_unmade: bool,
@@ -468,7 +466,7 @@ pub struct Sites {
     /// run that reaches one is not admitted.
     pub unmade: Vec<Unmade>,
     /// True where one of [`Sites::unread`] or [`Sites::unmade`] stands in it
-    /// at any depth.
+    /// at any depth, or a choice needs the run's view.
     pub(super) reaches_unknown: bool,
     /// The channel calls of an adaptor's body.
     pub channels: Vec<ChannelCall>,
@@ -479,15 +477,18 @@ pub struct Sites {
 }
 
 impl Sites {
-    /// True where no call of an interface stands in it at any depth.
+    /// True where no interface or run-specific choice needs admission.
     pub(super) fn reaches_nothing(&self) -> bool {
         self.reaches.is_empty() && !self.reaches_unknown
     }
 
-    /// True where a call written in it may name an instance that is not
-    /// known.
+    /// True where a call needs the run's choice of implementations or
+    /// names an instance that is not known.
     fn calls_unknown(&self) -> bool {
-        !self.unread.is_empty() || !self.unmade.is_empty()
+        !self.unread.is_empty()
+            || !self.unmade.is_empty()
+            || !self.asks.is_empty()
+            || !self.dispatched.is_empty()
     }
 
     /// True where an adaptor's body reads `member` of `interface`.
@@ -1001,7 +1002,11 @@ impl<'a, 't> Walk<'a, 't> {
         if self.interface(callee, arguments, at, Received::Each) {
             return true;
         }
-        let asked = self.chosen(callee, arguments, at);
+        // GEN-39c, GEN-40: admission must inspect the selected bodies.
+        // The public declaration's block may have been replaced.
+        if self.chosen(callee, arguments, at) {
+            return true;
+        }
         let Some(body) = self.bodies.called(callee, arguments) else {
             let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
             self.sites.calls_unmade |= unmade.is_some();
@@ -1011,7 +1016,7 @@ impl<'a, 't> Walk<'a, 't> {
             {
                 self.sites.unmade.push(unmade);
             }
-            return asked;
+            return false;
         };
         let call = GraphCall {
             at,
@@ -1027,7 +1032,7 @@ impl<'a, 't> Walk<'a, 't> {
     }
 
     /// Records what a call of a mesh or a dispatch chooses from (GEN-39c,
-    /// GEN-40). True for an ask of a mesh.
+    /// GEN-40). True for either kind of call.
     fn chosen(&mut self, callee: &Callee, arguments: &[Argument], at: Location) -> bool {
         let program = self.bodies.program;
         let Some(mesh) = callee.declaration() else {
@@ -1040,8 +1045,8 @@ impl<'a, 't> Walk<'a, 't> {
         }
         let chosen = self.bodies.made.chosen(program, callee, arguments);
         if kind != DeclarationKind::Mesh {
-            self.sites.dispatched.push(chosen);
-            return false;
+            self.sites.dispatched.push((at, mesh, chosen));
+            return true;
         }
         // MESH-9: a mesh given as a function has its path with it.
         let given = callee
