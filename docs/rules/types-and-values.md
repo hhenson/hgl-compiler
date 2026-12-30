@@ -246,6 +246,8 @@ analyser: partial
   a value function computes keeps its contained type through parameters,
   `let`s and results. A choice of boxes with different contained types that
   waits for an instance has no known comparison (GEN-8).
+  An arm that always fails contributes no contained type. Only an instance
+  that selects it reports the failure (CTRL-10, GEN-7l, ERR-9).
   List and tuple entries retain their boxes across projection. Dictionary
   lookups keep the fitted key, including its boxed type (EXPR-7).
   Generic constant arguments include the contained type in instance

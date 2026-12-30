@@ -372,6 +372,29 @@ fn a_choice_of_boxes_compares_only_where_both_hold_one_type() {
     assert_eq!(case("2.0"), ["30 generic.argument_constant"]);
 }
 
+/// CTRL-10, GEN-7l, ERR-9: a failed arm contributes no payload type
+/// and reports its failure only in an instance that selects it.
+#[test]
+fn boxed_comparisons_defer_failure_in_either_arm() {
+    let shared = format!(
+        "{COMPUTED_BOXES}\
+         const fn take<const X: bool>() -> bool => X\n\
+         const fn compare_first<const N: i64>() -> bool => take<same(if N > 0 {{ 1 }} else {{ 4 // 0 }}, 1)>()\n\
+         const fn compare_second<const N: i64>() -> bool => take<same(if N > 0 {{ 4 // 0 }} else {{ 1 }}, 1)>()\n"
+    );
+    expect(
+        &format!("{shared}const fn good() -> bool => compare_first<1>() && compare_second<0>()\n"),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn bad_first() -> bool => compare_first<0>()\n\
+             const fn bad_second() -> bool => compare_second<1>()\n"
+        ),
+        &["31 constant.failure", "32 constant.failure"],
+    );
+}
+
 /// TYPE-8, GEN-8: a choice can still swap two typed nulls. A list
 /// preserves both payload types and a parameter names one box.
 #[test]

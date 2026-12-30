@@ -365,15 +365,16 @@ impl Typed {
         ) || self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
     }
 
-    /// GEN-8: a choice still waiting for its guard has a known box
-    /// type only when both arms hold the same payload type.
+    /// GEN-8, CTRL-10: only arms that can return a box contribute a
+    /// payload type. Keep failed arms in the choice for GEN-7l.
     fn unresolved_box_choice(&self) -> bool {
         fn payload(value: &ConstantValue) -> Option<&Type> {
             match value {
                 ConstantValue::Boxed(ty, _, false) => Some(ty),
                 ConstantValue::Choice(parts) => {
-                    let ty = payload(&parts[1])?;
-                    (payload(&parts[2])? == ty).then_some(ty)
+                    let mut arms = parts[1..].iter().filter(|arm| !computed::is_failure(arm));
+                    let ty = payload(arms.next()?)?;
+                    arms.all(|arm| payload(arm) == Some(ty)).then_some(ty)
                 }
                 _ => None,
             }

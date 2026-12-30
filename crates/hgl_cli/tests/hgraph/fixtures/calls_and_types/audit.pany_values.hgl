@@ -296,6 +296,15 @@ const fn get_flag<const B: bool>() -> bool => B
 const WHOLE_I: any = ABSENT_NUMBER
 const WHOLE_S: any = ABSENT_TEXT
 
+# CTRL-10, GEN-7l: the unselected failure leaves the comparison intact.
+const fn compare_first<const N: i64>() -> bool => get_flag<eq_any(if N > 0 { 1 } else { 4 // 0 }, 1)>()
+const fn compare_second<const N: i64>() -> bool => get_flag<eq_any(if N > 0 { 4 // 0 } else { 1 }, 1)>()
+
+test boxed_choice_comparisons {
+    assert compare_first<1>()
+    assert compare_second<0>()
+}
+
 # GEN-8, ERR-12: forwarding through any requires a read even when
 # the same source is also compared as any? in this program.
 const fn forward_box<const X: any>() -> bool => get_flag<(X == 1)>()

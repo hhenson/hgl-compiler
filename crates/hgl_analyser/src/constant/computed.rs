@@ -325,9 +325,7 @@ enum End {
 /// does fail is held as [`failing`], which waits for nothing.
 fn may_fail(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Entry(of, _, _) if matches!(&**of, ConstantValue::List(of) if of.is_empty()) => {
-            true
-        }
+        _ if is_failure(value) => true,
         ConstantValue::Binary(operator, left, right) => {
             !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
         }
@@ -460,6 +458,12 @@ fn failing() -> ConstantValue {
         Box::new(ConstantValue::Int(0)),
         Default::default(),
     )
+}
+
+/// The failure kept by [`failing`] has no value for any instance.
+pub(super) fn is_failure(value: &ConstantValue) -> bool {
+    matches!(value, ConstantValue::Entry(of, _, _)
+        if matches!(&**of, ConstantValue::List(items) if items.is_empty()))
 }
 
 /// What a statement that ends so owes, its own value dropped: `true`, or an
