@@ -23,7 +23,7 @@ function compares two values of any struct field by field.
 - `magnitude` dispatches on a whole `Reading`. A `Count` has its own
   candidate. A `Temperature` takes the candidate for its parent
   `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of
-  the reading it contains ([GEN-39][generics]). Executing a dispatch is still pending.
+  the reading it contains, which may be scaled itself ([GEN-39][generics]).
 - `heading` is a mesh whose result depends on the type of its key. A `str`
   has its own implementation, and the block takes every other type
   ([MESH-1][meshes], [GEN-40][generics]). Executing a mesh is still pending.
@@ -138,6 +138,20 @@ adaptor reads it immediately ([MESH-3][meshes], [MESH-8][meshes]).
 ```hgl
 feed cover_title() -> result<str, error>
 adaptor cover serves cover_title { cover_title = book_heading("Trades") }
+```
+
+`magnitude` is a dispatch, so the kind of each reading that comes chooses
+its implementation. The one for `Scaled` calls `magnitude` again on the
+reading inside. The compiler accepts that because the call is on a part of
+the value, which always ends ([GEN-39][generics]):
+
+```hgl
+test a_scaled_reading_takes_every_factor {
+    let count = Count(unit: "lots", value: 3)
+    let dozens = Scaled(unit: "lots", factor: 12.0, source_reading: count)
+    let gross = Scaled(unit: "lots", factor: 12.0, source_reading: dozens)
+    assert eval reading_size(sample: [count, gross]) == [3.0, 432.0]
+}
 ```
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):

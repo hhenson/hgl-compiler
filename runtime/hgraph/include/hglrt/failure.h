@@ -120,6 +120,9 @@ inline constexpr std::string_view store_key_type = "store.key_type";
 inline constexpr std::string_view store_reserved_key = "store.reserved_key";
 /// Graph calls wired one inside another past the bound (FN-3, `composing.h`).
 inline constexpr std::string_view graph_depth_limit = "graph.depth_limit";
+/// The layouts of one call into a round of a dispatch past the bound (GEN-39g.6,
+/// `rounds.h`).
+inline constexpr std::string_view graph_instance_limit = "graph.instance_limit";
 /// A result outside its type's range (NUM-2, OPS-10), and text repeated a
 /// count below zero (OPS-1).
 inline constexpr std::string_view out_of_range = "numeric.out_of_range";

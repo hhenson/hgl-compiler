@@ -307,7 +307,7 @@ fn entry() -> i64 => opened(off(), one(), box(), box(), null)
             vec!["first"],
         ),
         (
-            "graph-depth",
+            "wiring-failure-graph-depth",
             around("return under_if(n)", prints),
             "graph.depth_limit",
             vec!["first"],

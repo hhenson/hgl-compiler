@@ -1145,3 +1145,34 @@ test priced {
         ],
     );
 }
+
+/// GEN-39g, SVC-11: a layout of a round has no endpoint of the graph around,
+/// so a client in one is reported at the call (#4513). The same dispatch on no
+/// round holds its client.
+#[test]
+fn a_client_on_a_round_is_reported() {
+    let emitted = emit(
+        r#"
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+fn charged(what: atomic<Instrument>) -> i64 => fee(what)
+test simple {
+    bind market::steady{level: 7}
+    assert eval charged([Share(id: "a")]) == [7]
+}
+test parts {
+    struct Lent : Instrument { on: atomic<Instrument?> = null }
+    impl fn fee(what: atomic<Lent>) -> i64 => fee(not_null(what.on))
+    bind market::steady{level: 7}
+    assert eval charged([Lent(id: "b", on: Share(id: "a"))]) == [7]
+}
+"#,
+    );
+    assert_eq!(emitted.blocked("simple"), None, "{:?}", emitted.reported);
+    let reason = emitted.blocked("parts").expect("a refusal");
+    assert!(
+        reason.contains("a service reached from a dispatch on a round"),
+        "{reason}"
+    );
+}

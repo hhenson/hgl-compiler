@@ -474,11 +474,21 @@ bool detail::pending_removal(const hgraph::TSOutputView& child) {
 
 void detail::writing_position(const hgraph::TSOutputView& list, std::size_t index, PositionWrite action) {
     const auto kind = list.schema()->element_ts()->kind;
-    if (!ListGrowth::tracks_positions(kind)) {
-        return;
-    }
     const auto storage = hgraph::resolve_forwarding_source(list.borrowed_ref());
     if (!storage.bound() || storage.forwarding()) {
+        return;
+    }
+    // CTRL-13.2: a reader that leaves the list in this cycle never held what is
+    // written to a position with no value, unless the position lost one earlier
+    // in the cycle. `list_before` leaves out what the list grew by.
+    const auto& data = storage.data_view();
+    if (!list.schema()->is_unbounded_tsl() ||
+        index < data.as_list().previous_size(storage.evaluation_time())) {
+        if (const auto part = storage.indexed_child_at(index); !holds_value(part) && !lost_value(part)) {
+            remember_vacant(part);
+        }
+    }
+    if (!ListGrowth::tracks_positions(kind)) {
         return;
     }
     remember_position(storage, index);
