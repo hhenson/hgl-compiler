@@ -961,8 +961,9 @@ fn struct_fault(
         {
             return Some(fault);
         }
-        // TYPE-4, GEN-10d: a field that its struct leaves open is held in each
-        // parent that has its type, as these arguments apply it.
+        // TYPE-4, GEN-10d: a field that its struct leaves open, or has from
+        // another parent, is held in each parent that has its type, as these
+        // arguments apply it.
         let deferred = program.deferred_members(&binding, member);
         deferred.iter().find_map(|deferred| {
             let fault = member_fault(program, &deferred.applied()?, deferred.member, at, seen)?;

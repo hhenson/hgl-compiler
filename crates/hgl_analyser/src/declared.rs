@@ -48,6 +48,7 @@ pub(crate) use crate::substitution::{
     substitute_storage, substitute_storage_members, substitute_with_members, substitute_with_packs,
     substitute_within, weight, with_inner_expansions,
 };
+use crate::type_facts::mentions_any;
 pub(crate) use crate::type_facts::{mentions, names_one_of, names_parameter};
 
 /// A declaration, by the position of its module in `Program::modules`
@@ -733,24 +734,18 @@ impl<'a> MemberBinding<'a> {
     }
 }
 
-/// How many applications of parents [`Program::deferred_members`] follows at
-/// most: paths that share a parent can each apply it otherwise.
-const PATHS: usize = 256;
-
-/// A parent that has a field its child leaves open, as one path of
-/// inheritance applies it ([`Program::deferred_members`]).
-pub(crate) struct DeferredMember<'p> {
+/// A field as one path of inheritance gives it, that the struct below does
+/// not have so ([`Program::deferred_members`]).
+pub(crate) struct DeferredMember<'a> {
     /// The parent with the arguments of the child's application.
     applied: Type,
     /// The parent as the child's declaration applies it.
     declared: Type,
-    parent: &'p StructType,
+    parent: &'a StructType,
     /// The member as the parent has it.
-    pub(crate) member: &'p Member,
-    /// True where the struct below does not say what this parent gives it.
+    pub(crate) member: &'a Member,
+    /// [`ParentWith::open`].
     open: bool,
-    /// The parents on the way, this one included.
-    line: Vec<Id>,
 }
 
 impl DeferredMember<'_> {
@@ -776,49 +771,103 @@ fn binding_in<'a>(read: &'a StructType, application: &'a Type) -> Option<MemberB
     MemberBinding::of(read, arguments, widths.as_deref())
 }
 
-/// The parents of the struct `read` that have its `member`, in order, without
-/// those in `line`: a struct that inherits from itself has been reported
-/// (TYPE-6). `place` gives a parent `read` writes as [`DeferredMember::applied`]
-/// and as [`DeferredMember::declared`].
-fn parents_with<'p>(
-    program: &'p Program,
-    (read, member): (&StructType, &Member),
-    place: &dyn Fn(&Type) -> [Type; 2],
-    line: &[Id],
-) -> Vec<DeferredMember<'p>> {
-    let step = |parent: &Type| {
+/// A parent of a struct that has a field of one name with it.
+struct ParentWith<'a> {
+    id: Id,
+    /// The parent as the struct writes it.
+    application: &'a Type,
+    parent: &'a StructType,
+    /// The field as the parent has it.
+    member: &'a Member,
+    /// True where the struct's own field does not say what this parent gives
+    /// it: the struct leaves it unknown, or has it from another parent
+    /// ([`Structs::members`]) or from its own body.
+    open: bool,
+}
+
+impl<'a> ParentWith<'a> {
+    fn placed(self, applied: Type, declared: Type) -> DeferredMember<'a> {
+        DeferredMember {
+            applied,
+            declared,
+            parent: self.parent,
+            member: self.member,
+            open: self.open,
+        }
+    }
+}
+
+/// The parents of the struct `read` that have a field of the name of its
+/// `member`, in order.
+fn parents_with<'a>(
+    program: &'a Program,
+    read: &'a StructType,
+    member: &Member,
+) -> Vec<ParentWith<'a>> {
+    let with = |application: &'a Type| {
         let Type::Named {
             module,
             declaration,
             ..
-        } = parent
+        } = application
         else {
             return None;
         };
-        let id = (*module, *declaration);
-        let Some(Detail::Struct(above)) = program.modules[id.0].details.get(id.1) else {
+        let Some(Detail::Struct(parent)) = program.modules[*module].details.get(*declaration)
+        else {
             return None;
         };
-        if line.contains(&id) {
-            return None;
-        }
-        let same = |each: &&Member| each.at == member.at && each.name == member.name;
-        let held = above.members.iter().find(same)?;
-        // As [`Structs::in_place`] tells it.
-        let open = holds_unknown(&member.ty)
-            || binding_in(above, parent)
-                .is_none_or(|binding| binding.leaves_open(program, &held.ty));
-        let [applied, declared] = place(parent);
-        Some(DeferredMember {
-            applied,
-            declared,
-            parent: above,
+        let held = (parent.members.iter()).find(|each| each.name == member.name)?;
+        Some(ParentWith {
+            id: (*module, *declaration),
+            application,
+            parent,
             member: held,
-            open,
-            line: line.iter().copied().chain([id]).collect(),
+            open: false,
         })
     };
-    read.parents.iter().filter_map(step).collect()
+    let mut found: Vec<ParentWith<'a>> = read.parents.iter().filter_map(with).collect();
+    // A struct has the field of the last of them.
+    let count = found.len();
+    for (index, above) in found.iter_mut().enumerate() {
+        above.open = index + 1 < count
+            || above.member.at != member.at
+            || holds_unknown(&member.ty)
+            || binding_in(above.parent, above.application)
+                .is_none_or(|binding| binding.leaves_open(program, &above.member.ty));
+    }
+    found
+}
+
+/// The first parent of the struct `read` that has its `member` itself, and not
+/// another field of that name.
+fn first_with<'a>(
+    program: &'a Program,
+    read: &'a StructType,
+    member: &Member,
+) -> Option<ParentWith<'a>> {
+    (parents_with(program, read, member).into_iter()).find(|above| above.member.at == member.at)
+}
+
+/// True where a parent above the struct `read` gives its `member` a type that
+/// arguments can tell and the struct below that parent does not have. Each
+/// struct is looked at once, as it is declared, so this is in step with
+/// the number of parents.
+fn open_above<'a>(program: &'a Program, read: &'a StructType, member: &'a Member) -> bool {
+    let mut passed: HashSet<Id> = HashSet::new();
+    let mut to_do = vec![(read, member)];
+    while let Some((read, member)) = to_do.pop() {
+        for above in parents_with(program, read, member) {
+            let ty = &above.member.ty;
+            if above.open && (holds_unknown(ty) || mentions_any(ty)) {
+                return true;
+            }
+            if passed.insert(above.id) {
+                to_do.push((above.parent, above.member));
+            }
+        }
+    }
+    false
 }
 
 /// The type pack that `ty`, one of a struct's arguments, spreads, held as the
@@ -1135,40 +1184,78 @@ impl Program {
     }
 
     /// TYPE-4, GEN-10d: the type of an inherited `member` that its struct leaves
-    /// unknown ([`Program::deferred_members`]), with the arguments of `binding`.
+    /// unknown, as the first parent that has its type gives it with the arguments
+    /// of `binding`.
     /// `None` where they do not tell it either.
     pub(crate) fn inherited_type(
         &self,
         binding: &MemberBinding<'_>,
         member: &Member,
     ) -> Option<Type> {
-        let deferred = self.deferred_members(binding, member);
-        let deferred = deferred.first()?;
-        let applied = deferred.applied()?;
-        let ty = &deferred.member.ty;
-        (!applied.leaves_open(self, ty)).then(|| self.specialize_member(&applied, ty))
+        let mut above = first_with(self, binding.read, member)?;
+        let mut applied = self.specialize_member(binding, above.application);
+        // A struct that inherits from itself has been reported (TYPE-6).
+        let mut passed: HashSet<Id> = HashSet::new();
+        while passed.insert(above.id) {
+            let (next, parent) = {
+                let given = binding_in(above.parent, &applied)?;
+                let ty = &above.member.ty;
+                if !holds_unknown(ty) {
+                    return (!given.leaves_open(self, ty))
+                        .then(|| self.specialize_member(&given, ty));
+                }
+                let next = first_with(self, above.parent, above.member)?;
+                let parent = self.specialize_member(&given, next.application);
+                (next, parent)
+            };
+            above = next;
+            applied = parent;
+        }
+        None
     }
 
-    /// TYPE-4, GEN-10d: where a `member` of the struct that `binding` applies
-    /// comes from that the struct leaves open, as where a pack is passed on
-    /// over a fixed parameter of a parent ([`Structs::in_place`]): each parent
-    /// that has its type, in the order of the parents. Two paths to one
-    /// field can apply its struct to other arguments, and each is given. A
-    /// parent whose field the struct below it tells is not.
-    pub(crate) fn deferred_members<'p>(
-        &'p self,
-        binding: &MemberBinding<'_>,
-        member: &Member,
-    ) -> Vec<DeferredMember<'p>> {
-        let place = |parent: &Type| [self.specialize_member(binding, parent), parent.clone()];
-        let mut to_do = parents_with(self, (binding.read, member), &place, &[]);
-        to_do.reverse();
-        let mut visited: Vec<DeferredMember<'p>> = Vec::new();
-        while let Some(step) = to_do.pop() {
-            if visited.len() >= PATHS {
-                break;
+    /// TYPE-4, GEN-10d: what the parents of the struct that `binding` applies
+    /// give its `member` where the struct below them does not have it so, on
+    /// each path of inheritance: a field that a pack passed on leaves unknown
+    /// ([`Structs::in_place`]), and one that the struct has from another
+    /// parent. Equal applications of a parent are given once. One that is
+    /// the same with these arguments as it is declared has nothing to tell, and
+    /// is left out with those above it.
+    pub(crate) fn deferred_members<'a>(
+        &'a self,
+        binding: &'a MemberBinding<'_>,
+        member: &'a Member,
+    ) -> Vec<DeferredMember<'a>> {
+        if binding.read.generics.is_empty() || !open_above(self, binding.read, member) {
+            return Vec::new();
+        }
+        let first = parents_with(self, binding.read, member).into_iter().rev();
+        // A step without a member leaves the struct. The list is kept here, as
+        // that of [`parents_above`].
+        let mut to_do: Vec<(Id, Option<DeferredMember<'a>>)> = first
+            .map(|above| {
+                let applied = self.specialize_member(binding, above.application);
+                let declared = above.application.clone();
+                (above.id, Some(above.placed(applied, declared)))
+            })
+            .collect();
+        let mut visited: Vec<DeferredMember<'a>> = Vec::new();
+        // The places in `visited` of each struct's applications.
+        let mut followed: HashMap<Id, Vec<usize>> = HashMap::new();
+        // The structs on the way to this one. One met again inherits from
+        // itself, which has been reported (TYPE-6).
+        let mut below: HashSet<Id> = HashSet::new();
+        while let Some((id, step)) = to_do.pop() {
+            let Some(step) = step else {
+                below.remove(&id);
+                continue;
+            };
+            if step.applied == step.declared || below.contains(&id) {
+                continue;
             }
-            let known = visited.iter().any(|other| {
+            let places = followed.entry(id).or_default();
+            let known = places.iter().any(|&place| {
+                let other = &visited[place];
                 other.open == step.open
                     && other.applied == step.applied
                     && other.declared == step.declared
@@ -1176,18 +1263,19 @@ impl Program {
             if known {
                 continue;
             }
+            places.push(visited.len());
             if let Some(applied) = step.applied() {
+                below.insert(id);
+                to_do.push((id, None));
                 let declared = step.declared();
-                let place = |parent: &Type| {
-                    let declared = declared.as_ref();
-                    [
-                        self.specialize_member(&applied, parent),
-                        declared
-                            .map_or(Type::Unknown, |given| self.specialize_member(given, parent)),
-                    ]
-                };
-                let above = parents_with(self, (step.parent, step.member), &place, &step.line);
-                to_do.extend(above.into_iter().rev());
+                let parents = parents_with(self, step.parent, step.member);
+                to_do.extend(parents.into_iter().rev().map(|above| {
+                    let parent = above.application;
+                    let declared = (declared.as_ref())
+                        .map_or(Type::Unknown, |given| self.specialize_member(given, parent));
+                    let applied = self.specialize_member(&applied, parent);
+                    (above.id, Some(above.placed(applied, declared)))
+                }));
             }
             visited.push(step);
         }

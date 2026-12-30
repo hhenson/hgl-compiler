@@ -1113,34 +1113,71 @@ fn a_size_told_beside_a_pack_passed_on_is_held_at_the_parent() {
 }
 
 /// GEN-10d, GEN-17c, TYPE-4, TYPE-10: two paths to one field can give its
-/// struct's pack other lengths, and each is held, in either order of the
-/// parents and also beside one that tells the field's type.
+/// struct's pack other lengths, and each is held: in either order of the
+/// parents, beside one that tells the field's type or declares another of the
+/// name, and whether or not the element's type is known.
 #[test]
 fn a_deferred_size_is_held_on_each_path_to_its_field() {
-    for parents in [
-        "Left<...Us, str>, Right<...Us>",
-        "Right<...Us>, Left<...Us, str>",
-        "Told, Right<...Us>",
-        "Right<...Us>, Told",
-    ] {
-        let checked = module(&format!(
-            "const FIRST: i64 = 0\n\
-             const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
-             abstract struct First<A, ...Ps> {{\n    first: A\n    \
-             items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
-             abstract struct Left<...Ls{{2}}> : First<...Ls> {{ }}\n\
-             abstract struct Right<...Rs{{1}}> : First<...Rs> {{ }}\n\
-             abstract struct Told : First<i64, str> {{ }}\n\
-             struct Both<...Us{{1}}> : {parents} {{ n: i64 = 0 }}\n\
-             fn bad(x: Both<i64>) {{}}\n"
-        ));
-        assert_eq!(
-            checked.summary(),
-            ["m.hgl:12:11 type/list.size TYPE-10"],
-            "{parents}: {}",
-            checked.report
-        );
+    for element in ["i64", "A"] {
+        for (one, other) in [
+            ("Left<...Us, str>", "Right<...Us>"),
+            ("Told", "Right<...Us>"),
+            ("Same", "Right<...Us>"),
+        ] {
+            for parents in [format!("{one}, {other}"), format!("{other}, {one}")] {
+                let checked = module(&format!(
+                    "const FIRST: i64 = 0\n\
+                     const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
+                     abstract struct First<A, ...Ps> {{\n    first: A\n    \
+                     items: list<{element}, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
+                     abstract struct Left<...Ls{{2}}> : First<...Ls> {{ }}\n\
+                     abstract struct Right<...Rs{{1}}> : First<...Rs> {{ }}\n\
+                     abstract struct Told : First<i64, str> {{ }}\n\
+                     abstract struct Same {{ items: list<i64, 2> }}\n\
+                     struct Both<...Us{{1}}> : {parents} {{ n: i64 = 0 }}\n\
+                     fn bad(x: Both<i64>) {{}}\n"
+                ));
+                assert_eq!(
+                    checked.summary(),
+                    ["m.hgl:13:11 type/list.size TYPE-10"],
+                    "{element}, {parents}: {}",
+                    checked.report
+                );
+            }
+        }
     }
+}
+
+/// GEN-10d, TYPE-4, TYPE-10: a long line of parents on one path does not keep
+/// the next path from being held.
+#[test]
+fn a_deferred_size_is_held_past_a_long_line_of_parents() {
+    const LINKS: usize = 300;
+    let mut text = String::from(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: -1}\n",
+        "abstract struct First<A, ...Ps> {\n    first: A\n",
+        "    items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}\n",
+        "abstract struct Right<...Rs{1}> : First<...Rs> { }\n",
+        "abstract struct Told0 : First<i64, str> { }\n",
+    ));
+    for link in 1..=LINKS {
+        text.push_str(&format!(
+            "abstract struct Told{link} : Told{} {{ }}\n",
+            link - 1
+        ));
+    }
+    text.push_str(&format!(
+        "struct Both<...Us{{1}}> : Told{LINKS}, Right<...Us> {{ n: i64 = 0 }}\n\
+         fn bad(x: Both<i64>) {{}}\n"
+    ));
+    let checked = module(&text);
+    assert_eq!(
+        checked.summary(),
+        [format!("m.hgl:{}:11 type/list.size TYPE-10", LINKS + 11)],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-10d, GEN-17c, TYPE-10: a constant behind a pack of an exact width is the
