@@ -68,7 +68,7 @@ const fn uses() -> i64 => first_of(1, 2) + twice(first_of(3, 4))
 const fn named() -> str => first_of("a", "b")
 impl const fn add_(lhs: Order, rhs: Order) -> Order => lhs
 
-# CTRL-12, FN-15, EXPR-3. Places and loops still have their typed form.
+# CTRL-12, FN-15, EXPR-18. Hold the mutable operand until its own read.
 const fn summed(items: list<i64>) -> i64 {
     var total = 0
     for item in items { total += item }
@@ -77,4 +77,41 @@ const fn summed(items: list<i64>) -> i64 {
 const fn raised(var x: i64) -> i64 {
     x = x + 1
     return x
+}
+
+# CTRL-12, CTRL-17, EXPR-16, FN-7. Each source is evaluated once.
+const fn visit(flag: bool, keys: set<i64>, pairs: dict<i64, i64>) {
+    var more = flag
+    while more { more = false }
+    for i in 0..<3 { twice(i) }
+    for key in keys { twice(key) }
+    for k, v in pairs { twice(v) }
+}
+
+# CTRL-6, UNIT-12, ERR-17. An escaping binding and a missing label.
+const fn select_value(n: i64) -> i64 {
+    switch n {
+        case 1: let kept = n
+        default: return 0
+    }
+    switch kept {
+        case 1: return kept
+    }
+    return n
+}
+
+# TYPE-1, EXPR-18, ERR-17. Check the receiver after the replacement.
+const fn replaced(more: bytes, first: bytes?, next: bytes?) -> bytes? {
+    var data = first
+    data += {
+        data = next
+        more
+    }
+    return data
+}
+
+const fn decorated(piece: str) -> str {
+    var text = ""
+    text += piece + "!"
+    return text
 }

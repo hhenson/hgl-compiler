@@ -75,12 +75,10 @@ struct Constant {
     using Storage = std::conditional_t<direct, T, configured<T>>;
 
     static void eval(hgraph::Scalar<"value", Storage> value, hgraph::Out<Schema> out) {
-        if constexpr (atomic) {
-            out.set(value.value());
-        } else if constexpr (direct) {
-            publish_as_form(out, value.value(), std::source_location::current());
+        if constexpr (direct) {
+            hglrt::publish(out, value.value());
         } else {
-            publish_as_form(out, value.value().held, std::source_location::current());
+            hglrt::publish(out, value.value().held);
         }
     }
 };

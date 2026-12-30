@@ -20,30 +20,30 @@ struct impl_
         keyed_evaluation_.run([&](auto& out_) {
             // when, line 14 (TIME-3)
             {
-                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 0, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}}));
+                    ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}}));
                     return;
                 }
-                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 1, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set<::hgraph::Int>{1}));
+                    ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::set<::hgraph::Int>{1}));
                     return;
                 }
-                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 2, 0.0, 0.0))
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 2, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set<::hgraph::Int>{1, 2}));
+                    ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::set<::hgraph::Int>{1, 2}));
                     return;
                 }
-                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 3, 0.0, 0.0))
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 3, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{9}}));
+                    ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{9}}));
                     return;
                 }
-                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 5, 0.0, 0.0))
+                if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 5, 0.0, 0.0))
                 {
-                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{2, 3}, ::hglrt::set<::hgraph::Int>{}}));
-                    ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{1, 2}}));
+                    ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{2, 3}, ::hglrt::set<::hgraph::Int>{}}));
+                    ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{1, 2}}));
                     return;
                 }
                 (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
@@ -89,7 +89,7 @@ struct impl_
         if (!((::hglrt::fn_is_active(members_hgl) && ::hglrt::ticked(members_hgl, input_loss_0_)))) return;
         // when, line 29 (TIME-3)
         {
-            out_.set(::hglrt::fn_valid(members_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(members_hgl));
             return;
         }
     }
@@ -158,7 +158,7 @@ struct impl_
     {
         // when, line 35 (TIME-3)
         {
-            ::hglrt::keyed_publish(out_, ::hglrt::fn_delta_value(members_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(members_hgl));
             return;
         }
     }
@@ -224,7 +224,7 @@ struct impl_
         static constexpr auto name = "demo.keyed:sum_members";
         static void eval([[maybe_unused]] ::hgraph::In<"members", ::hgraph::TSS<::hgraph::Int>> members_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::keyed_hgl::m_::sum_members_hgl(::hglrt::keyed_value(members_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::keyed_hgl::m_::sum_members_hgl(::hglrt::checked_whole(members_hgl)));
             return;
         }
     };
@@ -263,7 +263,7 @@ struct impl_
     {
         // when, line 65 (TIME-3)
         {
-            ::hglrt::keyed_publish(out_, ::hglrt::keyed_value(members_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(members_hgl));
             return;
         }
     }
@@ -289,7 +289,7 @@ struct impl_
     {
         // when, line 80 (TIME-3)
         {
-            ::hglrt::keyed_publish(out_, ::hglrt::keyed_value(values_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(values_hgl));
             return;
         }
     }
@@ -317,34 +317,34 @@ struct impl_
         ::hglrt::Invalidation invalidated_;
         // when, line 92 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 0, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{}}));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{}}));
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 1, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}}), ::hglrt::set<::hgraph::Str>{}}));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}}), ::hglrt::set<::hgraph::Str>{}}));
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 2, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 2, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 9}}), ::hglrt::set<::hgraph::Str>{}}));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 9}}), ::hglrt::set<::hgraph::Str>{}}));
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 3, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 3, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"B"}}}));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"B"}}}));
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 5, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 5, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}));
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(step_hgl), 6, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(step_hgl), 6, 0.0, 0.0))
             {
-                ::hglrt::keyed_publish(out_, invalidated_.admit(out_, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}})));
+                ::hglrt::publish(out_, invalidated_.admit(out_, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 7}})));
                 return;
             }
             (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
@@ -389,7 +389,7 @@ struct impl_
         if (!((::hglrt::fn_is_active(book_hgl) && ::hglrt::ticked(book_hgl, input_loss_0_)))) return;
         // when, line 104 (TIME-3)
         {
-            out_.set(::hglrt::fn_valid(book_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(book_hgl));
             return;
         }
     }
@@ -470,7 +470,7 @@ struct impl_
         static constexpr auto name = "demo.keyed:price_of_a";
         static void eval([[maybe_unused]] ::hgraph::In<"book", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> book_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::keyed_hgl::m_::price_of_a_hgl(::hglrt::keyed_value(book_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::keyed_hgl::m_::price_of_a_hgl(::hglrt::checked_whole(book_hgl)));
             return;
         }
     };
@@ -510,7 +510,7 @@ struct impl_
         // when, line 138 (TIME-3)
         if (::hglrt::fn_all_valid(book_hgl))
         {
-            ::hglrt::keyed_publish(out_, ::hglrt::keyed_value(book_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(book_hgl));
             return;
         }
     }
@@ -536,7 +536,7 @@ struct impl_
     {
         // when, line 142 (TIME-3)
         {
-            ::hglrt::keyed_publish(out_, ::hglrt::fn_delta_value(book_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(book_hgl));
             return;
         }
     }
@@ -562,7 +562,7 @@ struct impl_
     {
         // when, line 156 (TIME-3)
         {
-            ::hglrt::keyed_publish(out_, ::hglrt::keyed_value(groups_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(groups_hgl));
             return;
         }
     }
@@ -590,7 +590,7 @@ struct impl_
         {
             if (::hglrt::keyed_entry_valid(book_hgl, ::hgraph::Str{"A"}))
             {
-                out_.set(::hglrt::keyed_entry_value(book_hgl, ::hgraph::Str{"A"}));
+                ::hglrt::publish(out_, ::hglrt::checked_whole(::hglrt::keyed_child(book_hgl, ::hgraph::Str{"A"})));
                 return;
             }
         }
@@ -617,7 +617,7 @@ struct impl_
     {
         // when, line 174 (TIME-3)
         {
-            out_.set(::hglrt::keyed_entry_value(book_hgl, ::hglrt::checked_value(key_hgl)));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(::hglrt::keyed_child(book_hgl, ::hglrt::checked_whole(key_hgl))));
             return;
         }
     }
@@ -643,19 +643,19 @@ struct impl_
     {
         // when, line 178 (TIME-3)
         {
-            [[maybe_unused]] const ::hglrt::result<::hgraph::Int> read_hgl = ::hglrt::keyed_entry_result(book_hgl, ::hglrt::checked_value(key_hgl));
+            [[maybe_unused]] const ::hglrt::result<::hgraph::Int> read_hgl = ::hglrt::checked_whole<::hglrt::read_as::result>(::hglrt::keyed_child(book_hgl, ::hglrt::checked_whole(key_hgl)));
             if ((read_hgl).has_value())
             {
-                out_.set(::hgraph::Str{"ok"});
+                ::hglrt::publish(out_, ::hgraph::Str{"ok"});
                 return;
             }
             [[maybe_unused]] const ::std::optional<::hgraph::Str> code_hgl = ((read_hgl).error()).code;
             if ((!code_hgl.has_value()))
             {
-                out_.set(::hgraph::Str{"no code"});
+                ::hglrt::publish(out_, ::hgraph::Str{"no code"});
                 return;
             }
-            out_.set((*code_hgl));
+            ::hglrt::publish(out_, (*code_hgl));
             return;
         }
     }
@@ -684,7 +684,7 @@ struct impl_
         {
             if (::hglrt::keyed_entry_modified(book_hgl, ::hgraph::Str{"A"}))
             {
-                out_.set(::hglrt::keyed_entry_delta(book_hgl, ::hgraph::Str{"A"}));
+                ::hglrt::publish(out_, ::hglrt::keyed_entry_delta(book_hgl, ::hgraph::Str{"A"}));
                 return;
             }
         }
@@ -748,7 +748,7 @@ void two_writes_of_a_set_are_one_change_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -799,7 +799,7 @@ void a_set_relayed_whole_publishes_its_change_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -832,7 +832,7 @@ void a_set_relayed_whole_publishes_its_change_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -869,7 +869,7 @@ void a_set_of_texts_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -940,7 +940,7 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -973,7 +973,7 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1016,7 +1016,7 @@ void ignored_removals_establish_only_missing_dictionary_validity_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1067,7 +1067,7 @@ void a_dictionary_relayed_whole_publishes_each_entry_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1100,7 +1100,7 @@ void a_dictionary_relayed_whole_publishes_each_entry_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
@@ -1137,7 +1137,7 @@ void a_dictionary_of_sets_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::keyed_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {

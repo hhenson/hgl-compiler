@@ -395,7 +395,8 @@ const fn empty<...Ts>(xs: tuple<...Ts>) -> bool {
     let p: Any<...Ts>? = null
     return true
 }
-const GOOD: bool = local((1, 2)) && deep((1, 2)) && empty(()) && Any().held == null
+const GOOD: bool = local((1, 2)) && deep((1, 2)) && empty(()) && bare().held == null
+const fn bare() -> Any => Any()
 const fn good(x: Any, y: Plain) -> bool => given((1, 2)) == null
 const A: bool = local(())
 const B: bool = given(()) == null
@@ -407,14 +408,14 @@ const fn f(x: list<Duo>) -> i64 => 1
 "
         ),
         [
-            "22:17 type/generic.argument_count",
             "23:17 type/generic.argument_count",
             "24:17 type/generic.argument_count",
-            "25:15 type/generic.argument_count",
-            "26:25 type/generic.argument_count",
-            "27:17 type/generic.argument_count",
-            "27:24 type/generic.argument_count",
-            "28:15 type/generic.argument_count",
+            "25:17 type/generic.argument_count",
+            "26:15 type/generic.argument_count",
+            "27:25 type/generic.argument_count",
+            "28:17 type/generic.argument_count",
+            "28:24 type/generic.argument_count",
+            "29:15 type/generic.argument_count",
         ]
     );
 }

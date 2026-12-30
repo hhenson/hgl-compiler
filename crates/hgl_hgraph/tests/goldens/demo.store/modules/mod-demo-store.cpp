@@ -16,8 +16,8 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 16 (TIME-3)
         {
-            [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"quote"}; const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl argument_02_ = ::hgl::demo_hgl::store_hgl::m_::Quote_hgl{::hglrt::checked_value(value_hgl), ::hglrt::add__i64_i64(::hglrt::checked_value(value_hgl), 1)}; return ::hglrt::put_GlobalState_str_V<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
-            out_.set((::hglrt::require_result(::hglrt::get_store_result<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"quote"})), ::std::source_location::current())).ask_hgl);
+            [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"quote"}; const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl argument_02_ = ::hgl::demo_hgl::store_hgl::m_::Quote_hgl{::hglrt::checked_whole(value_hgl), ::hglrt::add__i64_i64(::hglrt::checked_whole(value_hgl), 1)}; return ::hglrt::put_GlobalState_str_V<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
+            ::hglrt::publish(out_, (::hglrt::require_result(::hglrt::get_store_result<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"quote"})), ::std::source_location::current())).ask_hgl);
             return;
         }
     }
@@ -44,8 +44,8 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 25 (TIME-3)
         {
-            ::hglrt::put_GlobalState_str_V<::std::tuple<::hgraph::Int, ::hgraph::Str>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"pair"}), ::std::tuple<::hgraph::Int, ::hgraph::Str>{::hglrt::checked_value(value_hgl), ::hgraph::Str{"x"}});
-            out_.set(::hglrt::tuple_position<0>(::hglrt::require_result(::hglrt::get_store_result<::std::tuple<::hgraph::Int, ::hgraph::Str>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"pair"})), ::std::source_location::current())));
+            ::hglrt::put_GlobalState_str_V<::std::tuple<::hgraph::Int, ::hgraph::Str>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"pair"}), ::std::tuple<::hgraph::Int, ::hgraph::Str>{::hglrt::checked_whole(value_hgl), ::hgraph::Str{"x"}});
+            ::hglrt::publish(out_, ::hglrt::tuple_position<0>(::hglrt::require_result(::hglrt::get_store_result<::std::tuple<::hgraph::Int, ::hgraph::Str>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"pair"})), ::std::source_location::current())));
             return;
         }
     }
@@ -72,16 +72,16 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 33 (TIME-3)
         {
-            [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Int> given_hgl = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, ::hglrt::checked_value(value_hgl)}});
+            [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Int> given_hgl = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, ::hglrt::checked_whole(value_hgl)}});
             ::hglrt::put_GlobalState_str_V<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"book"}), given_hgl);
             [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Int> book_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"book"})), ::std::source_location::current());
             [[maybe_unused]] const ::std::optional<::hgraph::Int> found_hgl = ::hglrt::result_or_null(::hglrt::get_dict_result<::hgraph::Str, ::hgraph::Int>(book_hgl, ::hgraph::Str{"a"}));
             if ((!found_hgl.has_value()))
             {
-                out_.set(::hglrt::neg__i64(1));
+                ::hglrt::publish(out_, ::hglrt::neg__i64(1));
                 return;
             }
-            out_.set((*found_hgl));
+            ::hglrt::publish(out_, (*found_hgl));
             return;
         }
     }
@@ -108,7 +108,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 45 (TIME-3)
         {
-            [[maybe_unused]] const ::hglrt::set<::hgraph::Int> members_hgl = ::hglrt::set<::hgraph::Int>{::hglrt::checked_value(value_hgl), ::hglrt::add__i64_i64(::hglrt::checked_value(value_hgl), 1)};
+            [[maybe_unused]] const ::hglrt::set<::hgraph::Int> members_hgl = ::hglrt::set<::hgraph::Int>{::hglrt::checked_whole(value_hgl), ::hglrt::add__i64_i64(::hglrt::checked_whole(value_hgl), 1)};
             ::hglrt::put_GlobalState_str_V<::hglrt::set<::hgraph::Int>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"members"}), members_hgl);
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
             const ::hglrt::set<::hgraph::Int> items_00_ = ::hglrt::require_result(::hglrt::get_store_result<::hglrt::set<::hgraph::Int>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"members"})), ::std::source_location::current());
@@ -116,7 +116,7 @@ struct impl_
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, member_hgl);
             }
-            out_.set(n_hgl);
+            ::hglrt::publish(out_, n_hgl);
             return;
         }
     }
@@ -143,14 +143,14 @@ struct impl_
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{capability_01_};
         // when, line 56 (TIME-3)
         {
-            [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"change"}; const ::hglrt::set_delta<::hgraph::Int> argument_02_ = ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{}}; return ::hglrt::put_GlobalState_str_V<::hglrt::set_delta<::hgraph::Int>>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
+            [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"change"}; const ::hglrt::set_delta<::hgraph::Int> argument_02_ = ::hglrt::set_delta<::hgraph::Int>{::hglrt::set<::hgraph::Int>{::hglrt::checked_whole(value_hgl)}, ::hglrt::set<::hgraph::Int>{}}; return ::hglrt::put_GlobalState_str_V<::hglrt::set_delta<::hgraph::Int>>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
             const ::hglrt::set<::hgraph::Int> items_03_ = (::hglrt::require_result(::hglrt::get_store_result<::hglrt::set_delta<::hgraph::Int>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"change"})), ::std::source_location::current())).added;
             for ([[maybe_unused]] const ::hgraph::Int& member_hgl : items_03_)
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, member_hgl);
             }
-            out_.set(n_hgl);
+            ::hglrt::publish(out_, n_hgl);
             return;
         }
     }
@@ -176,7 +176,7 @@ struct impl_
     {
         // when, line 66 (TIME-3)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(x_hgl), extra_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(x_hgl), extra_hgl.value()));
             return;
         }
     }
@@ -313,7 +313,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgraph::Int value_) { out_.set(value_); });
+            [&out_](::hgraph::Int value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -362,7 +362,7 @@ struct impl_
         // when, line 93 (TIME-3)
         {
             [[maybe_unused]] const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl q_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"base"})), ::std::source_location::current());
-            ::hglrt::publish(out_, [&]() -> ::hgl::demo_hgl::store_hgl::m_::Quote_hgl { const ::hgraph::Int field_00_ = ::hglrt::add__i64_i64((q_hgl).bid_hgl, ::hglrt::checked_value(value_hgl)); const ::hgraph::Int field_01_ = ::hglrt::add__i64_i64((q_hgl).ask_hgl, ::hglrt::checked_value(value_hgl)); return ::hgl::demo_hgl::store_hgl::m_::Quote_hgl{field_00_, field_01_}; }());
+            ::hglrt::publish(out_, [&]() -> ::hgl::demo_hgl::store_hgl::m_::Quote_hgl { const ::hgraph::Int field_00_ = ::hglrt::add__i64_i64((q_hgl).bid_hgl, ::hglrt::checked_whole(value_hgl)); const ::hgraph::Int field_01_ = ::hglrt::add__i64_i64((q_hgl).ask_hgl, ::hglrt::checked_whole(value_hgl)); return ::hgl::demo_hgl::store_hgl::m_::Quote_hgl{field_00_, field_01_}; }());
             return;
         }
     }

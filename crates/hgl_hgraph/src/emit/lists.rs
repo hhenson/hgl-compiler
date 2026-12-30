@@ -12,8 +12,8 @@
 //! | `delta_value(view)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(view)`, `fn_delta_value_checked` where its place takes a `result` (ERR-14), the delta read from hgraph's; a fixed list's input also takes its designation observer, `fn_delta_value(view, observer)` (TIME-10, `nodes`) |
 //! | `all_valid(view)` (TIME-9, END-7) | `::hglrt::fn_all_valid(view)` |
 //! | `values[i]`, a child named in a hook (TIME-1, END-8) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, given to `valid`, `modified`, `delta_value`, `last_modified`, `all_valid` |
-//! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole_result` where its place takes a `result` |
-//! | `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::admitted_value(child)`: null where the child is not valid |
+//! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole<::hglrt::read_as::result>` where its place takes a `result` |
+//! | `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::checked_whole<::hglrt::read_as::admitted_value>(child)`: null where the child is not valid |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
 //! | `items[idx]`, a child of a fixed list at a live index (EXPR-7) | `::hglrt::element_port(port, idx)`, a node of its own |
 //! | `values[i]` of a growing list connection, `i` a connection, a constant below zero, or no constant lowering can read, a `const` parameter among them, one below zero counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
@@ -632,45 +632,6 @@ impl Family for Lists {
         ))
     }
 
-    // TIME-1: "A read of a struct, a tuple or a fixed list whole ...
-    // requires `all_valid` of it ... A dictionary and an unsized list hold
-    // what they hold: a read of one whole requires its `valid` and no
-    // more", checked when it runs.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        // A list's form alone: a part's is asked of the dispatch point,
-        // which asks this family again of no other type (`supported`).
-        shape(ty)?;
-        if !supported(emitter, ty) {
-            return None;
-        }
-        shape(ty)?;
-        Some(format!("::{}::checked_whole({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "`return value` and `out = value` take a complete value of
-    // the result's type T, published whole, or a `delta<T>` (TYPE-16),
-    // published as that change": the library tells the two by their C++
-    // types.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        // A list's form alone: a part's is asked of the dispatch point,
-        // which asks this family again of no other type (`supported`).
-        shape(ty)?;
-        if !supported(emitter, ty) {
-            return None;
-        }
-        shape(ty)?;
-        Some(format!(
-            "::{}::publish({view}, {value});",
-            runtime::NAMESPACE
-        ))
-    }
-
     // END-3: "`delta_value(x)` gives what `x` published in the current
     // cycle"; its form taken from its place (ERR-14).
     fn delta(
@@ -825,7 +786,7 @@ impl Family for Lists {
                 scope.acted = true;
                 // TIME-9: an optional child that is not valid is null.
                 let native = if optional_child(emitter, scope, value) {
-                    "admitted_value"
+                    "checked_whole<::hglrt::read_as::admitted_value>"
                 } else {
                     "checked_whole"
                 };

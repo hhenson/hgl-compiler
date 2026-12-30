@@ -76,6 +76,7 @@ optimiser: done
 lowering: partial
 
 - A value `let` of a hook (#3296) or a value function (#3782) records `Own` or `Refer` in `hgl_lower::code`.
+- A value function records `Var` with its type in the local table and `Set` for whole-local assignments (#4426).
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -155,7 +156,8 @@ lowering: partial
 
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
 - A composed null test that guards a later read of the same nullable connection uses temporal selection. The selected arm supplies the remaining operands or the connective's short-circuit value, including in chains grouped with the same connective (ERR-12, CTRL-2, CTRL-13, #4317).
-- Left: guarding reads in the statements of a Boolean operand's block and carrying null-test facts across mixed connectives.
+- The guard applies to immutable connections. An unconfigured `!` reverses the test. Lowering finds reads throughout an operand, including in projections, constructed values and block statements, and follows a projection's base through block tails and conditional arms. When a separate operand assigns a local, directly or through a `var` parameter, only the operands needing a guard are selected (ERR-12, CTRL-14, FN-15, #4427).
+- Left: an operand that both assigns and needs selection is refused (`GUARDED_ASSIGNMENT`). Null-test facts are not combined across mixed connectives.
 
 hgraph: partial
 
@@ -163,7 +165,7 @@ hgraph: partial
   guarding a payload read.
 - A guarded Boolean chain runs the nullable read in its selected child graph. Tested in `demo.nullable_payloads` (ERR-12, CTRL-2, #4317).
 - Other Boolean calls over connections wire every connected operand as an input (FN-6, FN-11).
-- Left: the block and mixed-connective guards listed under lowering.
+- Left: the assignment and mixed-connective cases listed under lowering.
 
 hgl-rust: partial
 
@@ -388,6 +390,7 @@ parser: done
 analyser: done
 
 - A range binds one `i64` in each pass. In composition a bound is any ordinary value fixed when the graph is built, a local or a `const` parameter among them, in a statement and in a loop form (#2605). A live connection cannot supply a bound (`connection.as_constant`).
+- In composition, where both bounds are compile-time constants, the name is a constant in each pass (CTRL-16, #1277).
 
 lowering: done
 
@@ -417,7 +420,8 @@ analyser: partial
 - In value code, a dictionary literal with constant keys gives the loop form its fixed extent. In composition the values must also be compile-time constants (GEN-8c).
 - In composition, over a range with a bound that is no compile-time constant (#2605), a `const` parameter of a list, set or dictionary, a call of a value function that gives one, or a literal with an entry known only when building the graph, the count is known only when the graph is built. The loop gives `list<T>` with no size: a connection where an entry is one, else the ordinary list. A place that takes `list<T, N>` rejects it with `type.mismatch` (TYPE-10). An iterable that awaits selection, or a nullable one, is counted, its names checked (CTRL-12) and a fixed result fitted in the instance (GEN-7).
 - Over a connection whose members change, or of a tuple, the loop is `for.sequence`, whatever its place expects (CTRL-15).
-- Left: a loop form over a range bounded by the constant name of an enclosing pass, `[for j in 0..<i: ...]` in `for i in 0..<3`, keeps `list.size` (CTRL-16). Constants the constant reader cannot evaluate also keep `list.size`.
+- Over a constant range whose entry needs the name as a constant, the entry is typed in each pass, and the list is the one its entries make written out (CTRL-16, #1277). A range bounded by the name of an enclosing pass, `[for j in 0..<i: ...]` in `for i in 0..<3`, has its count in each pass.
+- Left: constants the constant reader cannot evaluate keep `list.size`.
 
 lowering: partial
 
@@ -454,6 +458,7 @@ lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
+- A local compound assignment in a value function stores the call result with `Do` or uses the in-place `Append` plan (TYPE-1, #4426). The `functions` golden shows the operand marked `last`.
 - A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
 - Left in graph wiring: writes through list or dictionary indices and atomic fields.
 

@@ -16,19 +16,19 @@ struct impl_
     {
         // when, line 11 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(count_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(count_hgl), 0, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hglrt::list<::hgraph::Int>{});
                 return;
             }
-            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(::hglrt::checked_value(count_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(::hglrt::checked_whole(count_hgl), 0))
             {
-                ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict<::hgraph::Int, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}, ::hglrt::checked_value(count_hgl)));
+                ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict<::hgraph::Int, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}, ::hglrt::checked_whole(count_hgl)));
                 return;
             }
             [[maybe_unused]] ::hglrt::list<::hgraph::Int> made_hgl = ::hglrt::list<::hgraph::Int>{};
             [[maybe_unused]] ::hgraph::Int next_hgl = 0;
-            while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(next_hgl, ::hglrt::checked_value(count_hgl)))
+            while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(next_hgl, ::hglrt::checked_whole(count_hgl)))
             {
                 ::hglrt::fn_append<::hgraph::Int>(made_hgl, ::hglrt::add__i64_i64(next_hgl, 1));
                 next_hgl = ::hglrt::add__i64_i64(next_hgl, 1);
@@ -133,7 +133,7 @@ struct impl_
         static constexpr auto name = "demo.lists:sum";
         static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::lists_hgl::m_::sum_hgl(::hglrt::checked_whole(values_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lists_hgl::m_::sum_hgl(::hglrt::checked_whole(values_hgl)));
             return;
         }
     };
@@ -226,7 +226,7 @@ struct impl_
     {
         // when, line 62 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_value(slot_hgl), ::hglrt::checked_value(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
+            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_whole(slot_hgl), ::hglrt::checked_whole(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
             return;
         }
     }
@@ -253,7 +253,7 @@ struct impl_
         // when, line 67 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl))
         {
-            ::hglrt::publish(out_, ::std::array<::hgraph::Bool, 3>{::hglrt::fn_valid(pair_hgl), ::hglrt::fn_all_valid(pair_hgl), ::hglrt::fn_valid(::hglrt::child(pair_hgl, ::hglrt::checked_value(slot_hgl)))});
+            ::hglrt::publish(out_, ::std::array<::hgraph::Bool, 3>{::hglrt::fn_valid(pair_hgl), ::hglrt::fn_all_valid(pair_hgl), ::hglrt::fn_valid(::hglrt::child(pair_hgl, ::hglrt::checked_whole(slot_hgl)))});
             return;
         }
     }
@@ -314,7 +314,7 @@ struct impl_
         if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)) || (::hglrt::fn_is_active(slot_hgl) && ::hglrt::ticked(slot_hgl)))) return;
         // when, line 77 (TIME-3)
         {
-            out_.set(::hglrt::checked_whole(::hglrt::child(pair_hgl, ::hglrt::checked_value(slot_hgl))));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(::hglrt::child(pair_hgl, ::hglrt::checked_whole(slot_hgl))));
             return;
         }
     }
@@ -375,7 +375,7 @@ struct impl_
         static constexpr auto name = "demo.lists:span";
         static void eval([[maybe_unused]] ::hgraph::In<"low", ::hgraph::TS<::hgraph::Int>> low_hgl, [[maybe_unused]] ::hgraph::In<"high", ::hgraph::TS<::hgraph::Int>> high_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::lists_hgl::m_::span_hgl(::hglrt::checked_value(low_hgl), ::hglrt::checked_value(high_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lists_hgl::m_::span_hgl(::hglrt::checked_whole(low_hgl), ::hglrt::checked_whole(high_hgl)));
             return;
         }
     };
@@ -416,9 +416,9 @@ struct impl_
     {
         // when, line 92 (TIME-3)
         {
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_first_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_value(value_hgl), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
-            if (::hglrt::checked_value(first_hgl))
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_first_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_whole(value_hgl), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_whole(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
+            if (::hglrt::checked_whole(first_hgl))
             {
                 ::hglrt::publish(out_, only_first_hgl);
                 return;
@@ -512,7 +512,7 @@ struct impl_
         // when, line 109 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 0)))
         {
-            out_.set(::hglrt::checked_whole(::hglrt::child(pair_hgl, 0)));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(::hglrt::child(pair_hgl, 0)));
             return;
         }
     }
@@ -575,7 +575,7 @@ struct impl_
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 1)))
         {
             [[maybe_unused]] const ::hglrt::result<::hgraph::Int> change_hgl = ::hglrt::fn_delta_value_checked(::hglrt::child(pair_hgl, 1), input_observer_0_, input_held_0_);
-            out_.set(((change_hgl).has_value() && (::hglrt::fn_last_modified(::hglrt::child(pair_hgl, 1))).has_value()));
+            ::hglrt::publish(out_, ((change_hgl).has_value() && (::hglrt::fn_last_modified(::hglrt::child(pair_hgl, 1))).has_value()));
             return;
         }
     }
@@ -629,12 +629,12 @@ struct impl_
     {
         // when, line 127 (TIME-3)
         {
-            if (::hglrt::checked_value(head_hgl))
+            if (::hglrt::checked_whole(head_hgl))
             {
-                ::hglrt::publish(out_, ::std::tuple<::hgraph::Int, ::hgraph::Int>{::hglrt::checked_value(value_hgl), 0});
+                ::hglrt::publish(out_, ::std::tuple<::hgraph::Int, ::hgraph::Int>{::hglrt::checked_whole(value_hgl), 0});
                 return;
             }
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_whole(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
             ::hglrt::publish(out_, only_second_hgl);
             return;
         }
@@ -663,8 +663,8 @@ struct impl_
         // when, line 135 (TIME-3)
         if (::hglrt::fn_all_valid(parts_hgl))
         {
-            [[maybe_unused]] const ::std::tuple<::hgraph::Int, ::hgraph::Int> whole_hgl = ::hglrt::whole_value(parts_hgl);
-            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<1>(parts_hgl)); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<0>(whole_hgl); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            [[maybe_unused]] const ::std::tuple<::hgraph::Int, ::hgraph::Int> whole_hgl = ::hglrt::checked_whole(parts_hgl);
+            ::hglrt::publish(out_, [&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child<1>(parts_hgl)); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<0>(whole_hgl); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -718,12 +718,12 @@ struct impl_
     {
         // when, line 145 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(count_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(count_hgl), 0, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1}, ::hglrt::list<::hgraph::Int>{}});
                 return;
             }
-            ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hglrt::list<::hgraph::Int>>>(::hglrt::dict_of<::hgraph::Int, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>({{1, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{0, ::hglrt::checked_value(count_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
+            ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hglrt::list<::hgraph::Int>>>(::hglrt::dict_of<::hgraph::Int, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>({{1, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{0, ::hglrt::checked_whole(count_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
             return;
         }
     }
@@ -806,7 +806,7 @@ struct impl_
         // when, line 160 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int at_hgl = 0;
-            out_.set(::hglrt::fn_valid([&]() { const auto parent_00_ = ::hglrt::child(values_hgl, at_hgl); const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
+            ::hglrt::publish(out_, ::hglrt::fn_valid([&]() { const auto parent_00_ = ::hglrt::child(values_hgl, at_hgl); const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
     at_hgl = 1;
     return 0;
 }(); return ::hglrt::child(parent_00_, index_01_); }()));
@@ -865,7 +865,7 @@ struct impl_
         // when, line 173 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int at_hgl = 0;
-            out_.set(::hglrt::fn_valid([&]() { const auto parent_02_ = [&]() { const auto& parent_00_ = values_hgl; const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
+            ::hglrt::publish(out_, ::hglrt::fn_valid([&]() { const auto parent_02_ = [&]() { const auto& parent_00_ = values_hgl; const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
     at_hgl = 1;
     return 0;
 }(); return ::hglrt::child(parent_00_, index_01_); }(); const ::hgraph::Int index_03_ = at_hgl; return ::hglrt::child(parent_02_, index_03_); }()));
@@ -1141,7 +1141,7 @@ struct impl_
         static constexpr auto name = "demo.lists:total_rows";
         static void eval([[maybe_unused]] ::hgraph::In<"rows", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> rows_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::lists_hgl::m_::total_rows_hgl(::hglrt::checked_whole(rows_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lists_hgl::m_::total_rows_hgl(::hglrt::checked_whole(rows_hgl)));
             return;
         }
     };

@@ -2831,6 +2831,11 @@ impl<'a> Typer<'a> {
                         .is_some_and(|node| self.fits_place(node, operand, false))
                 } else {
                     *operand == argument.value.ty
+                        || argument.alone.is_some()
+                            && argument
+                                .node
+                                .as_ref()
+                                .is_some_and(|node| self.fits_place(node, operand, false))
                 };
                 if !supplied {
                     break;

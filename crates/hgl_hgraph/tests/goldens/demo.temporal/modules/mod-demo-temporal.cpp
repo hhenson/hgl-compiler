@@ -17,7 +17,7 @@ struct impl_
         static constexpr auto name = "demo.temporal:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::add__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::add__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -56,7 +56,7 @@ struct impl_
         static constexpr auto name = "demo.temporal:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Float>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Float> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Float>> out_)
         {
-            out_.set(::hglrt::mul__f64_f64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__f64_f64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
@@ -111,7 +111,7 @@ struct impl_
         // when, line 19 (TIME-3)
         {
             count_hgl = ::hglrt::add__i64_i64(count_hgl, 1);
-            out_.set(count_hgl);
+            ::hglrt::publish(out_, count_hgl);
             return;
         }
     }
@@ -153,13 +153,13 @@ struct impl_
         // when, line 28 (TIME-3)
         if (::hglrt::fn_valid(a_hgl) && ::hglrt::fn_valid(b_hgl) && ::hglrt::fn_modified(a_hgl))
         {
-            out_.set(::hglrt::fn_delta_value(a_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(a_hgl));
             return;
         }
         // when, line 29 (TIME-3)
         if (::hglrt::fn_modified(b_hgl))
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(b_hgl), 10));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(b_hgl), 10));
             return;
         }
     }
@@ -236,7 +236,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgraph::Int value_) { out_.set(value_); });
+            [&out_](::hgraph::Int value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -314,7 +314,7 @@ struct impl_
         [[maybe_unused]] const ::hglrt::Clock clock_hgl{capability_01_};
         // when, line 48 (TIME-3)
         {
-            out_.set((clock_hgl).evaluation_time());
+            ::hglrt::publish(out_, (clock_hgl).evaluation_time());
             return;
         }
     }
@@ -366,7 +366,7 @@ struct impl_
     {
         // when, line 59 (TIME-3)
         {
-            out_.set(::hglrt::checked_value(value_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
             return;
         }
     }
@@ -419,7 +419,7 @@ struct impl_
     {
         // when, line 69 (TIME-3)
         {
-            out_.set(first_hgl.value());
+            ::hglrt::publish(out_, first_hgl.value());
             return;
         }
     }
@@ -481,9 +481,9 @@ struct impl_
         {
             [[maybe_unused]] const ::hgraph::Int next_hgl = [&]() -> ::hgraph::Int {
     [[maybe_unused]] const ::hgraph::Int one_hgl = 1;
-    return ::hglrt::add__i64_i64(::hglrt::checked_value(value_hgl), one_hgl);
+    return ::hglrt::add__i64_i64(::hglrt::checked_whole(value_hgl), one_hgl);
 }();
-            out_.set(next_hgl);
+            ::hglrt::publish(out_, next_hgl);
             return;
         }
     }
@@ -610,7 +610,7 @@ void sources_and_constants_hgl()
                 const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::whole_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {

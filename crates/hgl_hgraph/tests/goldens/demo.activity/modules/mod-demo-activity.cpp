@@ -17,7 +17,7 @@ struct impl_
         // when, line 14 (TIME-3)
         if (::hglrt::fn_modified(mode_hgl))
         {
-            if (::hglrt::eq__T_T<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>(::hglrt::checked_value(mode_hgl), ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl))
+            if (::hglrt::eq__T_T<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>(::hglrt::checked_whole(mode_hgl), ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl))
             {
                 ::hglrt::fn_activate(data_hgl);
             }
@@ -29,13 +29,13 @@ struct impl_
         // when, line 18 (TIME-3)
         if (::hglrt::fn_modified(data_hgl) && ::hglrt::fn_is_active(data_hgl))
         {
-            out_.set(::hglrt::checked_value(data_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(data_hgl));
             return;
         }
         // when, line 19 (TIME-3)
         if (::hglrt::fn_modified(data_hgl))
         {
-            out_.set(::hglrt::neg__i64(::hglrt::checked_value(data_hgl)));
+            ::hglrt::publish(out_, ::hglrt::neg__i64(::hglrt::checked_whole(data_hgl)));
             return;
         }
     }
@@ -61,12 +61,12 @@ struct impl_
     {
         // when, line 24 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_i64_hgl(::hglrt::checked_value(value_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_i64_hgl(::hglrt::checked_whole(value_hgl), 0))
             {
-                out_.set(::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl);
+                ::hglrt::publish(out_, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl);
                 return;
             }
-            out_.set(::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl);
+            ::hglrt::publish(out_, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl);
             return;
         }
     }
@@ -93,7 +93,7 @@ struct impl_
         // when, line 33 (TIME-3)
         if (::hglrt::fn_modified(driving_hgl))
         {
-            out_.set((::hglrt::fn_is_active(driving_hgl) && (!::hglrt::fn_is_active(sampled_hgl))));
+            ::hglrt::publish(out_, (::hglrt::fn_is_active(driving_hgl) && (!::hglrt::fn_is_active(sampled_hgl))));
             return;
         }
     }

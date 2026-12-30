@@ -180,83 +180,6 @@ struct whole<hgraph::TSL<C, N>> {
     }
 };
 
-namespace detail {
-/// ERR-14: a child read identifies the child in its failure message.
-template <class E>
-constexpr const char* checked_read_message() {
-    if constexpr (is_child<E>::value) {
-        return "the child read has no complete value";
-    }
-    return "a value read whole that may not be read whole there";
-}
-} // namespace detail
-
-/// The value of the endpoint `endpoint` read whole where the read is checked
-/// when it runs (TIME-1, ERR-14): a read of a temporal input in a hook, of a
-/// child named at an index known only then, and what a lifted helper is
-/// given (FN-12). One that may not be read whole fails with
-/// `value.unset_read`.
-template <class E>
-schema_value_t<schema_of<E>> checked_whole(const E& endpoint,
-                                           std::source_location where = std::source_location::current()) {
-    std::optional<schema_value_t<schema_of<E>>> read = whole<schema_of<E>>::read(endpoint);
-    if (!read.has_value()) {
-        unset_read(detail::checked_read_message<E>(), where);
-    }
-    return std::move(*read);
-}
-
-/// The same read where its place takes `result<T, error>` (ERR-14): `ok` of
-/// the value, or `err` of an `error` whose code is `value.unset_read`.
-template <class E>
-result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
-    std::optional<schema_value_t<schema_of<E>>> read = whole<schema_of<E>>::read(endpoint);
-    if (!read.has_value()) {
-        return detail::unset_result(detail::checked_read_message<E>());
-    }
-    return std::move(*read);
-}
-
-namespace detail {
-/// Whether the optional child `endpoint` is not valid and is null in its
-/// parent's whole value (TIME-1, TIME-9): a field or a position the parent
-/// holds, and not a dictionary's entry.
-template <class E>
-bool absent_optional(const E& endpoint) {
-    return present(endpoint) && !entry(endpoint) && !endpoint.valid();
-}
-} // namespace detail
-
-/// The value of the child `endpoint` whose read is admitted where the
-/// program is compiled, as by `all_valid` of its parent (TIME-1). TIME-9:
-/// "Read as the child under `all_valid`, `order.note`, an optional child that
-/// is not valid is null, as it is in the whole value." A child the whole value
-/// does not hold is no such child: a position past the end of a growing list,
-/// and a dictionary's entry that is missing or not valid (TIME-1). It fails as
-/// `checked_whole` has it, and so does any child that is not optional.
-template <class E>
-schema_value_t<schema_of<E>> admitted_value(const E& endpoint,
-                                            std::source_location where = std::source_location::current()) {
-    if constexpr (detail::nullable_schema<schema_of<E>>::value) {
-        if (detail::absent_optional(endpoint)) {
-            return {};
-        }
-    }
-    return checked_whole(endpoint, where);
-}
-
-/// The same read where a failure is raised by its caller, with the place an
-/// inferred `let` is used (ERR-14, `read_bound_child`).
-template <class E>
-result<schema_value_t<schema_of<E>>> admitted_result(const E& endpoint) {
-    if constexpr (detail::nullable_schema<schema_of<E>>::value) {
-        if (detail::absent_optional(endpoint)) {
-            return schema_value_t<schema_of<E>>{};
-        }
-    }
-    return checked_whole_result(endpoint);
-}
-
 // ---- Validity and deltas (TIME-9, TYPE-16; core's END-3, END-7) ------------
 
 namespace detail {
@@ -1009,16 +932,6 @@ struct gives_value<hgraph::TSL<C, N>> {
         }
     }
 };
-
-/// `return value` or `out = value` to the list output `out` (TIME-7): a
-/// complete value of the result's type T, published whole, or a `delta<T>`,
-/// published as that change, each as the output's form publishes
-/// (`publisher`). A struct's and a tuple's `publish` is structs.h's.
-template <class O, class V>
-    requires detail::list_schema<schema_of<O>>::value
-void publish(const O& out, const V& value, std::source_location where = std::source_location::current()) {
-    publish_as_form(out, value, where);
-}
 
 // ---- Wiring a child (TIME-1, TIME-9) ---------------------------------------
 

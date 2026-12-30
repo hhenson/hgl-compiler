@@ -694,7 +694,7 @@ struct RequestEntries {
             delta.removed.insert(key);
         }
         if (!out.valid() || !delta.updated.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -737,7 +737,7 @@ struct KeyEntries {
     static void eval(InstanceOf<KeyBook<K>> instance, hgraph::Out<hgraph::TSS<K>> out) {
         const set_delta<K> delta = instance.value().book->entries();
         if (!out.valid() || !delta.added.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -821,12 +821,11 @@ struct Receive {
             return;
         }
         const auto here = std::source_location::current();
-        hglrt::detail::publish_part(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
-        hglrt::detail::publish_part(child<1>(out),
-                                    response->outcome
-                                        ? *static_cast<const result<Resp>*>(response->outcome.get())
-                                        : result<Resp>{std::unexpected(timed_out())},
-                                    here);
+        hglrt::publish(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
+        hglrt::publish(child<1>(out),
+                       response->outcome ? *static_cast<const result<Resp>*>(response->outcome.get())
+                                         : result<Resp>{std::unexpected(timed_out())},
+                       here);
     }
 };
 

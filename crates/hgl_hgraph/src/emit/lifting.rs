@@ -932,26 +932,6 @@ impl Family for Lifting {
         atomic(emitter, ty).map(|written| format!("::hgraph::TS<{written}>"))
     }
 
-    // TIME-1: the read is checked when it runs, and fails with
-    // `value.unset_read` where it is not admitted.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        atomic(emitter, ty)?;
-        Some(format!("::{}::checked_value({view})", runtime::NAMESPACE))
-    }
-
-    // ERR-2: "Temporal outcomes publish atomically, including repeats":
-    // the whole value, whose delta is itself.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        atomic(emitter, ty)?;
-        Some(format!("{view}.set({value});"))
-    }
-
     // END-3: an atomic's delta is the value published, as a scalar's is.
     fn delta(
         &self,

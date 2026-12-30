@@ -17,7 +17,7 @@ struct impl_
         // when, line 10 (TIME-3)
         if (::hglrt::fn_modified(flag_hgl))
         {
-            if (::hglrt::checked_value(flag_hgl))
+            if (::hglrt::checked_whole(flag_hgl))
             {
                 out_.set(::hglrt::designation(high_hgl));
                 return;
@@ -48,7 +48,7 @@ struct impl_
     {
         // when, line 18 (TIME-3)
         {
-            out_.set(::hglrt::checked_value(item_hgl));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(item_hgl));
             return;
         }
     }
@@ -147,10 +147,10 @@ struct impl_
         {
             if (::hglrt::fn_valid(target_hgl))
             {
-                out_.set(wakes_hgl);
+                ::hglrt::publish(out_, wakes_hgl);
                 return;
             }
-            out_.set(::hglrt::neg__i64(1));
+            ::hglrt::publish(out_, ::hglrt::neg__i64(1));
             return;
         }
     }
@@ -267,20 +267,20 @@ struct impl_
         // when, line 72 (TIME-3)
         if (::hglrt::fn_valid(flag_hgl) && ::hglrt::fn_valid(low_hgl) && ::hglrt::fn_valid(high_hgl) && ::hglrt::fn_modified(flag_hgl))
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 1, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 1, 0.0, 0.0))
             {
                 invalidated_.designate();
                 designates_ = 0;
                 out_.set(::hglrt::designation(designated_01_));
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 2, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 2, 0.0, 0.0))
             {
                 invalidated_.designate();
                 designates_ = 1;
                 out_.set(::hglrt::designation(designated_02_));
                 return;
             }
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(flag_hgl), 0, 0.0, 0.0))
             {
                 designates_ = -1;
                 (invalidated_.mark(), ::hglrt::fn_invalidate(out_));
@@ -398,7 +398,7 @@ struct impl_
         // when, line 96 (TIME-3)
         if (::hglrt::fn_valid(idx_hgl) && ::hglrt::fn_valid(items_hgl) && ::hglrt::fn_modified(idx_hgl))
         {
-            const ::hgraph::Int position_00_ = ::hglrt::designated_position(::hglrt::checked_value(idx_hgl), 2);
+            const ::hgraph::Int position_00_ = ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);
             designates_ = 0 + position_00_;
             out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));
             return;
@@ -441,7 +441,7 @@ struct impl_
     {
         // when, line 100 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_value(slot_hgl), ::hglrt::checked_value(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
+            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_whole(slot_hgl), ::hglrt::checked_whole(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
             return;
         }
     }
@@ -468,7 +468,7 @@ struct impl_
         // when, line 104 (TIME-3)
         if (::hglrt::fn_modified(flag_hgl))
         {
-            if (::hglrt::checked_value(flag_hgl))
+            if (::hglrt::checked_whole(flag_hgl))
             {
                 out_.set(::hglrt::designation(high_hgl));
                 return;
@@ -531,12 +531,12 @@ struct impl_
     {
         // when, line 137 (TIME-3)
         {
-            if ((!::hglrt::nullable_value(price_hgl).has_value()))
+            if ((!::hglrt::checked_whole(price_hgl).has_value()))
             {
-                ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hglrt::checked_value(changed_key_hgl)}});
+                ::hglrt::publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict<::hgraph::Str, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Str>{::hglrt::checked_whole(changed_key_hgl)}});
                 return;
             }
-            ::hglrt::keyed_publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hglrt::checked_value(changed_key_hgl), ::hglrt::nullable_payload(price_hgl)}}), ::hglrt::set<::hgraph::Str>{}});
+            ::hglrt::publish(out_, ::hglrt::dict_delta<::hgraph::Str, ::hgraph::Int>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hglrt::checked_whole(changed_key_hgl), ::hglrt::nullable_payload(price_hgl)}}), ::hglrt::set<::hgraph::Str>{}});
             return;
         }
     }
@@ -604,7 +604,7 @@ struct impl_
         // when, line 155 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl))
         {
-            out_.set(::hglrt::fn_valid(item_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(item_hgl));
             return;
         }
     }
@@ -716,7 +716,7 @@ struct impl_
         // when, line 184 (TIME-3)
         if (::hglrt::fn_modified(on_hgl))
         {
-            if (::hglrt::checked_value(on_hgl))
+            if (::hglrt::checked_whole(on_hgl))
             {
                 invalidated_.designate();
                 out_.set(::hglrt::designation(low_hgl));
@@ -860,7 +860,7 @@ struct impl_
         // when, line 220 (TIME-3)
         if (::hglrt::fn_modified(take_hgl))
         {
-            out_.set(::hglrt::fn_valid(target_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_valid(target_hgl));
             return;
         }
     }
@@ -915,7 +915,7 @@ struct impl_
         static constexpr auto name = "demo.references:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hglrt::mul__i64_i64(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            ::hglrt::publish(out_, ::hglrt::mul__i64_i64(::hglrt::checked_whole(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };

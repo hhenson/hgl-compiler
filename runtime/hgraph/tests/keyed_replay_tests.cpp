@@ -42,73 +42,73 @@ void emit_scalar_replay_case(ScalarReplayCase scenario, i64 step, Out& out) {
     switch (scenario) {
     case ScalarReplayCase::NewKeyRestore:
         if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}});
+            hglrt::publish(out, IntBook{{1, 10}});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{{7, 1}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {7}});
-            hglrt::keyed_publish(out, IntBookDelta{{{7, 2}}, {}});
+            hglrt::publish(out, IntBookDelta{{{7, 1}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {7}});
+            hglrt::publish(out, IntBookDelta{{{7, 2}}, {}});
         }
         break;
     case ScalarReplayCase::HeldKeyDoubleRestore:
         if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}});
+            hglrt::publish(out, IntBook{{1, 10}});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
-            hglrt::keyed_publish(out, IntBookDelta{{{1, 11}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
-            hglrt::keyed_publish(out, IntBookDelta{{{1, 12}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {1}});
+            hglrt::publish(out, IntBookDelta{{{1, 11}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {1}});
+            hglrt::publish(out, IntBookDelta{{{1, 12}}, {}});
         }
         break;
     case ScalarReplayCase::HeldKeySingleAndEqualRestore:
         if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}, {2, 20}});
+            hglrt::publish(out, IntBook{{1, 10}, {2, 20}});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{}, {2}});
-            hglrt::keyed_publish(out, IntBookDelta{{{2, 21}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {2}});
+            hglrt::publish(out, IntBookDelta{{{2, 21}}, {}});
         } else if (step == 3) {
-            hglrt::keyed_publish(out, IntBookDelta{{}, {2}});
-            hglrt::keyed_publish(out, IntBookDelta{{{2, 21}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {2}});
+            hglrt::publish(out, IntBookDelta{{{2, 21}}, {}});
         }
         break;
     case ScalarReplayCase::DisjointAndSiblingCancel:
         if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}, {2, 20}});
+            hglrt::publish(out, IntBook{{1, 10}, {2, 20}});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{{8, 3}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{{9, 4}}, {}});
+            hglrt::publish(out, IntBookDelta{{{8, 3}}, {}});
+            hglrt::publish(out, IntBookDelta{{{9, 4}}, {}});
         } else if (step == 3) {
-            hglrt::keyed_publish(out, IntBookDelta{{{1, 10}, {7, 1}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {7}});
+            hglrt::publish(out, IntBookDelta{{{1, 10}, {7, 1}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {7}});
         }
         break;
     case ScalarReplayCase::UpdateThenRemoveHeld:
         if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{1, 10}});
+            hglrt::publish(out, IntBook{{1, 10}});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{{1, 11}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {1}});
+            hglrt::publish(out, IntBookDelta{{{1, 11}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {1}});
         }
         break;
     case ScalarReplayCase::CancelValid:
         if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{{5, 1}});
+            hglrt::publish(out, IntBook{{5, 1}});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{{8, 1}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {8}});
+            hglrt::publish(out, IntBookDelta{{{8, 1}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {8}});
         }
         break;
     case ScalarReplayCase::CancelUnsetThenValid:
         if (step == 1 || step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{{8, 1}}, {}});
-            hglrt::keyed_publish(out, IntBookDelta{{}, {8}});
+            hglrt::publish(out, IntBookDelta{{{8, 1}}, {}});
+            hglrt::publish(out, IntBookDelta{{}, {8}});
         }
         break;
     case ScalarReplayCase::WholeEmptyAfterDelta:
         if (step == 1) {
-            hglrt::keyed_publish(out, IntBook{});
+            hglrt::publish(out, IntBook{});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, IntBookDelta{{{8, 2}}, {}});
-            hglrt::keyed_publish(out, IntBook{});
+            hglrt::publish(out, IntBookDelta{{{8, 2}}, {}});
+            hglrt::publish(out, IntBook{});
         }
         break;
     }
@@ -148,7 +148,7 @@ struct ScalarReplayDeltaRelay {
     static constexpr auto name = "test::scalar_replay_delta_relay";
 
     static void eval(hgraph::In<"book", IntBookSchema> book, hgraph::Out<IntBookSchema> out) {
-        hglrt::keyed_publish(out, hglrt::fn_delta_value(book));
+        hglrt::publish(out, hglrt::fn_delta_value(book));
     }
 };
 
@@ -289,32 +289,32 @@ void emit_set_replay_case(SetReplayCase scenario, i64 step, Out& out) {
     switch (scenario) {
     case SetReplayCase::UnheldAddRemove:
         if (step == 1) {
-            hglrt::keyed_publish(out, Members{5});
+            hglrt::publish(out, Members{5});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, MembersDelta{{8}, {}});
-            hglrt::keyed_publish(out, MembersDelta{{}, {8}});
+            hglrt::publish(out, MembersDelta{{8}, {}});
+            hglrt::publish(out, MembersDelta{{}, {8}});
         }
         break;
     case SetReplayCase::HeldRemoveRestore:
         if (step == 1) {
-            hglrt::keyed_publish(out, Members{5});
+            hglrt::publish(out, Members{5});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, MembersDelta{{}, {5}});
-            hglrt::keyed_publish(out, MembersDelta{{5}, {}});
+            hglrt::publish(out, MembersDelta{{}, {5}});
+            hglrt::publish(out, MembersDelta{{5}, {}});
         }
         break;
     case SetReplayCase::UnsetAddRemove:
         if (step == 1 || step == 2) {
-            hglrt::keyed_publish(out, MembersDelta{{8}, {}});
-            hglrt::keyed_publish(out, MembersDelta{{}, {8}});
+            hglrt::publish(out, MembersDelta{{8}, {}});
+            hglrt::publish(out, MembersDelta{{}, {8}});
         }
         break;
     case SetReplayCase::WholeAfterDelta:
         if (step == 1) {
-            hglrt::keyed_publish(out, Members{5});
+            hglrt::publish(out, Members{5});
         } else if (step == 2) {
-            hglrt::keyed_publish(out, MembersDelta{{8}, {}});
-            hglrt::keyed_publish(out, Members{5});
+            hglrt::publish(out, MembersDelta{{8}, {}});
+            hglrt::publish(out, Members{5});
         }
         break;
     }
@@ -362,7 +362,7 @@ struct SetReplayDeltaRelay {
     static constexpr auto name = "test::set_replay_delta_relay";
 
     static void eval(hgraph::In<"members", MembersSchema> members, hgraph::Out<MembersSchema> out) {
-        hglrt::keyed_publish(out, hglrt::fn_delta_value(members));
+        hglrt::publish(out, hglrt::fn_delta_value(members));
     }
 };
 
