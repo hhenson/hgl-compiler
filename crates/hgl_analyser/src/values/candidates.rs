@@ -3323,15 +3323,16 @@ impl<'a> Typer<'a> {
         // GEN-17: a reflected member supplies its concrete type before
         // the requested result and operands are matched against candidates.
         let in_place = |ty: &Type| placed(packs.project(ty, &map).unwrap_or(Type::Unknown), &own);
-        self.select_with_types(selecting, arguments, values, &in_place)
+        self.select_with_types(selecting, (arguments, packs), values, &in_place)
     }
 
     /// Select against a concrete instance or against one combination of
-    /// the declaration's stated requirements (GEN-5, GEN-7).
+    /// the declaration's stated requirements (GEN-5, GEN-7). `project` puts
+    /// `arguments` and `packs` in place.
     pub(super) fn select_with_types(
         &mut self,
         selecting: &Selecting,
-        arguments: &[(Location, Argument)],
+        (arguments, packs): (&[(Location, Argument)], &PackTypes<'_>),
         values: Option<Vec<Expr>>,
         project: &impl Fn(&Type) -> Type,
     ) -> AtInstance<'a> {
@@ -3362,10 +3363,8 @@ impl<'a> Typer<'a> {
         let mut values = values.map(Vec::into_iter);
         let instance: Vec<_> = arguments.iter().map(|(at, value)| (*at, value)).collect();
         // TYPE-25.7: a type argument can stand in a key of the candidate.
-        // `project` has the packs.
-        let no_packs = PackTypes::new(&[], &[]);
         let argument_in_place = |value: &Argument| match value {
-            Argument::Type(ty) => Argument::Type(no_packs.place_argument(ty, &instance, |ty| {
+            Argument::Type(ty) => Argument::Type(packs.place_argument(ty, &instance, |ty| {
                 in_place(&substitute_within(ty, &instance))
             })),
             value => crate::instance::placed(value, &instance),

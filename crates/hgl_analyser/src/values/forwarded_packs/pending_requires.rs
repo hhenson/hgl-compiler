@@ -27,7 +27,7 @@ use crate::values::quantifiers::positive_anys;
 use crate::values::requirements::{LawAnswer, conjoined_terms, only_names, without_empty};
 use crate::values::shared_packs::waiting_for_part;
 use crate::values::slots::Takes;
-use crate::values::unification::{infer, infer_from_place, key_mentions, type_pack};
+use crate::values::unification::{infer, infer_from_place, type_pack};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use std::collections::HashSet;
@@ -225,9 +225,10 @@ impl Typer<'_> {
     }
 
     /// TYPE-25.7, FN-19: records what a call whose arguments `list` give a pack
-    /// of the body on says of each type parameter that `callee` has in a key.
-    /// An instance reads the call with its own types, where a `list<K>` has the
-    /// parts of the key `K` no longer ([`crate::Program::defer_keys`]).
+    /// of the body on says of each type parameter of `callee`, whose body can have
+    /// it in a key where its signature does not. An instance reads the call with
+    /// its own types, where a `list<K>` has the parts of the key `K` no longer
+    /// ([`crate::Program::defer_keys`]).
     /// Nothing it reports is kept: the call has read its arguments already.
     pub(in crate::values) fn record_deferred_keys(
         &mut self,
@@ -243,18 +244,14 @@ impl Typer<'_> {
         let Some(owner) = self.env.declaration.owner else {
             return;
         };
-        if self.env.signature.generics.is_empty() {
+        // An instance reads its own types, and says nothing of the declaration.
+        if self.env.signature.generics.is_empty() || !self.env.instance().is_empty() {
             return;
         }
-        let in_key = |at: Location| {
-            (signature.parameters.iter().map(|one| &one.ty))
-                .chain(&signature.result)
-                .any(|ty| key_mentions(program, ty, at))
-        };
         let slots: Vec<_> = (0..signature.generics.len())
             .filter(|&slot| {
-                let generic = &signature.generics[slot];
-                !matches!(generic.kind, GenericKind::Pack { .. }) && in_key(generic.at)
+                let kind = &signature.generics[slot].kind;
+                matches!(kind, GenericKind::Plain | GenericKind::Type)
             })
             .collect();
         if slots.is_empty() {
@@ -276,9 +273,9 @@ impl Typer<'_> {
                 _ => None,
             })
             .collect();
-        if !found.is_empty() {
-            program.defer_keys(owner, list.at(), found);
-        }
+        // A reading that finds none is recorded too: a pass over another field
+        // can give the callee a type that has no parameter.
+        program.defer_keys(owner, list.at(), found);
     }
 
     /// GEN-7c: judges each conjunct by what it names. One of a parameter in

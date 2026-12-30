@@ -308,6 +308,10 @@ impl DispatchTable {
 /// each parameter and its type (TYPE-25.7).
 pub type KeyArguments = HashMap<Location, Vec<(Location, Type)>>;
 
+/// What each reading of a call says of the type parameters of its callee, in
+/// the order read ([`Program::defer_keys`]).
+pub(crate) type KeyReadings = Vec<(Location, Vec<(Location, Type)>)>;
+
 type KeyOrders = HashMap<(String, String), Vec<usize>>;
 
 /// Every module found in the files analysed, in order of module path.
@@ -433,10 +437,10 @@ pub struct Program {
     /// is declared, for its instances, which read both types with their own
     /// arguments (EXPR-34, conditions 3 and 5).
     pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, Naming>>,
-    /// What each call that waits for a pack of the body says, where it is
-    /// declared, of the type parameters that its callee has in a key, by the
+    /// What each reading of a call that waits for a pack of the body says,
+    /// where it is declared, of the type parameters of its callee, by the
     /// declaration it is written in (FN-19, TYPE-25.7).
-    pub(crate) deferred_keys: std::cell::RefCell<HashMap<OwnerId, KeyArguments>>,
+    pub(crate) deferred_keys: std::cell::RefCell<HashMap<OwnerId, KeyReadings>>,
     /// The branches of an `if` on a test of a type that the declaration
     /// itself reads: its condition names no generic parameter and selects
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
@@ -614,17 +618,44 @@ impl Program {
         self.declared_tests.borrow().get(&at).copied()
     }
 
-    /// Records what the call at `at`, written in `owner`, says of the type
-    /// parameters its callee has in a key ([`Program::deferred_keys`]).
+    /// Records what one reading of the call at `at`, written in `owner`, says
+    /// of the type parameters of its callee ([`Program::deferred_keys`]). One
+    /// that says nothing counts too: see [`Program::keys_deferred_in`].
     pub fn defer_keys(&self, owner: OwnerId, at: Location, keys: Vec<(Location, Type)>) {
         let mut deferred = self.deferred_keys.borrow_mut();
-        deferred.entry(owner).or_default().insert(at, keys);
+        deferred.entry(owner).or_default().push((at, keys));
     }
 
-    /// A copy of what [`Program::defer_keys`] recorded of the calls written in
-    /// `owner`, so that the table is free while the types are read.
-    pub fn keys_deferred_in(&self, owner: OwnerId) -> Option<KeyArguments> {
-        self.deferred_keys.borrow().get(&owner).cloned()
+    /// How many readings [`Program::defer_keys`] has recorded in `owner`.
+    pub fn deferred_key_mark(&self, owner: OwnerId) -> usize {
+        self.deferred_keys.borrow().get(&owner).map_or(0, Vec::len)
+    }
+
+    /// Discards the readings recorded in `owner` after the first `mark`: a
+    /// tentative read of a call says nothing of it.
+    pub fn restore_deferred_keys(&self, owner: OwnerId, mark: usize) {
+        if let Some(readings) = self.deferred_keys.borrow_mut().get_mut(&owner) {
+            readings.truncate(mark);
+        }
+    }
+
+    /// What all the readings of each call written in `owner` say alike. The
+    /// passes of a loop over fields read one call with several types.
+    pub fn keys_deferred_in(&self, owner: OwnerId) -> KeyArguments {
+        let mut agreed = KeyArguments::new();
+        for (at, keys) in self
+            .deferred_keys
+            .borrow()
+            .get(&owner)
+            .into_iter()
+            .flatten()
+        {
+            agreed
+                .entry(*at)
+                .and_modify(|known| known.retain(|one| keys.contains(one)))
+                .or_insert_with(|| keys.clone());
+        }
+        agreed
     }
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.

@@ -2,6 +2,7 @@ module sheet.language
 
 use sheet.tests::{beats}
 use sheet.nodes as nodes
+use sheet.values as values
 
 # An operator, its laws, a candidate for each type, and one made in advance.
 operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative, identity = 0 }
@@ -24,6 +25,17 @@ test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
     assert eval label(what: [Share(id: "a")]) == ["a"]
+}
+
+# TYPE-6. A field holds its own struct by way of another module's parent.
+struct Frame : values::Shape { inner: atomic<values::Shape?> = null }
+struct Group : values::Shape { parts: dict<str, atomic<values::Shape>> = {:} }
+const fn framed(frame: Frame) -> bool => frame.inner != null
+const fn parts_in(group: Group) -> i64 => len(group.parts)
+test structs_that_hold_their_own {
+    let dot = Frame(area: 0.5)
+    assert !framed(dot) && framed(Frame(area: 2.0, inner: dot))
+    assert parts_in(Group(area: 3.0, parts: {"dot": dot})) == 1
 }
 
 # MESH-1, MESH-9. An ask in composition, checked only.
@@ -114,12 +126,14 @@ const fn fenced<const posts: i64, const gaps: i64>(at: list<i64, posts>, widths:
 const fn posts_for<const posts: i64, const gaps: i64>(widths: list<i64, gaps>) -> i64
     requires posts == gaps + 1 => posts
 
-# UNIT-13, TYPE-10, TYPE-11. A size has no call in it; a constant may hold one.
+# UNIT-13, TYPE-10, TYPE-11. A size has no call and no `if` in it; a constant may hold either.
 const fn twice(count: i64) -> i64 => count * 2
 # expect-error(type, "list.size")
 fn listed_by_a_call(values: list<i64, twice(2)>) {}
 # expect-error(type, "rolling_window.size_kind")
 fn windowed_by_a_call(values: rolling_window<i64, twice(2)>) {}
+# expect-error(type, "list.size")
+fn listed_by_an_if(values: list<i64, if true { 2 } else { 1 }>) {}
 
 # GEN-17, UNIT-13. A pack-key predicate can select the size.
 const FIRST_SLOT: i64 = 0
@@ -303,6 +317,7 @@ test value_code {
     assert (2 <=> 3) == CmpResult.less
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3
+    assert sqrt(9.0) == 3.0
     assert 6.0 /{zero: ZeroPolicy.fail} 2.0 == 3.0
     assert opens == @08:00[Europe/London]
     assert format("{*}", Marked<i64>(value: 5, ticked: true)) == "*5"

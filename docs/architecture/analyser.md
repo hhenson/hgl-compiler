@@ -266,7 +266,7 @@ declaration and typing checks.
 | A default of null | TYPE-4 | Only on an optional field: one whose type is written `T?`, `atomic<Node>?` included, or an `atomic<...>` of a nullable type, `atomic<T?>`. For `name = null` the type is the one the parent gives the field |
 | `name = value` | TYPE-4 | Overrides the default of a field a parent declares |
 | A member's name | TYPE-4, TYPE-7 | One member of a struct or enum has it |
-| A struct that holds itself | TYPE-6 | Through a field with a value that ends the recursion: an optional one, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or one that holds the struct only as elements of a collection that may be empty, `atomic<list<Tree>>`: an unsized list, a list of size zero, a set, a dictionary. Its default, in its struct or one below, is `null` or `[]`, and a null default it is declared with is kept by the structs below. Inside an `atomic<...>` a collection is part of one snapshot; a path through a collection outside one is rejected. The field gives a struct of its cycle each generic parameter whole, not a type built from one |
+| A struct that holds itself | TYPE-6 | Through a field with a value that ends the recursion: an optional one, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or one that holds the struct only as elements of a collection that may be empty, `atomic<list<Tree>>`: an unsized list, a list of size zero, a set, a dictionary. Its default, in its struct or one below, is `null` or `[]`, and a null default it is declared with is kept by the structs below. Inside an `atomic<...>` a collection is part of one snapshot; a path through a collection outside one is rejected, but for an unsized list or a dictionary whose elements are each an `atomic<...>`, `dict<str, atomic<Folder>>`. The field gives a struct of its cycle each generic parameter whole, not a type built from one |
 | An enum's numbers | TYPE-7, LEX-7 | From zero, or the number written, then one more for each member. Each is an `i64` no other member has |
 
 A struct holds the structs its fields hold: its own fields and those it
@@ -284,14 +284,21 @@ window with no minimum written has its maximum for one (TYPE-11), and
 the arguments between those before it and those after, as many as its
 cardinality admits (GEN-10); where two are passed on, or the field's
 type passes one on, the child may be held. A
-recursive field stays within its module: a struct of another module is
-reached back only through an abstract struct declared there, and that
-is rejected. A field holds every struct its type names,
+recursive field names a struct of another module, by which it holds its
+own, inside an `atomic<...>` at every place: with `lib::Instrument` an
+abstract struct, `on: atomic<lib::Instrument?>` and not
+`on: lib::Instrument?`. A field holds every struct its type names,
 and what a generic struct among them holds once its arguments stand for
 its parameters: with `struct Boxed<T> { values: list<T> }`, a
 `Boxed<Node>` holds `Node`s as the elements of a list. Structs that hold
 one another are found as the strongly connected groups of that graph,
 as modules that import one another are.
+
+A field that names another module's struct inside an `atomic<...>` counts
+for its own module alone. So the groups are found once for each module
+that has such fields, without those of any other module, and once
+without any for the rest: a library is judged as it is without the
+application.
 
 A fault in a struct's own field is reported at the field, and so is one
 in a parent's field whose type holds the child whatever the arguments.

@@ -5,13 +5,13 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
-use crate::constant::ConstantSubstitution;
+pub(crate) use crate::declared::type_pack_bounds;
 use crate::declared::{substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
-use crate::substitution::{TypePart, expand_argument_pattern, for_each_part};
+use crate::substitution::{TypePart, expand_argument_pattern, for_each_part, place_pack_keys};
 use crate::types::{
-    Argument as GenericArgument, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
+    Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
     Type,
 };
 
@@ -343,43 +343,22 @@ impl<'p> PackTypes<'p> {
 
     /// GEN-17: give each open membership the keys of its concrete pack.
     fn project_pack_keys(&self, ty: &mut Type, unresolved: &[Location]) {
-        for_each_part(ty, &mut |part| match part {
-            TypePart::Type(inner) | TypePart::Key(inner) => {
-                self.project_pack_keys(inner, unresolved);
+        let given = |pack: Location| {
+            if unresolved.contains(&pack) {
+                return None;
             }
-            TypePart::Constant(constant)
-                if crate::type_facts::contains_query(&constant.value, &|value| {
-                    matches!(value, ConstantValue::PackKeyMembership { .. })
-                }) =>
-            {
-                // ERR-9: what fails with these keys is kept as written, for
-                // the check of the type to report.
-                constant.value = constant.value.placed(
-                    &|_| None,
-                    &|value| match value {
-                        ConstantValue::PackKeyMembership { pack, key }
-                            if !unresolved.contains(pack) =>
-                        {
-                            self.packs
-                                .iter()
-                                .find(|(at, _)| at == pack)
-                                .and_then(|(_, given)| {
-                                    crate::constant::known_pack_membership(given, key)
-                                })
-                                .unwrap_or_else(|| value.clone())
-                        }
-                        ConstantValue::Type(ty) => {
-                            let mut ty = ty.clone();
-                            self.project_pack_keys(&mut ty, unresolved);
-                            ConstantValue::Type(ty)
-                        }
-                        _ => value.clone(),
-                    },
-                    true,
-                );
-            }
-            TypePart::Constant(_) => {}
-        });
+            let (_, given) = self.packs.iter().find(|(at, _)| *at == pack)?;
+            Some(*given)
+        };
+        place_pack_keys(
+            ty,
+            &|pack, key| crate::constant::known_pack_membership(given(pack)?, key),
+            &|pack| {
+                let given = given(pack)?;
+                (given.forwarded_from.is_none() && !given.infer_from_arguments)
+                    .then(|| PackPositions::known(given.types.len()))
+            },
+        );
     }
 }
 
@@ -419,39 +398,6 @@ pub(crate) fn pack_name(pattern: &Type, at: Location) -> Option<String> {
         &|_| false,
     );
     name.into_inner()
-}
-
-/// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
-/// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
-/// no lower bound of its own.
-pub(crate) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, Option<u64>)> {
-    for detail in program.modules.iter().flat_map(|module| &module.details) {
-        let (generics, parameters) = match detail {
-            Detail::Callable(signature) => (&signature.generics, &signature.parameters[..]),
-            Detail::Struct(structure) => (&structure.generics, &[][..]),
-            _ => continue,
-        };
-        let Some(generic) = generics.iter().find(|generic| generic.at == at) else {
-            continue;
-        };
-        let GenericKind::Pack {
-            mut minimum,
-            mut maximum,
-        } = generic.kind
-        else {
-            return None;
-        };
-        for parameter in parameters {
-            if parameter.pack.is_some()
-                && matches!(parameter.ty, Type::Parameter { at: declared, .. } if declared == at)
-            {
-                minimum = minimum.max(parameter.pack_bounds.0);
-                maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
-            }
-        }
-        return Some((minimum, maximum));
-    }
-    None
 }
 
 /// GEN-17a: whether the type pack declared at `at` can carry named entries

@@ -1209,34 +1209,190 @@ fn a_descendant_is_held_by_the_application_it_inherits_from() {
     );
 }
 
-/// TYPE-6: "Recursive fields stay within their defining module." A
-/// struct is reached back from another module through an abstract
-/// struct declared there.
+/// The library of the tests below: an abstract struct that structs of
+/// other modules inherit from, and structs that hold one.
+const INSTRUMENTS: &str = concat!(
+    "module lib\n",
+    "export abstract struct Instrument { id: str }\n",
+    "export struct Trade { what: Instrument }\n",
+    "export abstract struct Linked : Instrument { on: atomic<Instrument?> = null }\n",
+    "export struct Side { name: str }\n",
+    "export struct Box<T> { v: T }\n",
+    "export struct Mixed<T> {\n    v: T\n    i: Instrument? = null\n}\n",
+);
+
+/// What is reported of a module `app` with the declarations `app`, which
+/// uses [`INSTRUMENTS`] as `lib`. The declarations start at line 3.
+fn beside_instruments(app: &str) -> Checked {
+    let app = format!("module app\nuse lib as lib\n{app}");
+    check(&[("lib.hgl", INSTRUMENTS), ("app.hgl", app.as_str())])
+}
+
+/// TYPE-6: "Wherever the type of a recursive field names a struct of
+/// another module, by which the field holds its own, it names it inside
+/// an `atomic<...>`." And: "A cycle through such a field counts for the
+/// fields of its own module alone: it makes no field of `lib` recursive."
 #[test]
-fn a_recursive_field_stays_within_its_module() {
-    let checked = check(&[
-        ("lib.hgl", "module lib\nexport abstract struct Shape { }\n"),
-        (
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "use lib::{Shape}\n",
-                "struct Node : Shape { next: atomic<Shape?> = null }\n",
-                "struct Leaf : Shape { size: i64 }\n",
-                // An abstract struct of its own module is no way out.
-                "abstract struct Local { }\n",
-                "struct Chain : Local { next: atomic<Local?> = null }\n",
-            ),
+fn a_recursive_field_names_another_modules_struct_inside_an_atomic() {
+    for app in [
+        concat!(
+            "struct Option : lib::Instrument { on: atomic<lib::Instrument?> = null }\n",
+            "struct Basket : lib::Instrument { legs: dict<str, atomic<lib::Instrument>> = [] }\n",
         ),
-    ]);
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:23 type/field.recursive TYPE-6"]
+        "struct N : lib::Instrument { legs: list<atomic<lib::Instrument>> }\n",
+        "struct N : lib::Instrument { legs: atomic<list<lib::Instrument>> }\n",
+        // Through a struct of the field's own module.
+        concat!(
+            "struct Leg {\n    qty: f64\n    of: atomic<lib::Instrument?> = null\n}\n",
+            "struct Basket : lib::Instrument { legs: dict<str, atomic<Leg>> }\n",
+            "struct Led : lib::Instrument { lead: Leg? }\n",
+        ),
+        // A field from a parent of the other module.
+        "struct N : lib::Linked { size: i64 }\n",
+        // `lib::Trade` holds an `Instrument` with nothing to end it, and
+        // is no part of a cycle of its own.
+        "struct Package : lib::Instrument { trade: atomic<lib::Trade?> = null }\n",
+        // The key has no part in the cycle.
+        "struct Folder { by_side: dict<lib::Side, atomic<Folder>> = [] }\n",
+        // "A generic struct that holds it only by an argument that the
+        // type gives it is no such struct".
+        "struct N : lib::Instrument { f: lib::Box<N>? = null }\n",
+        "struct N : lib::Instrument { f: lib::Box<atomic<N>>? = null }\n",
+        "struct N : lib::Instrument { f: lib::Box<atomic<lib::Instrument>>? = null }\n",
+        "struct N : lib::Instrument { f: atomic<lib::Mixed<N>?> = null }\n",
+    ] {
+        let checked = beside_instruments(app);
+        assert_eq!(checked.summary(), NONE, "{app}{}", checked.report);
+    }
+}
+
+/// TYPE-6: a field that names the other module's struct outside an
+/// `atomic<...>` at any place is rejected, and so is one with nothing to
+/// end the recursion.
+#[test]
+fn a_recursive_field_across_modules_is_rejected() {
+    let outside = |name: &str| {
+        format!(
+            "`f` makes `N` hold itself through `{name}` of module `lib`: a recursive field names \
+             a struct of another module inside an `atomic<...>`"
+        )
+    };
+    let endless = "`f` makes `N` hold itself: a recursive field is optional, its type nullable \
+                   or an `atomic<...>` of a nullable type, or holds its struct only as elements \
+                   of a collection that may be empty"
+        .to_string();
+    let elements = "`f` makes `N` hold itself through the elements of a collection outside an \
+                    `atomic<...>`"
+        .to_string();
+    for (field, message) in [
+        ("f: lib::Instrument? = null", outside("Instrument")),
+        ("f: dict<str, lib::Instrument>", outside("Instrument")),
+        (
+            "f: tuple<lib::Instrument, atomic<lib::Instrument>>? = null",
+            outside("Instrument"),
+        ),
+        (
+            "f: lib::Box<lib::Instrument>? = null",
+            outside("Instrument"),
+        ),
+        ("f: lib::Mixed<N>? = null", outside("Mixed")),
+        ("f: atomic<lib::Instrument>", endless),
+        ("f: list<atomic<lib::Instrument>, 2>", elements),
+    ] {
+        let checked = beside_instruments(&format!("struct N : lib::Instrument {{ {field} }}\n"));
+        assert_eq!(
+            checked.summary(),
+            ["app.hgl:3:30 type/field.recursive TYPE-6"],
+            "{field}\n{}",
+            checked.report
+        );
+        assert_eq!(messages(&checked), [message], "{field}");
+    }
+    let trade = beside_instruments("struct N : lib::Instrument { f: lib::Trade? }\n");
+    assert!(
+        trade
+            .summary()
+            .contains(&"app.hgl:3:30 type/field.recursive TYPE-6".to_string()),
+        "{}",
+        trade.report
     );
+}
+
+/// TYPE-6: "Where fields of two modules are such fields of one cycle, it
+/// counts for neither." With one of the two inside an `atomic<...>`, the
+/// cycle counts for that one's module alone, where the field is as the
+/// rule has it.
+#[test]
+fn a_cycle_through_fields_of_two_modules() {
+    let recursive = |left: &str, right: &str| {
+        let one =
+            format!("module one\nuse base as base\nstruct A : base::Left {{ f: {left} = null }}\n");
+        let two = format!(
+            "module two\nuse base as base\nstruct B : base::Right {{ f: {right} = null }}\n"
+        );
+        let checked = check(&[
+            (
+                "base.hgl",
+                "module base\nexport abstract struct Left { }\nexport abstract struct Right { }\n",
+            ),
+            ("one.hgl", one.as_str()),
+            ("two.hgl", two.as_str()),
+        ]);
+        let mut found = checked.summary();
+        found.sort();
+        found
+    };
+    let (left, right) = ("base::Left?", "base::Right?");
+    let (whole_left, whole_right) = ("atomic<base::Left?>", "atomic<base::Right?>");
+    assert_eq!(recursive(whole_right, whole_left), NONE);
+    assert_eq!(recursive(whole_right, left), NONE);
+    assert_eq!(recursive(right, whole_left), NONE);
     assert_eq!(
-        checked.findings[0].message,
-        "`next` makes `Node` hold itself through `Shape` of module `lib`: a recursive field \
-         stays within its module"
+        recursive(right, left),
+        [
+            "one.hgl:3:25 type/field.recursive TYPE-6",
+            "two.hgl:3:26 type/field.recursive TYPE-6",
+        ]
+    );
+}
+
+/// TYPE-6: outside an `atomic<...>`, the collection that ends the
+/// recursion "is an unsized list or a dictionary whose elements are each
+/// an `atomic<...>`: `dict<str, atomic<Folder>>`".
+#[test]
+fn a_recursive_field_may_be_a_collection_of_atomic_elements() {
+    let accepted = module(concat!(
+        "struct Folder { folders: dict<str, atomic<Folder>> = {:} }\n",
+        "struct Row { rows: list<atomic<Row>> = [] }\n",
+        "struct Bare { rows: list<atomic<Bare>> }\n",
+        "struct Maybe { parts: dict<str, atomic<Maybe>>? = null }\n",
+        "struct Ping { pongs: dict<str, atomic<Pong>> }\n",
+        "struct Pong { pings: list<atomic<Ping>> }\n",
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(concat!(
+        "struct Pair { f: list<atomic<Pair>, 2> }\n",
+        "struct Zero { f: list<atomic<Zero>, 0> }\n",
+        "struct Null { f: list<atomic<Null>?> }\n",
+        "struct Nest { f: dict<str, dict<str, atomic<Nest>>> }\n",
+        "struct Both { f: dict<str, tuple<Both, atomic<Both>>> }\n",
+        "struct Keys { f: dict<Keys, i64> }\n",
+        // A default holds no struct of the cycle.
+        "struct Full { f: list<atomic<Full>> = [make()] }\n",
+    ));
+    let recursive: Vec<String> = rejected
+        .summary()
+        .into_iter()
+        .filter(|finding| finding.contains("field.recursive"))
+        .collect();
+    assert_eq!(
+        recursive,
+        (2..=8)
+            .map(|line| format!("m.hgl:{line}:15 type/field.recursive TYPE-6"))
+            .collect::<Vec<_>>(),
+        "{}",
+        rejected.report
     );
 }
 

@@ -296,10 +296,7 @@ pub(crate) fn report(
                 "this call has no effect, and its result is dropped",
             )
             .with_rule("ERR-10")
-            .with_note("remove the call or keep the node by passing its result to `null_sink`")
-            .with_note(
-                "if `null_sink` is unavailable, define a sink for the result type, for example `fn null_sink(value: i64) { when modified(value) { } }`",
-            ),
+            .with_note("remove the call or keep the node by passing its result to `null_sink`"),
         );
     }
 }
