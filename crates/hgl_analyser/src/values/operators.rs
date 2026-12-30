@@ -33,7 +33,8 @@ use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
-    accepts_float, fitted_input_pattern, is_integer_literal, no_context, open, placed, whole,
+    accepts_float, collection_pattern, fitted_input_pattern, has_any_slot, is_integer_literal,
+    no_context, open, placed, whole,
 };
 use super::held::null_is_omission;
 use super::inference::{ExplicitGenerics, mentions, tuple_pack_bindings};
@@ -366,7 +367,7 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit((name, operator), public, said, &given) {
+        if !self.written_operator_inputs_fit((name, operator), public, said, &mut given) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -898,7 +899,7 @@ impl<'a> Typer<'a> {
                 .collect();
             let ty = substitute_within(&public.parameters[slot].ty, &bindings);
             if whole(&ty) && !no_context(&ty) && !mentions(&ty, &own) {
-                schemas[slot] = Some(ty);
+                schemas[slot] = Some(self.collection_context(ty));
             } else {
                 schemas[slot] =
                     self.argument_brace_schema((operator, public), slot, written, expected);
@@ -1028,6 +1029,22 @@ impl<'a> Typer<'a> {
         given
     }
 
+    /// GEN-7d, GEN-7e: a bound such as T in {list<V>} supplies the
+    /// collection shape now and leaves V for each instance to fill in.
+    fn collection_context(&self, pattern: Type) -> Type {
+        if matches!(
+            super::fit::not_null(Some(&pattern)),
+            Some(Type::Parameter { .. })
+        ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
+            && whole(&shape)
+            && collection_pattern(&shape)
+        {
+            self.results.defer_type_fit();
+            return shape;
+        }
+        pattern
+    }
+
     /// EXPR-9: a known public collection selects which reading of the
     /// literal the candidate can take. GEN-8 fixes the element types only
     /// where a written argument determines the collection.
@@ -1050,8 +1067,9 @@ impl<'a> Typer<'a> {
             if !argument.by_place {
                 continue;
             }
-            let pattern = substitute_within(&parameter.ty, &public_bindings);
-            if !known_collection(&pattern) {
+            let pattern =
+                self.collection_context(substitute_within(&parameter.ty, &public_bindings));
+            if !known_collection(&pattern, public, fixed) {
                 continue;
             }
             // TYPE-5: a braced operand may already have its public schema.
@@ -2322,7 +2340,7 @@ impl<'a> Typer<'a> {
                         symbolic_place: None,
                     }
                 } else {
-                    let hint = written_branch_collection(public, said, &key, &node);
+                    let hint = written_branch_collection(self, public, said, &key, &node);
                     self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
                 }
             })
@@ -2679,30 +2697,9 @@ impl<'a> Typer<'a> {
         (name, operator): (&TokenSite, OperatorRef),
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
-        given: &[Given],
+        given: &mut [Given],
     ) -> bool {
-        let written: Vec<_> = public
-            .generics
-            .iter()
-            .zip(explicit)
-            .filter_map(|(parameter, argument)| {
-                matches!(argument, Some(Argument::Type(_) | Argument::Constant(_)))
-                    .then_some(parameter.at)
-            })
-            .collect();
-        if written.is_empty() && pack.is_none() {
-            return true;
-        }
-        let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
-        let inputs: Vec<_> = given
-            .iter()
-            .filter_map(|argument| {
-                let parameter = written_input_parameter(public, &argument.key)?;
-                let fixed = mentions(&parameter.ty, &written)
-                    || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
-                (fixed && argument.dependent_callback.is_none()).then_some((argument, parameter))
-            })
-            .collect();
+        let inputs = written_input_slots(public, explicit, pack, given);
         if inputs.is_empty() {
             return true;
         }
@@ -2737,9 +2734,15 @@ impl<'a> Typer<'a> {
         } else {
             super::expressions::ExpressionFit::OperatorInput(at)
         };
-        for (argument, parameter) in inputs {
+        for (index, parameter) in inputs {
+            let argument = &mut given[index];
             let ty = packs.project(&parameter.ty, &bindings);
             let ty = placed(ty.unwrap_or(Type::Unknown), &own);
+            let ty = if argument.retried {
+                self.collection_context(ty)
+            } else {
+                ty
+            };
             if !whole(&ty) || open(&ty) {
                 continue;
             }
@@ -2811,6 +2814,15 @@ impl<'a> Typer<'a> {
                         && signature_fit
                         && report.code.as_str() == codes::TYPE_MISMATCH
                 {
+                    // GEN-2b, ERR-9: the call owns this mismatch. Recover
+                    // the operand without fitting its entries a second time
+                    // against the rejected collection type in unselected.
+                    if argument.retried
+                        && argument.explicit.as_ref().is_some_and(collection_pattern)
+                    {
+                        argument.explicit = None;
+                        argument.symbolic_place = None;
+                    }
                     mismatches.push(report);
                 } else {
                     rejected.push(report);
@@ -3589,23 +3601,25 @@ fn written_bindings<'a>(
 }
 
 /// EXPR-9, GEN-8: a collection pattern ready to guide its literal entries.
-fn known_collection(pattern: &Type) -> bool {
-    matches!(
-        super::fit::not_null(Some(pattern)),
-        Some(
-            Type::List { .. }
-                | Type::Set(_)
-                | Type::Tuple(_)
-                | Type::Dict { .. }
-                | Type::Result { .. }
+fn known_collection(pattern: &Type, public: &Signature, fixed: bool) -> bool {
+    if !whole(pattern) {
+        return false;
+    }
+    if names_parameter(pattern) {
+        // GEN-7e, GEN-8: a written element type can still name the enclosing
+        // declaration. Only an unbound operator parameter leaves it open.
+        return fixed
+            && collection_pattern(pattern)
+            && !public
+                .generics
+                .iter()
+                .any(|generic| mentions(pattern, &[generic.at]));
+    }
+    collection_pattern(pattern)
+        || matches!(
+            super::fit::not_null(Some(pattern)),
+            Some(Type::Tuple(_) | Type::Result { .. })
         )
-    ) && whole(pattern)
-        && !names_parameter(pattern)
-}
-
-fn has_any_slot(pattern: &Type) -> bool {
-    let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
-    pattern.any_part(&any, &|_| false)
 }
 
 /// GEN-8, EXPR-9: brackets can need a public reading even without a
@@ -3625,6 +3639,7 @@ fn written_collection_literal(pattern: &Type, node: &SourceUse, fixed: bool) -> 
 /// Give their literals the written element types already, or a mismatch
 /// such as `[7]` beside a `list<f64>?` prevents the contextual reread.
 fn written_branch_collection(
+    typer: &Typer<'_>,
     public: &Signature,
     said: &[Option<Argument>],
     key: &Key,
@@ -3643,11 +3658,45 @@ fn written_branch_collection(
     if !mentions(&parameter.ty, &places) {
         return None;
     }
-    let pattern = substitute_within(&parameter.ty, &bindings);
+    let pattern = typer.collection_context(substitute_within(&parameter.ty, &bindings));
     if !written_collection_literal(&pattern, &node, true) {
         return None;
     }
-    (known_collection(&pattern) && !has_any_slot(&pattern)).then_some(pattern)
+    (known_collection(&pattern, public, true) && !has_any_slot(&pattern)).then_some(pattern)
+}
+
+/// GEN-8: pair each operand fixed by written arguments with its public
+/// parameter. Keep indices so inference can read all operands before
+/// recovery changes any rejected ones.
+fn written_input_slots<'s>(
+    public: &'s Signature,
+    explicit: &[Option<Argument>],
+    pack: Option<&hir::TypePackArgument>,
+    given: &[Given],
+) -> Vec<(usize, &'s crate::types::Parameter)> {
+    let written: Vec<_> = public
+        .generics
+        .iter()
+        .zip(explicit)
+        .filter_map(|(parameter, argument)| {
+            matches!(argument, Some(Argument::Type(_) | Argument::Constant(_)))
+                .then_some(parameter.at)
+        })
+        .collect();
+    if written.is_empty() && pack.is_none() {
+        return Vec::new();
+    }
+    let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
+    given
+        .iter()
+        .enumerate()
+        .filter_map(|(index, argument)| {
+            let parameter = written_input_parameter(public, &argument.key)?;
+            let fixed = mentions(&parameter.ty, &written)
+                || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
+            (fixed && argument.dependent_callback.is_none()).then_some((index, parameter))
+        })
+        .collect()
 }
 
 /// The public place fixed by a written generic, including each entry of a

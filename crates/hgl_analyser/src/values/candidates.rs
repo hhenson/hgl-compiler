@@ -3425,9 +3425,24 @@ impl<'a> Typer<'a> {
             .iter()
             .cloned()
             .map(|mut given| {
-                given.explicit = given.explicit.as_ref().map(in_place);
+                // GEN-7e, GEN-8: an inferred brace schema still lets the
+                // candidate type the literal. A written symbolic collection
+                // needs its entries read in the projected type even when
+                // the candidate takes any (EXPR-5).
+                let mut fixed_collection = false;
+                if let Some(schema) = &given.explicit {
+                    let projected = in_place(schema);
+                    if super::fit::collection_pattern(&projected) {
+                        if names_parameter(schema) && !given.by_place {
+                            given.by_place = super::fit::has_any_slot(&projected);
+                            fixed_collection = !given.by_place;
+                        }
+                    } else {
+                        given.by_place = false;
+                    }
+                    given.explicit = Some(projected);
+                }
                 given.spelled = given.spelled.as_ref().map(in_place);
-                given.by_place &= given.explicit.is_none();
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
                 given.gives_on = given.function_parameter();
@@ -3442,7 +3457,7 @@ impl<'a> Typer<'a> {
                         ty: in_place(&given.value.ty),
                         ..given.value.clone()
                     });
-                given.retried &= given.by_function;
+                given.retried &= given.by_function || fixed_collection;
                 if let Some(callback) = &mut given.dependent_callback {
                     if let Type::Function(template) =
                         in_place(&Type::Function(Box::new(callback.template.clone())))
@@ -3566,7 +3581,7 @@ impl<'a> Typer<'a> {
             // written out is read again as the parameter (GEN-3, GEN-7).
             for (given, &place) in given.iter_mut().zip(&chosen.bound) {
                 if !given.by_function {
-                    given.retried = given.by_place
+                    given.retried |= given.by_place
                         && parameter_type(&chosen.taken, &chosen.type_packs, place)
                             .is_some_and(|ty| ty != given.ty() || !whole(given.ty()));
                 }
