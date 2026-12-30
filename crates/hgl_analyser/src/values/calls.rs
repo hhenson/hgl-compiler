@@ -1701,25 +1701,7 @@ impl<'a> Typer<'a> {
                     .any(unfit)
                     .then_some("FN-1")
             } else {
-                signature
-                    .parameters
-                    .iter()
-                    .find_map(|parameter| {
-                        if parameter.constant && unfit(&parameter.ty) {
-                            Some("GEN-1a, FN-1")
-                        } else {
-                            nested_ordinary_position_rejection(
-                                &parameter.ty,
-                                !parameter.constant && parameter.pack.is_none(),
-                                &unfit,
-                            )
-                        }
-                    })
-                    .or_else(|| {
-                        signature.result.iter().find_map(|result| {
-                            nested_ordinary_position_rejection(result, false, &unfit)
-                        })
-                    })
+                temporal_ordinary_position_rejection(signature, &unfit)
             };
             // A value result has no held-value conversion. Check its
             // instantiated fields even when it takes no connections.
@@ -4480,6 +4462,34 @@ impl<'a> Typer<'a> {
         };
         (kind, ty)
     }
+}
+
+/// GEN-1a: a temporal signature still requires ordinary types in const
+/// inputs and in positions constrained by nested type constructors.
+fn temporal_ordinary_position_rejection(
+    signature: &Signature,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    signature
+        .parameters
+        .iter()
+        .find_map(|parameter| {
+            if parameter.constant && unfit(&parameter.ty) {
+                Some("GEN-1a, FN-1")
+            } else {
+                nested_ordinary_position_rejection(
+                    &parameter.ty,
+                    !parameter.constant && parameter.pack.is_none(),
+                    unfit,
+                )
+            }
+        })
+        .or_else(|| {
+            signature
+                .result
+                .iter()
+                .find_map(|result| nested_ordinary_position_rejection(result, false, unfit))
+        })
 }
 
 /// GEN-1a: test the parts of a temporal signature type that require an
