@@ -902,8 +902,15 @@ fn a_projected_window_maximum_failure_precedes_a_minimum_failure() {
         "fn windows<const N: i64, ...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], (10 // N)> {\n",
         "    when { return 1 }\n}\n",
         "fn concrete(x: i64) -> i64 {\n",
-        "    when { return len(windows<0>(x)) }\n}\n",
+        "    let recent = windows<0>(x)\n",
+        "    when { return len(recent) }\n}\n",
     ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [finding] if finding.ends_with("type/constant.failure TYPE-11")),
+        "{}",
+        checked.report
+    );
     assert!(
         checked
             .report
