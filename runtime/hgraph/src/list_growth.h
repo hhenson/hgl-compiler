@@ -27,7 +27,11 @@ class ListGrowth {
     [[nodiscard]] static std::optional<bool> was_valid(const hgraph::TSDataView& list, hgraph::DateTime now);
 
     /// TIME-7, END-5: writers create the sparse record, readers only consult it.
-    using Positions = std::unordered_map<std::size_t, bool>;
+    struct Positions {
+        std::unordered_map<std::size_t, bool> before;
+        /// A restored position can hold an empty value without ticking itself.
+        std::optional<std::size_t> first_dropped;
+    };
     static Positions* positions(const hgraph::TSDataView& list, hgraph::DateTime now, bool create);
 
     /// END-3: records that `part`, which holds no value, held none before the cycle

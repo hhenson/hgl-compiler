@@ -136,6 +136,12 @@ bool changed(const View& view) {
         const auto child = view.indexed_child_at(index);
         const auto& part = child.data_view();
         if (holds_value(part)) {
+            // TIME-7, END-5: a shrink and regrowth can restore the original
+            // size. Giving back a valid empty row publishes on the list
+            // even when the row stays quiet and contributes no update.
+            if (positions && positions->first_dropped && index >= *positions->first_dropped) {
+                return true;
+            }
             if (child.modified() && changed(child)) {
                 return true;
             }
@@ -144,7 +150,7 @@ bool changed(const View& view) {
         // A nested removal can leave the child allocated. Prefer the
         // writer's first observation where the list recorded the slot.
         if (positions) {
-            if (const auto it = positions->find(index); it != positions->end()) {
+            if (const auto it = positions->before.find(index); it != positions->before.end()) {
                 if (it->second) {
                     return true;
                 }
