@@ -287,6 +287,16 @@ impl Document {
         self.directory == self.sources
     }
 
+    /// Compares shown output with output normalized by [`Self::as_shown`].
+    /// Example READMEs can omit whole lines with `...`.
+    pub fn matches_output(&self, shown: &str, printed: &str) -> bool {
+        if self.is_example() {
+            output_matches(shown, printed)
+        } else {
+            shown == printed
+        }
+    }
+
     /// What `hgl` printed, `output`, as this document is to show it: exactly,
     /// but for an example with no line number in a rejection case, so that
     /// moving a declaration leaves its README as it is.
@@ -731,7 +741,7 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
                 ),
             ));
         }
-        if !output_matches(&command.output, &output) {
+        if !document.matches_output(&command.output, &output) {
             problems.push(document.at(
                 command.line,
                 format!(

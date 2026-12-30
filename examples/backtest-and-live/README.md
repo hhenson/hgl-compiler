@@ -337,7 +337,9 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.backtest_and_live::a_skew_moves_a_price
+...
 passed   executable  examples.backtest_and_live::the_blotter_stamps_each_price_with_venue_and_time
 ...
 ```
@@ -347,7 +349,9 @@ the host clock:
 
 ```console
 $ hgl test . --target hgraph --integration
+...
 passed   executable  examples.backtest_and_live::a_skew_moves_a_price
+...
 passed   executable  examples.backtest_and_live::the_blotter_stamps_each_price_with_venue_and_time
 ...
 passed   executable  examples.backtest_and_live::the_session_quotes_on_the_host_clock

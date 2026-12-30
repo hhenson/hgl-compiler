@@ -394,7 +394,9 @@ file name or omit `--results-json results.json`.
 
 ```console
 $ hgl test . --target hgraph --results-json results.json
+...
 passed   executable  examples.pricing::a_value_function_is_called_with_values
+...
 passed   executable  examples.pricing::the_price_waits_for_both_sides
 ...
 ```

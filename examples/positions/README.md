@@ -640,7 +640,9 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.positions::a_position_nets_its_fills
+...
 passed   executable  examples.positions::a_fill_changes_one_entry
 ...
 ```

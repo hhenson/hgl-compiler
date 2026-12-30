@@ -84,7 +84,9 @@ provider still compiles with its own header first.
 
 ```console
 $ hgl test --target hgraph
+...
 passed   executable  examples.native_symbols::a_symbol_is_trimmed_and_folded
+...
 passed   executable  examples.native_symbols::only_a_symbol_is_published
 ...
 ```

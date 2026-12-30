@@ -478,7 +478,9 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   rejection   ./order_validation.hgl const fn trial_size
+...
 passed   executable  examples.order_validation::a_refusal_is_a_value
 ...
 ```

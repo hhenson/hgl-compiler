@@ -100,11 +100,17 @@ fn abbreviated_test_output_checks_shown_lines_and_exit_status() {
     let sources = scratch("documents/abbreviated-sources");
     let shown = "```console
 $ hgl test . --target hgraph
+...
 passed   executable  demo::holds
+...
+passed   executable  demo::works
 ...
 ```
 ";
-    let source = "module demo\ntest holds { assert true }\n";
+    let source = "module demo
+test holds { assert true }
+test works { assert true }
+";
     let check = |source: &str, shown: &str| {
         write(&sources, "demo.hgl", source);
         write(&sources, "README.md", shown);
@@ -116,11 +122,17 @@ passed   executable  demo::holds
 
     let problems = check(source, shown);
     assert!(problems.is_empty(), "{problems:?}");
-    let added = format!("{source}test more {{ assert true }}\n");
-    let problems = check(&added, shown);
+    let added = "module demo
+test before { assert true }
+test holds { assert true }
+test more { assert true }
+test works { assert true }
+test yet_another { assert true }
+";
+    let problems = check(added, shown);
     assert!(problems.is_empty(), "{problems:?}");
 
-    let problems = check(&added, &shown.replace("demo::holds", "demo::missing"));
+    let problems = check(added, &shown.replace("demo::holds", "demo::missing"));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("printed other output"), "{problems:?}");
 

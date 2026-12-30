@@ -320,6 +320,18 @@ fn a_document_needs_an_ignored_sdk_test() {
     );
 }
 
+#[test]
+fn only_example_readmes_treat_ellipsis_as_omitted_output() {
+    let example = Document::read(&Checked::example("examples/pricing"));
+    let release = Document::read(&Checked::new(
+        "docs/releases/2026.12.18.md",
+        "docs/releases/2026.12.18",
+    ));
+    assert!(example.matches_output("...\n", "an omitted line\n"));
+    assert!(!release.matches_output("...\n", "an omitted line\n"));
+    assert!(release.matches_output("...\n", "...\n"));
+}
+
 /// TST-15: no target yields status 2. The first command shows the wrong
 /// status alone, the second the wrong output alone.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]

@@ -303,7 +303,9 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.rolling_average::the_count_starts_when_the_window_is_ready
+...
 passed   executable  examples.rolling_average::a_missing_price_takes_its_place_in_the_window
 ...
 ```

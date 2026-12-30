@@ -98,7 +98,9 @@ From this directory, run the assertions and replay the trades on hgraph.
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.settlement_dates::settlement_skips_holidays_and_weekends
+...
 passed   executable  examples.settlement_dates::coupons_roll_within_their_month
 ...
 $ hgl run .

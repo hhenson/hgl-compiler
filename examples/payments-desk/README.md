@@ -187,7 +187,9 @@ eval day(amounts: [("EUR", 200), ("CHF", 100), ("USD", 400)])
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.payments_desk::a_preloaded_table
+...
 passed   executable  examples.payments_desk::a_payment_is_priced_and_reserved
 ...
 ```

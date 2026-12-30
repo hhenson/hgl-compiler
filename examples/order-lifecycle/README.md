@@ -353,7 +353,9 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.order_lifecycle::a_filled_order_takes_no_more_events
+...
 passed   executable  examples.order_lifecycle::an_order_fills_in_parts
 ...
 ```

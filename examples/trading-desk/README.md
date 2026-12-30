@@ -640,7 +640,9 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.trading_desk::a_seed_gives_the_same_numbers_every_time
+...
 passed   executable  examples.trading_desk::the_market_walks_each_instrument_from_its_open
 ...
 ```
@@ -650,7 +652,9 @@ passed   executable  examples.trading_desk::the_market_walks_each_instrument_fro
 
 ```console
 $ hgl test . --target hgraph --integration
+...
 passed   executable  examples.trading_desk::a_seed_gives_the_same_numbers_every_time
+...
 passed   executable  examples.trading_desk::the_market_walks_each_instrument_from_its_open
 ...
 passed   executable  examples.trading_desk::the_desk_runs_on_the_host_clock

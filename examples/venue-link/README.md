@@ -96,7 +96,9 @@ only ([SVC-28][services]), so its tests are integration tests.
 
 ```console
 $ hgl test --integration-only --target hgraph
+...
 passed   executable  examples.venue_book::changes_of_different_symbols_arrive_together
+...
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
 ...
 ```

@@ -1048,7 +1048,9 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   rejection   ./generic_stats.hgl const fn mixed_currencies
+...
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 ...
 ```

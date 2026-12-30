@@ -97,7 +97,9 @@ test the_newest_is_shown_to_who_comes_back {
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.weather_station::each_reading_is_shown
+...
 passed   executable  examples.weather_station::the_newest_is_shown_to_who_comes_back
 ...
 ```

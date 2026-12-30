@@ -81,7 +81,9 @@ copied again for each piece ([TYPE-24][types]).
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.message_frames::pieces_of_two_messages_are_mixed
+...
 passed   executable  examples.message_frames::a_piece_that_is_not_whole_ends_the_reading
 ...
 ```
