@@ -286,3 +286,36 @@ fn a_usage_error_exits_two() {
     let output = hgl(&["tokens"]);
     assert_eq!(output.status.code(), Some(2));
 }
+
+/// Closing the output stream preserves the command's source status.
+#[cfg(unix)]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn a_closed_pipe_preserves_the_exit_status() {
+    use std::process::{Command, Stdio};
+
+    let root = common::scratch("closed_stdout");
+    let source = common::write(&root, "m.hgl", "module m\nexport const x: i64 = 1\n");
+    let closed = |args: &[&str], status| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+            .args(args)
+            .env(common::PROGRESS, "off")
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(!stderr.contains("Broken pipe"), "{stderr}");
+    };
+    closed(&["tokens", &source], 0);
+    closed(&["tree", &source], 0);
+    closed(&["check", "--modules", &source], 0);
+    closed(&["check", "--json", &source], 0);
+    closed(&["doc", "--format", "json", &source], 0);
+    closed(&["tokens", &fixture("rejected.hgl")], 1);
+    closed(&["check", "--json", &fixture("rejected.hgl")], 1);
+}

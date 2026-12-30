@@ -114,6 +114,15 @@ mesh heading<T>(row: T) -> result<str, error> => ok("batch")
 impl fn heading(row: str) -> result<str, error> => ok(row)
 ```
 
+The `cover` adaptor asks for the heading from outside the mesh. Its key
+reaches the host one cycle later. If the heading is already live, the
+adaptor reads it immediately ([MESH-3][meshes], [MESH-8][meshes]).
+
+```hgl
+feed cover_title() -> result<str, error>
+adaptor cover serves cover_title { cover_title = book_heading("Trades") }
+```
+
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
 
 ```hgl
@@ -879,7 +888,7 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:310 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:314 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money

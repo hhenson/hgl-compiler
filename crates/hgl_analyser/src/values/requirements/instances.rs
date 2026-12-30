@@ -709,8 +709,7 @@ pub(in crate::values) fn instances_hold(
                 || inner.iter().any(|call| call.required.is_some());
             let recheck_indices = dependent_indices.contains(&made.callee);
             let constants = made.constants.values.as_slice();
-            let field_loop = program.generic_field_loops.contains(&made.callee);
-            let recheck_values = field_loop
+            let recheck_values = program.generic_field_loops.contains(&made.callee)
                 || dependent_patterns.contains(&made.callee)
                 || !constants.is_empty()
                 || program.generic_store_bodies.contains(&made.callee)
@@ -733,7 +732,7 @@ pub(in crate::values) fn instances_hold(
             let undetermined = matches!(&unit.details[made.callee.1],
                 Detail::Callable(signature) if signature.generics.iter()
                     .any(|generic| generic.kind == GenericKind::Plain));
-            if (recheck_resultless || undetermined || field_loop)
+            if (recheck_resultless || undetermined)
                 && diagnostics.as_slice()[..declared_reports]
                     .iter()
                     .any(|report| {

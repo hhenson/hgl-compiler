@@ -1343,13 +1343,17 @@ fn graph_field_statement_reports_at_declaration() {
 fn graph_field_list_requires_a_sized_result() {
     let declaration =
         "export fn names<S>(q: S) -> list<str> requires S in struct => [for name in q: name]\n";
-    for suffix in [
-        "",
-        "struct Quote { bid: i64 }\nfn use_names(q: Quote) -> list<str> => names(q)\n",
-    ] {
-        let checked = module(&format!("{declaration}{suffix}"));
-        assert_eq!(checked.judged(), ["m.hgl:2:63 type/type.mismatch EXPR-5"]);
-    }
+    let mismatch = "m.hgl:2:63 type/type.mismatch EXPR-5";
+    assert_eq!(module(declaration).judged(), [mismatch]);
+
+    // GEN-7 I6: the concrete pass still checks the instance at the call.
+    let called = module(&format!(
+        "{declaration}struct Quote {{ bid: i64 }}\nfn use_names(q: Quote) -> list<str> => names(q)\n"
+    ));
+    assert_eq!(
+        called.judged(),
+        [mismatch, "m.hgl:4:40 type/type.mismatch EXPR-5"]
+    );
 }
 
 /// EXPR-9, EXPR-17: any supplies no element type for zero passes.
