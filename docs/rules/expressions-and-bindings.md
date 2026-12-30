@@ -49,6 +49,8 @@ hgl-rust: partial
   arguments reach the native in parameter order after any ordered evaluations.
   The release tests cover two failing operands in positional and named calls
   and skip both operands in an untaken arm.
+- Lifted native calls visit operands in written order for the first refusal
+  (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Left: HGL function calls and passing places.
 
 ## EXPR-3
@@ -152,8 +154,8 @@ analyser: partial
 lowering: partial
 
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
-- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
-- Left: that composed guard.
+- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`, #4317). A temporal `if` supplies separate branches.
+- Left: that composed guard (#4317).
 
 hgraph: partial
 

@@ -6,12 +6,16 @@ use super::Typer;
 use super::constants::bound_constant_type;
 use super::fit::not_null;
 use super::read_state::BoundPack;
+use crate::body::{
+    Term,
+    terms::{CoreName, Head, Operand, Role},
+};
 use crate::constant::{Fault, Scope};
 use crate::hir::{
     Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
 };
-use crate::program::Binding;
-use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
+use crate::program::{Binding, LocalKind};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::operands::ungrouped;
@@ -131,6 +135,115 @@ impl<'a> Typer<'a> {
             .map(|(_, pack)| *pack)
     }
 
+    /// Follow value operands, including fields, indices and call arguments.
+    /// Type inputs and the symbolic key of a pack pass can stay unresolved.
+    pub(super) fn reads_runtime_binding(
+        &self,
+        expression: &SourceUse,
+        key: Option<(Location, &Argument)>,
+    ) -> bool {
+        let expression = expression.ungrouped();
+        if expression.type_input() || self.is_pack_member_type_argument(&expression) {
+            return false;
+        }
+        match expression.term() {
+            Term::Ref(_) => self.is_runtime_guard_name(&expression),
+            Term::Apply {
+                head: Head::Identity(CoreName::Binary(_)),
+                ..
+            } => [Operand::Left, Operand::Right].into_iter().any(|slot| {
+                expression
+                    .operand(slot)
+                    .is_some_and(|operand| self.reads_runtime_binding(&operand, key))
+            }),
+            Term::Apply {
+                head: Head::Identity(CoreName::Unary(_)),
+                ..
+            } => expression
+                .operand(Operand::Sole)
+                .is_some_and(|operand| self.reads_runtime_binding(&operand, key)),
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+                ..
+            } => expression
+                .parts()
+                .any(|part| self.reads_runtime_binding(&part, key)),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => expression
+                .view()
+                .arguments()
+                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain(), key)),
+            Term::Select { .. } if expression.conditional() => {
+                let Some(guard) = expression.guard() else {
+                    return false;
+                };
+                match self.read_pack_condition(&guard, key) {
+                    Ok(selected) => expression
+                        .branch(selected)
+                        .is_some_and(|arm| self.reads_runtime_binding(&arm, key)),
+                    Err(_) => self.reads_runtime_binding(&guard, key),
+                }
+            }
+            Term::Region { .. } if expression.block() => expression
+                .tail()
+                .is_some_and(|tail| self.reads_runtime_binding(&tail, key)),
+            // In particular, a cold type query reads no value (TYPE-18).
+            _ => false,
+        }
+    }
+
+    fn is_runtime_guard_name(&self, expression: &SourceUse) -> bool {
+        let Some(Binding::Local { kind, .. }) = self.binding(expression) else {
+            return false;
+        };
+        let local = self.source_local(expression);
+        match kind {
+            LocalKind::Parameter => !local
+                .and_then(|local| self.env.signature.parameters.get(local))
+                .is_some_and(|parameter| parameter.constant),
+            // A loop without a known iterable is judged where it is
+            // written. Its iteration binding does not settle a guard.
+            LocalKind::Iteration => local.is_some_and(|local| {
+                self.flow.locals()[local].ty != Type::Unknown
+                    && !self.flow.unrolled_range_bindings().contains(&local)
+            }),
+            LocalKind::Let
+            | LocalKind::Var
+            | LocalKind::State
+            | LocalKind::Cache
+            | LocalKind::Inject(_) => true,
+            _ => false,
+        }
+    }
+
+    /// GEN-17: the parser keeps a bare projection in generic arguments
+    /// as an index until the base's binding tells whether it names a type.
+    pub(super) fn is_pack_member_type_argument(&self, node: &SourceUse) -> bool {
+        let bare = |slot| {
+            node.operand(slot)
+                .filter(|part| part.is_name() && !part.qualified())
+        };
+        node.parent().is_some_and(|parent| {
+            parent
+                .view()
+                .inputs()
+                .iter()
+                .any(|input| input.role == Role::Generic && input.value == node.used)
+        }) && bare(Operand::Key).is_some()
+            && bare(Operand::Base)
+                .and_then(|base| self.binding(&base))
+                .is_some_and(|binding| self.is_type_pack(binding))
+    }
+
+    /// GEN-17: whether the binding names a type pack of this callable.
+    pub(super) fn is_type_pack(&self, binding: &Binding) -> bool {
+        matches!(binding, Binding::Local { at, kind: LocalKind::GenericParameter }
+            if self.env.signature.generics.iter().any(|generic| generic.at == *at
+                && matches!(generic.kind, GenericKind::Pack { .. })))
+    }
+
     /// Whether a written computed spread must wait for its own keys.
     pub(super) fn deferred_computed_spread(&self, list: &SourceUse) -> bool {
         spread_operands(list).map(ungrouped).any(|spread| {
@@ -151,7 +264,8 @@ impl<'a> Typer<'a> {
     }
 
     /// Keep the whole spread unread when the constant reader cannot yet
-    /// choose a branch. A known type error is reported by the pass itself.
+    /// choose a branch. A known type error or runtime guard is reported
+    /// by the pass itself (FN-19).
     pub(super) fn computed_spread_ready(&self, comprehension: &SourceUse) -> bool {
         let (Some(pack), Some(name), Some(entry)) = (
             self.computed_pack(comprehension),
@@ -175,10 +289,13 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
-            matches!(
-                self.selected_pack_entry(entry.ungrouped(), (binding, &argument)),
-                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum))
-            )
+            match self.selected_pack_entry(entry.ungrouped(), (binding, &argument)) {
+                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
+                Err((condition, Fault::NotConstant)) => {
+                    self.reads_runtime_binding(&condition, Some((binding, &argument)))
+                }
+                Err(_) => false,
+            }
         })
     }
 

@@ -51,7 +51,7 @@ impl KeyUses {
     /// payload of a generic type are read from the declaration, with what the
     /// instance gives its generic parameters. `paths` tells the calls that
     /// make the instance, a path for each call outside every instance that
-    /// leads to it.
+    /// leads to it. Returns whether the instance has any key uses.
     pub(crate) fn in_instance(
         &mut self,
         program: &Program,
@@ -59,7 +59,7 @@ impl KeyUses {
         (checked, declared_uses): (Option<&CheckedInstance>, bool),
         given: &[(Location, &Argument)],
         paths: &dyn Fn() -> Vec<Vec<MakingCall>>,
-    ) {
+    ) -> bool {
         let mut found = Vec::new();
         match checked {
             Some(instance) => instance.walk_calls_with_lines(&mut |expression| {
@@ -73,7 +73,7 @@ impl KeyUses {
             None => {}
         }
         if found.is_empty() {
-            return;
+            return false;
         }
         for made_by in paths() {
             self.0.extend(found.iter().map(|used| KeyUse {
@@ -83,6 +83,7 @@ impl KeyUses {
                 made_by: made_by.clone(),
             }));
         }
+        true
     }
 }
 
