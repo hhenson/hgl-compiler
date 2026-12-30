@@ -618,7 +618,9 @@ impl Emitter<'_> {
                 } else {
                     "designation"
                 };
-                text.push_str(&format!("{indent}{OUT}.set(::{namespace}::{read}({view}));\n"));
+                text.push_str(&format!(
+                    "{indent}{OUT}.set(::{namespace}::{read}({view}));\n"
+                ));
                 Some(text)
             }
             Path::Whole | Path::Field(_) => {
