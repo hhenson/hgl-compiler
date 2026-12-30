@@ -185,6 +185,111 @@ fn the_outputs_judged_are_those_of_services() {
     );
 }
 
+/// SVC-23 item 1, SVC-24, TIME-2: a temporal branch takes the argument
+/// even when the in-place graph called inside it ignores that argument.
+#[test]
+fn a_child_takes_the_argument_of_an_in_place_call() {
+    let adaptor = |value: &str| {
+        format!(
+            "fn first(used: i64, unused: i64) -> i64 => used
+fn enabled() -> bool {{ yield 0s: true }}
+adaptor x serves ask {{
+    let n = total_of(ask.requests)
+    let value = {value}
+    ask = acks(value)
+}}"
+        )
+    };
+    fed_back(&adaptor("first(one(), n)"), &[]);
+    fed_back(
+        &adaptor("if enabled() { first(one(), n) } else { one() }"),
+        &["ask.requests", "ask.response"],
+    );
+}
+
+/// CTRL-14, SVC-23: the channel alone reads the second result, but
+/// the first has the same host and therefore the same inputs.
+#[test]
+fn a_selection_shares_inputs_across_results() {
+    fed_back(
+        "fn enabled() -> bool { yield 0s: true }
+adaptor x serves s1, wire {
+    let n = count_of(s1.keys)
+    var left = one()
+    var right = one()
+    if enabled() {
+        left = one()
+        right = n
+    }
+    s1 = known(left)
+    wire = right
+}",
+        &["s1.keys"],
+    );
+}
+
+/// CTRL-14, SVC-23: the absent arm forwards the incoming right binding
+/// to the channel. Replacing it in both arms removes that input.
+#[test]
+fn a_forwarded_binding_reaches_the_other_result() {
+    let adaptor = "fn enabled() -> bool { yield 0s: true }
+adaptor x serves s1, wire {
+    var left = one()
+    var right = count_of(s1.keys)
+    if enabled() {
+        left = one()
+        right = one()
+    }
+    s1 = known(left)
+    wire = right
+}";
+    fed_back(adaptor, &["s1.keys"]);
+    let replaced = adaptor.replace("    }\n", "    } else { right = one() }\n");
+    fed_back(&replaced, &[]);
+}
+
+/// CTRL-5, CTRL-14, SVC-23: the continuing cases give only the return
+/// value. The incoming x matters only if the continuation reads it.
+#[test]
+fn a_returning_switch_keeps_its_bindings_inside_the_child() {
+    let source = "fn route(key: i64, n: i64) -> i64 {
+    var x = n
+    var y = one()
+    switch key {
+        case 0: return one()
+        case 1: x = one()
+        default: y = one()
+    }
+    x = one()
+    return x
+}
+adaptor x serves s1 { s1 = known(route(one(), count_of(s1.keys))) }";
+    let delivery = |body| planned(&text(body, "x", "one()")).graphs[0].serves[0].arrives;
+    assert_eq!(delivery(source), Some(Delivery::Direct));
+    let read = source.replace("    x = one()\n", "");
+    assert_eq!(delivery(&read), Some(Delivery::FedBack));
+}
+
+/// SVC-40 item 6, SVC-23: the child sends n wherever it was made.
+/// Selecting the argument alone leaves the channel call outside.
+#[test]
+fn the_child_sends_the_outside_channel_argument() {
+    let adaptor = |value: &str| {
+        format!(
+            "fn enabled() -> bool {{ yield 0s: true }}
+adaptor x serves s1 {{
+    let n = count_of(s1.keys)
+    s1 = known({value})
+}}"
+        )
+    };
+    for sent in ["n", "n + 1"] {
+        let value = format!("if enabled() {{ wire({sent}) }} else {{ one() }}");
+        fed_back(&adaptor(&value), &["s1.keys"]);
+    }
+    fed_back(&adaptor("wire(if enabled() { n } else { one() })"), &[]);
+}
+
 /// SVC-39 item 5: "The output depends on `steps.requests` through those
 /// calls (SVC-23), so every request and every response crosses a feedback".
 #[test]
@@ -517,10 +622,14 @@ impl fn send(what: atomic<Note>, n: i64) -> i64 {
     check_client(client, &open, false);
 }
 
-/// GEN-39d, GEN-39e.7, SVC-23: the same graph wires an extra arm only
-/// in the test that declares a concrete derivative. Only that arm reads n.
+/// GEN-39d, GEN-39e.7: only the test with a concrete derivative wires
+/// an arm that reads n. Both calls have an abstract selector, so even
+/// the default alone is a temporal switch taking n (TIME-2, SVC-23).
 #[test]
-fn dispatch_feedback_is_specific_to_the_test() {
+fn dispatch_arms_vary_by_test_but_the_switch_takes_every_argument() {
+    use crate::services::BodyId;
+    use crate::services::flow::{Children, Flows, Source};
+
     let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
@@ -548,12 +657,34 @@ test more {
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let arrivals: Vec<_> = lowered
-        .services
-        .plans()
-        .map(|(_, _, plan)| plan.graphs[0].serves[0].arrives)
-        .collect();
-    assert_eq!(arrivals, [Some(Delivery::Direct), Some(Delivery::FedBack)]);
+    let mut followed = Flows::new(&program, &lowered.instances, Children::Followed);
+    let mut reads = Vec::new();
+    for (module, test, plan) in lowered.services.plans() {
+        followed.set_view((module, test));
+        let graph = &plan.graphs[0];
+        let served = &graph.serves[0];
+        let body = graph
+            .body
+            .unwrap_or(BodyId::Declared(plan.bindings[graph.binding].adaptor));
+        let summary = followed.graph(body, &[]).unwrap();
+        let output = &summary.outputs[&served.interface];
+        reads.push(output.depends(Source::Input(served.interface)).is_some());
+        assert_eq!(served.arrives, Some(Delivery::FedBack));
+    }
+    assert_eq!(reads, [false, true]);
+}
+
+/// GEN-39e.5, SVC-23: the same unused argument on a concrete call
+/// reaches no switch and does not delay the subscription.
+#[test]
+fn a_concrete_dispatch_ignores_an_unused_argument() {
+    let adaptor = r#"abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> => Share(id: "a")
+dispatch pick(what: atomic<Instrument>, n: i64) -> i64 => 1
+adaptor x serves s1 { s1 = known(pick(make_share(), count_of(s1.keys))) }"#;
+    let plan = planned(&text(adaptor, "x", "one()"));
+    assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Direct));
 }
 
 /// SVC-39: an unused call before or after the one feeding `ask` must

@@ -142,8 +142,8 @@ struct Reach {
     /// With a call of a service as a step, from its argument to its
     /// result (SVC-23 item 1).
     dependence: Certainty,
-    /// With none: what is sent to a service then reaches what serves it,
-    /// and no further here (SVC-39 item 2).
+    /// A step for cycle detection (SVC-39 item 2). Neither a service
+    /// call nor a channel send wired beside a child adds one through it.
     step: Option<Certainty>,
 }
 
@@ -203,8 +203,9 @@ impl Flow {
         Join::Choice.flow(self, Flow::default())
     }
 
-    /// The flow beyond a call of a service: a dependence, and no step.
-    pub(super) fn beyond_a_call(mut self) -> Flow {
+    /// A timing dependence without a step for cycle detection (SVC-23,
+    /// SVC-40 item 6).
+    pub(super) fn dependence_only(mut self) -> Flow {
         for reach in self.0.values_mut() {
             reach.step = None;
         }

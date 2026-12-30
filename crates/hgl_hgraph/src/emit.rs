@@ -336,10 +336,9 @@ struct Emitter<'a> {
     /// What the body being written calls of services, or what the entry's
     /// call of the run being written does (`services`).
     sites: Option<&'a Sites>,
-    /// The C++ name of the parameter that names each channel instance the
-    /// body being written calls, in the order of its sites' channels
-    /// (`channels`).
-    called: Vec<String>,
+    /// The C++ instance name and wake local of each channel call site
+    /// in the body being written, in the order of its sites' channels.
+    called: Vec<(String, usize)>,
     /// The position of the test being written, while one is.
     test: Option<usize>,
     /// Candidate view in which the current declaration, instance or test was read.
