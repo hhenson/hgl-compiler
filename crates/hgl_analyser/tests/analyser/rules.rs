@@ -2141,3 +2141,69 @@ native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i6
         checked.report
     );
 }
+
+/// NATIVE-2, TYPE-8 keep the contained type in both signs of a test.
+#[test]
+fn native_boxed_constraints() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            r#"module m
+native const fn boxed_ne<const N: any>() -> i64 requires N != 1
+operator pick<const N: any>() -> i64
+native impl const fn pick<const N: any>() -> i64 requires N == 1
+"#,
+        ),
+        (
+            "provider.hgl",
+            r#"module m part provider
+native const fn boxed_ne<const N: any>() -> i64 requires N != 1.0 {}
+native impl const fn pick<const N: any>() -> i64 requires N == 1.0 {}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| f.code.as_str())
+            .collect::<Vec<_>>(),
+        ["name/native.signature"; 2],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-3 compare sets after known bindings simplify members.
+#[test]
+fn native_normalized_members() {
+    for (bound, member) in [
+        ("i64?", "strip_null(U)"),
+        ("i64", "atomic<U>"),
+        ("i64", "delta<U>"),
+    ] {
+        let renamed = member.replace('U', "B");
+        for concrete in ["i64", "str"] {
+            let checked = check(&[
+                (
+                    "interface.hgl",
+                    &format!(
+                        "module m\nnative const fn strip<T, U>(a: T, b: U) -> i64 requires U == {bound} && T in {{{member}, {concrete}}}\n"
+                    ),
+                ),
+                (
+                    "provider.hgl",
+                    &format!(
+                        "module m part provider\nnative const fn strip<A, B>(a: A, b: B) -> i64 requires B == {bound} && A in {{{renamed}}} {{}}\n"
+                    ),
+                ),
+            ]);
+            let expected = if concrete == "i64" {
+                vec![]
+            } else {
+                vec!["provider.hgl:2:17 name/native.signature NATIVE-2"]
+            };
+            assert_eq!(checked.summary(), expected, "{}", checked.report);
+        }
+    }
+}

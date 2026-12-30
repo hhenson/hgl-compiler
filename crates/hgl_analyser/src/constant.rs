@@ -3539,6 +3539,11 @@ pub(crate) fn box_contents_agree(left: &Typed, right: &Typed) -> Option<bool> {
         .flatten()
         .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
         .unwrap_or(&required);
+    contents_agree_at(left, right, place)
+}
+
+/// TYPE-8: compare the types that two operands would put in a given box.
+pub(crate) fn contents_agree_at(left: &Typed, right: &Typed, place: &Type) -> Option<bool> {
     let a = left.contained_at(place);
     let b = right.contained_at(place);
     let known = |read: &Typed, contained: &Option<String>| match contained {

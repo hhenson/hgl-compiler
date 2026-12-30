@@ -251,6 +251,11 @@ fn written_constant(program: &Program, value: &Expr) -> Evaluated<()> {
                     _ => supported = false,
                 },
             },
+            ExprKind::StaticCallable(callee) => match callee.as_ref() {
+                Callee::Parameter { .. } => constant = false,
+                Callee::Function { .. } | Callee::Candidate { .. } => {}
+                _ => supported = false,
+            },
             ExprKind::Local(_)
             | ExprKind::Narrowed(_)
             | ExprKind::GenericValue { .. }
@@ -1253,9 +1258,18 @@ impl<'a> Reader<'a> {
                 right,
             )) = value.kind.binary()
         {
+            // TYPE-8, FN-20: the frame supplies the concrete types of boxes.
+            let boxed = [left, right].iter().any(|operand| {
+                crate::constant::non_null(&operand.ty) == &Type::Scalar(Scalar::Any)
+            });
             let left = self.read(left, depth, generics)?;
             let right = self.read(right, depth, generics)?;
-            match equal_values(&left, &right).ok_or(Unread)? {
+            let equal = if boxed && left.ty != right.ty {
+                ConstantValue::Bool(false)
+            } else {
+                equal_values(&left, &right).ok_or(Unread)?
+            };
+            match equal {
                 ConstantValue::Bool(equal) => {
                     ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
                 }

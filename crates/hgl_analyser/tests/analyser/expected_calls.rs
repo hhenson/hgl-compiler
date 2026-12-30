@@ -775,3 +775,94 @@ fn a_condition_whose_instances_never_end_is_left_to_the_run() {
     );
     eprintln!("{found:?} in {:?}", started.elapsed());
 }
+
+/// TYPE-8, FN-20 compare the type in each box before comparing values.
+#[test]
+fn boxed_constant_types() {
+    assert_eq!(
+        found(
+            r#"const fn must_equal(a: any, b: any) -> i64
+    expect a == b raises "order.lot"
+=> 1
+const fn must_differ(a: any, b: any) -> i64
+    expect a != b raises "order.price"
+=> 1
+const fn silent_accept() -> i64 => must_equal(1, 1.0)
+const fn false_reject() -> i64 => must_differ(1, 1.0)
+const fn same() -> i64 => must_equal(1, 1) + must_differ(1.0, 1.0)
+const fn reverse() -> i64 => must_equal(1.0, 1)
+const INT_BOX: any = 1
+const FLOAT_BOX: any = 1.0
+const fn named() -> i64 => must_equal(INT_BOX, FLOAT_BOX)
+const fn numeric(a: i64, b: f64) -> i64
+    expect a == b raises "order.price"
+=> 1
+const fn unboxed() -> i64 => numeric(1, 1.0)
+"#
+        ),
+        [
+            "7 constraint/order.lot must_equal(1, 1.0)",
+            "9 constraint/order.price must_differ(1.0, 1.0)",
+            "10 constraint/order.lot must_equal(1.0, 1)",
+            "13 constraint/order.lot must_equal(INT_BOX, FLOAT_BOX)"
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7 skip a line reading an open capture or callback.
+#[test]
+fn later_lines_after_callable_reads() {
+    assert_eq!(
+        found(
+            r#"const fn via_lambda(a: i64, b: i64) -> i64
+    expect (fn() -> bool => a > 0)() raises "order.lot"
+    expect b > 0 raises "order.price"
+=> a + b
+const fn via_callback(by: const fn(i64) -> bool, lot: i64) -> i64
+    expect by(1) raises "order.lot"
+    expect lot > 0 raises "order.price"
+=> lot
+const fn unchecked(n: i64, cb: const fn(i64) -> bool) -> i64 =>
+    via_lambda(n, 0) + via_callback(cb, 0) + via_callback(allowed, 0)
+"#
+        ),
+        [
+            "10 constraint/order.price via_lambda(n, 0)",
+            "10 constraint/order.price via_callback(cb, 0)",
+            "10 constraint/order.price via_callback(allowed, 0)"
+        ]
+    );
+}
+
+/// FN-20, NATIVE-7: forwarding a native callback asks its provider only
+/// where the receiving helper calls it. A nested function can call it too.
+#[test]
+fn supplied_callbacks_follow_their_uses() {
+    assert_eq!(
+        found(
+            r#"const fn ignored(by: const fn(i64) -> bool) -> bool => false
+const fn applied(by: const fn(i64) -> bool) -> bool => by(1)
+const fn test_ignore(by: const fn(i64) -> bool) -> i64
+    expect ignored(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn test_apply(by: const fn(i64) -> bool) -> i64
+    expect applied(by) raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn nested(by: const fn(i64) -> bool) -> i64
+    expect (fn() -> bool => by(1))() raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn use_all(cb: const fn(i64) -> bool) -> i64 =>
+    test_ignore(allowed) + test_apply(allowed) + nested(allowed) + nested(cb)
+"#
+        ),
+        [
+            "16 constraint/order.lot test_ignore(allowed)",
+            "16 constraint/order.price test_apply(allowed)",
+            "16 constraint/order.price nested(allowed)",
+            "16 constraint/order.price nested(cb)"
+        ]
+    );
+}

@@ -2558,3 +2558,32 @@ fn service_and_mesh_calls_erase_parts_unused_by_the_key() {
         assert!(seen, "{declared}");
     }
 }
+
+/// TYPE-1 checks a concrete descendant even inside another widened key.
+#[test]
+fn nested_widened_keys() {
+    let checked = module(
+        r#"abstract struct Node { id: str }
+struct Leaf : Node { rate: f64 }
+struct Branch : Node { child: atomic<Node?> = null }
+const fn bad() -> set<Node> =>
+    {Branch(id: "b", child: Leaf(id: "l", rate: 1.5)),}
+const fn direct() -> set<Node> =>
+    {Leaf(id: "l", rate: 1.5),}
+const fn book() -> dict<Node, i64> =>
+    {Branch(id: "b", child: Leaf(id: "l", rate: 1.5)): 1}
+const fn good() -> set<Node> => {Branch(id: "b"),}
+"#,
+    );
+    let failures: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|f| f.code == "type/key.unstable")
+        .map(|f| f.primary.as_str())
+        .collect();
+    assert_eq!(
+        failures, [r#"Leaf(id: "l", rate: 1.5)"#; 3],
+        "{}",
+        checked.report
+    );
+}
