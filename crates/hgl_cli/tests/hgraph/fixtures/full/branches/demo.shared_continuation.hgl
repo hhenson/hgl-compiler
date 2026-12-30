@@ -120,7 +120,7 @@ fn mapped(b: bool, c: bool, items: dict<str, i64>, n: i64) -> i64 {
     return map(visited, items)["a"] * 10 + visits_now(n)
 }
 test a_mapped_function {
-    assert eval mapped([false, true], [false], [["a": 3]], [1]) == [32, 32]
+    assert eval mapped([false, true], [false], [{"a": 3}], [1]) == [32, 32]
 }
 
 # FN-3: the order written. Each branch's own calls come before what follows them all,
