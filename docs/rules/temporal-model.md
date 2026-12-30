@@ -494,9 +494,9 @@ hgraph: partial
   given that has something valid (TIME-3). An observer evaluation with nothing valid to sample needs
   another wake source or a loss of the value the reader held (TIME-3, END-4). Where the observer
   ticks, the reader was given another list whole (a `ref` result, a temporal `if`, a projection such as
-  `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated and none
-  removed, a row of a list of lists as a whole, read by `delta_value` or recorded (TIME-10, TYPE-16e.1,
-  END-3, #2169). That includes a whole switch onto a held bid or row that is shared with the old list, whose
+  `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated, a row of a
+  list of lists as a whole, and as removed each position that the reader held in the old list and that has no
+  value in the new one, read by `delta_value` or recorded (CTRL-13.2, TIME-10, TYPE-16e.1, END-3, #2169, #3021). That includes a whole switch onto a held bid or row that is shared with the old list, whose
   link stays bound and publishes nothing. Where it does not tick, the list is the reader's own and every
   removal is kept: a stable list whose forwarding bid switches as the ask withdraws, and a list assembled from
   separate connections whose bid alone switches. An argument that reaches such a node is routed as a `REF`

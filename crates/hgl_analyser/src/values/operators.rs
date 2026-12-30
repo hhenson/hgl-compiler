@@ -48,6 +48,7 @@ use super::{Candidate, Typer, Written};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{DeclarationKind, DependentPack, OperatorRef, Program};
+use crate::substitution::Specialization;
 use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, FunctionType, GenericKind, NamedKind,
@@ -2630,7 +2631,8 @@ impl<'a> Typer<'a> {
         for (index, parameter) in inputs {
             let argument = &mut given[index];
             let ty = packs.project(&parameter.ty, &bindings);
-            let ty = placed(ty.unwrap_or(Type::Unknown), &own);
+            let ty = self.env.program.normalize_keys(ty.unwrap_or(Type::Unknown));
+            let ty = placed(ty, &own);
             let ty = if argument.retried {
                 self.collection_context(ty)
             } else {

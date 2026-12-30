@@ -162,6 +162,7 @@ struct Unstated {
 
 /// GEN-2b.8: explicit arguments and a known result key fix key parts.
 fn fixed_key_parameters(
+    program: &Program,
     signature: &Signature,
     found: &[Option<Argument>],
     expected: Option<&Type>,
@@ -173,10 +174,9 @@ fn fixed_key_parameters(
         .filter(|(generic, argument)| {
             argument.is_some()
                 || expected.is_some_and(|ty| !open(ty))
-                    && signature
-                        .result
-                        .as_ref()
-                        .is_some_and(|result| super::unification::key_mentions(result, generic.at))
+                    && signature.result.as_ref().is_some_and(|result| {
+                        super::unification::key_mentions(program, result, generic.at)
+                    })
         })
         .map(|(generic, _)| generic.at)
         .collect()
@@ -481,7 +481,7 @@ impl<'a> Typer<'a> {
         // The requested output: `let names: list<str> = repeat(3)` says
         // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
         // What the call writes is found already, and is not changed.
-        let fixed_keys = fixed_key_parameters(signature, &found, expected);
+        let fixed_keys = fixed_key_parameters(program, signature, &found, expected);
         let result_fallback = signature
             .result
             .as_ref()

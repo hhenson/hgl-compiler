@@ -142,7 +142,9 @@ fn gives_window(program: &Program, given: &Expr) -> bool {
     }
 }
 
-fn holds_window(program: &Program, ty: &Type) -> bool {
+/// True where a temporal value of `ty` has a window in it, at any depth
+/// ([`holds_part`], TYPE-11).
+pub(super) fn holds_window(program: &Program, ty: &Type) -> bool {
     holds_part(
         program,
         ty,
