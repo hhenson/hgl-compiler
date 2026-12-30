@@ -485,7 +485,10 @@ fn core_ties_follow_witnesses_and_requirements() {
     let (cached, searched) = check(Some(&frozen));
     assert_eq!(cached.as_slice(), fresh.as_slice());
     let tie = hgl_diagnostics::Code::Catalogued(crate::codes::OPERATOR_CANDIDATES_TIE);
-    assert_eq!(cached.as_slice().iter().filter(|d| d.code == tie).count(), 6);
+    assert_eq!(
+        cached.as_slice().iter().filter(|d| d.code == tie).count(),
+        6
+    );
     assert!(full.iter().any(|name| name == "amb"));
     assert!(!searched.iter().any(|name| name == "amb"));
     assert!(searched.iter().any(|name| name == "choose"));
