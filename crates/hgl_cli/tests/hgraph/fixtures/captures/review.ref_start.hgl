@@ -1,6 +1,6 @@
 module review.ref_start
 
-# eval-run: compiler, 32 tests: filtering the SDK startup callback
+# eval-run: compiler, 33 tests: filtering the SDK startup callback
 # TIME-3, TIME-10, FN-20
 
 errors { "review.closed" }
@@ -296,6 +296,14 @@ test alarm_later_silent_at_start {
 
 test designated_quiet_at_start {
     assert eval observed_designated(sel: [0,1,0], a: [7,_,_], y: [55,66,77], permit: [0,1,1]) == [_,66,77]
+}
+
+# FN-16, FN-20: withdrawing the reference wakes the designating node, whose
+# `expect` then fails.
+test designated_fails_on_withdrawal {
+    assert raises("review.closed") {
+        eval observed_designated(sel: [0,1,2], a: [7,_,_], y: [55,66,77], permit: [1,1,0])
+    }
 }
 
 test delayed_loss {

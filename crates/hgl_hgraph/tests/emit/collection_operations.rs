@@ -31,7 +31,120 @@ fn field(feed: Feed) -> i64 => len(feed.prices)
 ",
     );
     has(&unit, "::hglrt::len_list_T_<::hgraph::Float>(", 3);
-    has(&unit, "::hglrt::window_value(", 3);
+    has(&unit, "::hglrt::borrow_window(", 3);
+}
+
+/// FN-12, TYPE-11: reading through a second helper still borrows the
+/// samples. Returning the entire list must take an independent snapshot.
+#[test]
+fn window_readers_and_owned_results() {
+    let unit = written(
+        "module m
+const fn first(xs: list<i64>) -> i64 => xs[0]
+const fn score(xs: list<i64>) -> i64 => first(xs) + len(xs)
+const fn keep(xs: list<i64>) -> list<i64> => xs
+fn scored(w: rolling_window<i64, 3, 1>) -> i64 => score(w)
+fn saved(w: rolling_window<i64, 3, 1>) -> list<i64> => keep(w)
+",
+    );
+    has(&unit, "score_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 2);
+    has(&unit, "keep_hgl(::hglrt::window_value(", 1);
+}
+
+/// FN-12, FN-18, EXPR-3, EXPR-17: a scalar beside the list, a forwarded
+/// alias and a comprehension all retain the view. Only the output list
+/// of the comprehension is built in its borrowed overload.
+#[test]
+fn window_arguments_follow_their_parameter_and_aliases() {
+    let unit = written(
+        "module m
+const fn pick(xs: list<i64>, i: i64) -> i64 => xs[i]
+const fn oldest(xs: list<i64>) -> i64 {
+    let ys = xs
+    return pick(i: 0, xs: ys)
+}
+const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
+fn direct(w: rolling_window<i64, 3, 1>) -> i64 => pick(w, 0)
+fn forwarded(w: rolling_window<i64, 3, 1>) -> i64 => oldest(w)
+fn squared(w: rolling_window<i64, 3, 1>) -> list<i64> => squares(w)
+",
+    );
+    has(&unit, "::hglrt::borrow_window(", 3);
+    has(&unit, "::hglrt::window_value(", 0);
+    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 3);
+    has(&unit, "const auto& ys_hgl = xs_hgl;", 2);
+    has(&unit, "pick_hgl(ys_hgl, 0)", 2);
+    let (_, overload) = unit
+        .split_once("squares_hgl([[maybe_unused]] const ::hglrt::window_samples")
+        .expect("borrowed comprehension");
+    let body = overload.split("}()").next().unwrap();
+    has(body, "comprehension_source_", 0);
+    has(body, "const auto& x_hgl : xs_hgl", 1);
+    has(body, "::hglrt::list<::hgraph::Int> comprehension_items_", 1);
+}
+
+/// FN-12, EXPR-3: an unrelated local list in the same reader keeps its
+/// ordinary type even when the window reaches the call through two aliases.
+#[test]
+fn only_aliases_of_window_parameters_follow_the_view_type() {
+    let unit = written(
+        "module m
+const fn offset(xs: list<i64>) -> i64 {
+    let ys = xs
+    let zs = ys
+    var items: list<i64> = [1]
+    append(items, 2)
+    let view = items
+    return zs[0] + view[0]
+}
+fn shifted(w: rolling_window<i64, 3, 1>) -> i64 => offset(w)
+",
+    );
+    has(&unit, "offset_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "const auto& zs_hgl = ys_hgl;", 2);
+    let ordinary = "const ::hglrt::list<::hgraph::Int>& view_hgl = items_hgl;";
+    has(&unit, ordinary, 2);
+}
+
+/// FN-12: the same callee can borrow two windows together or just one.
+#[test]
+fn window_overloads_are_selected_by_the_borrowed_slots() {
+    let unit = written(
+        "module m
+const fn pair(a: list<i64>, b: list<i64>) -> i64 => a[0] + b[0]
+const fn both(xs: list<i64>) -> i64 => pair(xs, xs) + pair(xs, [1])
+fn read(w: rolling_window<i64, 3, 1>) -> i64 => both(w)
+",
+    );
+    has(&unit, "both_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "window_samples<::hgraph::Int>& a_hgl", 2);
+    has(&unit, "window_samples<::hgraph::Int>& b_hgl", 1);
+}
+
+/// FN-12: rotating seven borrowed lists and replacing the last one can
+/// reach 127 nonempty subsets. Only the seven single-slot overloads needed
+/// by the second caller should survive, alongside the ordinary definition.
+#[test]
+fn recursive_window_overloads_are_bounded_per_call() {
+    let unit = written(
+        "module m
+const fn rotate(a: list<i64>, b: list<i64>, c: list<i64>, d: list<i64>,
+                e: list<i64>, f: list<i64>, g: list<i64>, n: i64) -> i64 {
+    if n == 0 { return a[0] }
+    if a[0] > 0 { return rotate(b, c, d, e, f, g, a, n - 1) }
+    return rotate(b, c, d, e, f, g, [0], n - 1)
+}
+const fn many(xs: list<i64>) -> i64 => rotate(xs, xs, xs, xs, xs, xs, xs, 7)
+const fn few(xs: list<i64>) -> i64 => rotate(xs, [0], [0], [0], [0], [0], [0], 7)
+fn wide(w: rolling_window<i64, 3, 1>) -> i64 => many(w)
+fn narrow(w: rolling_window<i64, 3, 1>) -> i64 => few(w)
+",
+    );
+    has(&unit, "many_hgl(::hglrt::window_value(", 1);
+    has(&unit, "few_hgl(::hglrt::borrow_window(", 1);
+    has(&unit, "::hgraph::Int rotate_hgl(", 8);
+    has(&unit, "const ::hglrt::window_samples<::hgraph::Int>&", 8);
 }
 
 /// COLL-1 to COLL-4: all nine native value candidates emit their exact

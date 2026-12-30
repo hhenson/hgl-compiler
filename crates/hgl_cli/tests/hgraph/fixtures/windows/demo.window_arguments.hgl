@@ -1,6 +1,6 @@
 module demo.window_arguments
 
-# eval-run: compiler, 5 tests: list bindings in helpers called with a window (#4397)
+# eval-run: compiler, 8 tests: list bindings in helpers called with a window (#4397)
 # TYPE-11, FN-12, EXPR-17: a lifted value call visits the samples oldest first
 # and publishes an owning result on each tick.
 const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
@@ -23,19 +23,47 @@ test alias_and_indexed_loop {
     assert eval indexed([2, 3, 4]) == [2, 8, 11]
 }
 
-# FN-14, FN-17, EXPR-17: nested comprehensions and a callback both read xs.
-const fn invoke(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+# CTRL-12: direct iteration also uses a list alias as its source.
+const fn sum(xs: list<i64>) -> i64 {
+    let ys = xs
+    var total = 0
+    for x in ys { total += x }
+    return total
+}
+fn summed(w: rolling_window<i64, 2, 1>) -> i64 => sum(w)
+
+test direct_loop {
+    assert eval summed([2, 3, 4]) == [2, 5, 7]
+}
+
+# EXPR-17: both comprehensions read the same source.
 const fn nested(xs: list<i64>) -> list<i64> =>
-    [for x in xs: indexed_sum([for y in xs: invoke(fn(n) => n + xs[0], x * y)])]
+    [for x in xs: indexed_sum([for y in xs: x * y + xs[0]])]
 fn nested_reads(w: rolling_window<i64, 2, 1>) -> list<i64> => nested(w)
 
-test nesting_and_capture {
+test nesting {
     assert eval nested_reads([2, 3, 4]) == [[6], [22, 30], [42, 53]]
+}
+
+# FN-14, FN-17: a callback reads its enclosing list.
+const fn invoke(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn captured(xs: list<i64>) -> i64 => invoke(fn(n) => n + xs[0], len(xs))
+fn capture_reads(w: rolling_window<i64, 2, 1>) -> i64 => captured(w)
+
+test capture {
+    assert eval capture_reads([2, 3, 4]) == [3, 4, 5]
 }
 
 # CTRL-6, CTRL-10, FN-8: selected branches give ordinary lists and a call
 # takes a list through a named option.
 const fn option{xs: list<i64> = []}(offset: i64) -> i64 => offset + xs[0]
+const fn forwarded(xs: list<i64>) -> i64 => option{xs: xs}(len(xs))
+fn option_reads(w: rolling_window<i64, 2, 1>) -> i64 => forwarded(w)
+
+test option_argument {
+    assert eval option_reads([2, 3, 4]) == [3, 4, 5]
+}
+
 const fn selected(xs: list<i64>) -> list<i64> {
     switch len(xs) {
         case 1:
@@ -46,7 +74,7 @@ const fn selected(xs: list<i64>) -> list<i64> {
 }
 fn branch_values(w: rolling_window<i64, 2, 1>) -> list<i64> => selected(w)
 
-test branches_and_option {
+test branch_results {
     assert eval branch_values([2, 3, 4]) == [[2], [2, 3], [13]]
 }
 

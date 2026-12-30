@@ -694,8 +694,10 @@ impl<'a> Typer<'a> {
                 .filter_map(|(&at, arg)| Some((at, arg.as_ref()?)))
                 .collect();
             let mut origins = ResultOrigins::default();
-            let among = self.result_intersection(operator, public, &map, &own, Some(&mut origins));
-            if origins.destination(fixed, among.as_deref()).is_some() {
+            let listed = self.result_intersection(operator, public, &map, &own, Some(&mut origins));
+            if let Ok(among) = listed
+                && origins.destination(fixed, among.as_deref()).is_some()
+            {
                 return None;
             }
         }

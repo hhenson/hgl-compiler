@@ -166,8 +166,8 @@ test a_dictionary {
     ) == [
         {"a": 2},
         {"a": 1},
-        delta<dict<str, i64>>(updated: {"b": 2}, removed: ["a"]),
-        delta<dict<str, i64>>(updated: {"a": 2}, removed: ["b"]),
+        delta<dict<str, i64>>(updated: {"b": 2}, removed: {"a",}),
+        delta<dict<str, i64>>(updated: {"a": 2}, removed: {"b",}),
     ]
 }
 
