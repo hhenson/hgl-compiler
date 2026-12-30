@@ -2666,29 +2666,7 @@ impl<'a> Typer<'a> {
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &mut [Given],
     ) -> bool {
-        let written: Vec<_> = public
-            .generics
-            .iter()
-            .zip(explicit)
-            .filter_map(|(parameter, argument)| {
-                matches!(argument, Some(Argument::Type(_) | Argument::Constant(_)))
-                    .then_some(parameter.at)
-            })
-            .collect();
-        if written.is_empty() && pack.is_none() {
-            return true;
-        }
-        let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
-        let inputs: Vec<_> = given
-            .iter()
-            .enumerate()
-            .filter_map(|(index, argument)| {
-                let parameter = written_input_parameter(public, &argument.key)?;
-                let fixed = mentions(&parameter.ty, &written)
-                    || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
-                (fixed && argument.dependent_callback.is_none()).then_some((index, parameter))
-            })
-            .collect();
+        let inputs = written_input_slots(public, explicit, pack, given);
         if inputs.is_empty() {
             return true;
         }
@@ -3630,6 +3608,40 @@ fn written_branch_collection(
         return None;
     }
     (known_collection(&pattern, public, true) && !has_any_slot(&pattern)).then_some(pattern)
+}
+
+/// GEN-8: pair each operand fixed by written arguments with its public
+/// parameter. Keep indices so inference can read all operands before
+/// recovery changes any rejected ones.
+fn written_input_slots<'s>(
+    public: &'s Signature,
+    explicit: &[Option<Argument>],
+    pack: Option<&hir::TypePackArgument>,
+    given: &[Given],
+) -> Vec<(usize, &'s crate::types::Parameter)> {
+    let written: Vec<_> = public
+        .generics
+        .iter()
+        .zip(explicit)
+        .filter_map(|(parameter, argument)| {
+            matches!(argument, Some(Argument::Type(_) | Argument::Constant(_)))
+                .then_some(parameter.at)
+        })
+        .collect();
+    if written.is_empty() && pack.is_none() {
+        return Vec::new();
+    }
+    let pack_at = pack.map(|pack| public.generics[pack.parameter].at);
+    given
+        .iter()
+        .enumerate()
+        .filter_map(|(index, argument)| {
+            let parameter = written_input_parameter(public, &argument.key)?;
+            let fixed = mentions(&parameter.ty, &written)
+                || !argument.by_function && mentions(&parameter.ty, pack_at.as_slice());
+            (fixed && argument.dependent_callback.is_none()).then_some((index, parameter))
+        })
+        .collect()
 }
 
 /// The public place fixed by a written generic, including each entry of a
