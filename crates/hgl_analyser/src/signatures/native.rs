@@ -110,7 +110,8 @@ pub(super) fn check(
                 if matches!(part.kind, DeclarationKind::NativeCandidateImplementation(_))
                     && ((difference(contract, written, true).is_none()
                         && constraints == Some(true))
-                        || (constraints == Some(true) && repeats_signature(store, public, part, true))
+                        || (constraints == Some(true)
+                            && repeats_signature(store, public, part, true))
                         || repeats_signature(store, public, part, false))
                 {
                     confirmed = Some(index);
@@ -163,7 +164,8 @@ fn repeats_signature(
                 body.origin(contract.at).span.start
             });
         let requires = if omit_requires {
-            body.root(Slot::Requires).map(|used| body.origin(used.at).span.start)
+            body.root(Slot::Requires)
+                .map(|used| body.origin(used.at).span.start)
         } else {
             None
         };
@@ -407,10 +409,7 @@ fn serves_another(
 }
 
 /// GEN-8: put symbolic type and value operands in the declaration's scope.
-fn generic_renaming(
-    contract: &Signature,
-    written: &Signature,
-) -> Vec<(Location, Argument)> {
+fn generic_renaming(contract: &Signature, written: &Signature) -> Vec<(Location, Argument)> {
     contract
         .generics
         .iter()
@@ -464,13 +463,20 @@ fn same_constraints(
         .filter_map(|relation| constraint(program, part, relation, &constants))
         .collect();
     let renamed = generic_renaming(public.1, part.1);
-    let map: Vec<_> = renamed.iter().map(|(at, argument)| (*at, argument)).collect();
+    let map: Vec<_> = renamed
+        .iter()
+        .map(|(at, argument)| (*at, argument))
+        .collect();
     let mut unknown = false;
     for (source, target, reversed) in [(&left, &right, false), (&right, &left, true)] {
         for atom in source {
             let mut possible = false;
             let found = target.iter().any(|other| {
-                let (public, part) = if reversed { (other, atom) } else { (atom, other) };
+                let (public, part) = if reversed {
+                    (other, atom)
+                } else {
+                    (atom, other)
+                };
                 match public.compare(part, &map) {
                     Some(true) => true,
                     None => {
@@ -518,12 +524,13 @@ impl Constraint<'_> {
                 // UNIT-13: the test treats signed zeros alike, and
                 // two spellings of NaN yield the same test.
                 let other = other.substituted(&|at| {
-                    map.iter().find_map(|&(parameter, argument)| match argument {
-                        Argument::Constant(constant) if parameter == at => {
-                            Some(constant.value.clone())
-                        }
-                        _ => None,
-                    })
+                    map.iter()
+                        .find_map(|&(parameter, argument)| match argument {
+                            Argument::Constant(constant) if parameter == at => {
+                                Some(constant.value.clone())
+                            }
+                            _ => None,
+                        })
                 });
                 if value.key().is_some() && other.key().is_some() {
                     if value.same(&other) == Some(true) {
@@ -579,7 +586,12 @@ fn constraint<'a>(
 ) -> Option<Constraint<'a>> {
     let owner = declaration.owner?;
     let body = program.body_tree.owner(owner);
-    let position = |at| signature.generics.iter().position(|generic| generic.at == at);
+    let position = |at| {
+        signature
+            .generics
+            .iter()
+            .position(|generic| generic.at == at)
+    };
     let slot = |operand: Use| {
         if !matches!(body.term(operand.term), Term::Ref(_)) {
             return None;
@@ -683,12 +695,11 @@ fn constraint<'a>(
                 Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,
-                } => {
-                    ConstraintToken::Generic(position(*at)?)
-                }
-                Binding::Declarations { module, declarations } => {
-                    ConstraintToken::Declaration(*module, declarations.clone())
-                }
+                } => ConstraintToken::Generic(position(*at)?),
+                Binding::Declarations {
+                    module,
+                    declarations,
+                } => ConstraintToken::Declaration(*module, declarations.clone()),
                 _ => return None,
             };
             Some((token.span.start, binding))
