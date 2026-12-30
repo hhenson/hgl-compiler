@@ -1071,7 +1071,8 @@ fn an_option_past_the_budget_is_not_an_unknown_one() {
             "abstract struct Item {{}}
 struct Leaf : Item {{}}
 const fn shown(const pattern: str) -> i64 {{
-    let _ = format(pattern)
+    let text = format(pattern)
+    if text == \"none\" {{ return 0 }}
     return 1
 }}
 dispatch quote{{const first: str = \"first\"}}(x: atomic<Item>) -> i64
