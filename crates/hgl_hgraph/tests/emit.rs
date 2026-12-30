@@ -2274,9 +2274,8 @@ fn a_live_index_selects_a_lists_child() {
     assert_eq!(emitted.blocked("observed"), None);
 }
 
-/// TIME-9a.3, IDX-7: the generated guard input and its runtime writer
-/// agree on Int. The concrete field switch lives in the runtime, so pin
-/// its startup write here too. State::set deduces the literal's type.
+/// TIME-9a.3, IDX-7: check both sides of the Int guard and the leaf's
+/// startup write because State::set deduces the literal's type.
 #[test]
 fn chosen_leaf_and_structure_guard_scalar_types() {
     let unit = module(
