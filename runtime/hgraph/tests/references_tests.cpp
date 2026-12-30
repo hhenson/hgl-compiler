@@ -230,6 +230,57 @@ TEST_CASE("a valid empty designation survives capture (TIME-10, ERR-8)") {
     CHECK(present_seen == std::vector<Seen>{{start, false, false}, {start + 1us, true, false}});
 }
 
+using Number = hgraph::TS<i64>;
+using NumberRef = hgraph::REF<Number>;
+
+struct ReplaceAndFail {
+    static constexpr auto name = "test::replace_and_fail";
+
+    static void eval(hgraph::In<"first", NumberRef> first, hgraph::In<"second", NumberRef> second,
+                     hgraph::Out<NumberRef> out) {
+        // TIME-2, TIME-7: the reader cannot run between these writes.
+        out.set(first.value());
+        out.set(second.value());
+        hglrt::fail(hglrt::codes::out_of_range, "after replacement");
+    }
+};
+
+struct CapturedReplacement {
+    static constexpr bool returns_designation = true;
+
+    static hgraph::Port<Number> compose(hgraph::Wiring& wiring, hgraph::Port<NumberRef> first,
+                                        hgraph::Port<NumberRef> second) {
+        const auto result = hgraph::wire<ReplaceAndFail>(wiring, first.as<Number>(), second.as<Number>());
+        return hglrt::designating(wiring, result.as<Number>());
+    }
+};
+
+struct CheckReplacement {
+    static constexpr auto name = "test::check_replacement";
+    inline static bool observed = false;
+
+    static void eval(hgraph::In<"failure", hgraph::TS<hglrt::error>> failure,
+                     hgraph::In<"held", NumberRef> held, hgraph::In<"expected", NumberRef> expected,
+                     hgraph::DateTime now) {
+        CHECK(now == start);
+        CHECK(hglrt::checked_whole(failure).code == "numeric.out_of_range");
+        CHECK(held.value() == expected.value());
+        observed = true;
+    }
+};
+
+TEST_CASE("a capture keeps the last of two designations written before failure (ERR-8, TIME-7)") {
+    CheckReplacement::observed = false;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto first = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{20});
+        const auto boundary = hglrt::capture<CapturedReplacement>(wiring, first, second);
+        hgraph::wire<CheckReplacement>(wiring, hglrt::captured_error(boundary),
+                                       hglrt::designated(wiring, hglrt::captured_value(boundary)), second);
+    });
+    CHECK(CheckReplacement::observed);
+}
+
 TEST_CASE("an ordinary reader of a `ref` result observes the endpoint it designates (FN-16, TIME-10)") {
     const hglrt::testing::Recording<i64> recorded =
         hglrt::testing::evaluate<i64>([](hgraph::Wiring& wiring, datetime) {

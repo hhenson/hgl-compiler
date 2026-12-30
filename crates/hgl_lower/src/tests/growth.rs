@@ -222,10 +222,9 @@ fn pick(route: i64, {inputs}) -> i64 {{
     });
 }
 
-/// CTRL-7, ERR-5: so do those that wait to be selected, as what they compose
-/// may fail.
+/// CTRL-7, FN-3: so do those whose own work can fail in wiring.
 #[test]
-fn the_cases_that_wait_share_their_inputs() {
+fn the_cases_that_can_fail_share_their_inputs() {
     linear(Work::BoundInput, true, |cases| {
         let inputs = each(cases, ", ", |index| format!("x{index}: i64"));
         let arms = each(cases - 1, "\n", |index| {

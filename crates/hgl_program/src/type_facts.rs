@@ -45,6 +45,14 @@ pub fn leaves_out_offset(text: &str) -> bool {
 
 // ---- Plain types ----
 
+impl Type {
+    /// TYPE-8, TYPE-14: a required or optional box.
+    pub fn is_any_box(&self) -> bool {
+        matches!(self, Type::Scalar(crate::Scalar::Any))
+            || matches!(self, Type::Nullable(inner) if **inner == Type::Scalar(crate::Scalar::Any))
+    }
+}
+
 /// True for a scalar type but `any`, and for an enum: a type whose name
 /// alone says what a generic value parameter is a value of (GEN-7c).
 pub fn plain_value_type(ty: &Type) -> bool {
@@ -63,20 +71,24 @@ pub fn plain_value_type(ty: &Type) -> bool {
 // ---- Queries ----
 
 /// True where `matches` holds of a leaf of `value`. It descends through a
-/// unary or binary expression, a range length, a construction, a list, a
+/// unary or binary expression, a range length, a construction, a box, a list, a
 /// tuple, a set and a dictionary, and into each constant embedded in a type
 /// value, and asks `matches` only of what none of those is. So a predicate
 /// that looks for one of those composite values itself never sees it.
 pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> bool) -> bool {
     let nested = |value: &ConstantValue| contains_query(value, matches);
     match value {
+        ConstantValue::Boxed(ty, value, _) => {
+            nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
+        }
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => nested(operand),
         ConstantValue::Binary(_, left, right)
-        | ConstantValue::Entry(left, right)
+        | ConstantValue::Entry(left, right, _)
         | ConstantValue::RangeLength(left, right) => nested(left) || nested(right),
         ConstantValue::Choice(parts) => parts.iter().any(nested),
         ConstantValue::List(values)
@@ -213,6 +225,9 @@ impl ConstantValue {
                     ..
                 },
             ) => ((module, declaration) == (other_module, other_declaration)).then_some(true),
+            (V::BoxRead(a, left), V::BoxRead(b, right)) if a == b => {
+                alike(left.compared(right, floats))
+            }
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
                 if operator == other_operator =>
             {
@@ -227,10 +242,10 @@ impl ConstantValue {
                 &[(**left).clone(), (**right).clone()],
                 &[(**other_left).clone(), (**other_right).clone()],
             )),
-            (V::Field(of, name), V::Field(other_of, other_name)) if name == other_name => {
+            (V::Field(of, name, _), V::Field(other_of, other_name, _)) if name == other_name => {
                 alike(of.compared(other_of, floats))
             }
-            (V::Entry(of, key), V::Entry(other_of, other_key)) => alike(all(
+            (V::Entry(of, key, _), V::Entry(other_of, other_key, _)) => alike(all(
                 &[(**of).clone(), (**key).clone()],
                 &[(**other_of).clone(), (**other_key).clone()],
             )),
@@ -256,6 +271,14 @@ impl ConstantValue {
                 },
             ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
             (left, right) if left.symbolic_form() || right.symbolic_form() => None,
+            // TYPE-8: only like payload types compare their values (UNIT-13).
+            (V::Boxed(a, left, _), V::Boxed(b, right, _)) => {
+                if a != b && a.identity()? != b.identity()? {
+                    Some(false)
+                } else {
+                    left.compared(right, floats)
+                }
+            }
             (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => None,
             (V::Int(left), V::Int(right)) => Some(left == right),
             (V::Float(left), V::Float(right)) => Some(floats(*left, *right)),
@@ -315,6 +338,7 @@ impl ConstantValue {
                 | V::PackKeyMembership { .. }
                 | V::Named { .. }
                 | V::Constructed { .. }
+                | V::BoxRead(..)
                 | V::Unary(..)
                 | V::Binary(..)
                 | V::Choice(..)
@@ -366,13 +390,14 @@ fn unordered(
 /// True when `value` names a generic value parameter, at any depth.
 pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Parameter { .. } => true,
-        ConstantValue::PackKeyMembership { .. } => true,
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        ConstantValue::Boxed(_, value, _) => symbolic(value),
+        ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => symbolic(operand),
-        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             symbolic(left) || symbolic(right)
         }
         ConstantValue::Choice(parts) => parts.iter().any(symbolic),
@@ -586,6 +611,7 @@ impl ConstantValue {
             )
         };
         Some(match self {
+            V::Boxed(ty, value, _) => format!("any<{}>({})", ty.identity()?, value.key()?),
             V::Type(ty) => format!("type({})", ty.identity()?),
             V::Int(value) => value.to_string(),
             // `0.0` and `-0.0` are one value (NUM-4); `{:?}` writes a
@@ -628,6 +654,7 @@ impl ConstantValue {
             | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
+            | V::BoxRead(..)
             | V::Unary(..)
             | V::Binary(..)
             | V::Choice(..)
@@ -779,6 +806,9 @@ impl ConstantValue {
     fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
         match self {
             ConstantValue::Parameter { at, .. } => named(*at),
+            ConstantValue::Boxed(ty, value, _) => {
+                mentions_where(ty, named) || value.names_where(named)
+            }
             ConstantValue::PackKeyMembership { pack, key } => {
                 named(*pack) || key.names_where(named)
             }
@@ -790,12 +820,13 @@ impl ConstantValue {
                     Argument::NoResult => false,
                 })
             }
-            ConstantValue::Unary(_, operand)
-            | ConstantValue::Field(operand, _)
+            ConstantValue::BoxRead(_, operand)
+            | ConstantValue::Unary(_, operand)
+            | ConstantValue::Field(operand, _, _)
             | ConstantValue::Octets { read: operand, .. }
             | ConstantValue::Constructed { from: operand, .. } => operand.names_where(named),
             ConstantValue::Binary(_, left, right)
-            | ConstantValue::Entry(left, right)
+            | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => {
                 left.names_where(named) || right.names_where(named)
             }
@@ -891,6 +922,7 @@ fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 // module identity remains in ConstantValue::key for equality.
 fn value_spelling(value: &ConstantValue) -> Option<String> {
     Some(match value {
+        ConstantValue::Boxed(_, value, _) => value_spelling(value)?,
         ConstantValue::Type(ty) => ty.canonical_spelling(),
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
         ConstantValue::Member(member) => match &member.of {

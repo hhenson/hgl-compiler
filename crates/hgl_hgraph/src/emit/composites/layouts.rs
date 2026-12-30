@@ -10,8 +10,8 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::types::{
-    ancestors, holds_atomic, holds_itself, holds_window, property_type, structs_in, visit_structs,
-    walk_types,
+    ancestors, holds_atomic, holds_itself, holds_window, is_nullable_any, property_type,
+    structs_in, visit_structs, walk_types,
 };
 
 use crate::emit::Emitter;
@@ -343,7 +343,7 @@ fn template_arguments(
     let bindings = read.single_arguments(arguments);
     for reflected in layout_queries(program, struct_of) {
         let applied = program.checked_layout_query(&reflected, &bindings);
-        written.push(type_tag(&applied, queries)?);
+        written.push(type_tag(program, &applied, queries)?);
     }
     Some(format!("<{}>", written.join(", ")))
 }
@@ -712,10 +712,21 @@ fn constant_argument(
             let (module, declaration) = member.of.as_ref()?.declared;
             Some(enum_member(program, module, declaration, &member.name))
         }
-        ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => {
-            type_tag(value, queries)
+        ConstantValue::Type(_)
+        | ConstantValue::InstanceTypeQuery { .. }
+        | ConstantValue::Boxed(..)
+        | ConstantValue::BoxRead(..) => type_tag(program, value, queries),
+        ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(program, value),
+        // EXPR-7, GEN-5k: a field or entry declared as any already
+        // supplies a box. Its index may depend on the enclosing layout.
+        value if value.is_box_projection() => type_tag(program, value, queries),
+        // UNIT-13: a call returning any already supplies a box.
+        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box()) => {
+            value_tag(program, value)
         }
-        ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(value),
+        ConstantValue::Null if matches!(kind, GenericKind::Value(ty) if is_nullable_any(ty)) => {
+            value_tag(program, value)
+        }
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
             Some(names::template_parameter(name))
         }
@@ -805,10 +816,28 @@ fn is_integer(program: &Program, value: &ConstantValue) -> bool {
     }
 }
 
-/// TYPE-18, FMT-5: concrete applications carry the analyser's canonical
+/// TYPE-8, TYPE-18, FMT-5: concrete applications carry the analyser's canonical
 /// identity for nominal matching and its canonical spelling for display. A
 /// generic layout forwards that same tag as an extra C++ template argument.
-fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<String> {
+fn type_tag(
+    program: &Program,
+    value: &ConstantValue,
+    queries: Option<&[ConstantValue]>,
+) -> Option<String> {
+    // GEN-5k, TYPE-14: a projected optional box can resolve to null.
+    // Use the same tag as a directly supplied constant in either case.
+    if (value.is_box_projection()
+        || matches!(
+            value,
+            ConstantValue::Boxed(..)
+                | ConstantValue::BoxRead(..)
+                | ConstantValue::Named { .. }
+                | ConstantValue::Null
+        ))
+        && let Some(tag) = value_tag(program, value)
+    {
+        return Some(tag);
+    }
     if let ConstantValue::Type(ty) = value
         && let Some(identity) = ty.identity()
     {
@@ -833,9 +862,9 @@ fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<
     Some(query_parameter(index))
 }
 
-/// TYPE-3, TYPE-18, FMT-5: a `str` or `duration` argument has no C++
+/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str` or `duration` argument has no C++
 /// template parameter type of its own, so it is carried as the same
-/// structural tag a `Type` is: its identity, `ConstantValue::key`, which
+/// structural tag a `Type` is: its identity, `canonical_value`, which
 /// tells one value from another, and the text FMT-5 writes in a type's
 /// text, `Two<"x, y", "z">` and `Timed<5m>`.
 ///
@@ -843,9 +872,11 @@ fn type_tag(value: &ConstantValue, queries: Option<&[ConstantValue]>) -> Option<
 /// declined. A `str` is written with Rust's `Debug` escapes, as
 /// `ConstantValue::key` does, which differ from HGL's literal writer
 /// (U+0000 is `\0`; #1667).
-fn value_tag(value: &ConstantValue) -> Option<String> {
-    let identity = value.key()?;
-    let spelling = value.canonical_spelling()?;
+fn value_tag(program: &Program, value: &ConstantValue) -> Option<String> {
+    let identity = hgl_analyser::canonical::canonical_value(program, value)?;
+    let spelling = value
+        .canonical_spelling()
+        .unwrap_or_else(|| identity.clone());
     Some(format!(
         "::{}::type_tag{{{}, {}}}",
         runtime::NAMESPACE,
@@ -881,7 +912,7 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
         memo.insert(decl, Vec::new());
         let mut queries = Vec::new();
         let mut record = |query: ConstantValue| {
-            if query.key().is_none()
+            if hgl_analyser::canonical::canonical_value(program, &query).is_none()
                 && !queries
                     .iter()
                     .any(|existing: &ConstantValue| existing.same(&query) == Some(true))
@@ -898,10 +929,14 @@ fn layout_queries(program: &Program, root: (usize, usize)) -> Vec<ConstantValue>
             visit_structs(ty, &mut |child, arguments| {
                 for argument in arguments {
                     if let GenericArgument::Constant(constant) = argument
-                        && matches!(
-                            constant.value,
-                            ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. }
-                        )
+                        && (constant.value.is_box_projection()
+                            || matches!(
+                                constant.value,
+                                ConstantValue::Type(_)
+                                    | ConstantValue::InstanceTypeQuery { .. }
+                                    | ConstantValue::Boxed(..)
+                                    | ConstantValue::BoxRead(..)
+                            ))
                     {
                         record(constant.value.clone());
                     }
@@ -1087,8 +1122,13 @@ fn template_head(
             GenericKind::Value(
                 Type::Unknown
                 | Type::TypeValue
-                | Type::Scalar(hgl_analyser::Scalar::Str | hgl_analyser::Scalar::Duration),
+                | Type::Scalar(
+                    hgl_analyser::Scalar::Any
+                    | hgl_analyser::Scalar::Str
+                    | hgl_analyser::Scalar::Duration,
+                ),
             ) => format!("auto {name}"),
+            GenericKind::Value(ty) if is_nullable_any(ty) => format!("auto {name}"),
             GenericKind::Value(
                 ty @ Type::Scalar(
                     hgl_analyser::Scalar::I64
