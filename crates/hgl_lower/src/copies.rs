@@ -670,6 +670,11 @@ pub(crate) fn call_assigns(
     else {
         return false;
     };
+    // FN-14, FN-15: anonymous inputs and captures are by value.
+    // Only a declared var parameter can write the caller's place.
+    if matches!(callee, Callee::Anonymous(_)) {
+        return false;
+    }
     let signature = callee.declaration().and_then(|(module, declaration)| {
         match program.modules[module].details.get(declaration) {
             Some(Detail::Callable(signature)) => Some(signature),

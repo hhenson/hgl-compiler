@@ -222,8 +222,11 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
                     .declared(module, declaration)
                     .iter()
                     .filter(|_| {
-                        unit.declarations[declaration].kind
-                            == DeclarationKind::Function(Role::Temporal)
+                        matches!(
+                            unit.declarations[declaration].kind,
+                            DeclarationKind::Function(_)
+                                | DeclarationKind::Implementation(Role::Value, _)
+                        )
                     })
                     .map(|instance| {
                         let piece = declared(lowered, names, (module, declaration), Some(instance));
@@ -246,9 +249,30 @@ fn declared(
     let unit = &lowered.program.modules[module];
     let written = &unit.declarations[declaration];
     let named = |kind: &str| Piece::left_out(written.at, format!("the {kind} `{}`", written.name));
-    // MESH-1: the ask, if any, reports the unsupported operation.
-    if written.kind == DeclarationKind::Mesh {
+    // MESH-1. The ask reports the unsupported operation. TYPE-7 and
+    // UNIT-13. Member indices and simple constants are written at their uses.
+    if matches!(written.kind, DeclarationKind::Mesh | DeclarationKind::Enum)
+        || (written.kind == DeclarationKind::Constant
+            && hgl_lower::code::Constant::simple_initializer(lowered.program, module, declaration))
+    {
         return Piece::default();
+    }
+    if matches!(
+        written.kind,
+        DeclarationKind::Function(Role::Value) | DeclarationKind::Implementation(Role::Value, _)
+    ) {
+        let suffix = instance.map(|i| i.suffix.as_str());
+        if let Some(function) = lowered.functions.get((module, declaration), suffix) {
+            return nodes::function(lowered, names, function, instance);
+        }
+        if instance.is_none()
+            && lowered
+                .instances
+                .instanced(lowered.program, module, declaration)
+        {
+            return Piece::default();
+        }
+        return named("value function");
     }
     let phase = match (written.kind, unit.phases[declaration]) {
         (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
@@ -267,7 +291,7 @@ fn declared(
         return named("temporal function");
     };
     if let Some(instance) = instance {
-        // GEN-2: only the engine's three scalar types can specialize a Rust
+        // GEN-2: only the engine's scalar types can specialize a Rust
         // function here. A program type could require a reverse crate dependency.
         let key = instance.key();
         let types = key.generics.iter().flat_map(|generic| match generic {
@@ -279,7 +303,20 @@ fn declared(
         if let Some(ty) = types
             .chain(arguments)
             .filter_map(TypeKey::whole)
-            .find(|ty| !matches!(*ty, "i64" | "f64" | "bool"))
+            .find(|ty| {
+                !matches!(
+                    *ty,
+                    "i64"
+                        | "f64"
+                        | "bool"
+                        | "str"
+                        | "date"
+                        | "time"
+                        | "duration"
+                        | "datetime"
+                        | "civil_datetime"
+                )
+            })
         {
             return Piece::left_out(
                 written.at,
@@ -375,22 +412,26 @@ fn written_test(
 /// which the crate has that function, and in full in another part (UNIT-1).
 pub(crate) fn place(lowered: &Lowered, module: usize, at: Location) -> String {
     let line = lowered.program.line_of(at).unwrap_or_default();
-    let mut files = lowered.program.modules[module].files.iter();
-    let file = files.position(|file| file.file == at.file).unwrap_or(0);
-    if file == 0 {
+    // UNIT-7. A default may come from a different module.
+    if lowered.program.modules[module]
+        .files
+        .first()
+        .is_some_and(|file| file.file == at.file)
+    {
         format!("crate::at({line})")
     } else {
-        let name = file_name(lowered, module, file);
+        let name = lowered
+            .program
+            .source(at.file)
+            .map_or("", |source| source.name());
+        let name = file_name(name);
         format!("::hgl_engine::Place {{ file: {name:?}, line: {line} }}")
     }
 }
 
 /// The name of a module's file, with no directory: the generated code, and what
 /// a failure says, are the same wherever the program lies.
-fn file_name<'a>(lowered: &Lowered<'a>, module: usize, file: usize) -> &'a str {
-    let program = lowered.program;
-    let source = program.source(program.modules[module].files[file].file);
-    let name = source.map_or("", |source| source.name());
+fn file_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
@@ -438,7 +479,12 @@ pub(crate) fn krate(
             text,
             "\nconst FILE: &str = {:?};\n\nconst fn at(line: u32) -> Place {{\n    \
              Place {{ file: FILE, line }}\n}}\n",
-            file_name(lowered, module, 0)
+            file_name(
+                lowered
+                    .program
+                    .source(lowered.program.modules[module].files[0].file)
+                    .map_or("", |source| source.name())
+            )
         );
     }
     if pieces().any(|piece| piece.fails) {
@@ -455,7 +501,8 @@ pub(crate) fn krate(
         text.push_str("}\n");
     }
     uses.insert(ENGINE.name.to_string());
-    if pieces().any(|piece| piece.rules || piece.fails) {
+    if pieces().any(|piece| piece.rules || piece.fails || piece.text.contains("hgl_value_rules::"))
+    {
         uses.insert(VALUE_RULES.name.to_string());
     }
     if !tests.is_empty() {

@@ -34,6 +34,9 @@ catalogue! {
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
+    DISPATCH_ROUND = "a dispatch on a round", Some("GEN-39"), Some(3849);
+    DISPATCH_UNUSED = "a dispatch outside a running program", Some("GEN-39"), None;
+    DISPATCH_EMPTY = "a dispatch with no reachable implementation", Some("GEN-39"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
@@ -45,6 +48,7 @@ catalogue! {
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
     ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), None;
+    COMPARED_BOXES = "a comparison of boxes in a compile-time argument with declared equality for `{}`", Some("TYPE-8"), None;
     BOXED_EQUALITY = "boxing `{}` into `any` with declared equality for `{}`", Some("TYPE-8"), None;
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
@@ -187,6 +191,7 @@ mod tests {
             include_str!("expectations.rs"),
             include_str!("given.rs"),
             include_str!("graphs.rs"),
+            include_str!("dispatch.rs"),
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),
             include_str!("mapping.rs"),

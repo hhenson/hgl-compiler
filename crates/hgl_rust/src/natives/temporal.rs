@@ -4,8 +4,7 @@
 
 use super::{Native, Policy::Zero};
 
-/// The declarations with Rust bodies. The temporal and result types still
-/// need emitter support.
+/// The declarations with Rust bodies. Result payloads still need emitter support.
 #[rustfmt::skip]
 pub(super) const WRITTEN: &[Native] = &[
     // OPS-1, OPS-10: checked temporal arithmetic.

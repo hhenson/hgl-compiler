@@ -168,6 +168,58 @@ fn only_written_results_reach_the_callback() {
     );
 }
 
+/// TST-14: the test that a sanitizer stopped has its report, up to 60 lines
+/// from the one that names the fault. Those after it have that line.
+#[test]
+fn a_sanitizer_stop_gives_its_report() {
+    for fault in [
+        "==7==ERROR: AddressSanitizer: container-overflow",
+        "demo.cpp:3:5: runtime error: signed integer overflow",
+    ] {
+        for frames in [2, 80] {
+            let directory = tempfile::tempdir().unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+printf 'start 0\npassed 0\nstart 1\n' > "$1"
+{{
+    echo 'printed before'
+    echo '{fault}'
+    at=0
+    while [ $at -lt {frames} ]; do
+        echo "    #$at frame"
+        at=$((at + 1))
+    done
+    echo '==7==ABORTING'
+}} >&2
+exit 1
+"#
+            );
+            scripted_host(directory.path(), &script, |host, _| {
+                let cases = ["first", "second", "third"].map(runnable);
+                let outcomes = run_cases(&cases.each_ref(), Ok(host), false);
+                assert_eq!(outcomes[0].0, CaseOutcome::Passed);
+                let report: Vec<_> = std::iter::once(fault.to_string())
+                    .chain((0..frames).map(|at| format!("    #{at} frame")))
+                    .chain(["==7==ABORTING".to_string()])
+                    .take(60)
+                    .collect();
+                let stopped = "the executable stopped (exit status: 1)";
+                assert_eq!(
+                    outcomes[1].0,
+                    CaseOutcome::NotRun(format!(
+                        "{stopped} while running this test:\n{}",
+                        report.join("\n")
+                    ))
+                );
+                assert_eq!(
+                    outcomes[2].0,
+                    CaseOutcome::NotRun(format!("{stopped}: {fault} before this test"))
+                );
+            });
+        }
+    }
+}
+
 fn with_missing_executable(directory: &Path, check: impl FnOnce(&Host)) {
     let host = Host {
         directory,

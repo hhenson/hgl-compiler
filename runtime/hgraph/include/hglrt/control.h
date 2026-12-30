@@ -280,6 +280,51 @@ auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
     return hgraph::wire<CastStruct<R, Form, V>>(wiring, value);
 }
 
+/// GEN-39e.4: the plan proves the selector's type for this child.
+/// Retarget the reference, keeping the producer edge at its real schema.
+template <class Taken, class Given>
+struct DispatchInput {
+    static constexpr auto name = "hgl.dispatch_input";
+
+    static void eval(hgraph::In<"selector", hgraph::REF<Given>, hgraph::InputValidity::Unchecked> selector,
+                     hgraph::Out<hgraph::REF<Taken>> out) {
+        out.set(selector.value().with_target_schema_unchecked(hgraph::schema_descriptor<Taken>::ts_meta()));
+    }
+};
+
+template <class Taken, class Given>
+hgraph::Port<Taken> dispatch_input(hgraph::Wiring& wiring, const hgraph::Port<Given>& selector) {
+    // TYPE-3, GEN-39e.4-5: the SDK can dereference a narrowing.
+    // For a parent or another base of the chosen leaf it requires the
+    // ordinary atomic conversion to the parameter's bundle layout.
+    const auto* given = hgraph::schema_descriptor<Given>::ts_meta()->value_schema;
+    const auto* taken = hgraph::schema_descriptor<Taken>::ts_meta()->value_schema;
+    if (!hgraph::TypeRegistry::instance().value_is_a(taken, given)) {
+        return atomic_parent<Taken>(wiring, selector);
+    }
+    return hgraph::wire<DispatchInput<Taken, Given>>(wiring, selector).template as<Taken>();
+}
+
+/// GEN-6, GEN-39b: a plain success for a fallible public result.
+template <class Public, class Own>
+struct DispatchResult {
+    static constexpr auto name = "hgl.dispatch_result";
+
+    static void eval(hgraph::In<"value", Own, hgraph::InputValidity::Unchecked> input, hgraph::Out<Public> out) {
+        // ERR-15: a composite may be valid before it has a whole value.
+        if (auto held = whole_if_held(input)) {
+            hglrt::publish(out, schema_value_t<Public>{std::move(*held)}, std::source_location::current());
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class Public, class Own>
+hgraph::Port<Public> dispatch_result(hgraph::Wiring& wiring, const hgraph::Port<Own>& input) {
+    return hgraph::wire<DispatchResult<Public, Own>>(wiring, input);
+}
+
 // ---- Loss of a temporal condition or selector (CTRL-2, CTRL-13) ------------
 
 namespace detail {
@@ -386,6 +431,16 @@ auto switch_(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector
 // ---- A child's owned result ----------------------------------------------
 
 namespace detail {
+// GEN-39e.4: a child can return the selector itself. The source still
+// holds a polymorphic bundle, so the owned terminal must read its leaf
+// before publishing it in the concrete layout (also through TYPE-14).
+template <class S>
+inline constexpr bool reads_leaf = false;
+template <native_struct T>
+inline constexpr bool reads_leaf<hgraph::TS<T>> = true;
+template <native_struct T>
+inline constexpr bool reads_leaf<hgraph::TS<hgraph::Optional<T>>> = true;
+
 /// Publishes a child's result from a node of its own, for a result that passes
 /// a boundary input through, or a view of one, where hgraph needs a terminal of
 /// the child's. It propagates withdrawal of its source.
@@ -403,8 +458,12 @@ struct SelectedChildForward {
             }
         }();
         if (source.valid()) {
-            withdraw_lost(output, source.base());
-            forward_change(output, source.base());
+            if constexpr (reads_leaf<S>) {
+                publisher<S>::whole(out, checked_whole(source), std::source_location::current());
+            } else {
+                withdraw_lost(output, source.base());
+                forward_change(output, source.base());
+            }
         } else if (output.valid()) {
             static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());
         }

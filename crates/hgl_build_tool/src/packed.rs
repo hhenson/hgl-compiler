@@ -348,15 +348,16 @@ fn split_steps_cover_the_packed_gate() {
                 cargo_groups.insert(cargo_group),
                 "{name} shares cargo_group {cargo_group} with the other gate step"
             );
-            let peer_need = format!("step:{prefix}gate-{peer}");
-            assert!(
-                !step["needs"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|need| need.as_str() == Some(peer_need.as_str())),
-                "{name} depends on {peer_need}"
-            );
+            // #4499: waiting for `test` made the split gate longer than the whole.
+            let needs = step["needs"].as_array().unwrap();
+            for other in [format!("step:{prefix}gate-{peer}"), "step:test".into()] {
+                assert!(
+                    !needs
+                        .iter()
+                        .any(|need| need.as_str() == Some(other.as_str())),
+                    "{name} depends on {other}"
+                );
+            }
             let platforms = step["platforms"].as_array().unwrap();
             assert_eq!(platforms.len(), 1, "{name} platforms");
             assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");

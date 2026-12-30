@@ -75,6 +75,18 @@ fn ended(value: i64) -> i64 {
     return seen.value
 }
 
+# ERR-8.5: stopping the selector leaves the outside price live.
+fn select_price(value: i64, price: i64) -> ref i64 {
+    when modified(value) && valid(value) {
+        let size: i64 = checked(value, value)
+        if size > 0 { return price }
+    }
+}
+fn last_price(value: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(select_price, value, price)
+    return seen.value
+}
+
 fn starts(value: i64) -> i64 {
     inject global_state
     start {
@@ -101,6 +113,7 @@ fn beside(value: i64) -> i64 {
 }
 
 test what_a_failure_leaves_on_hgraph {
+    assert eval last_price(value: [1, -1, _], price: [7, _, 9]) == [7, _, 9]
     assert eval ended(value: [8, -1, _, 9]) == [1]
     assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 10]
     assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 2]

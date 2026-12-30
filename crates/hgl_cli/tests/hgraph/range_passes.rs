@@ -60,21 +60,38 @@ test passes_run {
 }
 "#;
 
+/// CTRL-16, EXPR-7 (#4491): past the pass limit the runtime guard keeps
+/// every read of the two-element list in bounds.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_guarded_index_runs_past_the_pass_limit() {
+    run_range_case(
+        "m",
+        include_str!("fixtures/collections/guarded_index.hgl"),
+        "prefix",
+    );
+}
+
 /// CTRL-16, EXPR-7, EXPR-17, GEN-7j, FN-19: each pass composes the branch, the
 /// element, the instance and the pack entry that its value of the name selects.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_passes_of_a_constant_range_run_on_the_sdk() {
+    run_range_case("demo.range_passes", PASSES, "passes_run");
+}
+
+/// Run the module on hgraph and require its named executable test to pass.
+fn run_range_case(module: &str, source: &str, test: &str) {
     if !sdk_named() {
         return;
     }
-    let root = scratch("range-passes");
-    let file = write(&root, "demo.range_passes.hgl", PASSES);
+    let root = scratch(module);
+    let file = write(&root, &format!("{module}.hgl"), source);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
     assert!(
-        stdout.contains("passed   executable  demo.range_passes::passes_run\n"),
+        stdout.contains(&format!("passed   executable  {module}::{test}\n")),
         "{stdout}{stderr}"
     );
 }

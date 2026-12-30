@@ -358,7 +358,10 @@ export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
-export fn fills_batch(count: i64?) -> bool => count != null && count >= 3
+export fn fills_batch(count: i64?) -> bool => count != null && ({
+    let lot_count = count
+    lot_count >= 3
+})
 ```
 
 ```hgl
@@ -376,7 +379,8 @@ A link with an option evaluates both sides, since only the candidate says
 what the option makes of the left one ([EXPR-20][expressions]). So these two
 checks do not depend on each other. A check that protects the next one, such
 as a test against `null`, takes a plain `&&` or an `if`.
-In the graph `fills_batch`, the comparison runs where a lot count is present
+In `fills_batch`, the guard also covers the comparison through `lot_count`,
+which names the same connection as `count`
 ([EXPR-6][expressions], [ERR-12][errors]).
 
 To keep the stream alive when `accepted` fails, wrap the call in `capture`
@@ -402,6 +406,10 @@ export fn refusals(order: atomic<Order>) -> str {
     return code_of(gate.error)
 }
 ```
+
+In `watched_market`, the first accepted order selects a market price by
+reference. A refusal stops the selector, but the price comes from outside
+the capture. The desk still sees it move from 2.0 to 2.2 ([ERR-8][errors]).
 
 Before the first failure, `gate.error` is not valid; after a failure, a
 later success ticks `gate.value` and leaves `gate.error` valid but
@@ -446,6 +454,11 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
+    assert eval watched_market(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        _,
+    ], market: [2.0, _, 2.2]) == [2.0, _, 2.2]
     assert eval until_refusal(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
