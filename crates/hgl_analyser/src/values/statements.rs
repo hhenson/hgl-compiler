@@ -3,6 +3,9 @@
 //! Part of the typing pass ([`super`]); `if`, the loops and `switch` are
 //! read in [`super::control`].
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::SourceUse;
 use crate::body::{
     Slot, Term, Use,
@@ -11,11 +14,12 @@ use crate::body::{
 use crate::values::call_terms::GivenTerms;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::Typer;
-use super::candidates::Given;
+use super::candidates::{Given, Selecting};
 use super::control::{Outcome, ValueUse};
+use super::env::{BodyKind, Env, InstanceInputs};
 use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
@@ -144,6 +148,48 @@ fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
 }
 
 impl<'a> Typer<'a> {
+    /// Reads a body after the lexical parameter and application checks.
+    pub(super) fn read(
+        env: Env<'a>,
+        selecting: &'a RefCell<Vec<Selecting>>,
+        diagnostics: &'a mut Diagnostics,
+    ) -> Typer<'a> {
+        let mut typer = Self::from_env(
+            Env {
+                body: BodyKind::Ordinary,
+                inputs: InstanceInputs::default(),
+                ..env.clone()
+            },
+            selecting,
+            diagnostics,
+        );
+        typer.prepare_body();
+        // Header checks use the lexical types. The body gets its fixed inputs afterwards.
+        typer.env = Rc::new(env);
+        typer
+    }
+
+    /// Declares lexical parameters and checks the header before reading the body.
+    pub(super) fn prepare_body(&mut self) {
+        for parameter in &self.env.signature.parameters {
+            // What a pack holds is for the pass that reads calls.
+            let ty = match parameter.pack {
+                Some(_) => Type::Unknown,
+                None => parameter.ty.without_declared_key(),
+            };
+            // FN-15: "In the function the parameter is a `var`, whose
+            // first value is the place's".
+            let kind = if parameter.var {
+                LocalKind::Var
+            } else {
+                LocalKind::Parameter
+            };
+            self.declare(&parameter.name, parameter.at, kind, ty, true);
+        }
+        self.bind_required();
+        self.applications();
+    }
+
     /// The body, or `None` for a function with none written.
     ///
     /// FN-7: "A body that ends in an expression returns that expression,

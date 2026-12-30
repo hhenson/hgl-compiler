@@ -241,7 +241,7 @@ fn scalar_value_functions_on_the_sdk() {
     let output = record_on_sdk(&file, &record);
     let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{said}");
-    assert!(said.contains("desk.hgl:27:"), "{said}");
+    assert!(said.contains("desk.hgl:27\n"), "{said}");
     assert_eq!(
         fs::read_to_string(record).unwrap(),
         fs::read_to_string(root.join("desk.txt")).unwrap()
