@@ -8,14 +8,20 @@ fn from_loop(const n: i64, i: i64, first: Round, second: Round) -> f64 {
     return radius(row[0])
 }
 
-fn from_list(i: i64, second: Round) -> f64 {
-    var row: list<Shape> = []
+# FN-3, CTRL-14: pass the literal through a connection parameter before
+# binding the var so that the moving write is part of the graph.
+fn from_list(i: i64, second: Round) -> f64 => write_list([], i, second)
+
+fn write_list(original: list<Shape>, i: i64, second: Round) -> f64 {
+    var row = original
     row[i] = second
     return radius(row[i])
 }
 
-fn from_book(key: str, second: Round) -> f64 {
-    var book: dict<str, Shape> = {:}
+fn from_book(key: str, second: Round) -> f64 => write_book({:}, key, second)
+
+fn write_book(original: dict<str, Shape>, key: str, second: Round) -> f64 {
+    var book = original
     book[key] = second
     return radius(book[key])
 }
