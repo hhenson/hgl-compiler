@@ -725,7 +725,7 @@
 === runs 0
 === graphs 0
 === nodes 0
-=== functions 17 typed statements 0 values 7
+=== functions 19 typed statements 0 values 7
 --- m function `twice` @0:160..165 line 12
   x#0: i64 Parameter
   gives i64
@@ -934,3 +934,27 @@
       @0:2578..2589 give @0:2585..2589 i64 read #1
     unmatched
     @0:2600..2608 give @0:2607..2608 i64 read #0
+--- m function `replaced` @0:2690..2698 line 104
+  first#0: bytes? Parameter
+  next#1: bytes? Parameter
+  more#2: bytes Parameter
+  data#3: bytes?
+  gives bytes?
+  body
+    @0:2761..2765 var #3 @0:2768..2773 bytes? read #0
+    @0:2778..2826 append #3 bytes
+      @0:2786..2826 bytes fails changes do Statements
+        @0:2796..2807 set #3 @0:2803..2807 bytes? read #1
+        @0:2816..2820 bytes read #2
+      check non-null @0:2778..2782
+    @0:2831..2842 give @0:2838..2842 bytes? read #3
+--- m function `decorated` @0:2855..2864 line 113
+  piece#0: str Parameter
+  text#1: str
+  gives str
+  body
+    @0:2894..2898 var #1 @0:2901..2903 str literal Written(Str(""))
+    @0:2908..2927 append #1 text
+      @0:2916..2921 str read #0
+      @0:2924..2927 str literal Written(Str("!"))
+    @0:2932..2943 give @0:2939..2943 str read #1

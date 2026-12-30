@@ -8,8 +8,8 @@ use hgl_diagnostics::Location;
 use super::{Printer, Typed, at};
 use crate::Lowered;
 use crate::code::{
-    Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source, StatementKind,
-    Target, Value, ValueKind,
+    Append, Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source,
+    StatementKind, Target, Value, ValueKind,
 };
 use crate::nodes::{Demand, Guard, Local, Node, Role, Selects, Work};
 
@@ -292,10 +292,18 @@ impl Printer<'_> {
                     self.site(out, value, indent + 2, values);
                 }
                 StatementKind::Append { local, kind, parts } => {
-                    let _ = writeln!(out, "append #{local} {kind:?}");
+                    let operation = match kind {
+                        Append::Text => "text",
+                        Append::Bytes(_) => "bytes",
+                    };
+                    let _ = writeln!(out, "append #{local} {operation}");
                     for part in parts {
                         let _ = write!(out, "{pad}  ");
                         self.site(out, part, indent + 4, values);
+                    }
+                    // EXPR-18, ERR-17. The receiver is checked after the right operand.
+                    if let Append::Bytes(Some(site)) = kind {
+                        let _ = writeln!(out, "{pad}  check non-null {}", at(*site));
                     }
                 }
                 StatementKind::While { cond, body, .. } => {

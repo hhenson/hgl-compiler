@@ -353,7 +353,10 @@ impl Lower<'_> {
 
     fn actions(&self, statements: &[Stmt], hoisted: &[LocalId]) -> Block {
         let mut block = Block::default();
-        for statement in statements {
+        for action in statements.iter().filter_map(|statement| {
+            crate::choice::hoisted_statement(statement, hoisted, &self.body.locals)
+        }) {
+            let statement = action.as_ref();
             // FN-16. A designation remains typed until Change can express it.
             if self.returns == Returns::Publishes
                 && !self.signature.reference
@@ -367,25 +370,11 @@ impl Lower<'_> {
                 continue;
             }
             let at = crate::statement::statement_at(statement, &self.body.locals);
-            if self.returns == Returns::Gives {
-                if let Stmt::Declare { local, value } = statement
-                    && hoisted.contains(local)
-                {
-                    if let Some(value) = value {
-                        block.statements.push(Statement {
-                            at,
-                            kind: StatementKind::Set {
-                                local: *local,
-                                value: self.values().value(value),
-                            },
-                        });
-                    }
-                    continue;
-                }
-                if let Some(kind) = self.function_action(statement, hoisted) {
-                    block.statements.push(Statement { at, kind });
-                    continue;
-                }
+            if self.returns == Returns::Gives
+                && let Some(kind) = self.function_action(statement, hoisted)
+            {
+                block.statements.push(Statement { at, kind });
+                continue;
             }
             let kind = match statement {
                 // ERR-14. Holding a child endpoint needs its own binding form.

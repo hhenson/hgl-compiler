@@ -99,3 +99,19 @@ const fn select_value(n: i64) -> i64 {
     }
     return n
 }
+
+# TYPE-1, EXPR-18, ERR-17. Check the receiver after the replacement.
+const fn replaced(first: bytes?, next: bytes?, more: bytes) -> bytes? {
+    var data = first
+    data += {
+        data = next
+        more
+    }
+    return data
+}
+
+const fn decorated(piece: str) -> str {
+    var text = ""
+    text += piece + "!"
+    return text
+}
