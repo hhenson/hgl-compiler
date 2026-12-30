@@ -51,7 +51,13 @@ fn the_record_of_the_arithmetic_is_hgraphs() {
     assert_eq!(built_by_hand(&directory), "");
 
     let workspace = Workspace::open(Some(&directory), &[]).unwrap();
-    let built = workspace.build(&transpiled_program(), None).unwrap();
+    let built = workspace
+        .build(
+            &transpiled_program(),
+            None,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
     let results = directory.join("said.txt");
     let ended = std::process::Command::new(built.executable)
         .arg(&results)
@@ -130,7 +136,9 @@ fn a_generated_chain_is_built_within_the_gate() {
     .into();
     let directory = scratch();
     let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
-    let built = workspace.build(&output, None).unwrap();
+    let built = workspace
+        .build(&output, None, hgl_driver::target::Optimisation::None)
+        .unwrap();
     let ran = std::process::Command::new(built.executable)
         .output()
         .unwrap();
