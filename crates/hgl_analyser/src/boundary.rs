@@ -996,7 +996,7 @@ fn outside_builder() -> Vec<(String, std::path::PathBuf)> {
 /// Every Rust file of both crates, by a name no two share: its path in the analyser, or
 /// `hgl_program/` and its path in that crate.
 fn both_crates() -> Vec<(String, std::path::PathBuf)> {
-    let analyser = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let analyser = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
     let mut files = Vec::new();
     for (root, crate_name) in [
         (analyser.to_path_buf(), ""),
@@ -1463,7 +1463,7 @@ mod tests {
     /// Parser inputs used as an independent oracle live in integration tests.
     #[test]
     fn documentation_reads_no_syntax() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_doc/src");
+        let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_doc/src");
         for path in rust_files(&root) {
             let text = std::fs::read_to_string(root.join(&path)).unwrap();
             let file = format!("hgl_doc/src/{path}");

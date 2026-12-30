@@ -111,7 +111,7 @@ fn reads(stream: TokenStream, access: Access) -> usize {
 
 #[test]
 fn graph_form_reads_match_the_table() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/emit");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/emit");
     for (forms, access) in [
         (TYPED_VALUES, Access::TypedValue),
         (ASSERTIONS, Access::Assertion),
