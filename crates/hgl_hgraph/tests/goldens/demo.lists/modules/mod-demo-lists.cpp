@@ -745,6 +745,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TSL<::hgraph::TS<::hgraph::Bool>, 3>> out_)
     {
+        if (!((::hglrt::fn_is_active(values_hgl) && ::hglrt::ticked(values_hgl)))) return;
         // when, line 152 (TIME-3)
         {
             ::hglrt::publish(out_, ::std::array<::hgraph::Bool, 3>{::hglrt::fn_valid(::hglrt::child(values_hgl, 1)), ::hglrt::fn_all_valid(values_hgl), ::hglrt::fn_valid(::hglrt::child(::hglrt::child(values_hgl, 1), 0))});
@@ -799,6 +800,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
+        if (!((::hglrt::fn_is_active(values_hgl) && ::hglrt::ticked(values_hgl)))) return;
         // when, line 160 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int at_hgl = 0;
@@ -857,6 +859,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
+        if (!((::hglrt::fn_is_active(values_hgl) && ::hglrt::ticked(values_hgl)))) return;
         // when, line 173 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int at_hgl = 0;
@@ -1092,6 +1095,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"rows", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> rows_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> out_)
     {
+        if (!((::hglrt::fn_is_active(rows_hgl) && ::hglrt::ticked(rows_hgl)))) return;
         // when, line 280 (TIME-3)
         {
             ::hglrt::publish(out_, ::hglrt::checked_whole(rows_hgl));

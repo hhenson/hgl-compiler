@@ -1156,7 +1156,7 @@ impl Emitter<'_> {
             return;
         };
         let owner = (self.module, index);
-        if incomplete(program, &self.abstract_structs, owner, &read.members) {
+        if incomplete(program, self.abstract_structs, owner, &read.members) {
             self.refuse(at, &reasons::RECURSIVE_STRUCT);
             return;
         }

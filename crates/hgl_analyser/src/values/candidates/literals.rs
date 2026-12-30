@@ -4,6 +4,7 @@
 //! counts at R3 (GEN-5j).
 
 use super::*;
+use crate::body::terms::{Primitive, TypeConstructor};
 use crate::values::fit::{arithmetic, negated};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -321,7 +322,7 @@ pub(super) fn has_literals(given: &[Given]) -> bool {
 }
 
 /// GEN-5j: a generic value written in an input type is part of that type.
-pub(super) fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '_ {
+fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '_ {
     signature
         .generics
         .iter()
@@ -374,6 +375,53 @@ pub(super) enum TypeCondition {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-5i, GEN-5j. An option or quantified guard can reject an
+    /// otherwise fitting literal reading.
+    pub(super) fn has_value_guard(
+        &self,
+        signature: &Signature,
+        condition: &SourceUse,
+        has_packs: bool,
+    ) -> bool {
+        let option_guard = option_locations(signature).any(|option| {
+            condition
+                .generic_reads(self.env.program)
+                .any(|at| at == option)
+        });
+        let pack_operand = |node: SourceUse| match node.term() {
+            Term::Iterate {
+                collect: CollectionMode::All | CollectionMode::Any,
+                ..
+            }
+            | Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::PackMember)),
+                ..
+            } => true,
+            // A bare member in a constraint can also be an index.
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem),
+                ..
+            } => self
+                .env
+                .program
+                .written_of(node.owner, node.used)
+                .is_some_and(|read| matches!(read.ty, Type::PackMember { .. })),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => crate::values::requirements::pack_view(node)
+                .is_some_and(|(view, _)| view.bare_name() == Some("arg_keys")),
+            _ => false,
+        };
+        // GEN-10: the `field_types(S)` view is read of the candidate's
+        // generic arguments, a pack or none.
+        let quantified = (has_packs && condition.operations().any(pack_operand))
+            || condition
+                .operations()
+                .any(|node| crate::values::requirements::over_fields(&node));
+        option_guard || quantified
+    }
+
     /// GEN-5: "Among candidates that tie and differ only in which
     /// integer literals they take as an `f64`, the one that takes every
     /// one of them as an `f64` is selected." So `1 + 2` where an `f64`
