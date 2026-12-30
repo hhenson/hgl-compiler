@@ -40,7 +40,11 @@ const fn held(rows: dict<str, tuple<f64, f64>>) -> i64 {
     for key in keys(rows) { count += 1 }
     return count
 }
-fn seen(recent: Recent) -> i64 { when all_valid(recent) { return recent.id } }
+# TIME-9 checks the struct one level deep. TYPE-11 puts the minimum on
+# all_valid of the window itself.
+fn seen(recent: Recent) -> i64 {
+    when valid(recent.id) && all_valid(recent.prices) { return recent.id }
+}
 const fn first_of(pulse: i64, rows: list<tuple<i64, i64>> = [(0, 9)]) -> i64 => pulse + rows[0][1]
 
 fn direct(quote: Quote) -> f64 => spread_of(quote)
