@@ -247,6 +247,16 @@ const fn make_optional() -> i64? => 7
 const fn take_box<const N: any>() -> any => N
 const fn is_absent<const N: any?>() -> bool => N == null
 
+const SEVEN: any = 7
+const fn make_map() -> dict<any, any> => {7: 10, PRESENT_I: 20}
+const D: dict<any, any> = make_map()
+
+test deferred_dictionary_boxes {
+    assert take_box<D[7]>() == 10
+    assert take_box<D[PRESENT_I]>() == 20
+    assert take_box<D[SEVEN]>() == 10
+}
+
 test projected_boxes {
     assert NUMS[0] != NUMS[1]
     assert PAIR[0] != PAIR[1]

@@ -580,17 +580,8 @@ fn inferred_boxes_have_the_explicit_instance_key() {
     );
 }
 
-/// GEN-5k, UNIT-13: canonical types and instance arguments use the same
-/// declaration for a call inside either kind of aggregate.
-#[test]
-fn nested_boxes_keep_declared_keys() {
-    let checked = module(concat!(
-        "const fn make_optional() -> i64? => 7\n",
-        "const CALLED: i64? = make_optional()\n",
-        "struct Batch<const XS: list<any>> { v: i64 }\n",
-        "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
-        "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
-    ));
+fn probe_keys(text: &str) -> Vec<String> {
+    let checked = module(text);
     assert!(checked.findings.is_empty(), "{}", checked.report);
     let module = checked.program.module("m").unwrap();
     let index = module
@@ -601,9 +592,45 @@ fn nested_boxes_keep_declared_keys() {
     let Detail::Callable(signature) = &module.details[index] else {
         panic!("expected probe's signature");
     };
-    assert_eq!(signature.parameters.len(), 2);
-    for parameter in &signature.parameters {
-        let key = hgl_analyser::canonical::canonical(&checked.program, &parameter.ty).unwrap();
+    signature
+        .parameters
+        .iter()
+        .map(|parameter| {
+            hgl_analyser::canonical::canonical(&checked.program, &parameter.ty).unwrap()
+        })
+        .collect()
+}
+
+/// TYPE-8, GEN-5k: the dictionary's key type determines the identity of
+/// an entry even when only the call can supply its value.
+#[test]
+fn deferred_entries_keep_fitted_dictionary_keys() {
+    let keys = probe_keys(concat!(
+        "const PRESENT_I: i64? = 7\n",
+        "const SEVEN: any = 7\n",
+        "const fn make_map() -> dict<any, any> => {7: 10, PRESENT_I: 20}\n",
+        "const D: dict<any, any> = make_map()\n",
+        "struct Tag<const N: any> { v: i64 }\n",
+        "const fn probe(x: Tag<D[7]>, y: Tag<D[PRESENT_I]>, z: Tag<D[SEVEN]>) -> i64 => x.v + y.v + z.v\n",
+    ));
+    assert_eq!(keys.len(), 3);
+    assert_eq!(keys[0], keys[2]);
+    assert_ne!(keys[0], keys[1]);
+}
+
+/// GEN-5k, UNIT-13: canonical types and instance arguments use the same
+/// declaration for a call inside either kind of aggregate.
+#[test]
+fn nested_boxes_keep_declared_keys() {
+    let keys = probe_keys(concat!(
+        "const fn make_optional() -> i64? => 7\n",
+        "const CALLED: i64? = make_optional()\n",
+        "struct Batch<const XS: list<any>> { v: i64 }\n",
+        "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
+        "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
+    ));
+    assert_eq!(keys.len(), 2);
+    for key in keys {
         assert!(key.contains("any<i64?>(m::CALLED)"), "{key}");
     }
 }

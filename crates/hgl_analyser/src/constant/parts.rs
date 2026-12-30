@@ -59,7 +59,7 @@ const MOVES: usize = 4096;
 enum Step {
     /// `.width`
     Field(String),
-    /// `[1]`, `["a"]`: the index or key, read as it is written.
+    /// `[1]`, `["a"]`: the index or key, fitted when its place is known.
     Entry(Box<Typed>),
 }
 
@@ -211,7 +211,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let root = name(base, scope)?;
     // A part whose type is not known here cannot be held to its place's.
     let (ty, place) =
-        type_of_read(declared(base, scope), &steps, scope).ok_or(Fault::NotConstant)?;
+        type_of_read(declared(base, scope), &mut steps, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
         return Err(Fault::NotConstant);
     }
@@ -260,12 +260,12 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
 /// where it is. `None` where it is not told here.
 fn type_of_read<'s>(
     place: Option<Place<'s>>,
-    steps: &[Step],
+    steps: &mut [Step],
     scope: &Scope<'s>,
 ) -> Option<(Type, Option<Place<'s>>)> {
-    let (last, before) = steps.split_first()?;
-    let place =
-        (before.iter().rev()).try_fold(place?, |place, step| place_of_part(place, step, scope))?;
+    let (last, before) = steps.split_first_mut()?;
+    let place = (before.iter_mut().rev())
+        .try_fold(place?, |place, step| place_of_part(place, step, scope))?;
     if reads_an_octet(&place, last, scope) {
         return Some((Type::Scalar(Scalar::I64), None));
     }
@@ -378,7 +378,7 @@ fn read_from_its_name(
         type_packs: &[],
         constants,
     };
-    let (ty, _) = type_of_read(Some(place), &steps, &scope)?;
+    let (ty, _) = type_of_read(Some(place), &mut steps, &scope)?;
     if names_parameter(&ty) {
         return None;
     }
@@ -539,7 +539,7 @@ fn property<'s>(place: &Place<'s>, name: &str, scope: &Scope<'s>) -> Option<Scal
 /// takes (TYPE-4, EXPR-7). `None` where such a value has no such part, or
 /// where its type is not told by what is written there, as that of an
 /// octet is not ([`reads_an_octet`]).
-fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option<Place<'s>> {
+fn place_of_part<'s>(place: Place<'s>, step: &mut Step, scope: &Scope<'s>) -> Option<Place<'s>> {
     let place = place.resolved(scope);
     let at = place.at;
     match (at.form(), step) {
@@ -568,7 +568,10 @@ fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option
                 return None;
             };
             let expected = place_type(&place.to(of_key), scope)?;
-            fit((**key).clone(), Some(&expected), scope.program).ok()?;
+            // TYPE-8, GEN-5k: a deferred entry must carry the same key as
+            // a literal lookup, including the type inside an any key.
+            let fitted = fit((**key).clone(), Some(&expected), scope.program).ok()?;
+            **key = Typed::of(fitted, Some(expected));
             Some(place.to(of_value))
         }
         _ => None,
@@ -746,7 +749,7 @@ fn followed(
                 if at.missing() {
                     return Err(Fault::Reported);
                 }
-                let Some(taken) = steps.last() else {
+                let Some(taken) = steps.last_mut() else {
                     let read = whole(at, ty, &inner)?;
                     // A `bytes` made here is no constant that has a name,
                     // and is held as the part it is.
