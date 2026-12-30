@@ -192,9 +192,10 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # Each tester step has a private SDK path,
 # part of hgl's runtime key, and prepares its own runtime library (#3791).
 # The SDK harness uses gate.txt. Integration runs integration.txt serially.
-# It uses nothing a gate step leaves, and waits for the Core half alone to
-# keep the load down: it takes the place of that half, with the same grants,
-# beside the end of the SDK half (#4532). So it has a cargo group of its own.
+# It waited for the whole gate only to keep its real-time cases off a loaded
+# host (#4134, #4146), and uses nothing a gate step leaves. It now waits for
+# the Core half alone and takes its place, with the same grants, beside the
+# end of the SDK half (#4532). So it has a cargo group of its own.
 # Nightly and release run the full suites.
 # Neither half waits for `test`: they unpack the archives themselves and use
 # nothing it leaves (#4499). With `test` and both runtime tests beside them,
