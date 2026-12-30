@@ -548,6 +548,28 @@ test a_ratio_check_runs_alongside_raw_fills {
     }
 }
 
+/** A quote identified by its symbol. */
+abstract struct MarketQuote { symbol: str }
+
+/** A quote without a price. */
+struct SymbolQuote : MarketQuote {}
+
+/** A quote with a floating-point price. */
+struct PricedQuote : MarketQuote { price: f64 }
+
+/** The number of distinct quotes in a single-quote basket. */
+const fn quote_count(quote: MarketQuote) -> i64 {
+    let basket: set<MarketQuote> = {quote,}
+    return len(basket)
+}
+
+test keys_check_the_concrete_quote {
+    assert quote_count(SymbolQuote(symbol: "GBP")) == 1
+    assert raises("key.unstable") {
+        assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
+    }
+}
+
 # FN-19, TIME-4 and END-3. Only the primary reading's update is published.
 fn primary_update(readings: ...i64) -> i64 {
     when valid([]) {

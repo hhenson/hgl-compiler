@@ -1,12 +1,18 @@
 //! TYPE-18 identities that checked declarations and their concrete instances
 //! require in struct fields and inherited types, read from the program's table.
 //! `layout_applications` fills the table from the instance set of a lowering,
-//! before emission; targets only look up the resulting identities.
+//! before emission; targets only look up the resulting identities. The shared
+//! type-root and struct-application walks also serve TYPE-1 key warnings.
 
 use crate::declared::MemberTypes;
 use crate::substitution::Specialization;
 use easy_ext::ext;
 use hgl_diagnostics::Location;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use crate::Signature;
+use crate::hir::{Body, Callee, DefaultExpr, Expr, ExprKind, Value, walk_statements};
 
 use crate::declared::{names_one_of, splits_pack, substitute_within};
 use crate::program_tables::QueryKey;
@@ -148,5 +154,202 @@ impl Program {
         let values = self.layout_queries.0.get()?;
         let key = query_key(at, arguments)?;
         values.read().unwrap().get(&key).cloned()
+    }
+}
+
+/// Enumerates the written and typed roots shared by declaration and layout checks.
+pub(crate) fn program_types(program: &Program, visit: &mut dyn FnMut(&Type)) {
+    for module in &program.modules {
+        for written in module.annotations() {
+            visit(&written.ty);
+        }
+        for detail in &module.details {
+            match detail {
+                Detail::Struct(read) => {
+                    for ty in field_and_parent_types(read) {
+                        visit(ty);
+                    }
+                }
+                Detail::Callable(signature) => signature_types(signature, visit),
+                Detail::Constant(ty) => visit(ty),
+                _ => {}
+            }
+        }
+        for body in module
+            .bodies
+            .iter()
+            .flatten()
+            .chain(module.statement_bodies())
+        {
+            body_types(body, visit);
+        }
+        for default in module
+            .constants
+            .iter()
+            .flatten()
+            .chain(module.defaults.iter().flatten().flatten())
+        {
+            default_types(default, visit);
+        }
+        if let Some(run) = &module.run_body {
+            for local in &run.locals {
+                visit(&local.ty);
+            }
+            run.call.walk(&mut |expr| expression_types(expr, visit));
+        }
+    }
+}
+
+/// Visits the types of a default and the expressions that produce it.
+pub(crate) fn default_types(default: &DefaultExpr, visit: &mut dyn FnMut(&Type)) {
+    for local in &default.locals {
+        visit(&local.ty);
+    }
+    default
+        .value
+        .walk(&mut |expr| expression_types(expr, visit));
+}
+
+/// Visits parameter and result types.
+pub(crate) fn signature_types(signature: &Signature, visit: &mut dyn FnMut(&Type)) {
+    for ty in signature
+        .parameters
+        .iter()
+        .map(|p| &p.ty)
+        .chain(&signature.result)
+    {
+        visit(ty);
+    }
+}
+
+/// Visits local and expression types in a typed body.
+pub(crate) fn body_types(body: &Body, visit: &mut dyn FnMut(&Type)) {
+    for local in &body.locals {
+        visit(&local.ty);
+    }
+    walk_statements(&body.statements, &mut |expr| expression_types(expr, visit));
+}
+
+fn expression_types(expr: &Expr, visit: &mut dyn FnMut(&Type)) {
+    visit(&expr.ty);
+    let callee = match &expr.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        ExprKind::Literal(Value::Type(ty)) => return visit(ty),
+        _ => return,
+    };
+    // A callable owns its anonymous body outside the ordinary expression
+    // walk. Its layout can first become concrete in the enclosing instance.
+    if let Callee::Anonymous(function) = callee {
+        for ty in function.template.types() {
+            visit(ty);
+        }
+        body_types(&function.body, visit);
+    }
+    for argument in callee.generics() {
+        match argument {
+            Argument::Type(ty) => visit(ty),
+            Argument::Constant(c) => {
+                if let ConstantValue::Type(ty) = &c.value {
+                    visit(ty);
+                }
+            }
+            Argument::NoResult => {}
+        }
+    }
+    for pack in callee.type_packs() {
+        for ty in &pack.types {
+            visit(ty);
+        }
+    }
+}
+
+/// Remembers each struct application expanded by a type-root walk.
+#[derive(Default)]
+pub(crate) struct AppliedStructs {
+    concrete: HashSet<String>,
+    open: HashMap<(usize, usize), Vec<Type>>,
+}
+
+/// The field and parent types of a struct with the arguments of one
+/// application in place, without those that cannot be projected. The widths
+/// are how many arguments each parameter takes, where inferred (GEN-10d).
+type ProjectTypes<'a> = dyn FnMut(&StructType, &[Argument], Option<&[usize]>) -> Vec<Type> + 'a;
+
+/// The types that a struct writes for its fields and its parents.
+pub(crate) fn field_and_parent_types(read: &StructType) -> impl Iterator<Item = &Type> {
+    let fields = read.members.iter().map(|member| &member.ty);
+    fields.chain(&read.parents)
+}
+
+impl AppliedStructs {
+    fn first_application(&mut self, id: (usize, usize), ty: &Type) -> bool {
+        if let Some(key) = ty.identity() {
+            return self.concrete.insert(key);
+        }
+        let reached = self.open.entry(id).or_default();
+        if reached.contains(ty) {
+            return false;
+        }
+        reached.push(ty.clone());
+        true
+    }
+
+    /// Visits reached struct applications and projects fields and parents for the next step.
+    pub(crate) fn visit(
+        &mut self,
+        program: &Program,
+        root: &Type,
+        application_found: &mut dyn FnMut(&Type),
+        project: &mut ProjectTypes<'_>,
+    ) {
+        let mut pending = vec![(root.clone(), Vec::new())];
+        while let Some((ty, ancestors)) = pending.pop() {
+            let applications = RefCell::new(Vec::new());
+            ty.any_part(
+                &|part| {
+                    if matches!(
+                        part,
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        }
+                    ) {
+                        applications.borrow_mut().push(part.clone());
+                    }
+                    false
+                },
+                &|_| false,
+            );
+            for application in applications.into_inner() {
+                let Type::Named {
+                    module,
+                    declaration,
+                    ref widths,
+                    ref arguments,
+                    ..
+                } = application
+                else {
+                    unreachable!()
+                };
+                let id = (module, declaration);
+                let recursive = ancestors.contains(&id);
+                if !recursive && !self.first_application(id, &application) {
+                    continue;
+                }
+                application_found(&application);
+                let Detail::Struct(read) = &program.modules[module].details[declaration] else {
+                    continue;
+                };
+                let mut path = ancestors.clone();
+                path.push(id);
+                // A recursive layout may name itself with growing arguments.
+                // Resolve its immediate fields but bound further expansion.
+                let projected = project(read, arguments, widths.as_deref());
+                if !recursive {
+                    pending.extend(projected.into_iter().map(|ty| (ty, path.clone())));
+                }
+            }
+        }
     }
 }

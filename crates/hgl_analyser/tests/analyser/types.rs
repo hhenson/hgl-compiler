@@ -1939,6 +1939,289 @@ fn an_inferred_or_substituted_key_is_never_nullable() {
     assert!(admitted.summary().is_empty(), "{}", admitted.report);
 }
 
+/// TYPE-1 and SVC-42 diagnose a concrete unstable descendant at a key use.
+#[test]
+fn abstract_key_places_check_the_type_before_widening() {
+    let checked = module(
+        r#"abstract struct Instrument { id: str }
+struct Terms { strike: f64 }
+struct Deal : Instrument { terms: Terms }
+subscribe marks(key: atomic<Instrument>) -> f64
+
+const fn insert(what: Deal) {
+    let basket: set<Instrument> = {what,}
+    let book: dict<Instrument, i64> = {what: 1}
+    let nested: set<tuple<str, Instrument>> = {("deal", what),}
+    let listed: set<list<Instrument>> = {[what],}
+}
+const fn lookup(what: Deal, book: dict<Instrument, i64>) -> i64 => book[what]
+const fn edit(what: Deal) {
+    var book: dict<Instrument, i64> = []
+    book[what] = 1
+}
+fn client(what: atomic<Deal>) -> f64 => marks(what)
+"#,
+    );
+    let failures: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "type/key.unstable")
+        .collect();
+    assert_eq!(failures.len(), 7, "{}", checked.report);
+    for failure in failures {
+        assert_eq!(failure.primary, "what");
+        assert!(failure.message.contains("Deal.terms"));
+    }
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 7, "{}", checked.report);
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.message.contains("Deal.terms"))
+    );
+}
+
+/// TYPE-1 and TYPE-25: a report at a key that goes by a whole abstract struct
+/// suggests the parts that it can go by. No path leads into a list.
+#[test]
+fn an_unstable_key_suggests_its_parts() {
+    let checked = module(
+        r#"abstract struct Instrument { id: str }
+struct Option : Instrument { strike: f64 }
+struct Leg { what: Instrument?
+ size: i64
+ fee: f64
+ past: list<Instrument> }
+subscribe marks(key: atomic<Instrument>) -> f64
+const fn direct(x: Option) { let s: set<Instrument> = {x,} }
+const fn paired(x: Option) { let s: set<tuple<str, Instrument>> = {("a", x),} }
+const fn leg_of(x: Option) {
+    let s: set<Leg with key {type, .what}> = {Leg(what: x, size: 1, fee: 0.5, past: []),}
+}
+fn client(x: atomic<Option>) -> f64 => marks(x)
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    for (line, key) in [
+        (8, "atomic<Instrument> with key {.id}"),
+        (9, "Instrument with key {.id}"),
+        (10, "tuple<str, Instrument with key {.id}>"),
+        (12, "Leg with key {type, .what.id}"),
+    ] {
+        let at = format!("m.hgl:{line}:");
+        assert!(
+            checked
+                .findings
+                .iter()
+                .any(|finding| finding.at.starts_with(&at)
+                    && finding.code.ends_with("key.unstable_struct")),
+            "{line}: {}",
+            checked.report
+        );
+        let note = format!("name the parts that the key goes by: `{key}`");
+        assert!(checked.report.contains(&note), "{note}: {}", checked.report);
+    }
+    let rejected: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "type/key.unstable")
+        .map(|finding| finding.primary.as_str())
+        .collect();
+    assert_eq!(rejected, ["x"; 4], "{}", checked.report);
+}
+
+/// The keys that the warnings of `source` suggest.
+fn suggested_keys(source: &str) -> Vec<String> {
+    let checked = module(source);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert!(!checked.rejected, "{}", checked.report);
+    let lead = "name the parts that the key goes by: `";
+    checked
+        .report
+        .lines()
+        .filter_map(|line| line.split_once(lead))
+        .map(|(_, key)| key.trim_end_matches('`').to_string())
+        .collect()
+}
+
+/// TYPE-1 and TYPE-25.10: where no path leads on from the written parts, the
+/// suggestion leaves them out and names other fields of the struct.
+#[test]
+fn a_part_with_no_path_onward_gives_way_to_other_fields() {
+    let suggested = suggested_keys(
+        r#"abstract struct Instrument { id: str }
+struct Option : Instrument { strike: f64 }
+struct Leg { id: str
+ past: list<Instrument> }
+struct Past { past: list<Instrument> }
+const fn plain(held: set<Leg with key {.past}>) {}
+const fn typed(held: set<Leg with key {type, .past}>) {}
+const fn none(held: set<Past with key {.past}>) {}
+"#,
+    );
+    assert_eq!(
+        suggested,
+        ["Leg with key {.id}", "Leg with key {type, .id}"]
+    );
+}
+
+/// TYPE-1: with two fields of one struct at each level, the paths double with
+/// each. The suggestion names a few, and finds them without walking them all,
+/// also where no path ends in a part.
+#[test]
+fn a_suggestion_is_small_where_paths_double_at_each_level() {
+    let levels = |abstract_field: &str, first: &str| {
+        let mut source = format!(
+            "abstract struct Instrument {{ {abstract_field} }}\n\
+             struct Option : Instrument {{ strike: f64 }}\n\
+             struct L0 {{ a: Instrument\n b: Instrument }}\n"
+        );
+        for level in 1..40 {
+            let below = level - 1;
+            source += &format!("struct L{level} {{ a: L{below}\n b: L{below} }}\n");
+        }
+        source + &format!("struct Top {{ {first}a: L39 }}\nconst fn held(x: set<Top>) {{}}\n")
+    };
+    let [deep] = &suggested_keys(&levels("id: str", ""))[..] else {
+        panic!("one suggestion")
+    };
+    assert_eq!(deep.matches(".id").count(), 8, "{deep}");
+    let none = suggested_keys(&levels("", ""));
+    assert_eq!(none, [] as [&str; 0]);
+    let near = suggested_keys(&levels("", "name: str\n "));
+    assert_eq!(near, ["Top with key {.name}"]);
+}
+
+/// TYPE-1 and TYPE-25.3: a key that names stable parts neither rejects nor
+/// warns, whatever the struct holds beside them.
+#[test]
+fn stable_parts_of_an_abstract_key_accept_an_unstable_struct() {
+    let checked = module(
+        r#"abstract struct Instrument { id: str }
+struct Option : Instrument { strike: f64 }
+struct Leg { what: Instrument? }
+subscribe marks(key: atomic<Instrument> with key {.id}) -> f64
+const fn sets(x: Option) {
+    let a: set<Instrument with key {.id}> = {x,}
+    let b: set<tuple<str, Instrument with key {.id}>> = {("a", x),}
+    let c: set<Leg with key {.what.id}> = {Leg(what: x),}
+}
+const fn book(x: Option, held: dict<Instrument with key {type, .id}, i64>) -> i64 {
+    let made: dict<Instrument with key {.id}, i64> = {x: 1}
+    return made[x] + held[x]
+}
+fn client(x: atomic<Option>) -> f64 => marks(x)
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-1 and GEN-39f: inference can make a generic descendant known in a
+/// callback in a different module from the written key type.
+#[test]
+fn inferred_generic_descendant_warns_at_a_written_key() {
+    let checked = check(&[
+        (
+            "assets.hgl",
+            r#"module assets
+export abstract struct Asset { symbol: str }
+export const fn count(asset: Asset) -> i64 {
+    let held: set<Asset> = {asset,}
+    return len(held)
+}
+"#,
+        ),
+        (
+            "m.hgl",
+            r#"module m
+use assets::{Asset, count}
+struct Priced<T> : Asset { price: T }
+const fn run_value(f: const fn(i64) -> i64) -> i64 => f(1)
+const fn total() -> i64 =>
+    run_value(fn(x: i64) -> i64 { x + count(Priced(symbol: "GBP", price: 0.0)) })
+"#,
+        ),
+    ]);
+    assert!(!checked.rejected, "{}", checked.report);
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", checked.report);
+    assert!(warnings[0].at.starts_with("assets.hgl:"));
+    assert!(warnings[0].message.contains("Priced<f64>.price"));
+}
+
+/// Checks that `uses`, beside a generic descendant of `Asset`, makes
+/// `Priced<f64>` known, so that a written `set<Asset>` warns once.
+fn warns_of_priced_f64(uses: &str) {
+    let checked = module(&format!(
+        "{uses}{}",
+        r#"abstract struct Asset { symbol: str }
+struct Priced<T> : Asset { price: T }
+const fn count(asset: Asset) -> i64 {
+    let held: set<Asset> = {asset,}
+    return len(held)
+}
+"#
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    let warnings: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code.ends_with("key.unstable_struct"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{}", checked.report);
+    assert!(warnings[0].message.contains("Priced<f64>.price"));
+}
+
+/// TYPE-1, GEN-10 and GEN-39f: a field that selects a member of the struct's
+/// pack makes the descendant application known.
+#[test]
+fn a_pack_member_makes_a_generic_descendant_known() {
+    warns_of_priced_f64(
+        r#"struct Wrapper<const i: i64, ...Ts> { item: Priced<Ts[i]>? }
+const fn observe(wrapper: Wrapper<0, f64>) {}
+"#,
+    );
+}
+
+/// TYPE-1, GEN-10d and GEN-39f: where a constructor infers how the arguments
+/// split between two packs, a field that selects a member of the second one
+/// makes the descendant application known.
+#[test]
+fn an_inferred_pack_split_makes_a_generic_descendant_known() {
+    warns_of_priced_f64(
+        r#"const FIRST: i64 = 0
+struct Split<...As, ...Bs> {
+    left: tuple<...As>
+    right: tuple<...Bs>
+    item: Priced<Bs[FIRST]>?
+}
+const fn made() -> i64 {
+    let split = Split(left: ("a", 1), right: (0.0, true), item: null)
+    return len(split.left[0])
+}
+"#,
+    );
+}
+
+/// TYPE-1 and GEN-39f: a specialized field makes its descendant application known.
+#[test]
+fn specialized_member_makes_a_generic_descendant_known() {
+    warns_of_priced_f64(
+        r#"struct Wrapper<T> { item: Priced<T>? }
+const fn observe(wrapper: Wrapper<f64>) {}
+"#,
+    );
+}
+
 /// TYPE-25.3,6,7,10. A key can omit unstable fields, and a loop
 /// receives the underlying struct, including the fields that were omitted.
 #[test]

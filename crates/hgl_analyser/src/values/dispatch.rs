@@ -4,14 +4,14 @@
 
 mod rounds;
 
-use super::fit::{is_or_inherits, known_same, parents_above};
+use super::fit::{is_or_inherits, known_same};
 use super::instantiations::dispatch_arguments;
 use super::requirements::{abstract_struct, past_the_limit};
 use super::selection::{Specific, selector_specificity};
 use super::tables::{BareReaders, BranchTables};
 use super::{ForwardingInstance, InstanceRequests};
 use crate::const_inputs::{ConstInputReads, FIXED_STORE};
-use crate::declared::MemberTypes;
+use crate::declared::{MemberTypes, parents_above};
 use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
 };

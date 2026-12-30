@@ -1913,11 +1913,11 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let unknown = Type::Unknown;
-        let (key_type, value_type) = match &sides {
+        let (declared_key, value_type) = match &sides {
             Some((key, value)) => (key, value),
             None => (&unknown, &unknown),
         };
-        let plain_key = key_type.without_key_parts();
+        let plain_key = declared_key.without_key_parts();
         let key_type = &plain_key;
         let mut key_null = false;
         let mut value_null = false;
@@ -1937,6 +1937,17 @@ impl<'a> Typer<'a> {
                 let key = read(&key, key_type, &mut key_null);
                 let value = read(&value, value_type, &mut value_null);
                 Some(if sides.is_some() {
+                    // GEN-7s: a written key type does not make its entries
+                    // an instance check when only the entry's type changes.
+                    if self.env.instance().is_empty() {
+                        crate::key_types::check_key_value(
+                            self.env.program,
+                            declared_key,
+                            &key,
+                            "TYPE-1",
+                            self.results.diagnostics,
+                        );
+                    }
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
                     (
@@ -2111,6 +2122,7 @@ impl<'a> Typer<'a> {
         if let (Some(element), Some(expected)) = (element, expected) {
             // TYPE-25.7: the collection keeps its key, entries are values.
             let plain;
+            let declared = element;
             let element = if matches!(expected, Type::Set(_)) {
                 plain = element.without_key_parts();
                 &plain
@@ -2121,6 +2133,15 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|item| {
                     let value = self.read_source_with_fit(item, Some(element), fit);
+                    if matches!(expected, Type::Set(_)) && self.env.instance().is_empty() {
+                        crate::key_types::check_key_value(
+                            self.env.program,
+                            declared,
+                            &value,
+                            "TYPE-1",
+                            self.results.diagnostics,
+                        );
+                    }
                     self.fit_literal_part(value, element, "an element", fit)
                 })
                 .collect();
