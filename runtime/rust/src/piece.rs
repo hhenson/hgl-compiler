@@ -389,6 +389,9 @@ pub struct Parts<T, const N: usize>(PhantomData<fn(T) -> T>);
 /// The inputs of a [`Piece`]: a tuple of 0 to 12 types, each [`Stored`],
 /// [`Parts`], [`Named`] or [`Keyed`]. No other type can implement it.
 pub trait Inputs: sealed::Sealed {
+    /// One bit per input position, starting at the lowest bit.
+    #[doc(hidden)]
+    const MASK: u16;
     /// The views that [`Piece::run`] is given, one for each input.
     type Views<'c>;
     /// The connections that [`Wiring::node`](crate::Wiring::node) takes.
@@ -580,6 +583,9 @@ mod sealed {
 /// Writes [`Inputs`] for this tuple and every shorter one. Each pair
 /// names the type (also the view binding) and the corresponding link.
 macro_rules! inputs {
+    (@mask $first:ident $($rest:ident)*) => {
+        (<($($rest,)*) as Inputs>::MASK << 1) | 1
+    };
     ($($first:ident:$link:ident $($rest:ident:$other:ident)*)?) => {
         impl<$($first: sealed::Input, $($rest: sealed::Input),*)?> sealed::Sealed
             for ($($first, $($rest,)*)?) {}
@@ -589,6 +595,8 @@ macro_rules! inputs {
         impl<$($first: sealed::Input, $($rest: sealed::Input),*)?> Inputs
             for ($($first, $($rest,)*)?)
         {
+            // Each nonempty tuple adds one position to its tail's mask.
+            const MASK: u16 = 0 $(| inputs!(@mask $first $($rest)*))?;
             type Views<'c> = ($($first::View<'c>, $($rest::View<'c>,)*)?);
             type Wires = ($($first::Wire, $($rest::Wire,)*)?);
             type Links = ($($first::Links, $($rest::Links,)*)?);

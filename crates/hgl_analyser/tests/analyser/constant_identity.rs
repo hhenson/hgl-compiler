@@ -471,6 +471,26 @@ fn projected_deltas_and_generic_discriminators_use_collection_identity() {
     );
 }
 
+/// TYPE-16h, TYPE-25, GEN-7l: a part of a key that a generic argument decides
+/// is compared in each instance, and one that is no part of the key is not.
+#[test]
+fn projected_deltas_are_compared_in_each_instance() {
+    expect(
+        concat!(
+            "struct Bond { id: i64\n rate: i64 }\n",
+            "const fn change<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: K, rate: 1)], removed: [Bond(id: 1, rate: 2)])\n",
+            "const fn update<const K: i64>() -> delta<dict<Bond with key {.id}, i64>> => delta<dict<Bond with key {.id}, i64>>(updated: [Bond(id: 1, rate: 1): 1], removed: [Bond(id: K + 1, rate: 2)])\n",
+            "const fn rated<const K: i64>() -> delta<set<Bond with key {.id}>> => delta<set<Bond with key {.id}>>(added: [Bond(id: 1, rate: K)], removed: [Bond(id: 2, rate: K)])\n",
+            "const fn set_ok() -> delta<set<Bond with key {.id}>> => change<2>()\n",
+            "const fn dict_ok() -> delta<dict<Bond with key {.id}, i64>> => update<1>()\n",
+            "const fn rate_ok() -> delta<set<Bond with key {.id}>> => rated<1>()\n",
+            "const fn set_bad() -> delta<set<Bond with key {.id}>> => change<1>()\n",
+            "const fn dict_bad() -> delta<dict<Bond with key {.id}, i64>> => update<0>()\n",
+        ),
+        &["10 delta.overlap", "11 delta.overlap"],
+    );
+}
+
 #[test]
 fn projected_keys_use_implicit_null_and_applied_defaults() {
     expect(

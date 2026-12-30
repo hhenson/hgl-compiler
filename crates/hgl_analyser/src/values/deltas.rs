@@ -341,7 +341,6 @@ impl<'a> Typer<'a> {
                 self.delta_entries(written, position, &[], &mut KeyPool::default())
             {
                 let at = entry.at();
-                note_symbolic(&value, at);
                 constants.push((entry, value.clone()));
                 let ConstantValue::Int(value) = value else {
                     continue;
@@ -424,7 +423,7 @@ impl<'a> Typer<'a> {
     /// Leaves a check of the delta at `node`, for what is written at `at`, to
     /// each instance of the declaration, which reads this body again with the
     /// arguments of its parameters in place (GEN-7).
-    fn leave_to_instances(&self, node: Written<'_>, at: Location) {
+    pub(super) fn leave_to_instances(&self, node: Written<'_>, at: Location) {
         self.env.program.defer_to_instances(
             self.env.declaration.typing_owner(),
             (node.owner, node.used),
@@ -442,6 +441,7 @@ impl<'a> Typer<'a> {
     /// check". The later of the two entries is reported.
     pub(super) fn delta_overlap(
         &mut self,
+        node: Written<'_>,
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
@@ -460,6 +460,15 @@ impl<'a> Typer<'a> {
         let mut pool = KeyPool::default();
         let removed = self.delta_entries(written, 1, arguments, &mut pool);
         let changed = self.delta_entries(written, 0, arguments, &mut pool);
+        let own = self.value_parameters();
+        if let Some((entry, _)) = changed
+            .iter()
+            .chain(&removed)
+            .find(|(_, value)| value.names_one_of(&own))
+        {
+            // GEN-7l: the instance checks overlap and any list index bounds.
+            self.leave_to_instances(node, entry.at());
+        }
         for (changed, value) in changed {
             let clash = removed
                 .iter()
