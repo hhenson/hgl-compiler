@@ -1121,21 +1121,7 @@ impl Typer<'_> {
                             Some(&trace),
                         );
                         self.take_back(mark, false);
-                        for leaf in trace.leaves.into_inner() {
-                            let most = if leaf.conditional {
-                                Read::InSomeInstance
-                            } else {
-                                Read::Yes
-                            };
-                            let mut bound = given.clone();
-                            bound.extend(
-                                leaf.quantifier_arguments
-                                    .iter()
-                                    .map(|(at, argument)| (*at, argument)),
-                            );
-                            let values = self.read_by_value(&leaf.node, &bound);
-                            read.extend(values.into_iter().map(|(at, read)| (at, read.min(most))));
-                        }
+                        read.extend(self.quantified_reads(node, &given, trace));
                     }
                     Some(false) => {}
                     None => conditions.push((body, Read::InSomeInstance)),
@@ -1149,6 +1135,63 @@ impl Typer<'_> {
             let condition = self.read_by_requirement(callee, generics, facts, &condition);
             read.extend(condition.into_iter().map(|(at, read)| (at, read.min(most))));
         }
+        read
+    }
+
+    /// GEN-2d, GEN-10a: one pass can require a value for a given length.
+    /// Only a read required at every length is required before specialization.
+    fn quantified_reads(
+        &self,
+        node: &SourceUse,
+        given: &[(Location, &Argument)],
+        trace: PredicateReads,
+    ) -> Vec<(Location, Read)> {
+        if trace.incomplete.get() {
+            // An unvisited length may either reach or skip any body read.
+            return node
+                .generic_reads(self.env.program)
+                .map(|at| (at, Read::InSomeInstance))
+                .collect();
+        }
+        let mut read = Vec::new();
+        for leaf in trace.leaves.into_inner() {
+            let most = if leaf.conditional {
+                Read::InSomeInstance
+            } else {
+                Read::Yes
+            };
+            let mut bound = given.to_vec();
+            bound.extend(
+                leaf.quantifier_arguments
+                    .iter()
+                    .map(|(at, argument)| (*at, argument)),
+            );
+            let values = self.read_by_value(&leaf.node, &bound);
+            read.extend(values.into_iter().map(|(at, read)| (at, read.min(most))));
+        }
+        let lengths = trace.lengths.into_inner();
+        let total = lengths.len();
+        let mut required = HashMap::new();
+        for trial in lengths {
+            // Count a parameter once even if several keys read it.
+            let mut seen = HashSet::new();
+            for (at, how) in self.quantified_reads(node, given, trial) {
+                let count = required.entry(at).or_insert(0usize);
+                if how == Read::Yes && seen.insert(at) {
+                    *count += 1;
+                }
+            }
+        }
+        read.extend(required.into_iter().map(|(at, count)| {
+            (
+                at,
+                if count == total {
+                    Read::Yes
+                } else {
+                    Read::InSomeInstance
+                },
+            )
+        }));
         read
     }
 

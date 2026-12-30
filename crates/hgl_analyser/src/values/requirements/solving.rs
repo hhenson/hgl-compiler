@@ -112,6 +112,10 @@ impl MemberReads<'_> {
 #[derive(Default)]
 pub(in crate::values) struct PredicateReads {
     pub(in crate::values) leaves: RefCell<Vec<PredicateRead>>,
+    /// GEN-10d: different pack lengths are alternative instances of this call.
+    pub(in crate::values) lengths: RefCell<Vec<PredicateReads>>,
+    /// The solver reached its verdict without visiting every length.
+    pub(in crate::values) incomplete: Cell<bool>,
     pub(super) conditional: Cell<bool>,
 }
 

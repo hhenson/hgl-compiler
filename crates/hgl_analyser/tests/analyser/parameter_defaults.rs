@@ -1354,6 +1354,15 @@ fn a_quantifier_over_no_element_reads_no_default() {
     }
 }
 
+/// GEN-10a: the same guard on a variadic input or a tuple of its types.
+fn quantified_overloads(condition: &str, rest: &str) -> String {
+    format!(
+        "operator wide<T, const a: i64, ...Us>(x: T, r: {rest}) -> i64\n\
+         impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: {rest}) -> i64 requires ({condition}) || a == 0 => b\n\
+         impl const fn wide<const a: i64, ...Us>(x: i64, r: {rest}) -> i64 => x\n"
+    )
+}
+
 /// GEN-2d, GEN-10a: check whether the losing overload's quantified
 /// condition requires its failing default for the supplied pack.
 fn check_quantified_default(
@@ -1362,11 +1371,9 @@ fn check_quantified_default(
     arguments: &str,
     expected: Option<&str>,
 ) {
+    let overloads = quantified_overloads(condition, "...Us");
     let checked = module(&format!(
-        "{prelude}operator wide<T, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
-         impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires ({condition}) || a == 0 => b\n\
-         impl const fn wide<const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
-         const fn used() -> i64 => wide(1, {arguments}, a: 0)\n",
+        "{prelude}{overloads}const fn used() -> i64 => wide(1, {arguments}, a: 0)\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -1374,6 +1381,35 @@ fn check_quantified_default(
         "{condition} {arguments}: {}",
         checked.report
     );
+}
+
+/// GEN-2d.7, GEN-10a, EXPR-6: the fixed prefix skips the default.
+/// Only an instance that supplies key 2 needs it, whether the solver
+/// stops at an unknown verdict or settles every length.
+#[test]
+fn a_default_read_by_a_tuple_suffix_waits_for_its_length() {
+    for body in ["k != 2 || b == 1", "k != 2 || b == 1 || a == 0"] {
+        let guard = format!("each k in arg_keys(Us) {{ {body} }}");
+        let overloads = quantified_overloads(&guard, "tuple<...Us>");
+        for (tuple, expected) in [
+            ("(2, 3)", None),
+            (
+                "(2, 3, 4)",
+                Some("m.hgl:6:27 type/generic.argument_constant GEN-8"),
+            ),
+        ] {
+            let checked = module(&format!(
+                "{overloads}const fn outer<...Vs>(v: tuple<i64, i64, ...Vs>) -> i64 => wide(1, v, a: 0)\n\
+                 const fn used() -> i64 => outer({tuple})\n"
+            ));
+            assert_eq!(
+                checked.summary(),
+                Vec::from_iter(expected),
+                "{body} {tuple}: {}",
+                checked.report
+            );
+        }
+    }
 }
 
 /// GEN-10a, GEN-2d, EXPR-6: test each bound type before deciding
