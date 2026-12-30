@@ -328,11 +328,13 @@ fn a_selection_says_what_it_selects_from_and_a_cast_waits_for_its_turn() {
 
 /// FN-3, FN-11: only the two whole inputs have admission ports. The
 /// lookup orders both groups by parameter, even with n written between them.
+/// Round makes Shape an inherited type so both inputs take the whole-value path.
 #[test]
 fn whole_input_fallbacks_follow_their_bound_slots() {
     let unit = written(concat!(
         "module m\n",
         "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
         "const fn read(n: i64, a: Shape?, b: Shape?) -> i64 {\n",
         "    if a == null { return 0 }\n",
         "    if b == null { return 1 }\n",
