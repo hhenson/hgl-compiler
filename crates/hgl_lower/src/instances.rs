@@ -344,6 +344,11 @@ impl Instances {
         self.made.chosen(program, callee, arguments)
     }
 
+    /// The limits the analyser used for these instances (FN-17).
+    pub fn callable_limits(&self) -> CallableLimits {
+        self.made.callable_limits()
+    }
+
     /// The reason this missing instance exceeded the target's limits.
     pub fn callable_limit(
         &self,

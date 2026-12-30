@@ -53,7 +53,7 @@ fn pending() -> bool {
     when scheduled() { return scheduler.is_scheduled }
 }
 
-# `un_schedule` with no tag cancels the earliest pending wake (CAP-4).
+# `un_schedule` with no tag cancels the earliest untagged pending wake (CAP-4).
 fn cancel_next() -> bool {
     state woken: i64 = 0
     inject scheduler

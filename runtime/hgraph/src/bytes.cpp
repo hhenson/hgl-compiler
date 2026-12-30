@@ -8,6 +8,9 @@
 
 #include <absl/strings/cord.h>
 #include <absl/strings/cord_buffer.h>
+#include <absl/strings/internal/cord_rep_btree.h>
+#include <absl/strings/internal/cord_rep_crc.h>
+#include <absl/strings/internal/cord_rep_flat.h>
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +23,31 @@
 #include <ostream>
 #include <stdexcept>
 #include <utility>
+
+namespace absl {
+ABSL_NAMESPACE_BEGIN
+
+// The vendored Cord's friend gives access to the backing block of a single-chunk Cord.
+class CordTestPeer {
+  public:
+    static std::size_t block_size(const Cord& part) {
+        const cord_internal::CordRep* rep = part.contents_.tree();
+        if (rep == nullptr) {
+            return part.size();
+        }
+        rep = cord_internal::SkipCrcNode(rep);
+        while (rep->IsBtree()) {
+            rep = rep->btree()->Edge(cord_internal::CordRepBtree::kFront);
+        }
+        if (rep->IsSubstring()) {
+            rep = rep->substring()->child;
+        }
+        return rep->IsFlat() ? rep->flat()->Capacity() : rep->length;
+    }
+};
+
+ABSL_NAMESPACE_END
+} // namespace absl
 
 namespace hglrt {
 
@@ -103,9 +131,9 @@ absl::Cord one_block_of(const absl::Cord& value) {
     return absl::MakeCordFromExternal(block, [memory = std::move(memory)] {});
 }
 
-/// `part`, whose octets are in one block, or a copy where it is at most an eighth of what it would keep.
+/// `part`, whose octets are in one block, or a copy where it is at most an eighth of that block.
 absl::Cord kept(absl::Cord part) {
-    if (part.size() > part.EstimatedMemoryUsage() / short_share) {
+    if (part.size() > absl::CordTestPeer::block_size(part) / short_share) {
         return part;
     }
     return block_of(*part.TryFlat());

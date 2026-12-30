@@ -158,7 +158,7 @@ pub use dispatch::entry_name;
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
 mod instantiations;
-pub(crate) use instantiations::{check_branch_keys, materialize as materialize_instantiations};
+pub(crate) use instantiations::materialize as materialize_instantiations;
 // What a value is in a graph: a connection or an ordinary value (FN-3, FN-6).
 mod law_calls;
 mod lifting;
@@ -556,6 +556,7 @@ pub(crate) fn check(
                     header_signature,
                     found,
                     reports.filter(|reports| reports.every_call()),
+                    diagnostics,
                     |slot, value| {
                         headers.insert(((index, position), slot), value);
                     },
@@ -1592,7 +1593,7 @@ fn retry_module_patterns(
                 }
                 let callee = match &mut value.kind {
                     ExprKind::Call { callee, .. } => callee,
-                    ExprKind::StaticCallable(callee) => callee.as_mut(),
+                    ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
                     _ => return,
                 };
                 if let Callee::Anonymous(function) = callee {

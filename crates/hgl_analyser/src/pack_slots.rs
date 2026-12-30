@@ -269,7 +269,9 @@ impl Captures {
                 };
                 match &mut expression.kind {
                     ExprKind::Call { callee, .. } => remap_captures(callee),
-                    ExprKind::StaticCallable(callee) => remap_captures(callee),
+                    ExprKind::StaticCallable(callee) => {
+                        remap_captures(std::sync::Arc::make_mut(callee))
+                    }
                     // FN-19: remap a borrowed entry to the endpoint of the
                     // expanded temporal formal, without a payload read.
                     ExprKind::ChildEndpointOf(inner)

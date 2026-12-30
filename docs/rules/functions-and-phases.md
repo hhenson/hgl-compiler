@@ -173,7 +173,8 @@ analyser: partial
 - No value of a type is a function: a call of one, `plus_one(x)()`, `[x][0]()` or `(1 + 2)()`, is `type.mismatch`
 - Calling an `any` value is also `type.mismatch` (TYPE-8). A call gives its callee no literal type context, so `null()` and `[]()` report their literal context errors (TYPE-14, EXPR-9).
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
-- A callback whose result the receiving type leaves open takes its result from the body. An empty collection, an unplaced null inside a tuple, or a generic call that needs a result type reports at that expression if the result remains incomplete. A nullable place alone leaves a bare result parameter open. Returns that all yield null need a type from their place (FN-17c, GEN-2b, GEN-2c, EXPR-9, TYPE-14, GEN-8, #2453, #2479).
+- A callback whose result the receiving type leaves open takes its result from the body. An empty collection, an unplaced null inside a tuple, or a generic call that needs a result type reports at that expression if the result remains incomplete. A nullable place alone leaves a bare result parameter open (FN-17c, GEN-2b, GEN-2c, EXPR-9, TYPE-14, GEN-8, #2453).
+- With a callback result written `R?`, a null return leaves the other returns to decide `R`. A returned `if` with no `else` whose branch returns supplies the implicit null on the false path. Nulls alone need a type from their place. Two null-only callbacks sharing the same open result report `null.context_type` once, at the first literal (FN-17c, CTRL-10, TYPE-14, ERR-9, #2479, tested in `analyser_values`).
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and in value code a `return` with no value is `type.mismatch`, also where the result is written `any`; in a graph a bare `return` is accepted (CTRL-14). A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
 - A graph's direct call that is given a connection checks the anonymous function as a `fn`: each parameter is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3).
 - Left: a graph's direct call given ordinary values alone is still checked as value code (#2448).
@@ -391,6 +392,8 @@ hgraph: partial
 - Gives a dictionary's entry as `hglrt::entry_at`, which fails with
   `value.missing_key` where the key is not there; beside an argument that runs
   statements, the key is held and the entry taken at the call.
+- Checks nullable receivers of a `var` argument after argument evaluation
+  (GEN-20g). Tests include `examples.assignment_through`.
 - Left: C++ declines a call that assigns a place inside an expression (#774).
 
 ## FN-16
@@ -520,7 +523,7 @@ hgraph: partial
 - A static target specializes the called body. The hgraph target emits ordinary value helpers and composed graph calls; anonymous functions carry their permitted lexical captures as inputs.
 - A resultless specialization emits its callback invocation and side effects without a result port (GEN-7).
 - An anonymous target's identity also carries the normalized const inputs of its enclosing instance when those inputs determined its code (FN-1, FMT-3).
-- The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
+- The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It allows 200,000 copied nodes per request and 2,000,000 across all instances in one pass. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
 - The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
 - An endpoint operation on an input that a value callback captures asks the caller's endpoint, and a read it guards waits for the answer (FN-14, TIME-9, #397).
 

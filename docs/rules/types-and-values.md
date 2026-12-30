@@ -52,13 +52,14 @@ analyser: partial
 - A temporal constant is the value it denotes: two `datetime`s are one where they are one UTC instant (UNIT-13: "`@2026-09-03T09:30Z` and `@2026-09-03T10:30+01:00`, one instant"), and two `zoned_datetime`s where they are one instant in one zone ("zone aliases are distinct names"); a `zoned_time` is its parts. A `zoned_datetime` written without its offset has no value here (LEX-12)
 - Left: The cold reader can leave a date computed through a call unevaluated.
   Calendar arithmetic checks its result's domain when it executes (#240).
-- Left: the date and clock properties (IDX-8, #2499).
+- The six types with date or clock properties have those of their row of the table and no other member, each an `i64`: of a value, a part, a `T?` and a result, by `getattr_` too, and of a connection, where it lifts (#2499). One of a constant is a constant: of a `datetime` in UTC, of a `zoned_datetime` on its own clock. None is known of one written without its offset (LEX-12). Tests: `date_parts`.
 
 hgraph: partial
 
 - Writes temporal scalar domains as distinct SDK value types, including civil time and
   zoned values, with provider-backed zone lookup. A supplied `timezone` or
   `zoned_time` connection replays and records as the value it is (#957).
+- A date or clock property is `hglrt::year_of` and its like (`temporal.h`, #2499). Tests: `date_parts`, `demo.date_parts`.
 - A `zoned_datetime`'s text keeps non-zero offset seconds (`-04:56:02`) and writes
   whole-minute offsets as `±HH:MM` (#2563).
 - Left: Unsupported
@@ -657,6 +658,9 @@ hgraph: partial
   #1234, #1228).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
+- Widens a struct or its nullable to a recursive abstract parent's nullable
+  in value call arguments, preserving null and evaluating each argument once
+  (TYPE-3, TYPE-6, EXPR-2). Test `audit.recursive_parent_conversions`.
 - An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
   The two are compared as the delta's nullable, on either side: a null `i64?` is no published null (OPS-2).
 - Writes a nullable tuple — including `tuple<>?` and nested empty tuple

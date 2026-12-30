@@ -102,6 +102,19 @@ test the_desk_keeps_londons_hours {
     assert opens =={utc: true} @2026-10-26T04:00[America/New_York]
 }
 
+/** The minutes from midnight to `at`, by its own zone's clock. */
+const fn minute_of_day(at: zoned_datetime) -> i64 => at.hour * 60 + at.minute
+
+/** Whether the desk is open at `now`, a time in London. */
+const fn in_hours(now: zoned_datetime) -> bool =>
+    minute_of_day(now) >= minute_of_day(opens) && minute_of_day(now) < minute_of_day(closes)
+
+test the_desk_is_open_in_londons_hours {
+    assert in_hours(@2026-10-27T08:00[Europe/London])
+    assert !in_hours(@2026-10-27T07:59[Europe/London])
+    assert !in_hours(@2026-10-27T16:30[Europe/London])
+}
+
 /** How many lines a run's blotter trace holds. */
 const fn published(seen: list<tuple<datetime, str>>) -> i64 => len(seen)
 
