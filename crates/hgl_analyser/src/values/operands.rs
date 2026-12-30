@@ -124,6 +124,35 @@ impl Declaration {
     }
 }
 
+/// NATIVE-2, GEN-3: expose the operands of a single relation to the
+/// signature pass. Only a bare name can be a generic parameter itself.
+pub(crate) fn native_relation(
+    program: &Program,
+    declaration: &Declaration,
+) -> Option<crate::signatures::Relation> {
+    use crate::body::terms::Predicate;
+    use crate::signatures::Relation;
+
+    let Some(requires) = declaration.requirement(program) else {
+        return Some(Relation::Unrestricted);
+    };
+    let relation = requires.ungrouped();
+    let predicate = relation.predicate()?;
+    let (left, right) = relation.predicate_pair()?;
+    let left = left.ungrouped();
+    let right = right.ungrouped();
+    match predicate {
+        Predicate::Membership if left.is_name() && right.constraint_set() => {
+            let members = right.parts().map(|part| part.ungrouped().used).collect();
+            Some(Relation::Membership(left.used, members))
+        }
+        Predicate::Equal | Predicate::NotEqual if left.is_name() || right.is_name() => {
+            Some(Relation::Comparison(predicate, left.used, right.used))
+        }
+        _ => None,
+    }
+}
+
 /// The parts of a retained operand, as of a borrowed one.
 #[ext(SourceOperands)]
 impl SourceUse {
@@ -669,6 +698,27 @@ impl SourceUse {
             self.operand(Operand::Left)?,
             self.operand(Operand::Right)?,
         ))
+    }
+
+    /// Whether this node is a symbol with its operands, grouping aside.
+    pub(crate) fn is_operation(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
+                ..
+            }
+        )
+    }
+
+    /// A symbol or a named call whose binding may be an operator.
+    pub(crate) fn may_select_operator(&self) -> bool {
+        self.is_operation() || self.callee().is_some()
+    }
+
+    /// Include calls below aggregates and short-circuit connectives.
+    pub(crate) fn has_value_operator(&self) -> bool {
+        self.operations().any(|node| node.may_select_operator())
     }
 
     /// GEN-3: generic parameters read in this condition.

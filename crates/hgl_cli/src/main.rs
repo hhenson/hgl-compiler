@@ -1050,33 +1050,38 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
+impl DumpArgs {
+    /// Parse and analyse the dump inputs, then report diagnostics after the dump.
+    fn with_program(&self, dump: impl FnOnce(&Program, &mut Diagnostics)) -> ExitCode {
+        let Parsed {
+            sources,
+            files: parsed,
+            mut diagnostics,
+            ..
+        } = match parse_program_as_written(&self.roots, self.limits.limits(), !self.production) {
+            Ok(program) => program,
+            Err(status) => return status,
+        };
+        let program = if self.production {
+            hgl_analyser::analyse_production(&parsed, &mut diagnostics)
+        } else {
+            hgl_analyser::analyse(&parsed, &mut diagnostics)
+        };
+        dump(&program, &mut diagnostics);
+        report(&sources, diagnostics)
+    }
+}
+
 /// `hgl dump-typed-bodies`: reads the program as `hgl check` does and
 /// prints [`hgl_analyser::dump_typed_bodies`] to standard output, the
 /// diagnostics to standard error, and exits as `check` does.
 fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
-    let Parsed {
-        sources,
-        files: parsed,
-        mut diagnostics,
-        ..
-    } = match parse_program_as_written(
-        &arguments.roots,
-        arguments.limits.limits(),
-        !arguments.production,
-    ) {
-        Ok(program) => program,
-        Err(status) => return status,
-    };
-    let program = if arguments.production {
-        hgl_analyser::analyse_production(&parsed, &mut diagnostics)
-    } else {
-        hgl_analyser::analyse(&parsed, &mut diagnostics)
-    };
-    out!("{}", hgl_analyser::dump_typed_bodies(&program));
-    if !diagnostics.has_errors() {
-        out!("{}", concrete_instances(&program));
-    }
-    report(&sources, diagnostics)
+    arguments.with_program(|program, diagnostics| {
+        out!("{}", hgl_analyser::dump_typed_bodies(program));
+        if !diagnostics.has_errors() {
+            out!("{}", concrete_instances(program));
+        }
+    })
 }
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
@@ -1086,36 +1091,19 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 /// `check` does. A program with errors is not lowered, and one lowering
 /// rejects (GEN-7) prints nothing.
 fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
-    let Parsed {
-        sources,
-        files: parsed,
-        mut diagnostics,
-        ..
-    } = match parse_program_as_written(
-        &arguments.roots,
-        arguments.limits.limits(),
-        !arguments.production,
-    ) {
-        Ok(program) => program,
-        Err(status) => return status,
-    };
-    let program = if arguments.production {
-        hgl_analyser::analyse_production(&parsed, &mut diagnostics)
-    } else {
-        hgl_analyser::analyse(&parsed, &mut diagnostics)
-    };
-    if !diagnostics.has_errors() {
-        let target = Target::default().driver();
-        let (limits, passes) = (target.callable_limits(), target.returning_passes());
-        let lowered = hgl_lower::lower(&program, limits, passes, &mut diagnostics);
+    arguments.with_program(|program, diagnostics| {
         if !diagnostics.has_errors() {
-            out!("{}", hgl_lower::print::lowered(&lowered));
-            out!("{}", hgl_lower::print::graphs(&lowered, None));
-            out!("{}", hgl_lower::print::nodes(&lowered, None));
-            out!("{}", hgl_lower::print::functions(&lowered, None));
+            let target = Target::default().driver();
+            let (limits, passes) = (target.callable_limits(), target.returning_passes());
+            let lowered = hgl_lower::lower(program, limits, passes, diagnostics);
+            if !diagnostics.has_errors() {
+                out!("{}", hgl_lower::print::lowered(&lowered));
+                out!("{}", hgl_lower::print::graphs(&lowered, None));
+                out!("{}", hgl_lower::print::nodes(&lowered, None));
+                out!("{}", hgl_lower::print::functions(&lowered, None));
+            }
         }
-    }
-    report(&sources, diagnostics)
+    })
 }
 
 /// `hgl dump-body-tree`: reads the program as `hgl check` does and

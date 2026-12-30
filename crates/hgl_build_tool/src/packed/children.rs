@@ -162,38 +162,64 @@ pub(crate) fn wait(mut child: Child) -> Result<ExitStatus> {
         groups.active.retain(|(pid, _)| *pid != group);
         (child.wait()?, groups.stop_deadline)
     };
-    if !status.success() || stop_deadline.is_some() {
+    finish_wait(status, stopped, || {
+        if status.success() && stop_deadline.is_none() {
+            return Ok(());
+        }
+        let tick = Duration::from_secs(1) / u32::try_from(rustix::param::clock_ticks_per_second())?;
         drain(
             group,
             stop_deadline.unwrap_or_else(|| Instant::now() + GRACE),
-            stop_deadline.is_some(),
-        )?;
-    }
-    if stop_deadline.is_some() {
+            |escalate| {
+                if escalate {
+                    kill_process_group(group, Signal::KILL)
+                } else {
+                    test_kill_process_group(group)
+                }
+            },
+            stopped,
+            || sleep(tick),
+        )
+    })
+}
+
+/// Report an interruption even if the process group has already exited.
+fn finish_wait(
+    status: ExitStatus,
+    stopped: impl FnOnce() -> bool,
+    drain: impl FnOnce() -> Result<()>,
+) -> Result<ExitStatus> {
+    let drained = drain();
+    // The stop handler can run after the leader exits, while its group drains.
+    if stopped() {
         return Err("packed tests interrupted".into());
     }
+    drained?;
     Ok(status)
 }
 
 /// A failed leader can leave hgl or Ninja using its slots and writing
 /// the log. Hold the slots until the last process in the group has gone.
-fn drain(group: Pid, deadline: Instant, stopping: bool) -> Result<()> {
-    let tick = Duration::from_secs(1) / u32::try_from(rustix::param::clock_ticks_per_second())?;
+fn drain(
+    group: Pid,
+    deadline: Instant,
+    mut poll: impl FnMut(bool) -> rustix::io::Result<()>,
+    stopped: impl Fn() -> bool,
+    mut pause: impl FnMut(),
+) -> Result<()> {
     loop {
         let now = Instant::now();
-        let (operation, result) = if now < deadline {
-            ("probe", test_kill_process_group(group))
-        } else {
-            ("KILL", kill_process_group(group, Signal::KILL))
-        };
-        if !group_remains(group, operation, result, stopping, &mut io::stderr())? {
+        let escalate = now >= deadline;
+        let operation = if escalate { "KILL" } else { "probe" };
+        let result = poll(escalate);
+        if !group_remains(group, operation, result, stopped(), &mut io::stderr())? {
             return Ok(());
         }
         // Refuse to start the next build if the group still hasn't exited.
         if now >= deadline + GRACE {
             return Err("packed process group did not exit".into());
         }
-        sleep(tick);
+        pause();
     }
 }
 
@@ -214,6 +240,31 @@ fn group_remains(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn drain_observes_a_stop_between_polls() {
+        let stopping = Cell::new(false);
+        let mut results = [Ok(()), Err(Errno::PERM)].into_iter();
+        let result = finish_wait(
+            ExitStatus::from_raw(1 << 8),
+            || stopping.get(),
+            || {
+                drain(
+                    Pid::from_raw(101).unwrap(),
+                    Instant::now() + GRACE,
+                    |_| results.next().unwrap(),
+                    || stopping.get(),
+                    || assert!(!stopping.replace(true)),
+                )
+            },
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.to_string(), "packed tests interrupted");
+        assert!(stopping.get());
+        assert_eq!(results.next(), None);
+    }
 
     #[test]
     fn denied_signal_still_reaches_the_other_group() {
