@@ -168,3 +168,56 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     assert!(log.contains("executable m::example"), "{log}");
     assert!(log.contains("broken example"), "{log}");
 }
+
+#[test]
+fn remaining_batches_run_exact_cases_and_reject_a_missing_case() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    let lists = root.join("crates/hgl_cli/tests/hgraph");
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(
+        lists.join("remaining.txt"),
+        "documents::example\nfixtures::full\nordinary_a\nordinary_b\n",
+    )
+    .unwrap();
+    let harness = root.join("harness");
+    script(
+        &harness,
+        r#"test "$4" = --test-threads=1
+           test "$5" = --exact
+           test "$CMAKE_BUILD_PARALLEL_LEVEL" = 1
+           if [ "$7" = "${MISSING_CASE:-}" ]; then
+               echo 'test result: ok. 0 passed; 0 failed;'
+           else
+               printf 'test %s ... ok\n' "$7"
+               echo 'test result: ok. 1 passed; 0 failed;'
+           fi"#,
+    );
+    let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-hgraph-sdk.sh");
+    let run = |jobs, mode, missing| {
+        Command::new(&runner)
+            .current_dir(root)
+            .env("MISSING_CASE", missing)
+            .args([jobs, jobs, mode, "--packed"])
+            .arg(&harness)
+            .output()
+            .unwrap()
+    };
+    for (jobs, mode, expected) in [
+        ("1", "--remaining-documents", &["documents::example"][..]),
+        ("2", "--remaining-fixtures", &["fixtures::full"][..]),
+        ("2", "--remaining-tests", &["ordinary_a", "ordinary_b"][..]),
+    ] {
+        let output = run(jobs, mode, "");
+        assert!(output.status.success(), "{output:?}");
+        let log = String::from_utf8(output.stdout).unwrap();
+        let cases: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... ok"))
+            .collect();
+        assert_eq!(cases, expected);
+        assert!(log.contains("Slowest SDK cases"));
+    }
+    let output = run("2", "--remaining-tests", "ordinary_a");
+    assert!(!output.status.success(), "{output:?}");
+}

@@ -50,6 +50,7 @@ pub(crate) enum Suite {
     Gate,
     Full,
     Integration,
+    Remaining,
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +72,7 @@ impl Job {
 
 fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
     let mut plan = Vec::new();
-    if !standalone && !matches!(suite, Suite::Integration) {
+    if !standalone && matches!(suite, Suite::Gate | Suite::Full) {
         if report_enabled {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
@@ -88,6 +89,11 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         Suite::Gate => plan.push(Job::Harness("--gate")),
         Suite::Full => plan.push(Job::Harness("--full")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
+        Suite::Remaining => plan.extend([
+            Job::Harness("--remaining-fixtures"),
+            Job::Harness("--remaining-tests"),
+            Job::Harness("--remaining-documents"),
+        ]),
     }
     plan
 }
@@ -145,12 +151,16 @@ fn run_job(
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let threads = if mode == "--integration" {
-                1
+            let (jobs, threads) = if mode == "--remaining-documents" {
+                (1, 1)
+            } else if mode.starts_with("--remaining-") {
+                (jobs, jobs.min(3))
+            } else if mode == "--integration" {
+                (jobs, 1)
             } else if cfg!(target_os = "macos") {
-                jobs
+                (jobs, jobs)
             } else {
-                jobs.min(8)
+                (jobs, jobs.min(8))
             };
             let mut command = timed(&root.join("scripts/check-hgraph-sdk.sh"));
             command
@@ -250,6 +260,14 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
+    assert_eq!(
+        ids(Suite::Remaining, true, true),
+        [
+            "sdk:remaining-fixtures",
+            "sdk:remaining-tests",
+            "sdk:remaining-documents",
+        ]
+    );
 }
 
 #[test]

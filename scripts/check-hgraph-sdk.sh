@@ -13,7 +13,10 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
-case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full) mode=$1; shift ;; esac
+case "${1:-}" in
+    --gate|--gate-runtime|--gate-rest|--integration|--full|--remaining-fixtures|--remaining-tests|--remaining-documents)
+        mode=$1; shift ;;
+esac
 part=
 if [[ ${1:-} = --part ]]; then
     part=${2:-}
@@ -70,6 +73,11 @@ cancel() {
         trap '' TERM INT
         drain_group "$((stop - 128))"
         cat "$worker_log" || :
+        if [[ -d $results/cases ]]; then
+            for case_log in "$results"/cases/*.log; do
+                if [[ -f $case_log ]]; then cat "$case_log" || :; fi
+            done
+        fi
         exit "$stop"
     fi
 }
@@ -83,7 +91,13 @@ run_logged() {
     worker_log=$log
     : > "$log"
     (
-        cd "$cwd" && exec "${command[@]}" "$@"
+        cd "$cwd" || exit
+        if [[ ${1:-} = --timed-cases ]]; then
+            shift
+            timed_cases "$@"
+        else
+            exec "${command[@]}" "$@"
+        fi
     ) > "$log" &
     worker=$!
     if [[ $stop -ne 0 ]]; then cancel "$stop"; fi
@@ -103,6 +117,11 @@ check_run() {
     shift 2
     CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / threads)) run_logged "$log" \
         --ignored --format=pretty --color=never --test-threads="$threads" "$@" || return $?
+    check_log "$log" "$threads"
+}
+
+check_log() {
+    local log=$1 threads=$2
     awk -v threads="$threads" '
         /^test result: ok\. [0-9]+ passed; 0 failed;/ {
             summaries++
@@ -117,7 +136,55 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --integration ]]; then
+# Run exact filters in independent processes so each case has a wall time.
+# Leave job control to run_logged: the workers share its cancellable group.
+timed_cases() {
+    set +m
+    local lane index status=0 pid name log
+    local names=("$@") workers=()
+    local TIMEFORMAT='%3R'
+    for ((lane = 0; lane < cases; lane++)); do
+        (
+            for ((index = lane; index < ${#names[@]}; index += cases)); do
+                name=${names[index]}
+                log=$results/cases/$name.log
+                { time "${command[@]}" --ignored --format=pretty --color=never \
+                    --test-threads=1 --exact -- "$name" > "$log" 2>&1; } \
+                    2> "$results/cases/$name.seconds" || status=1
+            done
+            exit "$status"
+        ) &
+        workers+=("$!")
+    done
+    for pid in "${workers[@]}"; do wait "$pid" || status=1; done
+    return "$status"
+}
+
+if [[ $mode = --remaining-* ]]; then
+    remaining=${gate%/*}/remaining.txt
+    [[ -s $remaining ]] || { echo 'missing or empty SDK remaining list' >&2; exit 1; }
+    case "$mode" in
+        --remaining-fixtures) awk '/^fixtures::/' "$remaining" ;;
+        --remaining-documents) awk '/^documents::/' "$remaining" ;;
+        --remaining-tests) awk '!/^(documents|fixtures)::/' "$remaining" ;;
+    esac | LC_ALL=C sort > "$results/expected"
+    [[ -s $results/expected ]] || { echo "no SDK cases for $mode" >&2; exit 1; }
+    LC_ALL=C sort -cu "$results/expected"
+    names=()
+    while IFS= read -r name; do names+=("$name"); done < "$results/expected"
+    mkdir "$results/cases"
+    status=0
+    run_logged "$results/log" --timed-cases "${names[@]}" || status=$?
+    for name in "${names[@]}"; do
+        printf '     Running %s\n' "$name"
+        cat "$results/cases/$name.log"
+        check_log "$results/cases/$name.log" 1 || status=1
+        printf '%s %s\n' "$(cat "$results/cases/$name.seconds")" "$name" >> "$results/times"
+    done
+    printf '\nSlowest SDK cases (%s, wall seconds)\n' "$mode"
+    LC_ALL=C sort -nr "$results/times" | sed -n '1,10p'
+    [[ $status -eq 0 ]] || exit "$status"
+elif [[ $mode = --integration ]]; then
     integration=${gate%/*}/integration.txt
     [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
     LC_ALL=C sort "$integration" > "$results/expected"

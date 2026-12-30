@@ -115,7 +115,7 @@ const STATIC: &[Check] = &[
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "list_checks::long_steps_need_the_list_checks",
-            "list_checks::no_sdk_case_is_in_both_lists",
+            "list_checks::each_sdk_case_is_listed_once",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
@@ -650,17 +650,19 @@ fn release_paths_select_the_release_note_check() {
     }
 }
 
-/// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
-/// of them and nothing else.
+/// The train SDK lists are disjoint (#4146, #4398).
 #[test]
-fn no_sdk_case_is_in_both_lists() {
-    let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
-    let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
-    let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
+fn each_sdk_case_is_listed_once() {
+    let lists = [
+        include_str!("../../hgl_cli/tests/hgraph/gate.txt"),
+        include_str!("../../hgl_cli/tests/hgraph/integration.txt"),
+        include_str!("../../hgl_cli/tests/hgraph/remaining.txt"),
+    ];
+    assert!(lists.iter().all(|list| !list.is_empty()));
+    let mut names: Vec<_> = lists.iter().flat_map(|list| list.lines()).collect();
     names.sort_unstable();
     let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
-    assert!(twice.is_empty(), "in both lists or twice in one: {twice:?}");
-    assert!(!integration.is_empty(), "integration.txt is empty");
+    assert!(twice.is_empty(), "listed twice: {twice:?}");
 }
 
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).

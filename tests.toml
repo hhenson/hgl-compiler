@@ -159,6 +159,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # alongside the plain SDK harness with separate working directories, one
 # hgl and one locked cache. The key includes the runtime sources (#3791).
 # Gate uses gate.txt. The separate integration steps run integration.txt serially.
+# The Linux train also runs remaining.txt, including the SDK document tests.
 # Nightly and release also run the full suites, including sanitizers.
 # At one job the step is serial, so its time covers the old SDK (90m),
 # Core (60m) and, on Linux, documentation (60m) allowances together.
@@ -211,6 +212,22 @@ parallel_safe = true
 memory_per_job_mib = 1280
 job_budget_mib = 15360
 memcap_gb = 18 # #2975
+time = "90m"
+parser = "cargo"
+needs = ["step:check-lists", "step:sdk-plain", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+[[step]]
+name = "sdk-remaining"
+on = ["train"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk remaining"
+platforms = ["linux"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk"
+parallel_safe = true
+# The measured configuration uses three native jobs. Document cases use only one.
+memory_per_job_mib = 1280
+job_budget_mib = 3840
+memcap_gb = 40
 time = "90m"
 parser = "cargo"
 needs = ["step:check-lists", "step:sdk-plain", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]

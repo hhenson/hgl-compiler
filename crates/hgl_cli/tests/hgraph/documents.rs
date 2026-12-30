@@ -8,6 +8,7 @@
 //! checked document with no test there, or with one this program does
 //! not list as ignored.
 
+use std::collections::BTreeSet;
 use std::process::Command;
 
 use super::checked::{
@@ -140,4 +141,32 @@ fn every_checked_document_has_an_ignored_test() {
     }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    if cfg!(all(target_os = "linux", not(feature = "nightly"))) {
+        sdk_lists_partition_the_train_inventory(&ignored);
+    }
+}
+
+/// Every ignored SDK case in the Linux train pack belongs to exactly one list.
+fn sdk_lists_partition_the_train_inventory(inventory: &str) {
+    let inventory: BTreeSet<_> = inventory
+        .lines()
+        .filter_map(|line| line.strip_suffix(": test"))
+        .collect();
+    let mut listed = BTreeSet::new();
+    for list in [
+        include_str!("gate.txt"),
+        include_str!("integration.txt"),
+        include_str!("remaining.txt"),
+    ] {
+        assert!(!list.is_empty());
+        for name in list.lines() {
+            listed.insert(name);
+        }
+    }
+    let missing: Vec<_> = inventory.difference(&listed).collect();
+    let unknown: Vec<_> = listed.difference(&inventory).collect();
+    assert!(
+        missing.is_empty() && unknown.is_empty(),
+        "unlisted ignored SDK tests: {missing:?}; unknown list entries: {unknown:?}"
+    );
 }
