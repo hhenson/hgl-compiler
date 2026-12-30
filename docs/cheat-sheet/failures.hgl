@@ -44,6 +44,31 @@ test a_captured_failure {
     assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]
 }
 
+# ERR-7, CTRL-2: a branch reads a connection of a capture made outside it.
+fn code_seen(failure: error) -> str { when { return failure.code } }
+fn shown_failure(show: bool, value: i64) -> str {
+    let seen = capture(attempt_number, value)
+    return if show { code_seen(seen.error) } else { "hidden" }
+}
+
+# ERR-7, FN-16: `.value` of a call with a `ref` result passes its connection on.
+fn best(side: i64, bid: i64, ask: i64) -> ref i64 {
+    when modified(side) && valid([]) {
+        if side == 1 { return bid }
+        return ask
+    }
+}
+fn saved(take: bool, ref price: i64) -> ref i64 { when modified(take) { return price } }
+fn saved_best(take: bool, side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture(best, side, bid, ask)
+    return saved(take, seen.value)
+}
+
+test a_capture_read_in_a_branch_and_by_reference {
+    assert eval shown_failure(show: [false, _, true], value: [8, -1]) == ["hidden", _, "lots.negative"]
+    assert eval saved_best(take: [true], side: [1, 2, _], bid: [7, _, 8], ask: [11]) == [7, _, 8]
+}
+
 # ERR-8: a fresh part starts only on a later input tick, unless disabled.
 fn ended(value: i64) -> i64 {
     let seen = capture{restart: false}(attempt_number, value)

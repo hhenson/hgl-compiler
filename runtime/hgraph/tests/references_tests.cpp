@@ -133,6 +133,26 @@ TEST_CASE("a `ref` parameter designates a connection made of separate ones from 
     CHECK(designated_at == std::vector<datetime>{start});
 }
 
+TEST_CASE("an element of a crossed list has one designation for all its readers (EXPR-7, FN-16)") {
+    present_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        std::vector<hgraph::WiringPortRef> parts{replayed(wiring, Dense<i64>{7}).erased(),
+                                                 replayed(wiring, Dense<i64>{8}).erased()};
+        const hgraph::Port<Two> made{
+            &wiring,
+            hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<Two>::ts_meta(), std::move(parts))};
+        const auto whole = hglrt::designated(wiring, made);
+        const hglrt::CrossedPort crossed{wiring, whole, whole};
+        const auto index = replayed(wiring, Dense<i64>{1});
+        const auto element = hglrt::element_port(crossed.port(), index);
+        const auto first = hglrt::designated(wiring, element);
+        CHECK(first.node() != element.node());
+        CHECK(hglrt::designated(wiring, element).node() == first.node());
+        hgraph::wire<Present>(wiring, replayed(wiring, Dense<i64>{1, 1}), first);
+    });
+    CHECK(present_seen == std::vector<Seen>{{start, true, true}, {start + 1us, true, true}});
+}
+
 /// `fn sample(take: i64, ref target: i64) -> ref i64 { when modified(take) {
 /// return target } }`.
 struct Sample {

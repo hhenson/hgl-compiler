@@ -337,7 +337,7 @@ lowering: done
 
 hgraph: done
 
-- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, eager temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39).
+- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, eager temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39). The `.value` and `.error` that a branch reads of a capture around it count as such connections (ERR-7).
 - A deferred sibling keeps incoming connections it can read before replacement or forward unchanged. Eager branches still choose their other captures (CTRL-4, CTRL-7, CTRL-14, FN-9).
 
 hgl-rust: partial

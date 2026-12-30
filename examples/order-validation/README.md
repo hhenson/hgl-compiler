@@ -423,6 +423,18 @@ export fn gated(order: atomic<Order>) -> str {
 }
 ```
 
+A branch can read either side of a boundary made outside it. The boundary
+goes on while the branch is closed ([CTRL-2][sources]):
+
+```hgl
+/** Refusal codes while `show` is true. The capture stays outside the branch,
+    so a refusal from before is there as the branch opens. */
+export fn shown_refusals(show: bool, order: atomic<Order>) -> str {
+    let gate = capture(accepted, order)
+    return if show { code_of(gate.error) } else { "hidden" }
+}
+```
+
 The tests verify value code directly ([TST-3][tests]) and check each graph
 over dense traces with `assert eval`, where `_` marks a cycle with no
 publication ([TST-5][tests], [TST-6][tests]):
