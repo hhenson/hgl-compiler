@@ -1501,7 +1501,8 @@ impl MakingCall {
         self.at
     }
 
-    pub(in crate::values) fn new(
+    /// The call at `at`, with the instance of `callee` it makes.
+    pub(crate) fn new(
         program: &Program,
         callee: (usize, usize),
         generics: &[Argument],

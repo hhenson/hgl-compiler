@@ -18,8 +18,8 @@ use hgl_source::Span;
 use crate::ParsedFile;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    forms, imports, laws, open_calls, phases, pools, read, resolve, selections, services,
-    signatures, store_keys, test_candidates, values, warnings,
+    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
+    services, signatures, store_keys, test_candidates, values, warnings,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -354,6 +354,9 @@ fn analyse_store(
     // TIME-12: "a use of another type rejects where the two uses are in
     // one program", asked of every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
+    // FN-20: asked of the typed program, where each call has the
+    // definition it selected and each `expect` line is read.
+    expected_calls::check(&program, diagnostics);
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();

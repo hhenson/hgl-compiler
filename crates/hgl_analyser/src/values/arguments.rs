@@ -1598,7 +1598,7 @@ impl<'a> Typer<'a> {
                 (slot.ty.trace_payload(), value.ty.trace_payload()),
                 (Some(Type::Nullable(payload)), Some(actual)) if *payload == actual
             );
-        if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value.ty)) {
+        if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value)) {
             value
         } else {
             let place = position.map_or_else(

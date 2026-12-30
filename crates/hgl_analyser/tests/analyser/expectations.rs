@@ -1,9 +1,9 @@
 //! The analyser against FN-20, a declaration's `expect` lines, checked
 //! where the declaration is. Each test cites its rule.
 //!
-//! A finding is written `file:line:column category/code rule`. What a
-//! call of a declaration with lines does is for later stages (#1332,
-//! #1333), and is not checked here.
+//! A finding is written `file:line:column category/code rule`. A call that
+//! constants make false is `expected_calls`'s; what a line does as the
+//! program runs is the targets' (#1332).
 
 use crate::common;
 use hgl_analyser::Obligations;
