@@ -1193,7 +1193,7 @@ fn record_field_default_lambda_arguments(body: &mut Body, arguments: &[Argument]
     walk_statements_mut(&mut body.statements, &mut |expression| {
         let callee = match &mut expression.kind {
             ExprKind::Call { callee, .. } => callee,
-            ExprKind::StaticCallable(callee) => callee.as_mut(),
+            ExprKind::StaticCallable(callee) => std::sync::Arc::make_mut(callee),
             _ => return,
         };
         if let Callee::Anonymous(function) = callee {

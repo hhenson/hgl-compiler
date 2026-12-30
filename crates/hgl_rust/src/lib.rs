@@ -48,6 +48,7 @@ pub const TARGET: &str = "hgl-rust";
 /// so that `check` and `test` accept the same programs on both.
 pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 200_000,
+    total: 2_000_000,
     depth: 512,
     growth: 64,
 };

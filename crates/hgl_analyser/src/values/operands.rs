@@ -736,6 +736,27 @@ impl SourceUse {
         ))
     }
 
+    /// Whether this node is a symbol with its operands, grouping aside.
+    pub(crate) fn is_operation(&self) -> bool {
+        matches!(
+            self.term(),
+            Term::Apply {
+                head: Head::Identity(CoreName::Binary(_) | CoreName::Unary(_)),
+                ..
+            }
+        )
+    }
+
+    /// A symbol or a named call whose binding may be an operator.
+    pub(crate) fn may_select_operator(&self) -> bool {
+        self.is_operation() || self.callee().is_some()
+    }
+
+    /// Include calls below aggregates and short-circuit connectives.
+    pub(crate) fn has_value_operator(&self) -> bool {
+        self.operations().any(|node| node.may_select_operator())
+    }
+
     /// GEN-3: generic parameters read in this condition.
     pub(crate) fn generic_reads(&self, program: &Program) -> impl Iterator<Item = Location> {
         walk::references(self.body(), self.used).filter_map(move |used| {
