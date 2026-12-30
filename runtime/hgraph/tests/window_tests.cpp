@@ -15,6 +15,32 @@
 #include <string>
 #include <vector>
 
+namespace hglrt_test {
+/// A registered window member that counts copies made by the SDK and the reader.
+struct WindowSample {
+    static inline thread_local int copies = 0;
+    hglrt::i64 value{};
+
+    WindowSample() = default;
+    explicit WindowSample(hglrt::i64 number) : value(number) {}
+    WindowSample(const WindowSample& other) : value(other.value) { ++copies; }
+    WindowSample& operator=(const WindowSample& other) {
+        value = other.value;
+        ++copies;
+        return *this;
+    }
+    friend bool operator==(const WindowSample&, const WindowSample&) = default;
+};
+} // namespace hglrt_test
+
+template <>
+struct hgraph::scalar_descriptor<hglrt_test::WindowSample> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return TypeRegistry::instance().register_scalar<hglrt_test::WindowSample>("hglrt_test:window_sample");
+    }
+};
+
 namespace {
 
 using hglrt::datetime;
@@ -24,6 +50,62 @@ using hglrt::testing::Dense;
 using namespace std::chrono_literals;
 
 using hglrt_test::start;
+
+using Sample = hglrt_test::WindowSample;
+using SampleWindow = hgraph::TSW<Sample, 3, 3>;
+
+struct CollectSamples {
+    static constexpr auto name = "test::collect_samples";
+
+    static void eval(hgraph::In<"reading", hgraph::TS<i64>> reading, hgraph::Out<SampleWindow> out) {
+        hglrt::publish(out, Sample{hglrt::checked_whole(reading)});
+    }
+};
+
+struct ScanSamples {
+    static constexpr auto name = "test::scan_samples";
+    static inline int scans = 0;
+
+    static void eval(hgraph::In<"window", SampleWindow> window) {
+        if (!hglrt::fn_all_valid(window)) {
+            return;
+        }
+        // Exclude arrivals and graph setup. Include the borrow and both passes.
+        Sample::copies = 0;
+        const auto values = hglrt::borrow_window(window);
+        i64 total = 0;
+        for (const Sample& sample : values) {
+            total += sample.value;
+        }
+        const auto mean = total / hglrt::len_list_T_(values);
+        i64 squared = 0;
+        for (const Sample& sample : values) {
+            squared += (sample.value - mean) * (sample.value - mean);
+        }
+        const auto last = hglrt::item(values, -1).value;
+        const int borrowed_copies = Sample::copies;
+        Sample::copies = 0;
+        const auto owned = hglrt::checked_whole(window);
+        const int owned_copies = Sample::copies;
+        CHECK(borrowed_copies == 0);
+        CHECK(owned_copies >= 3);
+        REQUIRE(owned.size() == 3);
+        CHECK(last == owned.back().value);
+        CHECK(squared == 2);
+        ++scans;
+    }
+};
+
+TEST_CASE("a two-pass reader copies no live window members (FN-12, TYPE-11)") {
+    ScanSamples::scans = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const Dense<i64> readings{1, 2, 3, 4};
+        auto replayed =
+            hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(readings, start));
+        hgraph::wire<ScanSamples>(wiring, hgraph::wire<CollectSamples>(wiring, replayed));
+    });
+    CHECK(ScanSamples::scans == 2);
+}
 
 /// `fn collect(reading: i64) -> rolling_window<i64, ...> { when { return
 /// reading } }`: each reading arrives at the window `W`.
@@ -91,8 +173,17 @@ Seen seen_of(datetime at, const E& window) {
     if (const hglrt::result<list<i64>> whole = hglrt::checked_whole<hglrt::read_as::result>(window); whole.has_value()) {
         held = *whole;
         CHECK(hglrt::checked_whole(window) == *whole);
+        const auto samples = hglrt::borrow_window(window);
+        REQUIRE(samples.size() == whole->size());
+        std::size_t index = 0;
+        for (const auto& sample : samples) {
+            CHECK(sample == whole->at(index++));
+        }
+        CHECK(index == whole->size());
+        CHECK(hglrt::item(samples, -1) == whole->back());
     } else {
         CHECK(whole.error().code == "value.unset_read");
+        CHECK(code_raised([&] { (void)hglrt::borrow_window(window); }) == "value.unset_read");
         CHECK(code_raised([&] { (void)hglrt::checked_whole(window); }) == "value.unset_read");
     }
     return Seen{at,

@@ -16,6 +16,7 @@
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
+//! | A direct window input to a list reader (FN-12, TYPE-11) | `borrow_window(view)` supplies the live samples for iteration, indexing and length, including through other such readers |
 //! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
 //! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; the trace of a V whose own delta is by parts, a struct's, a collection's or a tuple's, is of `::hglrt::atomic_trace<V>`, whose delta is the whole V; a source's payload a V |
 //!
@@ -29,10 +30,12 @@
 //! select on their own window result, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Endpoint, Pass};
+use hgl_lower::code::{Call, Endpoint, FunctionId, Instance, Pass, Source};
 use hgl_lower::types::fixed_list_size;
 
 use hgl_lower::nodes::When;
@@ -120,7 +123,7 @@ fn refuse_window(
 /// True where the value `given` is whole and holds a window. A delta is a
 /// type of its own and holds none, and a window's samples come only from
 /// reading an endpoint: nothing constructs a window. So what a literal, a
-/// constructor or a branch is made of answers for it: `["a": {:}]` holds
+/// constructor or a branch is made of answers for it: `{"a": {:}}` holds
 /// none, whatever type its place gives it.
 fn gives_window(program: &Program, given: &Expr) -> bool {
     let gives = |part: &Expr| gives_window(program, part);
@@ -278,6 +281,162 @@ fn window_type(
         _ => return None,
     };
     matches!(ty, Type::RollingWindow { .. }).then_some(ty)
+}
+
+/// FN-12: declarations and concrete instances reached by a borrowed list.
+pub(super) type Readers = BTreeSet<(FunctionId, Vec<usize>)>;
+
+/// Write only requested overloads. A caller can follow its callee or be
+/// in another module, so the set is complete only after all calls are written.
+pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
+    let readers: Readers = modules
+        .iter_mut()
+        .flat_map(|module| std::mem::take(&mut module.window_readers))
+        .collect();
+    for (id, slots) in readers {
+        let (module, index) = id.declaration;
+        let module = &mut modules[module];
+        let piece = match id.instance {
+            None => &mut module.declarations[index],
+            Some(suffix) => {
+                let Some((_, _, piece)) = module
+                    .instances
+                    .iter_mut()
+                    .find(|(id, name, _)| *id == index && *name == suffix)
+                else {
+                    continue;
+                };
+                piece
+            }
+        };
+        if let Some(overload) = &piece.window_overload {
+            let (prototype, definition) = overload.render(&slots);
+            piece.declaration.push_str(&prototype);
+            piece.text.push('\n');
+            piece.text.push_str(&definition);
+        }
+    }
+}
+
+impl Emitter<'_> {
+    /// FN-12, TYPE-11: plan direct inputs by parameter. The call printer
+    /// still binds and sequences each argument in the usual order.
+    pub(super) fn borrowed_arguments(
+        &mut self,
+        scope: &Scope,
+        call: &Call,
+    ) -> BTreeMap<usize, String> {
+        let mut views = BTreeMap::new();
+        let Some(declaration) = call.declaration else {
+            return views;
+        };
+        if !reads_endpoints(self.kind()) || call.stop.is_some() {
+            return views;
+        }
+        let instance = match call.instance {
+            Instance::Single => None,
+            Instance::Made(position) => self.instances.at(position).map(|i| i.suffix.clone()),
+            Instance::Missing(_) => return views,
+        };
+        let root = FunctionId {
+            declaration,
+            instance,
+        };
+        let locals = &scope.body.locals;
+        for arg in &call.arguments {
+            if matches!(arg.source, Source::Written)
+                && matches!(arg.pass, Pass::Value | Pass::Refer)
+                && let Some(local) = arg.value.local()
+                && self.role(local) == Role::Input
+                && self.input_reader(local).is_none()
+                && let Some(ty) = window_type(self, locals, local)
+                && window(self, &ty).is_some()
+                && let Type::RollingWindow { value, .. } = ty
+                && self.reads_samples(&root, arg.parameter, &value)
+                && let Some(view) = self.observation_view(locals, local)
+            {
+                let read = format!("{}({view})", library("borrow_window"));
+                views.insert(arg.parameter, read);
+            }
+        }
+        if !views.is_empty() {
+            let Some(readers) = self.plan_readers(root, views.keys().copied().collect()) else {
+                return BTreeMap::new();
+            };
+            self.window_readers.extend(readers);
+        }
+        views
+    }
+
+    /// COLL-1: core's length operation takes the view directly.
+    fn list_length(&self, id: &FunctionId) -> bool {
+        let (module, index) = id.declaration;
+        Some(module) == self.program.core()
+            && names::provider(self.program, self.operations, module, index)
+                .is_some_and(|(name, _)| name == "len_list_T_")
+    }
+
+    /// FN-12: an escaping parameter does not prevent borrowing another.
+    fn reads_samples(&self, root: &FunctionId, parameter: usize, value: &Type) -> bool {
+        let mut pending = vec![(root, parameter)];
+        let mut seen = BTreeSet::new();
+        while let Some((id, slot)) = pending.pop() {
+            if !seen.insert((id, slot)) || self.list_length(id) {
+                continue;
+            }
+            let suffix = id.instance.as_deref();
+            let Some(function) = self.functions.get(id.declaration, suffix) else {
+                return false;
+            };
+            let Some(Some(calls)) = function.list_calls.get(slot) else {
+                return false;
+            };
+            let Type::List { element, .. } = &function.locals[slot].ty else {
+                return false;
+            };
+            if element.as_ref() != value {
+                return false;
+            }
+            pending.extend(calls.iter().map(|call| (&call.function, call.parameter)));
+        }
+        true
+    }
+
+    /// A recursive call can rotate and replace slots, reaching every subset
+    /// of borrowed parameters. Bound the complete plan for each root before
+    /// publishing any overloads. Counting even previously requested readers
+    /// makes the fallback independent of the order in which callers are seen.
+    fn plan_readers(&self, root: FunctionId, slots: Vec<usize>) -> Option<Readers> {
+        const MAX_OVERLOADS_PER_CALL: usize = 64;
+        let mut readers = Readers::new();
+        let mut pending = vec![(root, slots)];
+        while let Some((id, mut slots)) = pending.pop() {
+            slots.sort_unstable();
+            slots.dedup();
+            let reader = (id.clone(), slots.clone());
+            if self.list_length(&id) || !readers.insert(reader) {
+                continue;
+            }
+            if readers.len() > MAX_OVERLOADS_PER_CALL {
+                return None;
+            }
+            let function = self
+                .functions
+                .get(id.declaration, id.instance.as_deref())
+                .expect("checked list reader");
+            let mut forwarded: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+            for slot in slots {
+                for call in function.list_calls[slot].iter().flatten() {
+                    let key = (call.site, call.function.clone());
+                    forwarded.entry(key).or_default().push(call.parameter);
+                }
+            }
+            for ((_, callee), parameters) in forwarded {
+                pending.push((callee, parameters));
+            }
+        }
+        Some(readers)
+    }
 }
 
 /// True where `kind` reads endpoints: a node's hook, or a lifted call's

@@ -30,18 +30,22 @@
 //! falls to the value code's writer (`statements`, `expressions`), which
 //! reports each form it does not write.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use crate::runtime;
-use hgl_analyser::Type;
 use hgl_analyser::TypeValues;
 use hgl_analyser::hir::{Expr, Publication, Stmt};
+use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::When;
+use hgl_lower::pieces::Used;
 
-use super::Emitter;
 use super::graphs::WIRING;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
+use super::{Emitter, Piece};
 
 /// A part of the target that writes some forms. Each method answers one
 /// lookup of the dispatch point, and gives `None` (or `false`) for a
@@ -161,6 +165,48 @@ static FAMILIES: &[&dyn Family] = &[
     &super::endpoints::Endpoints,
 ];
 
+/// TYPE-9: the spelling and all dependencies of a completed struct schema.
+/// Assembly can discard the declaration that first asked for it.
+pub(super) struct StructSchema {
+    text: Option<String>,
+    notes: SchemaNotes,
+}
+
+/// The records made by naming a schema's types, including those of
+/// substituted fields and held parents (TYPE-3, TYPE-9, TYPE-14).
+#[derive(Default)]
+struct SchemaNotes {
+    uses: BTreeSet<Used>,
+    types: BTreeSet<(usize, usize)>,
+    applied_parents: BTreeMap<String, Type>,
+    // Share the definition itself across all ancestors that name the alias.
+    aliases: BTreeMap<usize, Arc<str>>,
+}
+
+impl SchemaNotes {
+    /// Start with empty records so a dependency already noted by the caller
+    /// is still captured. Nested schemas contribute to the enclosing one.
+    fn replace(piece: &mut Piece, previous: Self) -> Self {
+        Self {
+            uses: std::mem::replace(&mut piece.reach.uses, previous.uses),
+            types: std::mem::replace(&mut piece.types, previous.types),
+            applied_parents: std::mem::replace(
+                &mut piece.applied_parents,
+                previous.applied_parents,
+            ),
+            aliases: std::mem::replace(&mut piece.schema_aliases, previous.aliases),
+        }
+    }
+
+    /// Record the same dependencies on each piece that uses the schema.
+    fn replay(&self, piece: &mut Piece) {
+        piece.reach.uses.extend(self.uses.iter().cloned());
+        piece.types.extend(self.types.iter().copied());
+        piece.applied_parents.extend(self.applied_parents.clone());
+        piece.schema_aliases.extend(self.aliases.clone());
+    }
+}
+
 impl Emitter<'_> {
     /// hgraph's schema of a temporal value of `ty` ([`Family::schema`]);
     /// one no family writes is reported at `at`.
@@ -180,10 +226,49 @@ impl Emitter<'_> {
     /// or `None`, reported nowhere, where no family writes one: for a
     /// family that asks what the form of a part of its own is.
     pub(super) fn temporal_schema_of(&mut self, ty: &Type) -> Option<String> {
+        let is_struct = matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        );
+        if is_struct
+            && let Some((_, schema)) = self.struct_schemas.iter().find(|(known, _)| known == ty)
+        {
+            schema.notes.replay(&mut self.piece);
+            return schema.text.clone();
+        }
         if self.program.holds_type_value(ty).ok()? {
             return None;
         }
-        FAMILIES.iter().find_map(|family| family.schema(self, ty))
+        if !is_struct {
+            return FAMILIES.iter().find_map(|family| family.schema(self, ty));
+        }
+        let outer = SchemaNotes::replace(&mut self.piece, SchemaNotes::default());
+        let mut text = FAMILIES.iter().find_map(|family| family.schema(self, ty));
+        // TYPE-9: keep short names inline. Bound the size of a child that
+        // a nominal parent may repeat, even through many shared levels.
+        if let Some(schema) = &mut text
+            && schema.len() > 2048
+            && schema.starts_with("::hgraph::NominalTSB<")
+        {
+            // Children finish first, so their aliases have smaller indices.
+            let index = self.struct_schemas.len();
+            let namespace = names::module_namespace(&self.program.modules[self.module].path);
+            let definition = std::mem::replace(schema, format!("{namespace}::schema_{index}_"));
+            self.piece.schema_aliases.insert(index, definition.into());
+        }
+        let notes = SchemaNotes::replace(&mut self.piece, outer);
+        notes.replay(&mut self.piece);
+        self.struct_schemas.push((
+            ty.clone(),
+            StructSchema {
+                text: text.clone(),
+                notes,
+            },
+        ));
+        text
     }
 
     /// TIME-1: the runtime checks the read using the view's schema.

@@ -49,15 +49,15 @@ test lifted {
         n: [1, 2, 3, 4, 5]
     ) == ["default", _, _, "a", "a"]
     assert eval plain(
-        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: ["radius"]), _, delta<Round>(removed: ["name"])],
+        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: {"radius",}), _, delta<Round>(removed: {"name",})],
         n: [1, _, 3, _, 5]
     ) == ["a", _, _, "none", "none"]
     assert eval nullable(
-        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: ["radius"]), _, delta<Round>(removed: ["name"])],
+        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: {"radius",}), _, delta<Round>(removed: {"name",})],
         n: [1, _, 3, _, 5]
     ) == ["a", _, _, "none", "none"]
     assert eval defaulted(
-        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: ["radius"]), _, delta<Round>(removed: ["name"])],
+        round: [Round(name: "a", radius: 1.0), delta<Round>(removed: {"radius",}), _, delta<Round>(removed: {"name",})],
         n: [1, _, 3, _, 5]
     ) == ["a", _, _, "default", "default"]
 }

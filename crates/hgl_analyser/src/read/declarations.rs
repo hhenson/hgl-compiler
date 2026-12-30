@@ -267,6 +267,7 @@ impl DescriptorUse {
         match ty {
             // GEN-3d, TYPE-9, TYPE-16a: follow the operand.
             Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Atomic(inner)
             | Type::Delta(inner) => self.admits(inner),
@@ -331,6 +332,15 @@ impl Reader<'_> {
         self.reading_struct = false;
         self.value_function = false;
         self.read.clear();
+        let test = self.module.tests.iter().any(|test| test.owner == owner);
+        self.see_candidates(test);
+    }
+
+    /// Reads constants as what is `test` code of the module, or ordinary
+    /// code of it, sees the program's candidates (TST-1, UNIT-14).
+    fn see_candidates(&mut self, test: bool) {
+        let view = crate::TestCandidateScope::of(self.program, self.module, test);
+        self.constants.see(view);
     }
 
     pub(super) fn declaration(&mut self, declaration: &Declaration) -> Detail {
@@ -350,6 +360,7 @@ impl Reader<'_> {
             return Detail::Plain;
         };
         self.enter(self.module.files[declaration.file].file, owner);
+        self.see_candidates(declaration.test_only);
         let body = self.body();
         self.in_signature = true;
         self.reading_struct = declaration.kind == DeclarationKind::Struct;

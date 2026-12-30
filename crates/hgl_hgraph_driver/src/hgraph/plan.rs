@@ -7,7 +7,7 @@ use hgl_diagnostics::Category;
 use hgl_driver::cases::{Action, NativeTest, TestCase};
 use hgl_driver::report::Warnings;
 use hgl_hgraph::{Executable, Output, Test};
-use hgl_runner::{Case, CaseKind, Report};
+use hgl_runner::{Case, Report};
 use hgl_source::SourceMap;
 use serde::{Deserialize, Serialize};
 
@@ -99,39 +99,25 @@ impl Program {
         executables: &[Executable],
         sources: &SourceMap,
     ) -> TestCase {
-        let action = match case.kind {
-            CaseKind::Rejection => {
-                Action::Checked(CaseOutcome::from_runner(&case.outcome, sources))
-            }
-            CaseKind::Executable => match tests.get(&case.identity) {
-                Some(test) => match test.executable {
-                    Some(index) => Action::Run(NativeTest {
-                        module: executables[index].module.clone(),
-                        stem: executables[index].stem.clone(),
-                        timeout: test.limit(),
-                        statements: test
-                            .statements()
-                            .iter()
-                            .map(|(line, at)| (*line, place(sources, *at)))
-                            .collect(),
-                    }),
-                    None => Action::Checked(test.blocked.as_ref().map_or_else(
-                        || CaseOutcome::NotRun("the target gave it no outcome".into()),
-                        |diagnostic| CaseOutcome::blocked(diagnostic, sources),
-                    )),
-                },
-                None => Action::Checked(CaseOutcome::NotRun(
-                    "the target wrote no such test".to_string(),
+        TestCase::from_runner(case, sources, || {
+            let test = tests.get(&case.identity)?;
+            Some(match test.executable {
+                Some(index) => Action::Run(NativeTest {
+                    module: executables[index].module.clone(),
+                    stem: executables[index].stem.clone(),
+                    timeout: test.limit(),
+                    statements: test
+                        .statements()
+                        .iter()
+                        .map(|(line, at)| (*line, place(sources, *at)))
+                        .collect(),
+                }),
+                None => Action::Checked(test.blocked.as_ref().map_or_else(
+                    || CaseOutcome::NotRun("the target gave it no outcome".into()),
+                    |diagnostic| CaseOutcome::blocked(diagnostic, sources),
                 )),
-            },
-        };
-        TestCase {
-            identity: case.identity.clone(),
-            site: case.site.clone(),
-            kind: case.kind,
-            selection: case.selection,
-            action,
-        }
+            })
+        })
     }
 }
 
