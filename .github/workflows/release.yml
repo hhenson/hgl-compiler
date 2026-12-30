@@ -27,6 +27,7 @@ jobs:
       version: ${{ steps.find.outputs.version }}
       commit: ${{ steps.find.outputs.commit }}
       run-id: ${{ steps.find.outputs.run-id }}
+      build-commit: ${{ steps.find.outputs.build-commit }}
       artifact-id: ${{ steps.find.outputs.artifact-id }}
       linux-artifact-id: ${{ steps.find.outputs.linux-artifact-id }}
     steps:
@@ -523,6 +524,8 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_VERSION: ${{ needs.reuse-build.outputs.version }}
           RELEASE_COMMIT: ${{ needs.reuse-build.outputs.commit }}
+          REUSED_RUN: ${{ needs.reuse-build.outputs.run-id }}
+          BUILD_COMMIT: ${{ needs.reuse-build.outputs.build-commit }}
         run: |
           scripts/release-body.sh "$RELEASE_VERSION" > "$RUNNER_TEMP/release-body.md"
           cd "$RUNNER_TEMP/artifact"
@@ -535,10 +538,17 @@ jobs:
             echo "Tag $RELEASE_TAG no longer points to the verified commit" >&2
             exit 1
           fi
+          # Which commit built the archives (docs/releases.md). A reused run without one fails here.
+          if [[ -z $REUSED_RUN ]]; then BUILD_COMMIT=$RELEASE_COMMIT; fi
+          provenance=hgl-$RELEASE_VERSION-provenance.sha256
+          bash "$GITHUB_WORKSPACE/scripts/release-provenance.sh" "$RELEASE_COMMIT" "$BUILD_COMMIT" \
+            "$macos" "$linux" "$macos_debug" "$linux_debug" > "$provenance"
+          sha256sum -c "$provenance"
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG" \
             --notes-file "$RUNNER_TEMP/release-body.md" \
             "$macos" "$macos.sha256" "$linux" "$linux.sha256" \
-            "$macos_debug" "$macos_debug.sha256" "$linux_debug" "$linux_debug.sha256"
+            "$macos_debug" "$macos_debug.sha256" "$linux_debug" "$linux_debug.sha256" \
+            "$provenance"
 
   # The tap pull request for the release (docs/releases.md): the formulas
   # moved to the published archives. It is left open for the operator to
