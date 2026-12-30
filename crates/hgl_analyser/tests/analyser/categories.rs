@@ -1042,3 +1042,38 @@ fn wrong(x: i64) -> list<i64, 3> => [for i in {10, 20}: i + x]
         checked.report
     );
 }
+
+/// ERR-12, EXPR-6: a graph's test of a var does not refine the read
+/// after an operand rebinds it. Lowering needs the contextual read.
+#[test]
+fn a_rebound_connection_keeps_its_nullable_read() {
+    let checked = module(
+        r#"fn step(c: i64, a: i64?, b: i64?) -> tuple<bool, i64?> {
+    var x: i64? = a
+    let fine = x != null && ({
+        x = b
+        c > 0
+    }) && x > 3
+    return (fine, x)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let body = body(&checked, "step");
+    let x = body
+        .locals
+        .iter()
+        .position(|local| local.name == "x")
+        .unwrap();
+    let mut reads = 0;
+    walk_statements(&body.statements, &mut |expr| {
+        assert!(!matches!(expr.kind, ExprKind::Narrowed(id) if id == x));
+        if let ExprKind::NullRead { value, .. } = &expr.kind
+            && value.local_read() == Some(x)
+        {
+            assert!(value.is_connection());
+            reads += 1;
+        }
+    });
+    assert_eq!(reads, 1);
+}
