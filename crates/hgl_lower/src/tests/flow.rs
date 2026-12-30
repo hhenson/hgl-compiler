@@ -3,8 +3,8 @@
 //!
 //! A flow is written as its sources: `keys(quotes)` for what an adaptor
 //! reads of `quotes`, and `quotes()` for what a call of it gives. `?` marks
-//! one that is only possible, and `~` one that is a dependence through a
-//! call of a service and no step.
+//! one that is only possible, and `~` a timing dependence without a
+//! cycle step (SVC-23, SVC-40).
 
 use std::rc::Rc;
 
@@ -652,8 +652,8 @@ fn early(open: bool, n: i64) -> i64 {
     );
 }
 
-/// What a channel call in a child is given straight from outside is not
-/// read by the child, and what is made inside is.
+/// SVC-40 item 6: both arguments count for timing. Only the argument
+/// made inside the child is a rank dependency through it.
 #[test]
 fn a_send_from_outside_stands_beside_a_child_judged_whole() {
     let a = |sent: &str| {
@@ -668,7 +668,11 @@ fn a_send_from_outside_stands_beside_a_child_judged_whole() {
     };
     whole(
         &a("n"),
-        &["-> wire = keys(quotes)", "quotes = ", "ticks = ticks()"],
+        &[
+            "-> wire = keys(quotes)",
+            "quotes = ",
+            "ticks = keys(quotes)~ ticks()",
+        ],
     );
     whole(
         &a("both(n, 1)"),

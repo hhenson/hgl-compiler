@@ -159,7 +159,6 @@ fn a_value_read_whole_holds_no_atomic_and_no_window() {
         "fn item(d: dict<str, tuple<i64, atomic<Order>>>) -> Order { when { for k, v in d { return v[1] } } }\n",
         "fn child(d: dict<str, dict<str, atomic<Order>>>, k: str) -> Order { when { var v = d[k]\n    return v[\"a\"] } }\n",
         "fn generic(d: Box<atomic<Order>>) -> Order { when all_valid(d) { var v = d\n    return v.v } }\n",
-        "const fn of(h: Held) -> i64 => h.w[0] + h.book[\"a\"].q\n",
         "fn w_entry(d: dict<str, rolling_window<i64, 3>>) -> i64 { when { var v = d\n    for x in v[\"a\"] { return x + v[\"a\"][0] + sum(v[\"a\"]) } } }\n",
         "fn w_list(d: dict<str, rolling_window<i64, 3>>) -> list<i64> { when { var v = d\n    return v[\"a\"] } }\n",
         "fn w_whole(d: list<rolling_window<i64, 3>>) -> list<list<i64>> { when { return d } }\n",

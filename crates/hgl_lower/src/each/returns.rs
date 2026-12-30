@@ -16,6 +16,7 @@ use super::positions;
 use crate::graphs::{always_returns, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
+use crate::work::{Work, note_all};
 
 /// CTRL-5: put each enumerable pass in source order before the loop's tail.
 /// Selection lowering can then take everything following a return into the
@@ -328,6 +329,11 @@ impl Expansion<'_> {
             return false;
         };
         self.remaining = remaining;
+        // CTRL-15: a loop of no pass composes nothing.
+        if count == 0 {
+            self.loops.push(at);
+            return true;
+        }
         let mut declared = vec![item];
         walk_statement_nodes(body, &mut |node| match node {
             Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
@@ -342,6 +348,7 @@ impl Expansion<'_> {
         });
         let expanded = self.loops.len();
         self.loops.push(at);
+        note_all(Work::RemappedLocal, self.locals.len());
         let mut slots: Vec<_> = (0..self.locals.len()).collect();
         for value in values {
             for &id in &declared {

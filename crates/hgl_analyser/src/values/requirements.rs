@@ -64,7 +64,7 @@ use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use solving::{
-    strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
+    PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
 pub(super) use stated::{
     abstract_struct, declared_condition, matching_condition, matching_requirement,
@@ -1079,6 +1079,7 @@ impl<'a> Typer<'a> {
             &arguments,
             condition,
             &Told {
+                reads: None,
                 field: None,
                 stated: &[],
                 value_types: &[],
@@ -3979,9 +3980,26 @@ pub(super) struct GuardFacts {
 type QuantifiedCall<'a> =
     dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
 
+/// EXPR-6, GEN-10a: the solver can inspect a later operand or pack
+/// entry to settle the verdict even when an instance might skip it.
+fn after_unresolved(
+    scope: Option<&PackScope<'_>>,
+    unresolved: bool,
+    evaluate: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    let Some(reads) = scope.and_then(|scope| scope.reads).filter(|_| unresolved) else {
+        return evaluate();
+    };
+    let earlier = reads.conditional.replace(true);
+    let held = evaluate();
+    reads.conditional.set(earlier);
+    held
+}
+
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
 struct Told<'t> {
+    reads: Option<&'t PredicateReads>,
     /// GEN-10h: try a selected field against its universal predicate.
     field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller states too.
@@ -4256,6 +4274,7 @@ fn requires_holds(
         open_alternatives: place.open_alternatives,
     };
     let scope = PackScope {
+        reads: place.reads,
         file,
         pack: &pack,
         annotation: &keyed_type,
@@ -4610,6 +4629,7 @@ type ScopedConstant<'a> = dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantVa
 
 /// The known packs and written types of a declaration being specialized.
 struct PackScope<'a> {
+    reads: Option<&'a PredicateReads>,
     file: FileId,
     pack: &'a PackView<'a>,
     annotation: &'a KeyedType<'a>,
@@ -4748,6 +4768,18 @@ fn holds_subtree(
     {
         return Some(true);
     }
+    // GEN-10a: only this pass knows which side the bound entry
+    // selects. Record leaves so a skipped subtree contributes no read.
+    if let Some(scope) = scope
+        && let Some(reads) = scope.reads
+        && node.quantifier().is_none()
+        && !matches!(
+            node.predicate(),
+            Some(Predicate::And | Predicate::Or | Predicate::Not)
+        )
+    {
+        reads.record(node, keys);
+    }
     match node.predicate() {
         Some(Predicate::Not) => requirement_connective(Predicate::Not, |slot| {
             node.operand(slot)
@@ -4779,6 +4811,10 @@ fn holds_subtree(
             // is in either category, which a struct of either kind known
             // only as that answers where neither side alone is told.
             if let Some((left, categories)) = category_disjunction(node) {
+                // GEN-2d: the shortcut reads the shared operand once.
+                if let Some(reads) = scope.and_then(|scope| scope.reads) {
+                    reads.record(&left, keys);
+                }
                 return category_membership(&left, categories, of, scope, keys);
             }
             // Recovery can leave either side missing. The first written
@@ -4786,10 +4822,16 @@ fn holds_subtree(
             let mut sides = [Operand::Left, Operand::Right]
                 .into_iter()
                 .filter_map(|slot| node.operand(slot));
+            // EXPR-6: an unresolved first operand makes reads on the
+            // second conditional even if it settles the whole predicate.
+            let mut unresolved = false;
             requirement_connective(node.predicate()?, |_| {
-                sides
-                    .next()
-                    .map(|operand| holds_with_packs(&operand, of, scope, keys))
+                let operand = sides.next()?;
+                let held = after_unresolved(scope, unresolved, || {
+                    holds_with_packs(&operand, of, scope, keys)
+                });
+                unresolved = held.is_none();
+                Some(held)
             })
         }
         Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {

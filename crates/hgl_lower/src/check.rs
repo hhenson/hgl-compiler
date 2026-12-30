@@ -417,6 +417,10 @@ impl Checker {
         self.path.pop();
         if !whole {
             self.space("statement", &statement.steps, tail, scope);
+        } else if !tail.is_empty() {
+            // Such a step gives no temp, and what is taken after it is held to
+            // the same as after any other.
+            self.space("statement", &[], tail, scope);
         }
     }
 

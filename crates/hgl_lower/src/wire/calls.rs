@@ -1,6 +1,7 @@
 //! Resolve graph calls in lowering. Visit arguments in written order,
 //! then omitted parameters in declaration order (EXPR-2, UNIT-8).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
@@ -22,6 +23,7 @@ use crate::reasons;
 use crate::selection::bind_expression;
 use crate::services::ChannelInput;
 use crate::types::unwidened;
+use crate::work::{Work, note};
 
 /// EXPR-2: sequence even one argument that runs statements (EXPR-3).
 #[derive(Default)]
@@ -369,6 +371,7 @@ impl Builder<'_, '_> {
             }
             inputs[index] = Some(input);
         }
+        let defaults = held_defaults(held.defaults);
         for (index, parameter) in parameters.iter().enumerate() {
             // What a channel call leaves out it does not have: a `reset`
             // (SVC-47), or what is sent beside the child it stands in.
@@ -383,7 +386,7 @@ impl Builder<'_, '_> {
             }
             let declared = placed.original(index);
             let from = if parameter.constant
-                && let Some(slot) = held.defaults.iter().position(|&p| p == declared)
+                && let Some(&slot) = defaults.get(&declared)
             {
                 Ok(Operand::Input {
                     index: held.given.len() + slot,
@@ -569,6 +572,18 @@ impl Input {
                 .then(|| (parameter.ty.clone(), parameter.at)),
         }
     }
+}
+
+/// The place of each held default among `defaults`, by the declared parameter
+/// it is of.
+pub(super) fn held_defaults(defaults: &[usize]) -> HashMap<usize, usize> {
+    let slots = defaults.iter().enumerate();
+    slots
+        .map(|(slot, &parameter)| {
+            note(Work::DefaultSlot);
+            (parameter, slot)
+        })
+        .collect()
 }
 
 /// TYPE-10: whether a list of a fixed size is given to an unsized parameter.
