@@ -1070,7 +1070,7 @@ analyser: partial
 
 hgraph: partial
 
-- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). What holds it loses its own with its last valid part (END-7).
+- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::newly_given`, CTRL-2, #2049). What holds it loses its own with its last valid part (END-7).
 - A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
 - A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
 - Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
@@ -1589,7 +1589,7 @@ hgraph: partial
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
-- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole (EXPR-7, EXPR-9, EXPR-15, #2617). Left: one made outside a branch that reads the part (#2049).
+- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
 - Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3

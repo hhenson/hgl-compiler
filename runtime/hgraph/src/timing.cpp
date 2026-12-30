@@ -1,13 +1,18 @@
 // What an input lost in the present cycle (TIME-3, END-4): timing.h's
-// `lost_in_cycle`, by hgraph's record of the cycle's changes.
+// `lost_in_cycle` and endpoints.h's `newly_given`, by hgraph's record of the
+// cycle's changes.
 
 #include "list_growth.h"
 
+#include <hglrt/endpoints.h>
 #include <hglrt/timing.h>
 
 #include <hgraph/types/time_series/ts_data/dict_view.h>
 #include <hgraph/types/time_series/ts_data/indexed_view.h>
+#include <hgraph/types/time_series/ts_delta.h>
+#include <hgraph/types/time_series/ts_input/detail.h>
 #include <hgraph/types/time_series/ts_input/target_link.h>
+#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -105,6 +110,7 @@ void detail::ListGrowth::begin_cycle(hgraph::DateTime now) {
     if (time_ != now) {
         lists_.clear();
         positions_.clear();
+        vacant_.clear();
         time_ = now;
     }
 }
@@ -140,6 +146,111 @@ std::optional<bool> detail::ListGrowth::was_valid(const hgraph::TSDataView& list
     }
     const auto found = list_growth->lists_.find(list.data());
     return found == list_growth->lists_.end() ? std::nullopt : std::optional{found->second};
+}
+
+void detail::ListGrowth::record_vacant(const hgraph::TSDataView& part, hgraph::DateTime now) {
+    if (list_growth == nullptr || part.tracking().cleared_at(now)) {
+        return;
+    }
+    list_growth->begin_cycle(now);
+    list_growth->vacant_.insert(part.data());
+}
+
+bool detail::ListGrowth::was_vacant(const hgraph::TSDataView& part, hgraph::DateTime now) {
+    return list_growth != nullptr && list_growth->time_ == now && list_growth->vacant_.contains(part.data());
+}
+
+void detail::remember_vacant(const hgraph::TSOutputView& part) {
+    const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        ListGrowth::record_vacant(owner.data_view(), part.evaluation_time());
+    }
+}
+
+void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                                   Copied copied) {
+    const auto written = [copied](const hgraph::TSInputView& part) {
+        return part.valid() && (copied == Copied::All || part.modified());
+    };
+    switch (source.schema()->kind) {
+    case hgraph::TSTypeKind::TS:
+        if (!target.valid()) {
+            remember_vacant(target);
+        }
+        return;
+    case hgraph::TSTypeKind::TSB:
+    case hgraph::TSTypeKind::TSL: {
+        // A position the target has not yet is new to its readers too.
+        const auto count =
+            std::min(source.data_view().indexed_child_count(), target.data_view().indexed_child_count());
+        for (std::size_t index = 0; index < count; ++index) {
+            if (const auto part = source.indexed_child_at(index); written(part)) {
+                remember_vacant_parts(target.indexed_child_at(index), part, copied);
+            }
+        }
+        return;
+    }
+    case hgraph::TSTypeKind::TSD: {
+        const auto entries = target.as_dict();
+        const auto parts = source.as_dict();
+        const auto remember = [&](const auto& items) {
+            for (const auto& [key, part] : items) {
+                if (written(part) && entries.contains(key)) {
+                    remember_vacant_parts(entries.at(key), part, copied);
+                }
+            }
+        };
+        if (copied == Copied::All) {
+            remember(parts.items());
+        } else {
+            remember(parts.modified_items());
+        }
+        return;
+    }
+    default: return;
+    }
+}
+
+void detail::forward_change(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    remember_vacant_parts(target, source, Copied::Changed);
+    hgraph::forward_delta(target, source);
+}
+
+bool detail::newly_given(const hgraph::TSInputView& parent, std::size_t index) {
+    const auto now = parent.evaluation_time();
+    if (!parent.is_bindable()) {
+        // A child with a binding of its own. hgraph records a sample only of a
+        // source that has a value, and the child's `delta_is_sampled_rebind`
+        // takes a clear for one. The binding was never modified until its
+        // source first had a value.
+        const auto projection = hgraph::detail::input_child_projection(parent.data_view(), index);
+        const auto* link = hgraph::detail::target_link_storage(projection.target_link);
+        return link != nullptr &&
+               (link->tracking.last_modified_time == hgraph::MIN_DT || link->last_sample_time == now);
+    }
+    // One source for the whole: a child is sampled with it.
+    if (!parent.delta_is_sampled_rebind()) {
+        return false;
+    }
+    // The reader moved from a source that has the child too (CTRL-13.2). What
+    // counts is what the child held there before the cycle.
+    if (const auto before = parent.indexed_child_at(index).sampled_move().prior; before.valid()) {
+        return ListGrowth::was_vacant(before, now) ||
+               (!holds_value(before) && had_value(before, now, false) == false);
+    }
+    // CTRL-13: a selection also samples the source that a continuing reader
+    // has already, of which hgraph records no move, as it records none of a
+    // first source. A binding older than the cycle was told of the change that
+    // its source made in it. One made in the cycle came after that change.
+    for (auto at = parent.borrowed_ref();; at = at.parent_input()) {
+        const auto* link = hgraph::detail::target_link_storage(at.input_data_view());
+        if (link != nullptr && link->last_sample_time == now) {
+            return link->previous_target_output().bound() || !link->state()->producer_notified;
+        }
+        if (!at.has_parent_input() || !at.parent_input().is_bindable()) {
+            return true;
+        }
+    }
 }
 
 std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) {
