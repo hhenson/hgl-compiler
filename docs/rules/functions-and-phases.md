@@ -163,10 +163,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Supported scalar natives lift over active inputs, with at most one scalar
-  argument as configuration. Equal calls share a node (FN-3).
-- Lifted scalar HGL functions use the concrete function with the given settings and current input values. Equal calls share the first site.
-- Left: delayed admission, nonliteral defaults and collection inputs.
+- Scalar natives and concrete HGL functions lift over active inputs. Boolean
+  packs admit each connected operand. Equal calls share the first site (FN-3).
+- Omitted scalar defaults run in their declaration scope during composition.
+  A connected input uses its fallback only when missing and after all required
+  inputs are valid. Delayed admission and collection inputs remain unsupported.
 
 ## FN-7
 
@@ -579,7 +580,7 @@ analyser: partial
 - The instance resolves the key of a deferred `all_valid` guard before judging a read of an immediate child of the entry (GEN-7, TIME-1).
 - Reads an entry by the name of a constant range in each of its passes (CTRL-16, #1277). Keeps an entry read pending when its constant key needs a module constant the compiler has not evaluated (UNIT-13). C++ declines the pending read.
 - Resolves spreads of parameter packs when the enclosing callable is instantiated. Written arguments bind first, then named entries, then positional entries fill the remaining parameter slots in order.
-- Equal outside calls can reuse a completed forwarding walk. Each discovered instance still carries the path from its own outside call (GEN-7p). The unit tests in `values/forwarded_packs.rs` count repeated visits and check the reports at two equal failing calls.
+- Equal outside calls can reuse a completed forwarding walk. Each discovered instance still carries the path from its own outside call (GEN-7p). The unit tests in `values/forwarding_walk.rs` count repeated visits and check the reports at two equal failing calls.
 - A `const` parameter written among a forwarding call's arguments is followed into the instance with the call's entries, and is an input of the instance only where its body reads it at compile time (FN-1, FMT-3). A forwarding body that comes back on its own path with other entries takes the parameter as read there (GEN-13). What a function parameter is given goes to a plain parameter of its template and is no compile-time read (FN-17). A conditional input past the 64 KiB text budget ends the analyser's walk; lowering treats it as before.
 - Checks function, operator and static callback arguments with the ordinary call diagnostics (EXPR-2) and uses the names written by a callback template (FN-17).
 - A forwarded name that binds a generic value parameter or a selecting operator option reports `generic.argument_constant` at the runtime entry (GEN-6, GEN-8). Generic value names take priority over a callee's ordinary named pack.

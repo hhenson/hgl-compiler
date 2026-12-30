@@ -300,6 +300,13 @@ pub(crate) fn resolve(
     signature: &Signature,
     arguments: &[Argument],
 ) -> Result<(usize, &'static Native), Option<String>> {
+    // OPS-3. Only the concrete core outcome uses this enum equality.
+    if id.get().name == "eq_"
+        && id.get().parameters == ["T", "T"]
+        && matches!(arguments, [Argument::Type(ty)] if crate::graphs::scalar_type(ty) == Some(crate::graphs::CMP))
+    {
+        return Ok((boolean_equality_row() + 1, &BOOL_EQUAL));
+    }
     let mut bodies = candidates(id).peekable();
     if bodies.peek().is_none() {
         return Err(None);

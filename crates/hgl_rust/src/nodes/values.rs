@@ -33,13 +33,10 @@ const BYTES: &str = "::std::vec::Vec<u8>";
 impl Repr {
     pub(super) fn of(ty: &Type) -> Option<Self> {
         match ty {
-            Type::Named { name, .. } if name == "CmpResult" => {
-                Some(Self::Scalar("::hgl_value_rules::compare::CmpResult"))
-            }
             Type::Named {
                 kind: NamedKind::Enum,
                 ..
-            } => Some(Self::Scalar("usize")),
+            } => Some(Self::Scalar(scalar_type(ty).unwrap_or("usize"))),
             Type::List { element, .. } | Type::Set(element) => {
                 scalar_type(element).map(Self::Elements)
             }
@@ -289,8 +286,7 @@ impl Writer<'_> {
                     && self.lowered.program.modules[*module].declarations[*declaration].name
                         == "CmpResult" =>
             {
-                let member = ["Less", "Equivalent", "Greater", "Unordered"][*index];
-                format!("::hgl_value_rules::compare::CmpResult::{member}")
+                crate::graphs::comparison_member(*index)
             }
             K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
             K::Literal(Constant::Named(module, declaration)) => {
@@ -428,6 +424,23 @@ impl Writer<'_> {
         self.operation(call, signature, native, at, depth)
     }
 
+    /// UNIT-7. A default has its own local IDs and can call other functions.
+    fn argument(
+        &mut self,
+        argument: &hgl_lower::code::Argument,
+        repr: Repr,
+        depth: usize,
+    ) -> String {
+        if let Source::Default(scope) = &argument.source {
+            let locals = scope.locals();
+            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
+            self.piece.expression(nested.finish())
+        } else {
+            self.fitted(&argument.value, Some(repr), depth)
+        }
+    }
+
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.
     fn invoke(&mut self, call: &Call, id: (usize, usize), depth: usize) -> String {
         use hgl_lower::code::Instance;
@@ -457,11 +470,6 @@ impl Writer<'_> {
         }
         let mut before = String::new();
         for (index, argument) in evaluation(call) {
-            if matches!(argument.source, Source::Default(_))
-                && !matches!(argument.value.kind, ValueKind::Literal(_))
-            {
-                return self.missing(call.site, "a nonliteral default in a value call");
-            }
             let Some(ty) = function
                 .locals
                 .get(argument.parameter)
@@ -469,7 +477,7 @@ impl Writer<'_> {
             else {
                 return self.missing(call.site, "a non-scalar function argument");
             };
-            let mut operand = self.fitted(&argument.value, Some(ty), depth);
+            let mut operand = self.argument(argument, ty, depth);
             if matches!(ty, Repr::Scalar("f64")) && scalar_type(&argument.value.ty) == Some("i64") {
                 operand = format!("({operand} as f64)");
             }
@@ -498,6 +506,14 @@ impl Writer<'_> {
         at: Location,
         depth: usize,
     ) -> String {
+        if matches!(native.name, "all_" | "any_") {
+            self.piece.rules = true;
+            let args = evaluation(call)
+                .map(|(_, arg)| self.argument(arg, Repr::Scalar("bool"), depth))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("{{ let values = &[{args}]; {} }}", native.rust);
+        }
         let hold = call.hold(false) != Hold::No || call.arguments.iter().any(|a| a.last);
         let tolerance = native.name == "eq_"
             && call.arguments.iter().any(|a| {
@@ -532,14 +548,7 @@ impl Writer<'_> {
             if rust_ty == "usize" {
                 return self.missing(at, "an enum argument without a native representation");
             }
-            // A default belongs to another scope. Only scalar literals can
-            // be emitted here without borrowing that scope's bindings.
-            if matches!(argument.source, Source::Default(_))
-                && !matches!(value.kind, ValueKind::Literal(Constant::Written(_)))
-            {
-                return self.missing(at, format_args!("the default for `{}`", parameter.name));
-            }
-            let mut operand = self.fitted(value, Some(repr), depth);
+            let mut operand = self.argument(argument, repr, depth);
             if rust_ty == "f64" && scalar_type(&value.ty) == Some("i64") {
                 operand = format!("({operand} as f64)");
             }

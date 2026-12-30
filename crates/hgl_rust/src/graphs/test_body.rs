@@ -96,23 +96,18 @@ impl Writer<'_> {
             }
             TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
             TestStatement::Assert { holds } => {
-                let value = crate::nodes::assertion(
+                let value = crate::nodes::expression(
                     self.lowered,
                     self.names,
                     self.module,
                     &plan.locals,
                     holds,
                 );
-                self.piece.engine.extend(value.engine);
-                self.piece.rules |= value.rules;
-                self.piece.fails |= value.fails;
-                self.piece.reach.uses.extend(value.reach.uses);
-                self.piece.reach.broken = value.reach.broken;
+                let value = self.piece.expression(value);
                 let pad = indent(depth);
                 let _ = writeln!(
                     self.piece.text,
-                    "{pad}test.check({statement}, || Ok({}))?;",
-                    value.text
+                    "{pad}test.check({statement}, || Ok({value}))?;"
                 );
                 return;
             }
@@ -251,8 +246,17 @@ impl Writer<'_> {
                 let _ = writeln!(wired, "{}let {name} = {replay};", indent(depth));
                 name
             }
-            // It is held to fail in its turn. What is written here cannot fail, so
-            // it stands where it is used.
+            // EXPR-2. Evaluate computed defaults before borrowing wiring for the call.
+            Given::Held { value, ty, .. }
+                if matches!(value, hgl_lower::wire::Operand::Default { .. })
+                    && value.simple().is_none() =>
+            {
+                let name = names::input(self.inputs.len());
+                let ty = self.scalar(ty, at);
+                let from = self.operand(value, at);
+                let _ = writeln!(wired, "{}let {name}: {ty} = {from};", indent(depth));
+                name
+            }
             Given::Held { value, .. } => self.operand(value, at),
             _ => {
                 self.decline(at, "an unrecognized `eval` argument form");
@@ -293,6 +297,11 @@ impl Writer<'_> {
                 self.decline(published.at, "a delta in a trace");
             }
             let value = match simple::literal(published) {
+                None if let Some(index) =
+                    simple::comparison_member(self.lowered.program, published) =>
+                {
+                    super::comparison_member(index)
+                }
                 Some(value) => self.value(Some(value), published.at),
                 None => {
                     let Some(text) =

@@ -95,6 +95,19 @@ recorded!(
     Duration
 );
 
+// OPS-3, TST-4. The record uses the qualified member spelling.
+impl Recorded for hgl_value_rules::compare::CmpResult {
+    fn text(&self) -> String {
+        match self {
+            Self::Less => "CmpResult.less",
+            Self::Equivalent => "CmpResult.equivalent",
+            Self::Greater => "CmpResult.greater",
+            Self::Unordered => "CmpResult.unordered",
+        }
+        .to_owned()
+    }
+}
+
 impl Recorded for () {
     fn text(&self) -> String {
         "()".to_owned()

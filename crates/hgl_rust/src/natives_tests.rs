@@ -339,13 +339,18 @@ fn swapped(x: i64, y: f64) -> i64 {
 
 /// FN-6, FN-19: the three inputs expand a single pack parameter.
 #[test]
-fn a_lifted_pack_is_declined_before_wiring_its_entries() {
-    let (_, said) = module(
+fn a_lifted_pack_admits_each_entry_before_reduction() {
+    let (text, said) = module(
         "module m
 fn chain(a: bool, b: bool, c: bool) -> bool => all_(a, b, c)
 ",
     );
-    assert_eq!(said, ["2: the lifted call of `all_`"]);
+    assert!(said.is_empty(), "{said:?}");
+    assert!(
+        text.contains("hgl_value_rules::compare::all(values)"),
+        "{text}"
+    );
+    assert!(text.contains("let values = &[p0, p1, p2]"), "{text}");
 }
 
 /// EXPR-2, ERR-9: both connections can hold back the call (FN-11).
@@ -422,41 +427,23 @@ fn a_crate_with_nodes_names_what_it_uses() {
 }
 
 /// NUM-3, NUM-9, NUM-12: a checked body is found but its result type is declined.
-/// Unwritten candidates are declined by name, including with an explicit policy.
+/// Plain numeric results support each explicit zero policy.
 #[test]
 fn unsupported_calls_name_the_missing_type_or_candidate() {
     let declined = [
         ("x //{zero: .error} y", "the type `result<i64, error>`"),
         ("x %{zero: .error} y", "the type `result<i64, error>`"),
         ("x /{zero: .error} y", "the type `result<f64, error>`"),
-        (
-            "x /{zero: .fail} y",
-            "the lifted call of `div_` with `zero: .fail`",
-        ),
-        (
-            "x /{zero: .nan} y",
-            "the lifted call of `div_` with `zero: .nan`",
-        ),
-        (
-            "a /{zero: Zero} b",
-            "the lifted call of `div_` with `zero: .nan`",
-        ),
-        (
-            "a //{zero: .nan} b",
-            "the lifted call of `floordiv_` with `zero: .nan`",
-        ),
-        (
-            "a //{zero: .fail} y",
-            "the lifted call of `floordiv_` with `zero: .fail`",
-        ),
-        (
-            "x %{zero: .nan} b",
-            "the lifted call of `mod_` with `zero: .nan`",
-        ),
-        (
-            "a %{zero: .fail} b",
-            "the lifted call of `mod_` with `zero: .fail`",
-        ),
+    ];
+    let supported = [
+        "x /{zero: .fail} y",
+        "x /{zero: .nan} y",
+        "a /{zero: Zero} b",
+        "a //{zero: .nan} b",
+        "a //{zero: .fail} y",
+        "x %{zero: .nan} b",
+        "a %{zero: .fail} b",
+        "(x //{zero: .fail} y) + (a /{zero: .ieee} b)",
     ];
     let mut source = String::from("module m\nconst Zero: ZeroPolicy = .nan\n");
     let mut add = |index: usize, call: &str| {
@@ -467,17 +454,19 @@ fn unsupported_calls_name_the_missing_type_or_candidate() {
     for (index, (call, _)) in declined.iter().enumerate() {
         add(index, &format!("{call}\n   "));
     }
-    // The default policy may be written.
-    add(
-        declined.len(),
-        "(x //{zero: .fail} y) + (a /{zero: .ieee} b)\n   ",
-    );
+    for (index, call) in supported.iter().enumerate() {
+        add(declined.len() + index, &format!("{call}\n   "));
+    }
     let (text, said) = module(&source);
     // The first is that of the constant. Each function takes two lines.
     let expected = declined.iter().enumerate();
     let expected = expected.map(|(index, (_, what))| format!("{}: {what}", 3 + 2 * index));
     assert_eq!(said[1..], expected.collect::<Vec<_>>());
-    assert_eq!(text.matches("\nfn f").count(), 2, "{text}");
+    assert_eq!(
+        text.matches("\nfn f").count(),
+        supported.len() + 1,
+        "{text}"
+    );
     assert!(
         text.contains(&format!("\nfn f{}(", declined.len())),
         "{text}"

@@ -11,7 +11,8 @@
 //!
 //! It prints the steps that lowering gives, in their order, and decides
 //! nothing. It reads no expression and no callee of the typed tree: a value is
-//! supplied by lowering as a [`Simple`] or a decoded literal. The first form that is not written is kept
+//! supplied by lowering as a [`Simple`], a decoded literal or a lowered default.
+//! The first form that is not written is kept
 //! in [`Reach::broken`], and the text of such a piece is not used.
 //!
 //! Every call is written with a path, `crate::f` or `::other_crate::f`, so a
@@ -61,6 +62,18 @@ pub(crate) struct Piece {
 }
 
 impl Piece {
+    /// Include a lowered expression, keeping the earliest refusal.
+    pub(crate) fn expression(&mut self, value: Piece) -> String {
+        self.engine.extend(value.engine);
+        self.rules |= value.rules;
+        self.fails |= value.fails;
+        self.reach.uses.extend(value.reach.uses);
+        if self.reach.broken.is_none() {
+            self.reach.broken = value.reach.broken;
+        }
+        value.text
+    }
+
     /// A piece that is not written at all: `what`, at `at`.
     pub(crate) fn left_out(at: Location, what: impl Display) -> Self {
         let reach = Reach {
@@ -96,8 +109,22 @@ pub(crate) fn refusal(reason: &Reason, detail: Option<&str>) -> String {
 pub(crate) const STR: &str = "::hgl_engine::types::Str";
 
 /// A scalar represented directly by the engine.
+pub(crate) const CMP: &str = "::hgl_value_rules::compare::CmpResult";
+
+/// OPS-3. Member order in core's declaration.
+pub(crate) fn comparison_member(index: usize) -> String {
+    let member = ["Less", "Equivalent", "Greater", "Unordered"][index];
+    format!("{CMP}::{member}")
+}
+
+/// Scalar representations shared by graph and ordinary code.
 pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
     match ty {
+        Type::Named {
+            name,
+            kind: hgl_analyser::NamedKind::Enum,
+            ..
+        } if name == "CmpResult" => Some(CMP),
         Type::Scalar(Scalar::I64) => Some("i64"),
         Type::Scalar(Scalar::F64) => Some("f64"),
         Type::Scalar(Scalar::Bool) => Some("bool"),
@@ -387,9 +414,15 @@ impl<'a> Writer<'a> {
         if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
         }
+        let mut before = String::new();
         let mut arguments = vec![String::new(); call.inputs.len()];
         for (slot, input) in call.evaluation_order() {
             arguments[slot] = match &input.from {
+                Ok(from @ Operand::Default { .. }) if from.simple().is_none() => {
+                    let value = self.operand(from, at);
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 Ok(from) => self.operand(from, at),
                 Err(unwritten) => {
                     self.refuse(unwritten);
@@ -409,7 +442,12 @@ impl<'a> Writer<'a> {
             format!("::{}", self.names.crates[module])
         };
         arguments.insert(0, "wiring".to_string());
-        format!("{path}::{function}({})", arguments.join(", "))
+        let invoke = format!("{path}::{function}({})", arguments.join(", "));
+        if before.is_empty() {
+            invoke
+        } else {
+            format!("{{ {before}{invoke} }}")
+        }
     }
 
     /// FN-6. Native candidates and HGL functions share the same admission rules.
@@ -424,8 +462,9 @@ impl<'a> Writer<'a> {
         let name = &declared.name;
         if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
             let selected = self.lowered.operations.get(module, declaration);
-            if selected.is_some_and(|id| id.get().form == OperationForm::Candidate)
-                || natives::boolean_equality(program, module, declaration, call.callee.generics())
+            if selected.is_some_and(|id| {
+                id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
+            }) || natives::boolean_equality(program, module, declaration, call.callee.generics())
             {
                 return self.native(name, signature, selected, lifted, at);
             }
@@ -459,6 +498,9 @@ impl<'a> Writer<'a> {
                 }
             },
         };
+        if matches!(name, "all_" | "any_") {
+            return self.boolean_pack(lifted, native, row);
+        }
         // NUM-11. The exact fast path can drop two literal zeros. Otherwise
         // preserve both settings and let the operation validate their values.
         if name == "eq_"
@@ -503,8 +545,10 @@ impl<'a> Writer<'a> {
                 continue;
             }
             let from = self.operand(from, at);
-            let ty = if operation.is_none() {
-                "bool"
+            let ty = if matches!(name, "compare_" | "eq_")
+                && let [hgl_analyser::Argument::Type(ty)] = call.callee.generics()
+            {
+                self.scalar(ty, at)
             } else {
                 self.scalar(&parameter.ty, at)
             };
@@ -577,6 +621,17 @@ impl<'a> Writer<'a> {
         node.wired(&ty, row)
     }
 
+    /// FN-11. Evaluate a fallback in the run method, only on a missing input.
+    fn fallback(&mut self, operand: &Operand, at: Location) -> String {
+        if let Some((locals, value)) = operand.lowered_default(self.lowered) {
+            let piece =
+                crate::nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+            self.piece.expression(piece)
+        } else {
+            self.operand(operand, at)
+        }
+    }
+
     /// A connection by its name, or an ordinary value. `at` is the step's.
     fn operand(&mut self, operand: &Operand, at: Location) -> String {
         match operand {
@@ -586,12 +641,31 @@ impl<'a> Writer<'a> {
             }
             Operand::Local { local, .. } => self.locals[*local].clone(),
             Operand::Temp { name, .. } => names::temporary(name.0),
+            Operand::Value { value, .. }
+                if let Some(index) =
+                    hgl_lower::simple::comparison_member(self.lowered.program, &value.value) =>
+            {
+                comparison_member(index)
+            }
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
                 .and_then(scalar_literal)
                 .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
-            Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
-                .and_then(scalar_literal)
-                .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
+            Operand::Default { value, .. } => {
+                if let Some(literal) = operand.simple() {
+                    return self.value(Some(literal), value.value.at);
+                }
+                if let Some(literal) =
+                    hgl_lower::simple::scalar_literal(&value.value).and_then(scalar_literal)
+                {
+                    return literal;
+                }
+                // UNIT-7, ERR-17. A construction fault prevents the plan from
+                // running. Wiring retains the first fault and finishes the graph.
+                let expression = self.fallback(operand, at);
+                format!(
+                    "(|| -> ::std::result::Result<_, ::hgl_engine::Fault> {{ Ok({expression}) }})().unwrap_or_else(|fault| {{ wiring.fail(fault); ::std::default::Default::default() }})"
+                )
+            }
             Operand::Input { index, .. } if *index < self.inputs.len() => {
                 self.inputs[*index].clone()
             }

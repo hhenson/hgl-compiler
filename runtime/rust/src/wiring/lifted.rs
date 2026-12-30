@@ -57,6 +57,12 @@ impl Scalar for bool {
     }
 }
 
+impl Scalar for hgl_value_rules::compare::CmpResult {
+    fn bits(&self) -> u64 {
+        self.number().cast_unsigned()
+    }
+}
+
 impl Scalar for i64 {
     fn bits(&self) -> u64 {
         *self as u64
@@ -111,21 +117,7 @@ impl Wiring {
             settings,
         );
         let kind = TypeId::of::<(Calls<K, I>, P::In, P::Out)>();
-        let calls = self
-            .written
-            .entry(kind)
-            .or_insert_with(|| Box::new(Calls::<K, I>::new()));
-        if let Some(&index) = calls.downcast_ref::<Calls<K, I>>().unwrap().get(&key) {
-            return self.wire(index);
-        }
-        let wire = self.node::<P>(consts, inputs);
-        self.written
-            .get_mut(&kind)
-            .unwrap()
-            .downcast_mut::<Calls<K, I>>()
-            .unwrap()
-            .insert(key, wire.node.index);
-        wire
+        self.shared_call::<P, _>(kind, key, consts, inputs)
     }
 
     /// Wires a generated scalar node, sharing equal calls (FN-3). The
@@ -141,12 +133,23 @@ impl Wiring {
     ) -> Wire<P::Out> {
         let key = (endpoints.map(|node| node.of(self.layout.id())), settings);
         let kind = TypeId::of::<(P, [u32; I], [u64; C])>();
-        let calls = self.written.entry(kind).or_insert_with(|| {
-            // Each declaration uses a fixed-size key, kept inline in its map.
-            Box::new(HashMap::<([u32; I], [u64; C]), u32>::new())
-        });
+        self.shared_call::<P, _>(kind, key, consts, inputs)
+    }
+
+    /// FN-3. Reuse the first node, including the site reported by a fault.
+    fn shared_call<P: Piece, K: Eq + std::hash::Hash + 'static>(
+        &mut self,
+        kind: TypeId,
+        key: K,
+        consts: P::Consts,
+        inputs: <P::In as Inputs>::Wires,
+    ) -> Wire<P::Out> {
+        let calls = self
+            .written
+            .entry(kind)
+            .or_insert_with(|| Box::new(HashMap::<K, u32>::new()));
         let calls = calls
-            .downcast_mut::<HashMap<([u32; I], [u64; C]), u32>>()
+            .downcast_ref::<HashMap<K, u32>>()
             .expect("a call table for this piece and binding shape");
         if let Some(&index) = calls.get(&key) {
             return self.wire(index);
@@ -155,7 +158,7 @@ impl Wiring {
         self.written
             .get_mut(&kind)
             .unwrap()
-            .downcast_mut::<HashMap<([u32; I], [u64; C]), u32>>()
+            .downcast_mut::<HashMap<K, u32>>()
             .unwrap()
             .insert(key, wire.node.index);
         wire

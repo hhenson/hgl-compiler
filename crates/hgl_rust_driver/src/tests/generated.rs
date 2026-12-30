@@ -539,3 +539,71 @@ fn scalar_value_functions_and_assertions() {
     );
     assert_eq!(record, expected);
 }
+
+/// UNIT-7, UNIT-8, FN-6, FN-11, OPS-3, OPS-5, NUM-12, ERR-17.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn scalar_defaults_packs_comparisons_and_policies() {
+    let source = r#"module m
+const fn choose<T>(fallback: T = 1) -> T => fallback
+const fn helper<T>() -> T => choose<T>()
+const fn with_default<T>(fallback: T = helper<T>()) -> T => fallback
+const fn offset(value: i64, step: i64 = 1 + 1) -> i64 => value + step
+fn shifted(value: i64) -> i64 => offset(value)
+fn three(a: bool, b: bool, c: bool) -> bool => a && b && c
+fn either(a: bool, b: bool) -> bool => any_(a, false, b)
+fn order(a: i64, b: i64) -> CmpResult => a <=> b
+const fn below(outcome: CmpResult) -> bool => outcome == CmpResult.less
+fn less(a: i64, b: i64) -> bool => below(a <=> b)
+fn quotient(x: i64, y: i64) -> f64 => x /{zero: .fail} y
+const fn checked(x: i64, y: i64 = 0) -> f64 => x /{zero: .fail} y
+const fn bad(n: i64 = 1 // 0) -> i64 => n
+const fn guarded(value: i64, step: i64 = bad()) -> i64 => value + step
+
+test defaults {
+    assert with_default<i64>() == 1
+    assert eval offset(value: [1]) == [3]
+    assert eval shifted([1]) == [3]
+    assert eval offset([1, 2], [_, 5]) == [3, 7]
+    assert raises("numeric.division_by_zero") { assert bad() == 0 }
+    assert eval guarded([1], [5]) == [6]
+    assert raises("numeric.division_by_zero") { eval guarded([1, 2], [_, 5]) }
+    assert raises("numeric.division_by_zero") { eval guarded(value: [1]) }
+}
+test operands {
+    assert eval three([false, _, true], [true, _, _], [_, true, _]) == [_, false, true]
+    assert eval either([true, false], [false, _]) == [true, false]
+    assert eval order([1, _, 3], [2, 1, _]) == [CmpResult.less, CmpResult.equivalent, CmpResult.greater]
+    assert eval less([1, 3], [2, _]) == [true, false]
+}
+test policies {
+    assert (1.0 /{zero: .nan} 0.0 <=> 0.0) == CmpResult.unordered
+    assert raises("numeric.division_by_zero") { assert checked(1) == 0.0 }
+    assert raises("numeric.division_by_zero") { eval quotient([3], [0]) }
+    assert eval quotient([3], [2]) == [1.5]
+}
+test uncaught_default { eval guarded(value: [1]) }
+test uncaught_policy { eval quotient([3], [0]) }
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, text) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), 5);
+    for outcome in &outcomes[..3] {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    for (outcome, line) in outcomes[3..].iter().zip([14, 12]) {
+        assert!(
+            said(outcome).contains(&format!("m.hgl:{line}: numeric.division_by_zero")),
+            "{outcome:?}"
+        );
+    }
+    assert!(
+        text.contains(
+            "cell 0 CmpResult.less\ncell 1 CmpResult.equivalent\ncell 2 CmpResult.greater\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("broke numeric.division_by_zero"), "{text}");
+}

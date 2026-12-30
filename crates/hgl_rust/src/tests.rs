@@ -943,17 +943,21 @@ fn close(x: f64, y: f64) -> bool {
     assert!(said.is_empty(), "{said:?}");
 }
 
-/// FN-8, NATIVE-7. An unsupported pack can expand past the declaration's slots.
+/// FN-8, OPS-5. Pass all expanded operands to the Boolean reduction.
 #[test]
-fn written_nodes_decline_unsupported_native_packs() {
-    let (_, said) = module(
+fn written_nodes_reduce_boolean_packs() {
+    let (text, said) = module(
         "module m
 fn both(a: bool, b: bool, c: bool) -> bool {
     when { return all_(a, b, c) }
 }
 ",
     );
-    assert_eq!(said, ["3: the operation `all_`"]);
+    assert!(said.is_empty(), "{said:?}");
+    assert!(
+        text.contains("hgl_value_rules::compare::all(values)"),
+        "{text}"
+    );
 }
 
 /// UNIT-11, GEN-2 and FN-3. Until core supplies null_sink, give the prelude a
@@ -1082,4 +1086,21 @@ fn scalar_functions_and_tests_are_reachable() {
     ] {
         assert!(desk.contains(part), "{part}\n{desk}");
     }
+}
+
+/// EXPR-2, ERR-9. Two unsupported settings are visited in written order.
+#[test]
+fn lifted_settings_report_the_first_written_expression() {
+    let (_, said) = module(
+        "module m
+const fn adjusted(x: i64, left: i64, right: i64) -> i64 => x + left - right
+fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
+    right: n + 1,
+    left: n + 2)
+",
+    );
+    assert_eq!(
+        said,
+        ["4: an ordinary value that is no literal and no local"]
+    );
 }

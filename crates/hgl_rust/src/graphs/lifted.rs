@@ -11,6 +11,7 @@ struct Ports {
     wires: String,
     endpoints: String,
     guards: Vec<String>,
+    bindings: String,
     fields: String,
     settings: String,
     keys: String,
@@ -52,6 +53,28 @@ impl Writer<'_> {
         );
         let args = ports.arguments.join(", ");
         self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
+    }
+
+    /// OPS-5. Each expanded operand participates in admission before reduction.
+    pub(super) fn boolean_pack(
+        &mut self,
+        lifted: &Lifted,
+        native: &natives::Native,
+        row: usize,
+    ) -> String {
+        let boolean = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool);
+        let types = vec![&boolean; lifted.call.inputs.len()];
+        let Some(ports) = self.ports(lifted, native.name, &types) else {
+            return String::new();
+        };
+        let key = format!("boolean:{row}:{}", ports.shape);
+        let body = format!(
+            "{{ let values = &[{}]; {} }}",
+            ports.arguments.join(", "),
+            native.rust
+        );
+        self.piece.rules = true;
+        self.adapt(ports, native.name, &key, lifted.at, Some("bool"), &body)
     }
 
     /// NUM-4, NUM-11. Use the same checked comparison as an ordinary call.
@@ -96,7 +119,10 @@ impl Writer<'_> {
             return None;
         }
         let mut ports = Ports::default();
-        for (slot, input) in call.inputs.iter().enumerate() {
+        // EXPR-2, ERR-9. Diagnose and evaluate in written order, but bind
+        // the wires, settings and arguments in the signature's order.
+        let mut ordered = Vec::new();
+        for (slot, input) in call.evaluation_order() {
             let from = match &input.from {
                 Ok(from) => self.operand(from, at),
                 Err(error) => {
@@ -105,8 +131,11 @@ impl Writer<'_> {
                 }
             };
             let ty = self.scalar(types[slot], at);
-            let port = format!("p{slot}");
-            if let Some(Some(admit)) = input.written.and_then(|i| lifted.admits.get(i)) {
+            let admission = input
+                .written
+                .and_then(|i| lifted.admits.get(i))
+                .and_then(Option::as_ref);
+            let wire = if let Some(admit) = admission {
                 let wire_ty = self.scalar(&admit.input, at);
                 if admit.holds_back
                     || admit.entries.is_some()
@@ -116,6 +145,20 @@ impl Writer<'_> {
                     self.decline(at, format!("the reader of `{name}`"));
                     return None;
                 }
+                let fallback = admit
+                    .fallback
+                    .as_ref()
+                    .map(|operand| self.fallback(operand, at));
+                Some((wire_ty, fallback))
+            } else {
+                None
+            };
+            ordered.push((slot, input, from, ty, wire));
+        }
+        ordered.sort_by_key(|entry| entry.0);
+        for (slot, input, from, ty, wire) in ordered {
+            let port = format!("p{slot}");
+            if let Some((wire_ty, fallback)) = wire {
                 let _ = write!(ports.types, "{wire_ty}, ");
                 let _ = write!(ports.views, "In<'_, {wire_ty}>, ");
                 let _ = write!(ports.names, "{port}, ");
@@ -126,11 +169,15 @@ impl Writer<'_> {
                 if wire_ty != ty {
                     value.push_str(".map(|v| v as f64)");
                 }
-                if let Some(fallback) = &admit.fallback {
-                    let default = self.operand(fallback, at);
-                    let _ = write!(value, ".or_else(|| Some({default}))");
+                if let Some(default) = fallback {
+                    // FN-11. Check every required input before evaluating a fallback.
+                    let _ = writeln!(
+                        ports.bindings,
+                        "let {port} = match {value} {{ Some(value) => value, None => {default} }};"
+                    );
+                } else {
+                    ports.guards.push(format!("let Some({port}) = {value}"));
                 }
-                ports.guards.push(format!("let Some({port}) = {value}"));
                 ports.arguments.push(port);
             } else {
                 ports.shape.push('c');
@@ -158,7 +205,7 @@ impl Writer<'_> {
             self.decline(at, "a lifted function with more than twelve settings");
             return None;
         }
-        if ports.guards.is_empty() || ports.guards.len() > 12 {
+        if !(1..=12).contains(&ports.shape.matches('w').count()) {
             self.decline(at, "a lifted function outside the supported input count");
             return None;
         }
@@ -192,12 +239,17 @@ impl Writer<'_> {
             wires,
             endpoints,
             guards,
+            bindings,
             fields,
             settings,
             keys,
             ..
         } = ports;
-        let valid = guards.join(" && ");
+        let valid = if guards.is_empty() {
+            "true".to_owned()
+        } else {
+            guards.join(" && ")
+        };
         let _ = writeln!(self.nodes, "    stored! {{ struct Value{n} {{}} }}
     stored! {{ struct Settings{n} {{ {fields} }} }}
     impl Piece for Value{n} {{
@@ -209,7 +261,7 @@ impl Writer<'_> {
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
         fn run(&mut self, settings: &Self::Consts, ({names}): ({views}), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
             if {valid} {{
-                out.write({body});
+                {bindings}out.write({body});
             }}
             Ok(())
         }}

@@ -184,6 +184,13 @@ pub struct Scoped {
     pub of: Expanding,
 }
 
+impl Scoped {
+    /// UNIT-7. Bindings of this default, indexed independently of the caller.
+    pub fn locals(&self) -> Vec<crate::nodes::Local> {
+        super::locals(&self.body)
+    }
+}
+
 /// The module, the declaration and the parameter or field of a default.
 pub type Expanding = (usize, usize, usize);
 

@@ -206,3 +206,42 @@ pub fn scalar_literal(expr: &Expr) -> Option<&Value> {
         _ => None,
     }
 }
+
+/// OPS-3. The member index of a core comparison outcome in an operand or trace.
+pub fn comparison_member(program: &Program, expr: &Expr) -> Option<usize> {
+    let ExprKind::EnumMember {
+        module,
+        declaration,
+        member,
+    } = &expr.kind
+    else {
+        return None;
+    };
+    (Some(*module) == program.core()
+        && program.modules[*module].declarations[*declaration].name == "CmpResult")
+        .then_some(*member)
+}
+
+impl Operand {
+    /// UNIT-7. Lower a specialized default in its isolated declaration scope.
+    pub fn lowered_default(
+        &self,
+        lowered: &crate::Lowered,
+    ) -> Option<(Vec<crate::nodes::Local>, crate::code::Value)> {
+        let Operand::Default { value, .. } = self else {
+            return None;
+        };
+        let body = value.as_ref().clone().into_body();
+        let copies = crate::copies::Copies::of(lowered.program, &body);
+        let pending = crate::code::Pending::default();
+        let values = crate::code::Values::settled(
+            lowered.program,
+            &body,
+            &lowered.instances,
+            &lowered.operations,
+            &copies,
+            &pending,
+        );
+        Some((crate::code::locals(&body), values.value(&value.value)))
+    }
+}

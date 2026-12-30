@@ -412,22 +412,26 @@ fn written_test(
 /// which the crate has that function, and in full in another part (UNIT-1).
 pub(crate) fn place(lowered: &Lowered, module: usize, at: Location) -> String {
     let line = lowered.program.line_of(at).unwrap_or_default();
-    let mut files = lowered.program.modules[module].files.iter();
-    let file = files.position(|file| file.file == at.file).unwrap_or(0);
-    if file == 0 {
+    // UNIT-7. A default may come from a different module.
+    if lowered.program.modules[module]
+        .files
+        .first()
+        .is_some_and(|file| file.file == at.file)
+    {
         format!("crate::at({line})")
     } else {
-        let name = file_name(lowered, module, file);
+        let name = lowered
+            .program
+            .source(at.file)
+            .map_or("", |source| source.name());
+        let name = file_name(name);
         format!("::hgl_engine::Place {{ file: {name:?}, line: {line} }}")
     }
 }
 
 /// The name of a module's file, with no directory: the generated code, and what
 /// a failure says, are the same wherever the program lies.
-fn file_name<'a>(lowered: &Lowered<'a>, module: usize, file: usize) -> &'a str {
-    let program = lowered.program;
-    let source = program.source(program.modules[module].files[file].file);
-    let name = source.map_or("", |source| source.name());
+fn file_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
@@ -475,7 +479,12 @@ pub(crate) fn krate(
             text,
             "\nconst FILE: &str = {:?};\n\nconst fn at(line: u32) -> Place {{\n    \
              Place {{ file: FILE, line }}\n}}\n",
-            file_name(lowered, module, 0)
+            file_name(
+                lowered
+                    .program
+                    .source(lowered.program.modules[module].files[0].file)
+                    .map_or("", |source| source.name())
+            )
         );
     }
     if pieces().any(|piece| piece.fails) {

@@ -86,10 +86,12 @@ impl Names {
 
 /// Whether Rust or the generated code has a use for `name`.
 fn kept(name: &str) -> bool {
-    let temporary = name.strip_prefix(TEMPORARY).is_some_and(|number| {
-        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+    let numbered = [TEMPORARY, "default_arg_"].iter().any(|prefix| {
+        name.strip_prefix(*prefix).is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
     });
-    temporary || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
+    numbered || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
 }
 
 /// What the name of a temporary begins with. Its number follows.

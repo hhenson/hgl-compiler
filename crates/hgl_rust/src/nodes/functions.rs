@@ -14,7 +14,7 @@ use hgl_lower::{
 use std::fmt::Write as _;
 
 impl<'a> Writer<'a> {
-    fn ordinary(
+    pub(super) fn ordinary(
         lowered: &'a Lowered<'a>,
         names: &'a ProgramNames,
         module: usize,
@@ -99,7 +99,7 @@ pub(crate) fn function(
 }
 
 /// TST-4. Return the expression together with its dependencies and refusals.
-pub(crate) fn assertion(
+pub(crate) fn expression(
     lowered: &Lowered,
     names: &ProgramNames,
     module: usize,
@@ -112,7 +112,7 @@ pub(crate) fn assertion(
 }
 
 impl Writer<'_> {
-    fn finish(mut self) -> Piece {
+    pub(super) fn finish(mut self) -> Piece {
         if self.piece.fails {
             self.piece.engine.insert("Fault");
         }

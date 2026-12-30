@@ -17,7 +17,7 @@ use crate::program::place;
 
 mod functions;
 mod values;
-pub(crate) use functions::{assertion, function};
+pub(crate) use functions::{expression, function};
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(

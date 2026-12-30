@@ -57,7 +57,7 @@ analyser: partial
 
 hgl-rust: partial
 
-- Executes statements in order through the first failure. Ordinary assertions run in order. Test bindings remain unsupported.
+- Executes statements in order through the first failure. This includes ordinary assertions. Test bindings remain unsupported.
 
 ## TST-4
 
@@ -82,7 +82,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numeric, Boolean, text and unzoned temporal scalars, reporting the first difference. Other results, comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. Other results, comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
@@ -140,6 +140,10 @@ hgraph: partial
 - A written dense or timed expectation for a function returning a dictionary,
   list or set delta holds the delta itself in each publication cell (TYPE-16,
   #4386). A dense `_` remains a gap.
+- For a result of type `delta<V?>` or `delta<atomic<S?>>`, an expected
+  `null` cell holds a published delta with an empty payload. A dense `_`
+  matches silence. Payload cells that require conversion to the result
+  delta remain unsupported (TST-6, TYPE-16, #4442).
 
 ## TST-6
 

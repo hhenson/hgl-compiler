@@ -6,9 +6,7 @@ use super::{
     Policy::{Invalid, Zero},
 };
 
-/// The numeric and Boolean declarations with Rust bodies. For floating
-/// results, the plain-valued division declarations still have only their
-/// default policy bodies (NUM-3, NUM-12, #2929).
+/// The numeric and Boolean declarations with Rust bodies (NUM-3, NUM-12).
 #[rustfmt::skip]
 pub(super) const WRITTEN: &[Native] = &[
     Native::new("add_", &["i64", "i64"], "i64", "hgl_value_rules::add(lhs, rhs)").raises(),
@@ -50,7 +48,7 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("mod_", &["i64", "f64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::modulo_f64(lhs as f64, rhs))").with_policy(Zero(Some("error"))),
     Native::new("mod_", &["f64", "i64"], "result<f64, error>", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::modulo_f64(lhs, rhs as f64))").with_policy(Zero(Some("error"))),
 
-    // NUM-6, OPS-3, OPS-12: typed outcomes, usable once enum values are written.
+    // NUM-6, OPS-3, OPS-12: typed outcomes for ordinary and lifted comparisons.
     Native::new("compare_", &["i64", "f64"], "CmpResult", "hgl_value_rules::compare::i64_f64(lhs, rhs)"),
     Native::new("compare_", &["f64", "i64"], "CmpResult", "hgl_value_rules::compare::f64_i64(lhs, rhs)"),
     Native::new("cmp_outcome_number", &["CmpResult"], "i64", "hgl_value_rules::compare::CmpResult::number(value)"),
@@ -80,18 +78,35 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("eq_", &["i64", "i64", "f64", "f64"], "bool", "lhs == rhs"),
     Native::new("eq_", &["f64", "f64", "f64", "f64"], "bool", "lhs == rhs"),
 
+    // OPS-5. The emitter supplies the expanded arguments in a slice.
+    Native::new("all_", &["bool"], "bool", "hgl_value_rules::compare::all(values)"),
+    Native::new("any_", &["bool"], "bool", "hgl_value_rules::compare::any(values)"),
+
+    // NUM-3, NUM-12. Both signs of zero select the explicit policy.
+    Native::new("div_", &["i64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { hgl_value_rules::divide(lhs, rhs) }").with_policy(Zero(Some("nan"))),
+    Native::new("div_", &["i64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::divide(lhs, rhs))").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("div_", &["f64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { lhs / rhs }").with_policy(Zero(Some("nan"))),
+    Native::new("div_", &["f64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || lhs / rhs)").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("div_", &["i64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { lhs as f64 / rhs }").with_policy(Zero(Some("nan"))),
+    Native::new("div_", &["i64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || lhs as f64 / rhs)").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("div_", &["f64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { lhs / rhs as f64 }").with_policy(Zero(Some("nan"))),
+    Native::new("div_", &["f64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || lhs / rhs as f64)").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("floordiv_", &["f64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::floor_divide_f64(lhs, rhs) }").with_policy(Zero(Some("nan"))),
+    Native::new("floordiv_", &["f64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::floor_divide_f64(lhs, rhs))").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("floordiv_", &["i64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::floor_divide_f64(lhs as f64, rhs) }").with_policy(Zero(Some("nan"))),
+    Native::new("floordiv_", &["i64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::floor_divide_f64(lhs as f64, rhs))").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("floordiv_", &["f64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { hgl_value_rules::floor_divide_f64(lhs, rhs as f64) }").with_policy(Zero(Some("nan"))),
+    Native::new("floordiv_", &["f64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::floor_divide_f64(lhs, rhs as f64))").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("mod_", &["f64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::modulo_f64(lhs, rhs) }").with_policy(Zero(Some("nan"))),
+    Native::new("mod_", &["f64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::modulo_f64(lhs, rhs))").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("mod_", &["i64", "f64"], "f64", "if rhs == 0.0 { f64::NAN } else { hgl_value_rules::modulo_f64(lhs as f64, rhs) }").with_policy(Zero(Some("nan"))),
+    Native::new("mod_", &["i64", "f64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0.0, || hgl_value_rules::modulo_f64(lhs as f64, rhs))").with_policy(Zero(Some("fail"))).raises(),
+    Native::new("mod_", &["f64", "i64"], "f64", "if rhs == 0 { f64::NAN } else { hgl_value_rules::modulo_f64(lhs, rhs as f64) }").with_policy(Zero(Some("nan"))),
+    Native::new("mod_", &["f64", "i64"], "f64", "hgl_value_rules::convert::checked_division(rhs == 0, || hgl_value_rules::modulo_f64(lhs, rhs as f64))").with_policy(Zero(Some("fail"))).raises(),
 ];
 
 #[cfg(test)]
-const BOOLEAN_PACK: &str = "Lifted Boolean argument packs (R2.7, #3103)";
-
-/// The declarations waiting for Rust bodies.
-#[cfg(test)]
-#[rustfmt::skip]
-pub(super) const DEFERRED: &[super::Deferred] = &[
-    ("native impl const fn all_(values: ...bool) -> bool", BOOLEAN_PACK),
-    ("native impl const fn any_(values: ...bool) -> bool", BOOLEAN_PACK),
-];
+pub(super) const DEFERRED: &[super::Deferred] = &[];
 
 #[cfg(test)]
 mod tests {
