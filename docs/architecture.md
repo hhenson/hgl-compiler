@@ -222,8 +222,8 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
-| `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests | lexes Rust source to count `WrittenForm::` at the body-tree boundary (#1552) and `ExprKind::` and `Callee::` at the graph lowering boundary (#1656, #3097) |
-| `syn` | `hgl_analyser`'s tests | parses the Rust files of the analyser and `hgl_program` for the same check's items that would hide a `WrittenForm` tag: imports, renames, aliases, constants and `impl`s (#1552) |
+| `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests, `hgl_build_tool` | lexes Rust source for the boundary checks (#1552, #1656, #3097) and supplies source line positions for edited test functions (#4461) |
+| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552) and locates test function bodies for Ready (#4461) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`

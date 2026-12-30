@@ -9,6 +9,7 @@
 #pragma once
 
 #include <hglrt/capabilities.h>
+#include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/given.h>
@@ -33,6 +34,19 @@ namespace hglrt {
 
 namespace detail {
 
+struct constant_error_tag {};
+struct unknown_identity_tag {};
+
+template <class T>
+struct trait_base<constant_error_tag, T> : std::bool_constant<std::is_same_v<T, error>> {};
+
+template <class T>
+struct trait_base<unknown_identity_tag, T> : std::bool_constant<std::is_same_v<T, any> || abstract_value<T>> {};
+
+/// Walk the stored types, including fields of recursive structs (ERR-4).
+template <class T>
+inline constexpr bool constant_holds_error = trait_reach<true>(&trait_node_holder<constant_error_tag, T>::value);
+
 template <class T>
 struct native_constant_impl : std::false_type {};
 
@@ -42,13 +56,14 @@ struct native_constant_impl : std::false_type {};
 /// of nullables of those (nullables.h): a constant of it is configured as
 /// itself, and hgraph's interning reads the sign of every `f64` in it
 /// (NUM-2). An empty one stays opaque, as does one with a nullable of a
-/// bundled struct, which is an atomic.
+/// bundled struct, which is an atomic. Values containing errors use identity
+/// comparison to preserve their provenance (ERR-4).
 template <class T>
-inline constexpr bool native_constant = native_constant_impl<T>::value;
+inline constexpr bool native_constant = native_constant_impl<T>::value && !constant_holds_error<T>;
 
 template <class T>
 struct native_constant_part
-    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || native_constant<T>> {};
+    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || native_constant_impl<T>::value> {};
 template <class T>
 struct native_constant_part<std::optional<T>> : native_constant_impl<T> {};
 
@@ -68,10 +83,14 @@ struct Constant {
     static constexpr bool schedule_on_start = true;
 
     static constexpr bool atomic = std::is_same_v<Schema, hgraph::TS<T>>;
-    // A value published through its parts is configured whole (FN-1):
-    // natively where hgraph holds it (`native_constant`, hgraph#2000).
-    static constexpr bool direct = atomic || detail::native_constant<T>;
-    using Storage = std::conditional_t<direct, T, configured<T>>;
+    // Identity comparison needs to know every held type. A constant that
+    // can also hide a value in any or an abstract struct stays unique.
+    static constexpr bool identified_storage =
+        detail::constant_holds_error<T> &&
+        !detail::trait_reach<true>(&detail::trait_node_holder<detail::unknown_identity_tag, T>::value);
+    static constexpr bool direct = !identified_storage && (atomic || detail::native_constant<T>);
+    using Storage = std::conditional_t<direct, T,
+                                       std::conditional_t<identified_storage, identified<T>, configured<T>>>;
 
     static void eval(hgraph::Scalar<"value", Storage> value, hgraph::Out<Schema> out) {
         if constexpr (direct) {
@@ -86,12 +105,15 @@ struct Constant {
 /// a connection of T, and is wired as a constant, one publication when the
 /// graph starts." hgraph distinguishes native Float zero signs when it
 /// interns nodes, directly and inside native tuples and fixed lists, their
-/// bundled parts included (NUM-2, `detail::native_constant`). Other constants keep separate nodes because
-/// opaque values such as HGL lists can hide a signed zero from hgraph.
+/// bundled parts included (NUM-2, `detail::native_constant`). Constants with
+/// errors are interned by identity when every held type is known (ERR-4).
+/// Other constants keep separate nodes to preserve the value they publish.
 template <class T, class Schema = hgraph::TS<T>>
 hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
     using Node = Constant<T, Schema>;
-    if constexpr ((Node::atomic && std::is_same_v<T, hgraph::Float>) || detail::native_constant<T>) {
+    if constexpr (Node::identified_storage) {
+        return hgraph::wire<Node>(wiring, typename Node::Storage{value});
+    } else if constexpr ((Node::atomic && std::is_same_v<T, hgraph::Float>) || detail::native_constant<T>) {
         return hgraph::wire<Node>(wiring, value);
     } else {
         using Signature = hgraph::StaticNodeSignature<Node>;
@@ -99,7 +121,7 @@ hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
             hgraph::value_type_for_wiring(Signature::scalar_schema(), wiring.realization_options())};
         {
             auto fields = scalars.as_bundle().begin_mutation();
-            if constexpr (Node::atomic) {
+            if constexpr (Node::direct) {
                 fields["value"].set(value);
             } else {
                 fields["value"].set(typename Node::Storage{value});

@@ -494,6 +494,32 @@ TEST_CASE("calls share a node where their errors have one provenance (FN-3, ERR-
     CHECK(hglrt::testing::evaluate<i64>(entry).entries == hglrt::testing::Recorded<i64>{{start, 1}});
 }
 
+TEST_CASE("constants share a node only when error provenance also matches (FN-3, ERR-4)") {
+    using Pair = std::tuple<hglrt::error, i64>;
+    using Schema = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<hglrt::error>>,
+                                      hgraph::Field<"1", hgraph::TS<i64>>>;
+    hglrt::error placed = hglrt::make_error("bad");
+    placed.context = hgraph::ErrorContext{"m::f@1", "evaluate", start};
+    placed.place.where = std::source_location::current();
+    auto other_context = placed;
+    other_context.context->node = "m::g@1";
+    auto other_place = placed;
+    other_place.place.where = std::source_location::current();
+    CHECK(placed == other_context);
+    CHECK(placed == other_place);
+
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto node = [&](const hglrt::error& failure, i64 tag) {
+            return hglrt::constant<Pair, Schema>(wiring, Pair{failure, tag}).erased().peered_node();
+        };
+        const auto first = node(placed, 1);
+        CHECK(first == node(placed, 1));
+        CHECK(first != node(placed, 2));
+        CHECK(first != node(other_context, 1));
+        CHECK(first != node(other_place, 1));
+    });
+}
+
 TEST_CASE("error configurations retain provenance (FN-1, ERR-4)") {
     const hglrt::error first = hglrt::make_error("bad", "a");
     const hglrt::error second = hglrt::make_error("bad", "b");

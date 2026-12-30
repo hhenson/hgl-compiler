@@ -373,7 +373,14 @@ mod tests {
     fn application_results_cannot_replace_an_explicit_input() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let source = root.join("stamped.hgl");
         let app = root.join("results/app-demo-app.run.txt");
         fs::create_dir(root.join("results")).unwrap();
@@ -412,7 +419,14 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let src = root.join("src");
         // Linux also permits names that are not UTF-8 on disk.
         let app = if cfg!(target_os = "linux") {

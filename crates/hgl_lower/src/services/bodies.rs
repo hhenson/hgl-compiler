@@ -15,13 +15,13 @@
 //! a client there stands in the child too.
 
 use hgl_analyser::ConstInputs;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hgl_analyser::hir::{
     Argument, Body, Callee, Expr, ExprKind, Node, ReceivingForm, ServiceMember, Stmt,
     TypePackArgument, walk_block_nodes_if,
 };
-use hgl_analyser::monomorphise::{Chosen, Monomorphised};
+use hgl_analyser::monomorphise::{Chosen, Missing, Monomorphised};
 use hgl_analyser::{
     Argument as GenericArgument, CHANNEL_RESET, DeclarationKind, Detail, INTERFACE_PATH,
     InstanceInputs, InstanceKey, InterfaceKind, Phase, Program,
@@ -31,7 +31,8 @@ use hgl_diagnostics::Location;
 use crate::calls::{keyed_map_call, ordered_list_reduction};
 use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
 
-use super::unmade::{Unmade, Use};
+use super::unmade::{Searched, Unmade, Use};
+use crate::work::{Work, note};
 
 /// A declaration: its module and its place there.
 pub type Id = (usize, usize);
@@ -72,6 +73,8 @@ pub(super) struct Table {
     pub(super) all: Vec<ServiceInstance>,
     /// The number of each, by what it is.
     by_key: HashMap<(InstanceKey, Option<String>), usize>,
+    /// The declarations searched for a call of any.
+    searched: Searched,
 }
 
 impl Table {
@@ -504,7 +507,10 @@ impl Sites {
     pub fn alternatives(&self, call: usize) -> Vec<usize> {
         let channel = self.channels[call].channel;
         let all: Vec<usize> = (0..self.channels.len())
-            .filter(|&other| self.channels[other].channel == channel)
+            .filter(|&other| {
+                note(Work::Alternative);
+                self.channels[other].channel == channel
+            })
             .collect();
         if all.len() > 1 { all } else { Vec::new() }
     }
@@ -530,19 +536,47 @@ impl<'a> Bodies<'a> {
     /// The body that a call of `callee` composes. `None` where it is no
     /// graph, or has no instance ([`Bodies::unmade`]).
     pub(super) fn called(self, callee: &Callee, arguments: &[Argument]) -> Option<BodyId> {
-        let (module, declaration) = callee.declaration()?;
-        let unit = &self.program.modules[module];
-        if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
-            return None;
+        self.resolved(callee, Use::Call(arguments)).ok()
+    }
+
+    /// The body that `callee`, used as `used`, composes, or why it has no
+    /// instance. The error is `None` where it is written once and is no graph,
+    /// has no body of HGL, or is one the pass was never asked for: the child
+    /// of a native `map` or `reduce` that the pass does not read, and what
+    /// that calls.
+    pub(super) fn resolved(
+        self,
+        callee: &Callee,
+        used: Use<'_>,
+    ) -> Result<BodyId, Option<Missing>> {
+        let id = callee.declaration().ok_or(None)?;
+        let bodies = &self.program.modules[id.0].bodies;
+        let written = bodies.get(id.1).is_some_and(Option::is_some);
+        let graph = self.graph(id);
+        if !self.made.instanced_call(self.program, callee) {
+            let once = graph && written;
+            return once.then_some(BodyId::Declared(id)).ok_or(None);
         }
-        if self.made.instanced_call(self.program, callee) {
-            let found = self.made.find_call(self.program, callee, arguments)?;
-            return Some(BodyId::Instance(found));
-        }
-        unit.bodies
-            .get(declaration)?
-            .as_ref()
-            .map(|_| BodyId::Declared((module, declaration)))
+        let resolve = |arguments| {
+            note(Work::Resolved);
+            self.made.resolve_call(self.program, callee, arguments)
+        };
+        let missing = match used {
+            Use::Call(arguments) => match resolve(arguments) {
+                Ok(found) if graph => return Ok(BodyId::Instance(found)),
+                Ok(_) => None,
+                Err(missing) => missing,
+            },
+            // The call that would ask for the instance is not known. One that
+            // is asked for with no argument may be a graph's.
+            Use::Given => {
+                if graph && let Ok(found) = resolve(&[]) {
+                    return Ok(BodyId::Instance(found));
+                }
+                self.made.missing_given(self.program, callee)
+            }
+        };
+        Err(missing.filter(|_| written))
     }
 
     /// The declared or specialized body identified by `body`.
@@ -714,6 +748,17 @@ struct Walk<'a, 't> {
     /// Of a function given to a graph that has no instance, the call of that
     /// graph.
     given_to: Option<Unmade>,
+    /// Those in [`Sites::unmade`].
+    unmade: HashSet<Unmade>,
+}
+
+/// What a call composes that the walk knows of.
+enum Composes {
+    /// A client, a channel call, an ask or a graph, which is recorded.
+    Recorded,
+    /// Nothing. Where that is as it is of a graph with no instance, or is
+    /// given to a call of one, that call.
+    Nothing(Option<Unmade>),
 }
 
 impl<'a, 't> Walk<'a, 't> {
@@ -726,6 +771,7 @@ impl<'a, 't> Walk<'a, 't> {
             counted: false,
             returning: None,
             given_to: None,
+            unmade: HashSet::new(),
         }
     }
 
@@ -947,9 +993,10 @@ impl<'a, 't> Walk<'a, 't> {
     /// Reads the call `value` itself, its arguments read before it.
     fn call(&mut self, value: &Expr, callee: &Callee, arguments: &[Argument]) {
         let program = self.bodies.program;
-        if self.composes(callee, Use::Call(arguments), value.at) {
-            return;
-        }
+        let unmade = match self.composes(callee, Use::Call(arguments), value.at) {
+            Composes::Recorded => return,
+            Composes::Nothing(unmade) => unmade,
+        };
         // No body of HGL makes the calls of a native `map` or `reduce`:
         // each child is the function given, composed.
         if let Some(Ok(map)) = keyed_map_call(program, value) {
@@ -969,10 +1016,6 @@ impl<'a, 't> Walk<'a, 't> {
                 }
                 _ => ChildKind::Map,
             };
-            let unmade = self
-                .bodies
-                .unmade(callee, Use::Call(arguments), value.at)
-                .or(self.given_to);
             let around = std::mem::replace(&mut self.given_to, unmade);
             for argument in arguments {
                 if let ExprKind::StaticCallable(given) = &argument.value.kind {
@@ -985,9 +1028,8 @@ impl<'a, 't> Walk<'a, 't> {
         }
     }
 
-    /// Records what `callee`, called or given at `at`, composes: a client, a
-    /// channel call, or a graph. False where that is nothing.
-    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> bool {
+    /// Records what `callee`, called or given at `at`, composes.
+    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> Composes {
         let arguments = match used {
             Use::Call(arguments) => arguments,
             Use::Given => &[],
@@ -997,26 +1039,33 @@ impl<'a, 't> Walk<'a, 't> {
             let around = self.returning.take();
             self.block(&function.body.statements, None);
             self.returning = around;
-            return true;
+            return Composes::Recorded;
         }
         if self.interface(callee, arguments, at, Received::Each) {
-            return true;
+            return Composes::Recorded;
         }
         // GEN-39c, GEN-40: admission must inspect the selected bodies.
         // The public declaration's block may have been replaced.
         if self.chosen(callee, arguments, at) {
-            return true;
+            return Composes::Recorded;
         }
-        let Some(body) = self.bodies.called(callee, arguments) else {
-            let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
-            self.sites.calls_unmade |= unmade.is_some();
-            if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
-                && !self.sites.unmade.contains(&unmade)
-                && self.bodies.may_call_a_service(declaration)
-            {
-                self.sites.unmade.push(unmade);
+        let body = match self.bodies.resolved(callee, used) {
+            Ok(body) => body,
+            Err(missing) => {
+                let unmade = missing.and_then(|missing| Unmade::of(callee, missing, at));
+                let unmade = unmade.or(self.given_to);
+                self.sites.calls_unmade |= unmade.is_some();
+                if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
+                    && !self.unmade.contains(&unmade)
+                    && self
+                        .bodies
+                        .may_call_a_service(&mut self.table.searched, declaration)
+                {
+                    self.unmade.insert(unmade);
+                    self.sites.unmade.push(unmade);
+                }
+                return Composes::Nothing(unmade);
             }
-            return false;
         };
         let call = GraphCall {
             at,
@@ -1028,7 +1077,7 @@ impl<'a, 't> Walk<'a, 't> {
         if !self.sites.calls.contains(&call) {
             self.sites.calls.push(call);
         }
-        true
+        Composes::Recorded
     }
 
     /// Records what a call of a mesh or a dispatch chooses from (GEN-39c,
