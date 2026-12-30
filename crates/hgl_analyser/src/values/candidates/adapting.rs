@@ -15,7 +15,8 @@ use crate::declared::{agree, mentions};
 use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
 use crate::program::Program;
 use crate::program_tables::Given;
-use crate::types::{Argument, Detail, FunctionType, GenericParameter, Scalar, Type};
+use crate::type_facts::mentions_where;
+use crate::types::{Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Type};
 use crate::values::fit::{not_null, open, whole};
 use crate::values::operands::{SourceOperands, has_ordered_block};
 use crate::values::shared_packs::{is_pack, with_written_packs};
@@ -72,25 +73,22 @@ impl Typer<'_> {
             // One that can never be is not read: along a chain of calls
             // each reading would read all those inside it again.
             && !(settled(self.env.program, &given.value) && apart(alone, ty))
-            && !(whole(alone) && self.awaits_probed_call(ty))
+            && !(whole(alone) && self.awaits_probed_call(alone, ty))
             && self.fits_argument_place(given, ty, widening)
     }
 
-    /// FN-4, FN-17: whether `ty` names a type that a call whose role is being
-    /// probed has yet to decide. The probe reads a callback under the template
-    /// as it is declared, so the `n` of `ap(fn(n) => n + ap(..., 1), 1)` is of
-    /// the `T` of `ap` there. An argument that has a type alone is not read
-    /// again as that `T`: the reading would tell nothing of the role, and each
-    /// level of nested callbacks would read all those inside it again (#4508).
-    /// A parameter of the declaration being read is left to the ordinary
-    /// reading (GEN-7).
-    fn awaits_probed_call(&self, ty: &Type) -> bool {
+    /// FN-4, FN-17: whether a value of type `alone` differs from `ty` where
+    /// that names what a call whose role is being probed has yet to decide.
+    /// The probe reads a callback under the template as it is declared, so the
+    /// `n` of `ap(fn(n) => n + ap(..., 1), 1)` is of the `T` of `ap` there. The
+    /// inner call, an `i64` alone, is not read again as that `T`: the reading
+    /// would tell nothing of the role, and each level of nested callbacks would
+    /// read all those inside it again (#4508). A parameter of the declaration
+    /// being read is left to the ordinary reading (GEN-7).
+    fn awaits_probed_call(&self, alone: &Type, ty: &Type) -> bool {
         let own = &self.env.signature.generics;
-        let awaited = |part: &Type| match part {
-            Type::Parameter { at, .. } => own.iter().all(|generic| generic.at != *at),
-            _ => false,
-        };
-        self.selection.probing_pair_role > 0 && ty.any_part(&awaited, &|_| false)
+        self.selection.probing_pair_role > 0
+            && differs_where(alone, ty, &|at| own.iter().all(|generic| generic.at != at))
     }
 
     /// `operand` of an `==` beside one of type `other`. TYPE-14, OPS-2: beside
@@ -364,51 +362,108 @@ fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<Generi
 /// each of its arguments through the function's result. `None` for one whose
 /// type the result does not say.
 pub(super) fn call_places(program: &Program, value: &Expr, ty: &Type) -> Vec<Option<Type>> {
-    let Some(GenericParts {
-        generics,
-        result: Some(mut result),
-        places,
-        arguments,
-    }) = generic_parts(program, value)
-    else {
+    let Some(parts) = generic_parts(program, value) else {
         return Vec::new();
     };
-    if let Type::Result { value, .. } = result
-        && !matches!(ty, Type::Result { .. })
-    {
-        result = value;
-    }
-    let mut found = vec![None; generics.len()];
-    let result = not_null(Some(result)).unwrap_or(result);
-    infer(result, ty, generics, &mut found);
-    let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
-    for (generic, found) in generics.iter().zip(&found) {
-        match found {
-            Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
-                packs.push((generic.at, types.clone()));
+    parts
+        .result_bindings(ty)
+        .map_or_else(Vec::new, |found| parts.written_places(&found))
+}
+
+/// GEN-5h.4: the result places may differ only through written arguments.
+/// A result-only generic and every omitted parameter must agree throughout.
+pub(super) fn literal_call_places(
+    program: &Program,
+    value: &Expr,
+    types: &[&Type],
+) -> Option<Vec<Vec<Option<Type>>>> {
+    let parts = generic_parts(program, value)?;
+    let readings: Option<Vec<_>> = types
+        .iter()
+        .map(|ty| parts.result_bindings(not_null(Some(ty))?))
+        .collect();
+    let readings = readings?;
+    for (index, generic) in parts.generics.iter().enumerate() {
+        if readings
+            .iter()
+            .all(|found| found[index] == readings[0][index])
+        {
+            continue;
+        }
+        let mut written = false;
+        for (slot, place) in parts.places.iter().enumerate() {
+            if mentions(place, &[generic.at]) {
+                if !parts
+                    .arguments
+                    .iter()
+                    .any(|arg| arg.parameter == Some(slot))
+                {
+                    return None;
+                }
+                written = true;
             }
-            Some(found) if !is_pack(generic) => map.push((generic.at, found)),
-            _ => open.push(generic.at),
+        }
+        if !written {
+            return None;
         }
     }
-    (arguments.iter().enumerate())
-        .map(|(index, argument)| {
-            let slot = argument.parameter?;
-            let place = *places.get(slot)?;
-            if mentions(place, &open) {
-                return None;
+    Some(
+        readings
+            .iter()
+            .map(|found| parts.written_places(found))
+            .collect(),
+    )
+}
+
+impl GenericParts<'_, '_> {
+    /// GEN-2b: infer the function's generic arguments from the expected result.
+    fn result_bindings(&self, ty: &Type) -> Option<Vec<Option<Argument>>> {
+        let mut result = self.result?;
+        let generics = self.generics;
+        if let Type::Result { value, .. } = result
+            && !matches!(ty, Type::Result { .. })
+        {
+            result = value;
+        }
+        let mut found = vec![None; generics.len()];
+        let result = not_null(Some(result)).unwrap_or(result);
+        infer(result, ty, generics, &mut found);
+        Some(found)
+    }
+
+    /// Apply the inferred bindings in the order the arguments were written.
+    fn written_places(&self, found: &[Option<Argument>]) -> Vec<Option<Type>> {
+        let (generics, arguments, places) = (self.generics, self.arguments, &self.places);
+        let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
+        for (generic, found) in generics.iter().zip(found) {
+            match found {
+                Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
+                    packs.push((generic.at, types.clone()));
+                }
+                Some(found) if !is_pack(generic) => map.push((generic.at, found)),
+                _ => open.push(generic.at),
             }
-            let Some(pack) = bare_parameter(place, generics).filter(|at| is_pack(&generics[*at]))
-            else {
-                return Some(with_written_packs(place, &map, &packs));
-            };
-            // FN-8: each entry of a pack has the type at its position.
-            let before = arguments[..index].iter();
-            let position = before.filter(|other| other.parameter == Some(slot)).count();
-            let (_, types) = packs.iter().find(|(at, _)| *at == generics[pack].at)?;
-            types.get(position).cloned()
-        })
-        .collect()
+        }
+        (arguments.iter().enumerate())
+            .map(|(index, argument)| {
+                let slot = argument.parameter?;
+                let place = *places.get(slot)?;
+                if mentions(place, &open) {
+                    return None;
+                }
+                let Some(pack) =
+                    bare_parameter(place, generics).filter(|at| is_pack(&generics[*at]))
+                else {
+                    return Some(with_written_packs(place, &map, &packs));
+                };
+                // FN-8: each entry of a pack has the type at its position.
+                let before = arguments[..index].iter();
+                let position = before.filter(|other| other.parameter == Some(slot)).count();
+                let (_, types) = packs.iter().find(|(at, _)| *at == generics[pack].at)?;
+                types.get(position).cloned()
+            })
+            .collect()
+    }
 }
 
 /// Whether `value`, read with nothing expected of it, takes generic
@@ -541,6 +596,83 @@ fn apart(alone: &Type, place: &Type) -> bool {
     }
 }
 
+/// Whether a part of `place` that is not the same in `alone` names a parameter
+/// that `named` holds of. The `T` that a `Pair<T, i64>` and a `Pair<T, f64>`
+/// share is no such part: only the literal beside it is read otherwise there.
+fn differs_where(alone: &Type, place: &Type, named: &dyn Fn(Location) -> bool) -> bool {
+    if agree(alone, place) {
+        return false;
+    }
+    let part = |alone: &Type, place: &Type| differs_where(alone, place, named);
+    let constant =
+        |alone: &Constant, place: &Constant| alone != place && place.value.names_where(named);
+    match (alone, place) {
+        (Type::Nullable(alone), Type::Nullable(place))
+        | (Type::Atomic(alone), Type::Atomic(place))
+        | (Type::Delta(alone), Type::Delta(place)) => part(alone, place),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: place_value,
+                error: place_error,
+            },
+        ) => part(value, place_value) || part(error, place_error),
+        (Type::Nullable(alone), place) => part(alone, place),
+        // A plain value stands in each of these as what it holds.
+        (alone, Type::Nullable(place) | Type::Atomic(place) | Type::Delta(place))
+        | (alone, Type::Result { value: place, .. }) => part(alone, place),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: place_element,
+                size: Some(place_size),
+            },
+        ) => {
+            let sizes = match size {
+                Some(size) => constant(size, place_size),
+                None => place_size.value.names_where(named),
+            };
+            sizes || part(element, place_element)
+        }
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                widths,
+                ..
+            },
+            Type::Named {
+                module: place_module,
+                declaration: place_declaration,
+                arguments: place_arguments,
+                widths: place_widths,
+                ..
+            },
+        ) => {
+            if (module, declaration, widths) == (place_module, place_declaration, place_widths)
+                && arguments.len() == place_arguments.len()
+            {
+                let mut pairs = arguments.iter().zip(place_arguments);
+                return pairs.any(|pair| match pair {
+                    (Argument::Type(alone), Argument::Type(place)) => part(alone, place),
+                    (Argument::Constant(alone), Argument::Constant(place)) => {
+                        constant(alone, place)
+                    }
+                    _ => false,
+                });
+            }
+            // A parent orders its arguments in its own way, so only a
+            // parameter that `alone` does not name is known to differ.
+            mentions_where(place, &|at| named(at) && !mentions(alone, &[at]))
+        }
+        _ => match parts_alike(alone, place) {
+            Some(parts) => parts.into_iter().any(|(alone, place)| part(alone, place)),
+            None => mentions_where(place, named),
+        },
+    }
+}
+
 /// GEN-5l (R5): whether an argument of type `alone`, read again as `place`,
 /// is widened there. Its integer literals taken as `f64` are no widening:
 /// R3 has settled those. `None` where `alone` is not known.
@@ -576,4 +708,77 @@ fn literals_alone(alone: &Type, place: &Type) -> bool {
         || parts_alike(alone, place).is_some_and(|parts| {
             (parts.into_iter()).all(|(alone, place)| literals_alone(alone, place))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_source::{SourceMap, Span};
+
+    use super::*;
+    use crate::types::{ConstantValue, NamedKind};
+
+    /// FN-4, GEN-5h: only a part that differs keeps an argument from being read
+    /// again while a role is probed, whether a type or a constant is awaited.
+    #[test]
+    fn an_awaited_parameter_counts_where_the_types_differ() {
+        let file = SourceMap::new()
+            .add("m.hgl", "T N")
+            .expect("a short source is taken");
+        let at = |start| Location::new(file, Span::new(start, start + 1));
+        let (integer, float) = (|| Type::Scalar(Scalar::I64), || Type::Scalar(Scalar::F64));
+        let awaited = || Type::Parameter {
+            name: "T".to_string(),
+            at: at(0),
+        };
+        let named = |declaration, arguments: [Type; 2]| Type::Named {
+            widths: None,
+            name: "Pair".to_string(),
+            module: 0,
+            declaration,
+            arguments: arguments.map(Argument::Type).into(),
+            kind: NamedKind::Struct,
+        };
+        let pair = |first, second| named(0, [first, second]);
+        let list = |value| Type::List {
+            element: Box::new(integer()),
+            size: Some(Constant {
+                text: String::new(),
+                value,
+            }),
+        };
+        let size = || ConstantValue::Parameter {
+            name: "N".to_string(),
+            at: at(2),
+        };
+        for (alone, place, expected) in [
+            (integer(), awaited(), true),
+            (integer(), Type::Nullable(Box::new(awaited())), true),
+            (pair(awaited(), integer()), pair(awaited(), float()), false),
+            (
+                pair(awaited(), integer()),
+                Type::Atomic(Box::new(pair(awaited(), float()))),
+                false,
+            ),
+            (pair(awaited(), integer()), pair(awaited(), awaited()), true),
+            (
+                pair(awaited(), integer()),
+                named(1, [float(), awaited()]),
+                false,
+            ),
+            (
+                pair(integer(), integer()),
+                named(1, [float(), awaited()]),
+                true,
+            ),
+            (list(ConstantValue::Int(2)), list(size()), true),
+            (list(size()), list(size()), false),
+        ] {
+            assert_eq!(
+                differs_where(&alone, &place, &|_| true),
+                expected,
+                "{alone} at {place}"
+            );
+            assert!(!differs_where(&alone, &place, &|_| false));
+        }
+    }
 }

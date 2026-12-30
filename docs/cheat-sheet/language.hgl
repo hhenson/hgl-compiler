@@ -14,8 +14,12 @@ struct Share : Instrument {}
 struct Option : Instrument { on: atomic<Instrument?> = null }
 dispatch label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
-# GEN-39g. The underlying instrument is a part of the option.
-impl fn label(what: atomic<Option>) -> str => label(not_null(what.on))
+impl fn label(what: atomic<Option>) -> str => what.id
+# GEN-39e. The argument has the abstract type at this call.
+fn instrument_label(what: atomic<Instrument>) -> str => label(what)
+test labels {
+    assert eval instrument_label([Share(id: "a"), Option(id: "b")]) == ["a", "b"]
+}
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
@@ -157,6 +161,8 @@ struct Bounds<A, B> {
     high: B
 }
 
+const fn make_bounds<A, B>(low: A, high: B) -> Bounds<A, B> => Bounds(low: low, high: high)
+
 operator range_kind<T>(bounds: T) -> str
 impl const fn range_kind(bounds: Bounds<f64, i64>) -> str => "mixed"
 impl const fn range_kind(bounds: Bounds<f64, f64>) -> str => "real"
@@ -169,6 +175,7 @@ impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
+    assert range_kind(make_bounds(1, 2)) == "real"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
 }

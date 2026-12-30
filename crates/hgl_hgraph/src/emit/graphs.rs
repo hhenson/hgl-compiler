@@ -161,7 +161,20 @@ impl Emitter<'_> {
         let lowered = self.graphs.body(id).expect("lowering gives each graph");
         self.with_sites(self.services.sites(id), |emitter| {
             let body = (body, lowered);
-            emitter.graph_text(index, instance, signature, body, shown, adaptor);
+            // GEN-39e.7, TST-14: only an entry using a plan reaches its
+            // dependencies, including test-local types and refusals.
+            if let Some(programs) = emitter.graphs.dispatch_programs(id) {
+                for &view in programs {
+                    emitter.view = Some(view);
+                    let suffix = emitter.view_suffix(instance);
+                    emitter.graph_text(index, instance, signature, body, shown, adaptor);
+                    let piece = emitter.close();
+                    emitter.instanced.push((index, suffix, piece));
+                }
+                emitter.view = None;
+            } else {
+                emitter.graph_text(index, instance, signature, body, shown, adaptor);
+            }
         });
     }
 
@@ -221,7 +234,13 @@ impl Emitter<'_> {
             };
             text.push_str(&format!("// {shown}, with separate designations\n{split}"));
         }
-        let placed = Placed::of(program, self.module, index, instance);
+        let specialized = self.view.map(|_| self.view_suffix(instance));
+        let placed = Placed::of(
+            program,
+            self.module,
+            index,
+            specialized.as_deref().or(instance),
+        );
         let qualified = placed.qualified(program, self.module);
         let mut whole = nested(&placed.structs, &text);
         let Some((mut prototype, wiring)) = self.wiring_function(
@@ -572,6 +591,11 @@ impl Emitter<'_> {
     /// An anonymous function has none before its arguments are printed
     /// ([`Printer::arguments`]).
     fn called(&mut self, at: Location, call: &Call, form: ResultForm) -> Option<(String, bool)> {
+        if let Some(dispatch) = &call.dispatch {
+            return self
+                .dispatch_call(call, dispatch, form)
+                .map(|name| (name, false));
+        }
         let (module, declaration) = call.callee.declaration()?;
         let program = self.program;
         match program.modules[module].declarations[declaration].kind {
@@ -589,27 +613,44 @@ impl Emitter<'_> {
                 return name.map(|name| (name, false));
             }
         }
-        let suffix = call
-            .instance
+        Some(self.placed_call((module, declaration), call.instance, call.variant, form))
+    }
+
+    /// GEN-2, GEN-39e: name an ordinary call or one implementation and
+    /// include its definition in the caller's dependencies.
+    pub(super) fn placed_call(
+        &mut self,
+        (module, declaration): (usize, usize),
+        instance: Option<usize>,
+        variant: Option<usize>,
+        form: ResultForm,
+    ) -> (String, bool) {
+        let program = self.program;
+        let suffix = instance
             .and_then(|index| self.instances.at(index))
             .map(|item| item.suffix.clone());
+        let id = instance.map_or(
+            hgl_lower::services::BodyId::Declared((module, declaration)),
+            hgl_lower::services::BodyId::Instance,
+        );
+        let suffix = self.call_suffix(id, suffix);
         self.piece
             .reach
             .uses
             .insert((module, declaration, suffix.clone()));
         let mut placed = Placed::of(program, module, declaration, suffix.as_deref());
-        if let Some(number) = call.variant {
+        if let Some(number) = variant {
             placed.add_input_variant(number);
         }
         let graph = program.modules[module].phases[declaration] == Some(Phase::Graph);
-        Some((
+        (
             format!(
                 "{}{}",
                 placed.wiring_qualified(program, module),
                 form.suffix()
             ),
             graph,
-        ))
+        )
     }
 
     /// The wiring function supplied for a native temporal candidate of core.
@@ -756,32 +797,13 @@ impl Emitter<'_> {
             reference,
         } = ports;
         let indent = INDENT.repeat(depth);
-        // TYPE-14, CTRL-2: a branch owns its terminal where its result is a `T?` connection, as hgraph 0.9.36
-        // checked a switch branch's physical terminal against the
-        // switch's output, not a widened view of a `T` producer
-        // (hgraph#2189). The view may be in a called graph, so every
-        // such branch owns its terminal, not only one that widens.
-        let port = if self.temporal.as_ref().is_some_and(|context| {
-            context.selection_branch
-                && context
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| matches!(result.omission_removed(), Type::Nullable(_)))
-        }) {
-            format!("::hglrt::selected_child_result({WIRING}, {port})")
-        } else if self.temporal.as_ref().is_some_and(|context| {
-            context.selection_branch
-                && context
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| holds_dictionary(self.program, result))
-        }) {
-            // SET-1, CTRL-2: the branch before it may have left keys.
-            format!("::hglrt::selected_dictionary({WIRING}, {port})")
+        let port = if let Some(context) = &self.temporal
+            && context.selection_branch
+        {
+            self.selection_result(WIRING, port, context.result.as_ref())
         } else {
             port
         };
-        let port = self.branch_result(port);
         if self
             .temporal
             .as_ref()
@@ -796,6 +818,26 @@ impl Emitter<'_> {
         } else {
             text.push_str(&format!("{indent}return {port};\n"));
         }
+    }
+
+    /// The terminal of an ordinary selection or dispatch branch (GEN-39e).
+    pub(super) fn selection_result(
+        &self,
+        wiring: &str,
+        port: String,
+        result: Option<&Type>,
+    ) -> String {
+        // TYPE-14, CTRL-2: a widened port can still have a non-nullable
+        // producer. Give the switch a terminal of its own type (hgraph#2189).
+        let port = if result.is_some_and(|ty| matches!(ty.omission_removed(), Type::Nullable(_))) {
+            format!("::hglrt::selected_child_result({wiring}, {port})")
+        } else if result.is_some_and(|ty| holds_dictionary(self.program, ty)) {
+            // SET-1, CTRL-2: the branch before it may have left keys.
+            format!("::hglrt::selected_dictionary({wiring}, {port})")
+        } else {
+            port
+        };
+        format!("::hglrt::branch_result({wiring}, {port})")
     }
 
     /// CTRL-13: `port`, the result of the graph being written, given on to the
@@ -1222,7 +1264,7 @@ impl<'a> Printer<'a> {
                 // FN-3: keep a capture whose child holds a sink with one
                 // passive no-output reader on the capture's output, including
                 // where that is the error alone.
-                Some(if capture.child.holds_sink && port != "0" {
+                Some(if emitter.holds_sink_for(&capture.child) && port != "0" {
                     format!("::{}::keep({WIRING}, {port})", runtime::NAMESPACE)
                 } else {
                     port

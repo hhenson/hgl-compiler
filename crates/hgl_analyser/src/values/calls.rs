@@ -4865,6 +4865,25 @@ pub(crate) mod tests {
         assert!(reads <= 3 * depth, "reads={reads} > {}", 3 * depth);
     }
 
+    /// FN-4, GEN-5h: while the role of `ap` is probed, `Pair(first: n, second: 1)`
+    /// is still read as the `Pair<T, f64>` of a temporal candidate: the `T` is
+    /// the same in both, and the literal alone is widened. So the callback is
+    /// known to be temporal.
+    #[test]
+    fn a_probed_callback_widens_a_literal_beside_an_undecided_type() {
+        let body = concat!(
+            "struct Pair<A, B> {\n    first: A\n    second: B\n}\n",
+            "operator op<U, B>(a: U, b: B) -> U\n",
+            "impl fn op<U>(a: U, b: Pair<U, f64>) -> U => a\n",
+            "const fn ap<T>(f: const fn(T) -> T, x: T) -> T => f(x)\n",
+            "fn ap<T>(f: fn(T) -> T, x: T) -> T => f(x)\n",
+            "fn g(tick: i64) -> i64 =>\n",
+            "    tick + ap(fn(n) => op(n, Pair(first: n, second: 1)), 1)\n",
+        );
+        let (diagnostics, ..) = check_with_read_counts(body);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    }
+
     /// FN-4 and FN-17: generic pair and non-pair callbacks with inferred
     /// parameter or result types keep bounded reads at depths 16 and 32.
     #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]

@@ -486,6 +486,11 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             let read = if *required { "any" } else { "any?" };
             Some(format!("{read}({})", declared_text(program, value)?))
         }
+        // EXPR-6, GEN-8: keep each Boolean negation around the deferred
+        // comparison in the instance key.
+        ConstantValue::Unary(hir::UnaryOperator::Not, operand) => {
+            Some(format!("not({})", declared_text(program, operand)?))
+        }
         ConstantValue::Binary(..) => {
             let (operator, left, right) = value.boxed_comparison(program)?;
             let operation = if operator == hir::BinaryOperator::Equal {

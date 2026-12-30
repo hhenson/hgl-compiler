@@ -1120,3 +1120,28 @@ fn a_nullable_request_key_round_trip_is_emitted() {
     );
     assert!(unit.contains("::hglrt::nullable_payload("), "{unit}");
 }
+
+/// GEN-39e, SVC-13: the switch holds the selected client's service.
+#[test]
+fn dispatch_holds_its_clients() {
+    let text = written(
+        r#"
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+fn charged(what: atomic<Instrument>) -> i64 => fee(what)
+test priced {
+    bind market::steady{level: 7}
+    assert eval charged([Share(id: "a")]) == [7]
+}
+"#,
+    );
+    in_order(
+        &text,
+        &[
+            "::Children children_",
+            "::holding(wiring_",
+            "::hglrt::switch_<",
+        ],
+    );
+}
