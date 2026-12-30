@@ -608,10 +608,10 @@ inline constexpr bool can_resize<hgraph::UnNamedTSB<F...>> = (can_resize<typenam
 bool published_change(const hgraph::TSInputView& view);
 bool published_change(const hgraph::TSOutputView& view);
 
-/// END-7: whether a valid dictionary is empty or has an entry with a value.
-/// hgraph calls one valid whatever its entries hold, also where each has only
-/// the size of a list.
-[[nodiscard]] bool holds_entry_value(const hgraph::TSDataView& dictionary);
+/// END-7: whether `data` holds a value, where a dictionary in it, at any depth,
+/// holds one if it is empty or has an entry with a value. hgraph calls one valid
+/// whatever its entries hold, also where each has only the size of a list.
+[[nodiscard]] bool holds_entry_value(const hgraph::TSDataView& data);
 
 } // namespace detail
 
@@ -841,8 +841,8 @@ void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);
 /// TIME-3, END-4, END-5: save a growing list's validity before its first write.
 void remember_list_value(const hgraph::TSOutputView& list);
 
-/// TIME-3, TIME-7: the same of a dictionary, before its first write. A key that
-/// comes with no value is a tick only where the dictionary was not valid.
+/// TIME-3, TIME-7, END-7: the same of a dictionary, before its first write. An
+/// empty one is a value, which it loses to a key that comes with none.
 void remember_dictionary_value(const hgraph::TSOutputView& dictionary);
 
 /// TIME-3, TIME-7, END-7: keep the validity of any list whose storage
@@ -880,6 +880,9 @@ void fn_invalidate(const hgraph::Out<hgraph::TSS<K>>& out) {
 /// and its entries.
 template <class K, class V>
 void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
+    if constexpr (detail::can_resize<V>) {
+        detail::remember_dictionary_value(out.base());
+    }
     static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
 }
 

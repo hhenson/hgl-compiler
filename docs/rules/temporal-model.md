@@ -127,7 +127,8 @@ hgraph: partial
   stays allocated to retain list sizes.
   A resize of a vacant list alone supplies neither (TIME-7, END-5, #4407, #4469).
   A dictionary key that comes with only the size of a list, or leaves after
-  its entry lost its last value, supplies neither. A list of dictionaries
+  its entry lost its last value, supplies neither, also where the entry is
+  itself a dictionary that has only such keys. A list of dictionaries
   names a position whose dictionary lost its last value in the `removed` of
   its delta (END-7, TYPE-16, #4518, `demo.sized_entries`).
   A list that drops a position and restores its empty value in one

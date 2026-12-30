@@ -225,11 +225,18 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
-/// Whether `S` is a dictionary whose entries can have a size and no value.
+/// Whether `S` is, or has in it, a dictionary whose entries can have a size and
+/// no value.
 template <class S>
 inline constexpr bool sized_entries = false;
 template <class K, class V>
 inline constexpr bool sized_entries<hgraph::TSD<K, V>> = can_resize<V>;
+template <class C, auto N>
+inline constexpr bool sized_entries<hgraph::TSL<C, N>> = sized_entries<C>;
+template <class T, class... F>
+inline constexpr bool sized_entries<hgraph::NominalTSB<T, F...>> = (sized_entries<typename F::schema> || ...);
+template <class... F>
+inline constexpr bool sized_entries<hgraph::UnNamedTSB<F...>> = (sized_entries<typename F::schema> || ...);
 
 /// A position whose delta can take its last value without clearing it: a list
 /// keeps what each such position held before the cycle (`position_values`).
@@ -377,7 +384,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         if (mode != detail::taking::kept) {
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto child = view[index];
-                if (fn_valid(child) && detail::position_has_delta<C>(child, mode)) {
+                if (detail::position_valid<C>(child) && detail::position_has_delta<C>(child, mode)) {
                     change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child, mode));
                 }
             }
@@ -816,7 +823,7 @@ struct publisher<hgraph::TSL<C, N>> {
             if (static_cast<std::uint64_t>(index) < size) {
                 const auto part = out[static_cast<std::size_t>(index)];
                 // An invalid position keeps what it holds, including a growing list's size (TYPE-16h.6).
-                if (!fn_valid(part)) {
+                if (!detail::position_valid<C>(part)) {
                     continue;
                 }
                 if constexpr (detail::tracked_position<C>) {

@@ -62,9 +62,7 @@ void remember_position(const hgraph::TSOutputView& storage, std::size_t index, b
     if (!positions->before.contains(index)) {
         const auto child = storage.indexed_child_at(index);
         // END-7: hgraph calls a dictionary valid whatever its entries hold.
-        positions->before.emplace(index, kind == hgraph::TSTypeKind::TSD
-                                             ? detail::holds_entry_value(child.data_view())
-                                             : holds_value(child));
+        positions->before.emplace(index, detail::holds_entry_value(child.data_view()));
     }
 }
 
@@ -574,6 +572,8 @@ void detail::remember_lists_before_clear(const hgraph::TSOutputView& target) {
     if (schema->is_unbounded_tsl()) {
         // Clearing a growing list drops its slots. Its own storage survives.
         remember_list_value(target);
+    } else if (schema->kind == hgraph::TSTypeKind::TSD) {
+        remember_dictionary_value(target);
     } else if (is_fixed_composite(target) && can_drop(*schema)) {
         const auto count = target.data_view().indexed_child_count();
         for (std::size_t index = 0; index < count; ++index) {
@@ -604,6 +604,7 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
     // what moved.
     const bool moved = source.delta_is_sampled_rebind();
     if (schema->kind == hgraph::TSTypeKind::TSD) {
+        remember_dictionary_value(target);
         const auto held = target.as_dict();
         const auto input = source.as_dict();
         if (moved) {
@@ -636,6 +637,10 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
     for (std::size_t index = 0; index < both; ++index) {
         const auto child = source.indexed_child_at(index);
         if (moved || child.modified() || child.delta_is_sampled_rebind()) {
+            if (schema->kind == hgraph::TSTypeKind::TSL) {
+                // TYPE-16: the copy can take the position's last value.
+                writing_position(target, index, PositionWrite::Invalidate);
+            }
             withdraw_lost(target.indexed_child_at(index), child);
         }
     }

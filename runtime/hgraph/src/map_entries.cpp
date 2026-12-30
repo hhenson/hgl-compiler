@@ -316,6 +316,7 @@ bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInp
 // TYPE-16, MAP-10. Membership changes include keys with no valid value.
 // Only the modified entries need their window histories updated.
 void forward_dictionary(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    detail::remember_dictionary_value(target);
     forward_keys(target, source);
     const auto input = source.as_dict();
     const auto output = target.as_dict();
@@ -441,6 +442,10 @@ void withdraw_missing(const hgraph::TSOutputView& target, const hgraph::TSInputV
         const auto size =
             std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
         for (std::size_t i = 0; i < size; ++i) {
+            if (kind == hgraph::TSTypeKind::TSL) {
+                // TYPE-16: the reader of the copy asks what a position held.
+                detail::writing_position(target, i, detail::PositionWrite::Invalidate);
+            }
             take(target.indexed_child_at(i), source.indexed_child_at(i));
         }
         if (source.schema()->is_unbounded_tsl()) {
@@ -645,6 +650,10 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         for (std::size_t i = 0; i < size; ++i) {
             const auto child = source.indexed_child_at(i);
             if (!child.valid() || child.modified() || child.delta_is_sampled_rebind()) {
+                if (target.schema()->kind == hgraph::TSTypeKind::TSL) {
+                    // TYPE-16: the copy can take the position's last value.
+                    detail::writing_position(target, i, detail::PositionWrite::Invalidate);
+                }
                 forward_map_entry(target.indexed_child_at(i), child);
             }
         }

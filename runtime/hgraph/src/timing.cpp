@@ -24,14 +24,44 @@ namespace {
 
 thread_local detail::ListGrowth* list_growth = nullptr;
 
-/// `fn_valid` by the schema (END-7): hgraph takes a struct or a tuple for
-/// valid once a write reached it, whether or not a part of it holds a value,
-/// and so a list of them.
+/// Whether a value of `schema` has a growing list in it, at any depth, and so
+/// can have a size and hold no value (TYPE-16).
+bool can_hold_size(const hgraph::TSValueTypeMetaData& schema) {
+    switch (schema.kind) {
+    case hgraph::TSTypeKind::TSD: return can_hold_size(*schema.element_ts());
+    case hgraph::TSTypeKind::TSL: return schema.is_unbounded_tsl() || can_hold_size(*schema.element_ts());
+    case hgraph::TSTypeKind::TSB:
+        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
+                           [](const auto& field) { return can_hold_size(*field.type); });
+    default: return false;
+    }
+}
+
+/// Whether `schema` is a dictionary whose entries can have a size and no value.
+bool has_sized_entries(const hgraph::TSValueTypeMetaData& schema) {
+    return schema.kind == hgraph::TSTypeKind::TSD && can_hold_size(*schema.element_ts());
+}
+
+/// Validity by the schema (END-7): hgraph takes a struct or a tuple for valid
+/// once a write reached it, whether or not a part of it holds a value, and so a
+/// list of them. It takes a dictionary for valid whatever its entries hold.
 bool holds_value(const hgraph::TSDataView& data) {
     if (!data.valid() || !data.has_current_value()) {
         return false;
     }
     const auto kind = data.schema()->kind;
+    if (has_sized_entries(*data.schema())) {
+        const auto entries = data.as_dict();
+        if (entries.empty()) {
+            return true;
+        }
+        for (const auto& entry : entries.values()) {
+            if (holds_value(entry)) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
         return true;
     }
@@ -46,6 +76,8 @@ bool holds_value(const hgraph::TSDataView& data) {
     return count == 0;
 }
 
+bool lost_entry(const hgraph::TSDDataView& entries, std::size_t slot, hgraph::DateTime now);
+
 /// Whether `data`, which holds no value, held one before the cycle `now`.
 /// Nothing where the data does not say: a list cleared in the cycle no longer
 /// tells whether one of its positions held a value. `empty` answers for a list
@@ -56,6 +88,34 @@ std::optional<bool> had_value(const hgraph::TSDataView& data, hgraph::DateTime n
     }
     const bool cleared = data.tracking().cleared_at(now);
     const auto kind = data.schema()->kind;
+    if (has_sized_entries(*data.schema())) {
+        // The writer's record also tells an empty dictionary, a value, from one
+        // that was not valid. Without it, only the entries of the cycle can.
+        if (const auto held = detail::ListGrowth::was_valid(data, now)) {
+            return held;
+        }
+        if (cleared || !data.has_current_value()) {
+            return cleared;
+        }
+        const auto entries = data.as_dict();
+        if (entries.structural_delta_current(now)) {
+            for (auto slot = entries.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+                 slot = entries.next_removed_slot(slot)) {
+                if (lost_entry(entries, slot, now)) {
+                    return true;
+                }
+            }
+        }
+        if (entries.modified(now)) {
+            for (auto slot = entries.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+                 slot = entries.next_modified_slot(slot)) {
+                if (entries.slot_live(slot) && had_value(entries.at_slot(slot), now, empty) == true) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
         return cleared;
     }
@@ -111,9 +171,9 @@ bool lost_value(const hgraph::TSDataView& part, std::optional<bool> had, hgraph:
 }
 
 /// TIME-3, TIME-7: whether the entry at `slot`, which hgraph lists as removed,
-/// held a value. hgraph lists a struct, a tuple or a list that a write reached,
-/// one with a list that has only a size among them. The slot keeps its child
-/// until the cycle ends.
+/// held a value. hgraph lists a struct, a tuple, a list or a dictionary that a
+/// write reached, one with a list that has only a size among them. The slot
+/// keeps its child until the cycle ends.
 bool lost_entry(const hgraph::TSDDataView& entries, std::size_t slot, hgraph::DateTime now) {
     if (!entries.slot_occupied(slot)) {
         return true;
@@ -124,33 +184,11 @@ bool lost_entry(const hgraph::TSDDataView& entries, std::size_t slot, hgraph::Da
         return true;
     }
     const auto kind = part.schema()->kind;
-    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL &&
+        !has_sized_entries(*part.schema())) {
         return true;
     }
     return holds_value(part) || lost_value(part, had_value(part, now, false), now);
-}
-
-/// Whether the dictionary `data`, in which no entry gained or lost a value,
-/// ticks for its own validity: it was not valid before the cycle, or its last
-/// keys left and it is empty now (END-7). Without the writer's record, one
-/// whose every key came in the cycle is taken for new.
-bool became_valid(const hgraph::TSDataView& data, hgraph::DateTime now) {
-    const auto entries = data.as_dict();
-    if (entries.empty()) {
-        return true;
-    }
-    if (const auto held = detail::ListGrowth::was_valid(data, now)) {
-        return !*held;
-    }
-    if (entries.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID) {
-        return false;
-    }
-    std::size_t added = 0;
-    for (auto slot = entries.next_membership_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
-         slot = entries.next_membership_added_slot(slot)) {
-        ++added;
-    }
-    return added == entries.size();
 }
 
 /// END-5, END-7: a child with no value can still be allocated to keep
@@ -225,7 +263,9 @@ bool changed(const View& view) {
                 }
             }
         }
-        return structural && became_valid(view.data_view(), now);
+        // END-7: the last keys left, none with a value, and an empty dictionary
+        // is valid. One that has keys and no value is not, and does not tick.
+        return structural && data.empty();
     }
     if (schema->kind != hgraph::TSTypeKind::TSB && schema->kind != hgraph::TSTypeKind::TSL) {
         return true;
@@ -277,22 +317,7 @@ bool changed(const View& view) {
 
 } // namespace
 
-bool detail::holds_entry_value(const hgraph::TSDataView& dictionary) {
-    if (!holds_value(dictionary)) {
-        return false;
-    }
-    const auto entries = dictionary.as_dict();
-    if (entries.empty()) {
-        return true;
-    }
-    for (const auto& entry : entries.values()) {
-        const bool nested = entry.valid() && entry.schema()->kind == hgraph::TSTypeKind::TSD;
-        if (nested ? holds_entry_value(entry) : holds_value(entry)) {
-            return true;
-        }
-    }
-    return false;
-}
+bool detail::holds_entry_value(const hgraph::TSDataView& data) { return holds_value(data); }
 
 bool detail::published_change(const hgraph::TSInputView& view) { return changed(view); }
 bool detail::published_change(const hgraph::TSOutputView& view) { return changed(view); }

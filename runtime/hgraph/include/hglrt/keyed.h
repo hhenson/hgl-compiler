@@ -846,8 +846,8 @@ auto added_entry(const O& out, const typename O::key_type& key) {
     return child;
 }
 
-/// Before a write to the dictionary `out`: keep whether it was valid, where an
-/// entry can come with only the size of a list (TIME-3, TIME-7).
+/// Before a write to the dictionary `out`: keep whether it held a value, where
+/// an entry can come with only the size of a list (TIME-3, TIME-7, END-7).
 template <class O>
 void remember_validity(const O& out) {
     if constexpr (detail::can_resize<schema_of<O>>) {
