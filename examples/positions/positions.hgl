@@ -383,3 +383,19 @@ const fn first_quantity(held: set<Fill with key {.instrument}>) -> i64 {
     for fill in held { return fill.quantity }
     return 0
 }
+
+# GEN-39e. A share is quoted per unit and a contract per lot.
+abstract struct Quote { price: f64 }
+struct ShareQuote : Quote {}
+struct ContractQuote : Quote { lot: f64 }
+
+dispatch lot_value(quote: atomic<Quote>) -> f64 => quote.price
+impl fn lot_value(quote: atomic<ContractQuote>) -> f64 {
+    when { return quote.price * quote.lot }
+}
+
+test a_contract_quote_prices_the_whole_lot {
+    assert eval lot_value(quote: [
+        ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
+    ]) == [3.0, 200.0]
+}

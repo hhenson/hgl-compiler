@@ -350,6 +350,10 @@ test projected_call_comparisons {
 test lifted_call_boxes {
     assert LIFTED_I == LIFTED_S
     assert get_flag<(LIFTED_I == LIFTED_S)>()
+    # EXPR-6, GEN-8, TYPE-14: both calls return null, so negation gives false.
+    assert !get_flag<(!(LIFTED_I == LIFTED_S))>()
+    assert get_flag<(!(!(LIFTED_I == LIFTED_S)))>()
+    assert get_flag<(!(LIFTED_I == LIFTED_PRESENT))>()
     assert !get_flag<(LIFTED_I != LIFTED_S)>()
     assert get_flag<(LIFTED_I != LIFTED_PRESENT)>()
     assert !get_flag<(WHOLE_I == WHOLE_S)>()

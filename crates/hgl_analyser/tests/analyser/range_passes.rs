@@ -167,9 +167,26 @@ fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
     );
 }
 
-/// CTRL-16, EXPR-7: past the passes that are read one by one, a loop whose
-/// ordinary reading rejects says that the limit is why. An index is still
-/// judged in every pass.
+/// CTRL-16, EXPR-7 (#4491): the ordinary reading keeps the guard and its
+/// index together in one loop.
+#[test]
+fn a_guarded_index_past_the_limit_uses_an_ordinary_loop() {
+    let checked = module(concat!(
+        "fn prefix(xs: list<f64, 2>) -> f64 {\n",
+        "    var sum = xs[0]\n",
+        "    for i in 0..<4097 { if i < 2 { sum = sum + xs[i] } }\n",
+        "    return sum\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert!(matches!(
+        body(&checked, "prefix").statements.as_slice(),
+        [_, Stmt::For { .. }, _]
+    ));
+}
+
+/// CTRL-16, EXPR-7: an ordinary reading that rejects reports the limit.
+/// A loop needing only index checks still judges the index in every pass.
 #[test]
 fn a_loop_of_too_many_passes_tells_the_limit() {
     let checked = module(concat!(
