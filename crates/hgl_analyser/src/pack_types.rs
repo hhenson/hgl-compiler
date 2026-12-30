@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
+use crate::constant::ConstantSubstitution;
 use crate::declared::{expand_pattern, substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
@@ -299,14 +300,58 @@ impl<'p> PackTypes<'p> {
         } else {
             self.heaviest
         };
-        let ty =
+        let mut ty =
             substitute_storage_members(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
+        if !self.packs.is_empty() {
+            self.project_pack_keys(&mut ty, unresolved);
+        }
         let ty = if untold_sequence.get() {
             Type::Unknown
         } else {
             ty
         };
         (ty, faults.into_inner())
+    }
+
+    /// GEN-17: give each open membership the keys of its concrete pack.
+    fn project_pack_keys(&self, ty: &mut Type, unresolved: &[Location]) {
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(inner) | TypePart::Key(inner) => {
+                self.project_pack_keys(inner, unresolved);
+            }
+            TypePart::Constant(constant)
+                if crate::type_facts::contains_query(&constant.value, &|value| {
+                    matches!(value, ConstantValue::PackKeyMembership { .. })
+                }) =>
+            {
+                // ERR-9: what fails with these keys is kept as written, for
+                // the check of the type to report.
+                constant.value = constant.value.placed(
+                    &|_| None,
+                    &|value| match value {
+                        ConstantValue::PackKeyMembership { pack, key }
+                            if !unresolved.contains(pack) =>
+                        {
+                            self.packs
+                                .iter()
+                                .find(|(at, _)| at == pack)
+                                .and_then(|(_, given)| {
+                                    crate::constant::known_pack_membership(given, key)
+                                })
+                                .unwrap_or_else(|| value.clone())
+                        }
+                        ConstantValue::Type(ty) => {
+                            let mut ty = ty.clone();
+                            self.project_pack_keys(&mut ty, unresolved);
+                            ConstantValue::Type(ty)
+                        }
+                        _ => value.clone(),
+                    },
+                    true,
+                );
+            }
+            TypePart::Constant(_) => {}
+        });
     }
 }
 

@@ -195,6 +195,13 @@ impl ConstantValue {
                 (at == other).then_some(true)
             }
             (
+                V::PackKeyMembership { pack, key },
+                V::PackKeyMembership {
+                    pack: other_pack,
+                    key: other_key,
+                },
+            ) if pack == other_pack => alike(key.compared(other_key, floats)),
+            (
                 V::Named {
                     module,
                     declaration,
@@ -305,6 +312,7 @@ impl ConstantValue {
         matches!(
             self,
             V::Parameter { .. }
+                | V::PackKeyMembership { .. }
                 | V::Named { .. }
                 | V::Constructed { .. }
                 | V::Unary(..)
@@ -359,6 +367,7 @@ fn unordered(
 pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Parameter { .. } => true,
+        ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -616,6 +625,7 @@ impl ConstantValue {
             V::Dict(values, _) => format!("dict[{}]", all(values)?),
             V::Unbounded => "unbounded".to_string(),
             V::Parameter { .. }
+            | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
             | V::Unary(..)
@@ -769,6 +779,9 @@ impl ConstantValue {
     fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
         match self {
             ConstantValue::Parameter { at, .. } => named(*at),
+            ConstantValue::PackKeyMembership { pack, key } => {
+                named(*pack) || key.names_where(named)
+            }
             ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 bindings.iter().any(|(_, arg)| match arg {

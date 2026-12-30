@@ -618,6 +618,22 @@ test reads_a_fill_side_member {
     assert getattr_(side, "is_buy")
 }
 
+operator audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+
+impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+    requires "quantity" in arg_keys(Ts) => "Quantity"
+
+impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
+    requires 0 in arg_keys(Ts) => "Value"
+
+const fn quantity_heading<...Us{1}>(previous: tuple<...Us>, change: ...{Us}) -> str
+    requires "quantity" in arg_keys(Us) => audit_heading(previous, ...change)
+
+test audit_headings_follow_the_update_key {
+    assert quantity_heading((10,), quantity: 12) == "Quantity"
+    assert audit_heading((10,), 12) == "Value"
+}
+
 # TYPE-16a: a count publishes its value, a set publishes its changes.
 struct Revision<T> { change: delta<T> }
 

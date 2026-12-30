@@ -959,6 +959,7 @@ impl<'a> Typer<'a> {
                 return Err(Vec::new());
             }
             let wanted = super::call_terms::Wanted {
+                named_spread: None,
                 said: None,
                 place: None,
                 among: None,
@@ -1024,6 +1025,7 @@ impl<'a> Typer<'a> {
             &[],
             |typer, requirement| {
                 let wanted = Wanted {
+                    named_spread: None,
                     place: request.place.as_ref(),
                     among: intersect_results(request.result_sets.iter().cloned()),
                     explicit_result: said,
@@ -1091,6 +1093,7 @@ impl<'a> Typer<'a> {
             return;
         }
         let wanted = Wanted {
+            named_spread: None,
             place: None,
             among: None,
             explicit_result: false,

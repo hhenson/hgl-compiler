@@ -830,6 +830,121 @@ fn a_call_written_in_a_size_is_rejected_at_the_size() {
     );
 }
 
+/// GEN-17, UNIT-13, TYPE-10, TYPE-11: a pack-key predicate can select a
+/// constant entry for a list size and for either window extent.
+#[test]
+fn a_size_can_test_for_a_pack_key() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    let pair: tuple<list<i64, WIDTHS[FIRST in arg_keys(Ps)]>?, i64> = (row, 0)\n",
+        "    return 0\n}\n",
+        "fn windows<...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], WIDTHS[FIRST in arg_keys(Ps)]> {\n",
+        "    when { return 1 }\n}\n",
+        "const fn row_for<...Ps>(xs: ...Ps) -> list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
+        "const fn concrete() -> list<i64, 2>? => row_for(1)\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-8c, GEN-17, UNIT-13: the same entry is read in braces that a type is
+/// given, so a pack with that key gives the type its members say.
+#[test]
+fn braces_in_a_type_can_test_for_a_pack_key() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "struct Bag<const S: set<i64>> { v: i64 }\n",
+        "struct Book<const D: dict<str, i64>> { v: i64 }\n",
+        "const fn bag<...Ps>(xs: ...Ps) -> Bag<{WIDTHS[FIRST in arg_keys(Ps)], 9}>? => null\n",
+        "const fn book<...Ps>(xs: ...Ps) -> Book<{\"a\": WIDTHS[FIRST in arg_keys(Ps)]}>? => null\n",
+        "const fn a() -> Bag<{9, 2}>? => bag(1)\n",
+        "const fn b() -> Book<{\"a\": 2}>? => book(1)\n",
+        "const fn c() -> Bag<{9, 4}>? => bag(1)\n",
+        "const fn d() -> Book<{\"a\": 4}>? => book(1)\n",
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [bag, book]
+            if bag.starts_with("m.hgl:10:") && bag.contains("type/type.mismatch")
+                && book.starts_with("m.hgl:11:") && book.contains("type/type.mismatch")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-17c: an open pack still requires an i64 or str key.
+#[test]
+fn a_size_rejects_a_boolean_pack_membership_key() {
+    let checked = module(concat!(
+        "const FIRST: bool = true\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    return 0\n}\n",
+    ));
+    assert!(
+        checked
+            .report
+            .contains("a pack membership key needs an `i64` index or a `str` name"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-17c, GEN-7, TYPE-10: use the selected dictionary entry when
+/// checking a concrete instance's local list size.
+#[test]
+fn a_pack_key_can_select_an_invalid_size_in_an_instance() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const INDICES: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const WIDTHS: dict<i64, i64> = {2: -1, 4: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[INDICES[FIRST in arg_keys(Ps)]]>? = null\n",
+        "    return 0\n}\n",
+        "const fn concrete() -> i64 => width(1)\n",
+    ));
+    assert!(
+        checked.report.contains("a list's size is not negative")
+            && checked
+                .summary()
+                .iter()
+                .any(|line| line.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-11, GEN-7, ERR-9: judge the maximum first even when only pack
+/// projection reveals its failure and value substitution reveals the minimum's.
+#[test]
+fn a_projected_window_maximum_failure_precedes_a_minimum_failure() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {false: 4}\n",
+        "fn windows<const N: i64, ...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], (10 // N)> {\n",
+        "    when { return 1 }\n}\n",
+        "fn concrete(x: i64) -> i64 => len(windows<0>(x))\n",
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [finding] if finding.ends_with("type/constant.failure TYPE-11")),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("evaluating a window's size, `WIDTHS[")
+            && !checked.report.contains("evaluating a window's size, `(10"),
+        "{}",
+        checked.report
+    );
+}
+
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
 /// operator on constants and an entry of one are, and the `type(e)` that
 /// says which entry calls nothing.

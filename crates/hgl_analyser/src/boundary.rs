@@ -94,6 +94,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/candidates/defaults.rs",
     "values/candidates/exact.rs",
     "values/candidates/literals.rs",
+    "values/candidates/packs.rs",
     "values/candidates/parent_order.rs",
     "values/candidates/report.rs",
     "values/candidates/public_conditions.rs",
@@ -268,7 +269,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("signatures.rs", 3),
     ("signatures/native.rs", 0),
     // Slice 4 (#1440).
-    ("read.rs", 1),
+    // GEN-17: the synthetic domain call shares the origin of a pack-key test.
+    ("read.rs", 2),
     ("read/applications.rs", 3),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
@@ -325,6 +327,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/candidates/defaults.rs", 0),
     ("values/candidates/exact.rs", 0),
     ("values/candidates/literals.rs", 0),
+    ("values/candidates/packs.rs", 0),
     ("values/candidates/parent_order.rs", 0),
     ("values/candidates/report.rs", 0),
     ("values/candidates/public_conditions.rs", 0),
