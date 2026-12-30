@@ -314,9 +314,9 @@ hgraph: partial
   application and test checks the constants and helper instances it uses
   with its own candidates and visible descendants. A replaced body cannot
   block a call to the selected instance. Each entry also checks generic
-  descendants constructed in callbacks, specialized defaults and `expect`
-  conditions in its selected definitions
-  (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, #2083, #4393, #4467).
+  descendants constructed in value and graph callbacks, specialized
+  defaults and `expect` conditions in its selected definitions
+  (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, TYPE-5, #2083, #4393, #4467).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 

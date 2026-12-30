@@ -94,6 +94,28 @@ impl Comparison {
 }
 
 impl Emitter<'_> {
+    /// TYPE-5, TYPE-8, FN-17, FN-20, UNIT-8, TYPE-4: a callback, guard
+    /// or applied default can construct a leaf absent from the enclosing
+    /// body. Record it on the piece that builds the value or connection.
+    pub(super) fn note_constructed_leaf(&mut self, ty: &Type) {
+        if let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+            && let Detail::Struct(read) = &self.program.modules[*module].details[*declaration]
+            && !read.parents.is_empty()
+            && !read.generics.is_empty()
+            && let Some(key) = ty.identity()
+        {
+            self.piece
+                .constructed_leaves
+                .entry(key)
+                .or_insert_with(|| ty.clone());
+        }
+    }
+
     /// TYPE-8, OPS-2: a box erases the selection for its whole value
     /// and every part. Copying an existing box erases nothing further.
     pub(super) fn check_boxed_equality(&mut self, ty: &Type, at: Location) -> bool {

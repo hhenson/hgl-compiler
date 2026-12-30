@@ -411,6 +411,7 @@ impl Printer<'_> {
         let Some(schema) = emitter.temporal_schema(ty, at) else {
             return "0".into();
         };
+        emitter.note_constructed_leaf(ty);
         scope.acted = true;
         let mut fields = vec![String::new(); members.len()];
         for member in members {

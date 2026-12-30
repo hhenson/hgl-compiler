@@ -656,6 +656,37 @@ test plain_callback {
     }
 }
 
+/// FN-17, TYPE-5, TIME-9a, TYPE-8, OPS-2 (#4467): the connection in
+/// the callback makes a graph constructor. The lifted function boxes
+/// the whole parent without naming the inferred descendant.
+#[test]
+fn boxing_checks_the_leaf_wired_in_a_graph_callback() {
+    let source = r#"module m
+struct Grade { rank: i64 }
+abstract struct Shape { id: i64 }
+struct Envelope<T>: Shape { item: T }
+fn apply(f: fn(Grade) -> Shape, x: Grade) -> Shape => f(x)
+const fn accepted(x: Shape) -> bool {
+    let a: any = x
+    return a == a
+}
+fn wired(x: Grade) -> bool =>
+    accepted(apply(fn(g: Grade) -> Shape => Envelope(id: 1, item: g), x))
+"#;
+    let plain = module(source);
+    assert!(plain.contains("::hglrt::made<"), "{plain}");
+    assert!(plain.contains("::hglrt::whole_port("), "{plain}");
+
+    let source = format!("{source}impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true\n");
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert!(
+        emitted.reported.iter().any(|message| message
+            .contains("boxing `Shape` into `any` with declared equality for `Grade`")),
+        "{:?}",
+        emitted.reported
+    );
+}
+
 /// UNIT-8, TYPE-4, FN-20, GEN-2, TYPE-8 (#4467): the applied default
 /// or guard is the only place that constructs the concrete descendant.
 /// A sibling test reaches the same box without that constructor.
