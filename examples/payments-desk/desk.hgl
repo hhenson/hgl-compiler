@@ -109,7 +109,7 @@ export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25, on_d
 fn exchange(currency: str) -> f64 => rate(currency)
 
 test a_preloaded_table {
-    bind treasury{cash: 1_000, rates: ["EUR": 1.5], on_demand: false}
+    bind treasury{cash: 1_000, rates: {"EUR": 1.5}, on_demand: false}
     assert eval exchange(currency: ["EUR"]) == [1.5]
 }
 
