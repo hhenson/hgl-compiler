@@ -110,6 +110,44 @@ struct MadeDictionaryKeyed {
     }
 };
 
+/// FN-11: a possible source holds back a whole read only while its
+/// position exists. Resolve relative writes against their own input,
+/// but check the resulting extent after all writes. SET-1 includes keys
+/// whose children have never published.
+template <class S, class Key>
+struct PartPresent {
+    static constexpr auto name = "hgl.part_present";
+    using K = schema_value_t<Key>;
+
+    static void eval(hgraph::In<"collection", S, hgraph::InputValidity::Unchecked> collection,
+                     hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"keys", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        auto current = whole<Key>::read(key);
+        bool present = false;
+        if constexpr (list_schema<S>::value) {
+            current = write_index(current, original.base().data_view().indexed_child_count());
+            present = current && static_cast<std::size_t>(*current) < collection.base().data_view().indexed_child_count();
+        } else if (current) {
+            present = collection.base().as_dict().contains(hgraph::Value{*current}.view());
+        }
+        if (!out.valid() || out.value().template checked_as<hgraph::Bool>() != present) {
+            out.set(present);
+        }
+    }
+
+    static hgraph::WiringPortRef wire(hgraph::Wiring& wiring, const hgraph::WiringPortRef& collection,
+                                      const hgraph::ValueView& name, const MovingPart* moving) {
+        const auto key = moving ? hgraph::Port<Key>{wiring, moving->key}
+                                : constant<K, Key>(wiring, name.template checked_as<K>());
+        const auto keys = list_schema<S>::value ? collection : key_sets_detail::dictionary_keys(collection);
+        return hgraph::wire<PartPresent>(wiring, hgraph::Port<S>{wiring, collection},
+                                          hgraph::Port<S>{wiring, moving ? moving->parent : collection}, key,
+                                          hgraph::Port<void>{wiring, keys}).erased();
+    }
+};
+
 } // namespace detail
 
 /// `Quote(bid: bid, ask: ask)` and `(bid, ask)` given connections (TYPE-5,
@@ -198,7 +236,7 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
     }();
     auto made = hgraph::Port<void>{wiring, grown}.template as<hgraph::TSL<C>>();
     if constexpr (detail::holds_abstract<C>) {
-        made.set_parts(std::move(given));
+        made.set_parts(std::move(given), &detail::PartPresent<hgraph::TSL<C>, hgraph::TS<i64>>::wire);
     }
     return made;
 }
@@ -252,7 +290,7 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
     }
     const auto with_given = [&](hgraph::Port<hgraph::TSD<K, V>> made) {
         if constexpr (detail::holds_abstract<V>) {
-            made.set_parts(std::move(given));
+            made.set_parts(std::move(given), &detail::PartPresent<hgraph::TSD<K, V>, hgraph::TS<K>>::wire);
         }
         return made;
     };
@@ -293,8 +331,8 @@ template <class V>
 void follow_selected(hgraph::Port<V>& reader, const GivenSource& source) {
     auto& wiring = reader.checked_wiring();
     const auto present = hgraph::wire<SelectedEntryPresent<V>>(wiring, reader);
-    reader.set_selected(choose_given(wiring, hgraph::schema_descriptor<V>::ts_meta(),
-                                     {present.erased(), std::nullopt}, std::nullopt, source));
+    const auto choice = key_ticks::watch_choice<V>(wiring, {present.erased(), std::nullopt}, nullptr, &source.source);
+    reader.set_selected(choose_given(wiring, hgraph::schema_descriptor<V>::ts_meta(), choice, std::nullopt, source));
 }
 
 /// A connection that `select` wires, selected from every one of `parts`
@@ -307,13 +345,15 @@ hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::P
         for (const auto& part : *collection.parts()) {
             selected.take(part.second);
         }
-        if (selected.common()) {
-            if (auto source = live_part(collection, key)) {
-                follow_selected(made, *source);
-            }
-        } else {
+        if (!selected.common()) {
             made.set_facts({.none = selected.none()});
+            return made;
         }
+    }
+    // A concrete container can itself have abstract children. Join each
+    // child independently, even when the container has no derived type.
+    if (auto source = live_part(collection, key)) {
+        follow_selected(made, *source);
     }
     return made;
 }
@@ -335,12 +375,12 @@ template <class S, class K, class Select>
 hgraph::Port<part_schema_t<S>> fixed_part(const hgraph::Port<S>& collection, const K& key, const Select& select) {
     using V = part_schema_t<S>;
     if (auto given = given_at(collection, key)) {
-        if constexpr (plain_abstract<V>) {
-            if (collection.facts()->lookup && given->own().schema != hgraph::schema_descriptor<V>::ts_meta()) {
-                hgraph::Port<V> reader = select();
-                follow_selected(reader, given->given());
-                return reader;
-            }
+        // Literal dictionary keys exist from graph start. A made list
+        // first acquires its positions when a declared child publishes.
+        if (list_schema<S>::value || collection.facts()->lookup) {
+            hgraph::Port<V> reader = select();
+            follow_selected(reader, given->given());
+            return reader;
         }
         return *given;
     }
@@ -484,22 +524,25 @@ std::optional<GivenSource> live_part(const hgraph::Port<S>& collection, const hg
     auto& wiring = collection.checked_wiring();
     const auto& facts = collection.facts();
     std::optional<GivenSource> selected;
+    const auto watch = &key_ticks::watch_choice<part_schema_t<S>>;
     for (const auto& [name, part] : *facts->parts) {
         if (!name.has_value()) {
             continue;
         }
         const auto& position = name.view().template checked_as<schema_value_t<Key>>();
         if (!facts->lookup) {
-            select_part(collection, key, position, given_part(*facts, part), selected);
+            select_part(collection, key, position, given_part(*facts, part), selected, watch);
         } else if (auto child = given_at_key(wiring, facts, name.view())) {
-            select_part(collection, key, position, *child, selected);
+            select_part(collection, key, position, *child, selected, watch);
         }
     }
     if (facts->moving_parts) {
         const auto* schema = hgraph::schema_descriptor<part_schema_t<S>>::ts_meta();
         for (const auto& part : facts->moving_parts(wiring, facts->reach)) {
             const auto here = active_write<true>(part, collection, key);
-            selected = choose_given(wiring, schema, {here, std::nullopt}, selected, part.value);
+            const auto choice = watch(wiring, {here, std::nullopt}, selected ? &selected->source : nullptr,
+                                      &part.value.source);
+            selected = choose_given(wiring, schema, choice, selected, part.value);
         }
     }
     return selected;
@@ -560,6 +603,7 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         }
         return writes;
     };
+    facts.present = &PartPresent<S, Key>::wire;
     facts.lookup = [fixed, open = facts.open_parts, old = original.given(), value = part.given(),
                     index = selector.erased()](hgraph::Wiring& wiring, const hgraph::ValueView& name,
                                                const Reach& reach) -> std::optional<GivenSource> {

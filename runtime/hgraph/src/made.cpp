@@ -182,6 +182,12 @@ void publish_made_entries(const hgraph::TSOutputView& target, const hgraph::TSIn
 }
 
 namespace {
+/// SET-1: an invalid child can still own keys. A missing child owns none.
+void clear_child(const hgraph::TSOutputView& child) {
+    keyed_detail::withdraw_entry(child);
+    keyed_detail::drop_left_parts(child);
+}
+
 /// IDX-7: switching producers needs a sample even when the new producer is
 /// silent. A continuing producer gives only its changes (TIME-7, SET-1).
 void write_child(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, bool switched) {
@@ -215,8 +221,7 @@ struct ChosenLeaf {
         const i64 at = choose.valid() && choose.value() ? 1 : 0;
         const auto target = out.base().indexed_child_at(0);
         if (missing.value() == at) {
-            keyed_detail::withdraw_entry(target);
-            keyed_detail::drop_left_parts(target);
+            clear_child(target);
         } else {
             // TIME-10: the designation may change without changing sides.
             // Sample the new entry even when its producer stayed silent.
@@ -315,7 +320,7 @@ void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputVie
             write_child(child, list.indexed_child_at(at), previous == position || list.delta_is_sampled_rebind());
         } else if (at < held) {
             // An earlier extension or original position is now a hole.
-            keyed_detail::withdraw_entry(child);
+            clear_child(child);
         }
     }
     if (size == 0) {

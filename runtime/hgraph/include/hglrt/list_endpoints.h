@@ -1085,11 +1085,15 @@ struct SelectsPart {
 /// write. Later member replacements can then reuse replaced_given_child.
 template <class S, class Key>
 void select_part(const hgraph::Port<S>& parent, const hgraph::Port<Key>& key, const schema_value_t<Key>& name,
-                 const GivenSource& source, std::optional<GivenSource>& selected) {
+                 const GivenSource& source, std::optional<GivenSource>& selected,
+                 decltype(StructWiring::watch_keys) watch = nullptr) {
     auto& wiring = parent.checked_wiring();
     const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name});
-    selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(),
-                            {here.erased(), std::nullopt}, selected, source);
+    GivenChoice choice{here.erased(), std::nullopt};
+    if (watch) {
+        choice = watch(wiring, choice, selected ? &selected->source : nullptr, &source.source);
+    }
+    selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(), choice, selected, source);
 }
 
 /// TIME-9a.1: a fixed write can name a sparse position. A moving write

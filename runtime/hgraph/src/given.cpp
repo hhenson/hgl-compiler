@@ -428,6 +428,7 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
                 return;
             }
             facts.open_parts = facts.open_parts || source->facts->open_parts;
+            facts.present = source->facts->present;
             for (const auto& [name, part] : *source->facts->parts) {
                 parts.emplace_back(name.has_value() ? hgraph::Value{name.view()} : hgraph::Value{},
                                    given_part(*source->facts, part));
@@ -691,19 +692,29 @@ Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const G
     }
     const auto& facts = source.facts;
     if (facts && facts->parts) {
+        const auto guard_part = [&](const hgraph::ValueView& name, const GivenSource& value,
+                                    const MovingPart* moving = nullptr) {
+            auto guard = concrete_guard(wiring, schema->element_ts(), value);
+            if (guard && facts->present) {
+                guard = selected_guard(wiring, facts->present(wiring, source.source, name, moving), guard);
+            }
+            if (moving) {
+                guard = selected_guard(wiring, moving->active, guard);
+            }
+            held = combine_guards(wiring, held, guard);
+        };
         for (const auto& [name, part] : *facts->parts) {
             if (!facts->lookup) {
-                add(schema->element_ts(), given_part(*facts, part));
+                guard_part(name.view(), given_part(*facts, part));
             } else if (name.has_value()) {
                 if (auto current = given_at_key(wiring, facts, name.view())) {
-                    add(schema->element_ts(), *current);
+                    guard_part(name.view(), *current);
                 }
             }
         }
         if (facts->moving_parts) {
             for (const auto& part : facts->moving_parts(wiring, facts->reach)) {
-                auto guard = concrete_guard(wiring, schema->element_ts(), part.value);
-                held = combine_guards(wiring, held, selected_guard(wiring, part.active, guard));
+                guard_part(hgraph::ValueView{}, part.value, &part);
             }
         }
     }

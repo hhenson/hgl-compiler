@@ -309,6 +309,10 @@ struct GivenFacts {
     /// The moving producers, including their fields and which writes
     /// still supply a part after later writes (IDX-7, TIME-9a.1).
     std::function<std::vector<MovingPart>(hgraph::Wiring&, const Reach&)> moving_parts{};
+    /// IDX-7: test a fixed name or a moving write against the resulting
+    /// collection before counting its concrete fields for admission.
+    hgraph::WiringPortRef (*present)(hgraph::Wiring&, const hgraph::WiringPortRef&, const hgraph::ValueView&,
+                                     const MovingPart*) = nullptr;
     /// A fixed read after a moving write needs the concrete fields of the
     /// current source. Wire them only for the keys the graph actually reads.
     std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
@@ -460,8 +464,8 @@ class hgraph::Port<S> {
     [[nodiscard]] const hglrt::detail::GivenParts* parts() const {
         return facts_ != nullptr ? facts_->parts.get() : nullptr;
     }
-    void set_parts(hglrt::detail::GivenParts parts) {
-        set_facts({.parts = std::make_shared<const hglrt::detail::GivenParts>(std::move(parts))});
+    void set_parts(hglrt::detail::GivenParts parts, decltype(hglrt::detail::GivenFacts::present) present) {
+        set_facts({.parts = std::make_shared<const hglrt::detail::GivenParts>(std::move(parts)), .present = present});
     }
     /// One of `parts()` as this port's wiring takes it.
     [[nodiscard]] Port<hglrt::detail::part_schema_t<S>> part(const hglrt::GivenSource& given) const {

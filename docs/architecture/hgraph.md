@@ -224,8 +224,12 @@ concrete fields with `choose_given`. `SelectedEntryPresent` follows the
 ordinary reader's reference, including fixed reads of temporary keys and
 growing-list positions. It withdraws the concrete fields when the
 entry disappears and samples them on each new designation (TIME-10).
-A member replacement changes only that field, and a branch can return
-the concrete source. After admission the call checks for unreadable
+The same selection applies recursively to abstract fields of a concrete
+element. A member replacement changes only that field, and a branch can
+return the concrete source. For whole reads, `PartPresent` checks the
+resulting keys or list extent before a producer can delay the call. A
+relative write still takes its position from its original list (IDX-7).
+After admission the call checks for unreadable
 list positions (FN-6, FN-11, FN-12).
 
 **A lifted call** (FN-6) is a node of its own, a struct `lifted_00_` in
