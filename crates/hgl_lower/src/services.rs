@@ -576,6 +576,34 @@ impl Services {
         self.bodies.get(&body)
     }
 
+    /// SVC-13, GEN-39e.7: the clients in the possible children of one
+    /// switch. Ordinary reachability stops at a program-specific choice.
+    pub fn dispatch_clients(
+        &self,
+        program: &Program,
+        view: crate::wire::ProgramId,
+        mut pending: Vec<BodyId>,
+    ) -> std::collections::BTreeSet<usize> {
+        let mut seen = HashSet::new();
+        let mut clients = std::collections::BTreeSet::new();
+        while let Some(body) = pending.pop() {
+            if !seen.insert(body) {
+                continue;
+            }
+            let Some(sites) = self.sites(body) else {
+                continue;
+            };
+            clients.extend(&sites.reaches);
+            pending.extend(sites.calls.iter().map(|call| call.body));
+            for (_, _, chosen) in &sites.dispatched {
+                if let Some(targets) = crate::meshes::choices(program, view, chosen) {
+                    pending.extend(targets.into_iter().filter_map(|(_, body)| body));
+                }
+            }
+        }
+        clients
+    }
+
     /// Each body that composes a graph, with what it calls.
     pub fn bodies(&self) -> impl Iterator<Item = (BodyId, &Sites)> {
         self.bodies.iter().map(|(&body, sites)| (body, sites))

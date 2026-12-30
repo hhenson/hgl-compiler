@@ -2,11 +2,10 @@
 //! wiring function takes the public arguments once, in their usual order.
 //! Each child calls its own implementation in that implementation's order.
 
-use std::collections::BTreeMap;
-
 use hgl_analyser::Type;
+use hgl_lower::selection::{Built, Graph};
 use hgl_lower::services::BodyId;
-use hgl_lower::wire::{Call, Dispatched, Plan, ProgramId};
+use hgl_lower::wire::{Call, Dispatched, Plan};
 
 use super::{Emitter, configuration, control, names, nodes::ResultForm, reasons};
 
@@ -21,28 +20,39 @@ struct Inputs {
     selector_schema: String,
 }
 
-/// What composition must retain or delay in one program (FN-3, FN-9).
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Effects {
-    sink: bool,
-    deferred: Vec<bool>,
-}
-
 impl Emitter<'_> {
-    /// GEN-39d. A program's first table identifies it within the executable.
-    fn dispatch_id(&self, program: ProgramId) -> Option<usize> {
-        self.program
-            .dispatch_tables
-            .iter()
-            .position(|table| table.program == program)
+    /// GEN-39e.7: use the same instance name at the call and definition.
+    pub(super) fn view_suffix(&self, instance: Option<&str>) -> String {
+        let (module, test) = self.view.expect("a specialized definition");
+        let entry = test.map_or_else(|| "app".to_string(), |i| format!("test{i}"));
+        format!("program{module}_{entry}_{}", instance.unwrap_or("base"))
     }
 
-    /// Keep the entry's plan in scope during composition of shared graphs.
-    pub(super) fn dispatch_scope(&self) -> String {
-        self.dispatch_id((self.module, self.test))
-            .map_or_else(String::new, |id| {
-                format!("    const ::hglrt::DispatchProgram program_{{{id}}};\n")
-            })
+    /// TST-14: an ordinary caller of a specialized graph follows its entry.
+    pub(super) fn call_suffix(&self, body: BodyId, instance: Option<String>) -> Option<String> {
+        if let Some(view) = self.view
+            && self
+                .graphs
+                .dispatch_programs(body)
+                .is_some_and(|views| views.contains(&view))
+        {
+            return Some(self.view_suffix(instance.as_deref()));
+        }
+        instance
+    }
+
+    /// GEN-39e.7, FN-3: account for sinks reachable in this program.
+    pub(super) fn holds_sink_for(&self, graph: &Graph) -> bool {
+        self.view
+            .map_or(graph.holds_sink, |view| graph.holds_sink_for(view))
+    }
+
+    /// GEN-39e.7, FN-9: only a reachable failure delays composition.
+    pub(super) fn deferred(&self, built: &Built) -> bool {
+        self.view.map_or_else(
+            || built.on_activation(),
+            |view| built.on_activation_in(view),
+        )
     }
 
     /// The graph's local wiring function, or the entry's namespace helper.
@@ -52,65 +62,32 @@ impl Emitter<'_> {
         dispatch: &Dispatched,
         form: ResultForm,
     ) -> Option<String> {
-        // GEN-39e.7: select the wiring function before composing any child.
-        let mut selected = None;
-        for plan in &dispatch.plans {
-            if !plan.rounds.is_empty() || !plan.enters.is_empty() {
-                return Some(self.missing_reason(call.operation, &reasons::DISPATCH_ROUND));
-            }
-            // A nested dispatch can change which arms defer or hold a sink
-            // even when the outer choices agree (FN-3, FN-9, ERR-5).
-            let mut groups = BTreeMap::new();
-            for &program in &plan.programs {
-                let mut sink = false;
-                let mut deferred = Vec::new();
-                for arm in &plan.arms {
-                    let id = arm.callee.declaration()?;
-                    let instance = arm.instance.map_or(BodyId::Declared(id), BodyId::Instance);
-                    sink |= self.graphs.holds_sink_in(instance, program);
-                    deferred.push(arm.built.on_activation_in(program));
-                }
-                groups
-                    .entry(Effects { sink, deferred })
-                    .or_insert_with(Vec::new)
-                    .push(program);
-            }
-            for (effects, programs) in &groups {
-                let name = self.dispatch_plan(call, dispatch, plan, effects, form)?;
-                selected = Some(if let Some(previous) = selected {
-                    let mut tests = Vec::new();
-                    for &program in programs {
-                        let id = self.dispatch_id(program)?;
-                        tests.push(format!("::hglrt::DispatchProgram::current == {id}"));
-                    }
-                    format!("({} ? {name} : {previous})", tests.join(" || "))
-                } else {
-                    name
-                });
-            }
+        let Some((view, plan)) = self
+            .view
+            .and_then(|view| dispatch.plan(view).map(|plan| (view, plan)))
+        else {
+            return Some(self.missing_reason(call.operation, &reasons::DISPATCH_UNUSED));
+        };
+        if plan.rounds.contains(&view) || plan.enters.contains(&view) {
+            return Some(self.missing_reason(call.operation, &reasons::DISPATCH_ROUND));
         }
-        Some(
-            selected
-                .unwrap_or_else(|| self.missing_reason(call.operation, &reasons::DISPATCH_UNUSED)),
-        )
-    }
-
-    /// GEN-39e.4–7: each call has its own set of children, including
-    /// when the caller passes identical arguments twice.
-    fn dispatch_plan(
-        &mut self,
-        call: &Call,
-        dispatch: &Dispatched,
-        plan: &Plan,
-        effects: &Effects,
-        form: ResultForm,
-    ) -> Option<String> {
         let at = call.operation;
         let name = format!("{}{}", self.entry_name("dispatch", at), self.temporary());
         let Some(first) = plan.arms.first() else {
             return Some(self.missing_reason(at, &reasons::DISPATCH_EMPTY));
         };
-        let plain = !plan.chooses;
+        let plain = plan.plain(view).is_some();
+        let mut bodies = Vec::new();
+        for arm in &plan.arms {
+            let id = arm.callee.declaration()?;
+            bodies.push(arm.instance.map_or(BodyId::Declared(id), BodyId::Instance));
+        }
+        let sink = bodies.iter().any(|&id| self.graphs.holds_sink_in(id, view));
+        let holds = if plain {
+            Default::default()
+        } else {
+            self.dispatch_holds(bodies)
+        };
         let selector = dispatch.selector;
         let Inputs {
             parameters,
@@ -126,12 +103,28 @@ impl Emitter<'_> {
             .publishes
             .first()
             .map(|read| &read.ty)
-            .or(first.result.as_ref());
+            .or(dispatch.result.as_ref());
+        // TIME-9a.1: an erased switch boundary cannot carry GivenSource.
+        if !plain
+            && (result.is_some_and(|ty| self.keeps_given(ty))
+                || call.inputs.iter().enumerate().any(|(i, input)| {
+                    i != selector
+                        && input.constant.is_none()
+                        && self.keeps_given(&first.inputs[i].ty)
+                }))
+        {
+            return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+        }
         let (returns, schema) = if let Some(ty) = result {
             let schema = self.temporal_schema(ty, at)?;
             (format!("::hgraph::Port<{schema}>"), schema)
         } else {
-            ("void".into(), "void".into())
+            let schema = if holds.any() {
+                format!("{}::Nothing", super::services::LIBRARY)
+            } else {
+                "void".into()
+            };
+            ("void".into(), schema)
         };
         if !plain {
             definitions = self.dispatch_key(call, dispatch, plan, &selector_schema)?;
@@ -146,9 +139,17 @@ impl Emitter<'_> {
 "
             );
         }
+        if holds.any() {
+            body.push_str(&format!(
+                "        const {}::Children children_;\n",
+                super::services::LIBRARY
+            ));
+        }
         for (number, arm) in plan.arms.iter().enumerate() {
             let id = arm.callee.declaration()?;
-            let (target, graph) = self.placed_call(id, arm.instance, call.variant, form);
+            let fallible = matches!(arm.result, Some(Type::Result { .. }));
+            let read = if fallible { form } else { ResultForm::Whole };
+            let (target, graph) = self.placed_call(id, arm.instance, call.variant, read);
             let mut args = vec![String::new(); values.len() + 1];
             args[0] = "wiring_".into();
             for (index, input) in arm.inputs.iter().enumerate() {
@@ -168,6 +169,23 @@ impl Emitter<'_> {
                 args.push(self.source_location(at));
             }
             let invoke = format!("{target}({})", args.join(", "));
+            // GEN-6, GEN-39b: adapt the candidate to the public connection.
+            let invoke = if let (Some(ty), Some(own)) = (result, &arm.result)
+                && read == ResultForm::Whole
+                && ty != own
+            {
+                match ty {
+                    Type::Nullable(inner) => {
+                        if self.struct_widening(inner, ty, at) {
+                            return None;
+                        }
+                        format!("({invoke}).as<{schema}>()")
+                    }
+                    _ => format!("::hglrt::dispatch_result<{schema}>(wiring_, {invoke})"),
+                }
+            } else {
+                invoke
+            };
             if plain {
                 // GEN-39e.5: compose immediately, even without a first value.
                 body = format!("        return {invoke};\n");
@@ -179,11 +197,11 @@ impl Emitter<'_> {
                 self.program.modules[self.module].path, name
             ));
             // FN-9, ERR-5: use the same live composition boundary as CTRL-2.
-            let deferred = effects.deferred[number];
-            let output = match (result, deferred) {
-                (None, _) => invoke,
-                (_, true) => format!("::hglrt::selected_child_result(wiring_, {invoke})"),
-                _ => format!("::hglrt::branch_result(wiring_, {invoke})"),
+            let deferred = self.deferred(&arm.built);
+            let output = if let Some(ty) = result {
+                self.selection_result("wiring_", invoke, Some(ty), deferred)
+            } else {
+                invoke
             };
             definitions.push_str(&format!(
                 "    struct {branch} {{
@@ -195,13 +213,18 @@ impl Emitter<'_> {
 ",
                 child.join(", ")
             ));
+            let branch = if result.is_none() {
+                holds.sink_graph(&branch)
+            } else {
+                branch
+            };
             let compiled = if deferred {
                 let compose = control::composer(
                     &branch,
                     &label,
                     Some("shaped_.shapes"),
                     given.iter().cloned(),
-                    &Default::default(),
+                    &holds,
                 );
                 format!(
                     "{{}}, false, ::hglrt::branch_boundary(::hgraph::boundary_of<{branch}>(), shaped_), {compose}, {label}"
@@ -216,14 +239,20 @@ impl Emitter<'_> {
             let switch = format!(
                 "::hglrt::switch_<{schema}>(wiring_, key_, shaped_.sources, ::std::move(branches_))"
             );
+            let port = format!("::hgraph::Port<void>{{wiring_, {switch}}}.as<{schema}>()");
             if result.is_some() {
-                body.push_str(&format!("        const auto selected_ = ::hgraph::Port<void>{{wiring_, {switch}}}.as<{schema}>();\n"));
-                if effects.sink {
+                body.push_str(&format!(
+                    "        const auto selected_ = {};\n",
+                    holds.named(port)
+                ));
+                if sink {
                     body.push_str("        ::hglrt::keep(wiring_, selected_);\n");
                 }
                 body.push_str(
                     "        return ::hglrt::selected_result(wiring_, key_, selected_);\n",
                 );
+            } else if holds.any() {
+                body.push_str(&format!("        {};\n", holds.sink(&port, &schema)));
             } else {
                 body.push_str(&format!("        {switch};\n"));
             }

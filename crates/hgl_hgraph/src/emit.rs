@@ -231,6 +231,7 @@ pub(crate) fn module(
         sites: None,
         called: Vec::new(),
         test: None,
+        view: None,
         candidate_scope: None,
         diagnostics,
         piece: Piece::default(),
@@ -257,7 +258,9 @@ pub(crate) fn module(
     let tests = (0..declared.tests.len())
         .map(|test| {
             emitter.candidate_scope = TestCandidateScope::of(program, declared, true);
+            emitter.view = Some((index, Some(test)));
             emitter.test(test);
+            emitter.view = None;
             emitter.test = None;
             emitter.close()
         })
@@ -265,6 +268,7 @@ pub(crate) fn module(
     // UNIT-14: "It holds what a module holds, and one run statement".
     emitter.candidate_scope = TestCandidateScope::of(program, declared, false);
     let application = declared.application.then(|| {
+        emitter.view = Some((index, None));
         emitter.application();
         emitter.close()
     });
@@ -343,6 +347,8 @@ struct Emitter<'a> {
     called: Vec<String>,
     /// The position of the test being written, while one is.
     test: Option<usize>,
+    /// GEN-39e.7: entry whose dispatch choices apply in this piece.
+    view: Option<hgl_lower::wire::ProgramId>,
     /// Candidate view in which the current declaration, instance or test was read.
     candidate_scope: Option<TestCandidateScope>,
     /// Where what is not written yet is reported.

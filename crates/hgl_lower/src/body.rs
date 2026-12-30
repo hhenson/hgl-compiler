@@ -7,7 +7,7 @@
 //! call that is made of it ([`Call::graph`](crate::wire::Call::graph)).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Body, ValueCategory};
@@ -190,6 +190,7 @@ pub struct Graphs {
     adaptors: BTreeMap<BodyId, AdaptorBody>,
     /// Graph instances that hold a sink (FN-3).
     sinks: Sinks,
+    dispatch: BTreeMap<BodyId, BTreeSet<ProgramId>>,
 }
 
 impl Graphs {
@@ -224,7 +225,7 @@ impl Graphs {
             };
             graphs.bodies.insert(id, lowered);
         }
-        crate::rounds::mark(program, instances, &mut graphs.bodies);
+        graphs.dispatch = crate::rounds::mark(program, instances, &mut graphs.bodies);
         graphs.sinks = crate::sinks::compute(program, instances, &mut graphs.bodies);
         graphs
     }
@@ -269,6 +270,12 @@ impl Graphs {
         runs: &mut crate::runs::Runs,
     ) {
         crate::sinks::mark_runs(program, instances, &self.sinks, runs);
+    }
+
+    /// GEN-39e.7: programs that supply a dispatch plan here or in a callee.
+    /// No entry means the graph can be wired independently of a program.
+    pub fn dispatch_programs(&self, body: BodyId) -> Option<&BTreeSet<ProgramId>> {
+        self.dispatch.get(&body)
     }
 
     /// The graph of `body`. `None` where it composes none, where analysis

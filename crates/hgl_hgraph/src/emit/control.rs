@@ -713,7 +713,7 @@ impl Emitter<'_> {
         };
         if unwritten
             || inputs.iter().any(|local| scope.casts.contains(local))
-            || given && (selection.branches.iter()).any(|branch| branch.built.on_activation())
+            || given && (selection.branches.iter()).any(|branch| self.deferred(&branch.built))
         {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
@@ -795,7 +795,7 @@ impl Emitter<'_> {
         if self.trace_captures {
             let deferred = |local: &usize| {
                 let mut branches = selection.branches.iter();
-                branches.any(|branch| branch.built.on_activation() && branch.inputs.contains(local))
+                branches.any(|branch| self.deferred(&branch.built) && branch.inputs.contains(local))
             };
             traced.extend(inputs.iter().copied().filter(|local| !deferred(local)));
             // ERR-7: so are the connections that the branches take of a capture.
@@ -853,7 +853,7 @@ impl Emitter<'_> {
                     scope.scalar_label(*local)
                 ));
             }
-            let deferred = branch.built.on_activation();
+            let deferred = self.deferred(&branch.built);
             // A deferred child's declared boundary must match the terminal
             // it builds. A multi-output arm publishes a reference to the
             // separately bound fields (FN-9, CTRL-4).
@@ -997,7 +997,7 @@ impl Emitter<'_> {
         let holds_sink = selection
             .branches
             .iter()
-            .any(|branch| branch.body.holds_sink);
+            .any(|branch| self.holds_sink_for(&branch.body));
         // CTRL-7: branches need the original input shapes during composition.
         // SVC-23, SVC-39: filter the sources only after every eager branch
         // (including the fallback) has recorded its reads.
@@ -1411,7 +1411,7 @@ impl Emitter<'_> {
                 "{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {port} = {ref_port};\n"
             ));
         }
-        if branch.built.on_activation() {
+        if self.deferred(&branch.built) {
             for &store in &branch.body.captures.stores {
                 text.push_str(&store_binding(&indent, &scope.local(store)));
             }
@@ -1448,7 +1448,7 @@ impl Emitter<'_> {
         if let [output] = branch.body.gives.as_slice() {
             context.result = Some(output.ty(locals).clone());
         }
-        context.owns_result = branch.built.on_activation();
+        context.owns_result = self.deferred(&branch.built);
         context.selection_branch = true;
         context.traced_inputs = traced.to_vec();
         let mut branch_scope = Scope::child(self.program, scope);
@@ -1571,7 +1571,7 @@ impl Emitter<'_> {
             "::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), {{{}}})",
             children.join(", ")
         );
-        let port = if branch.built.on_activation() {
+        let port = if self.deferred(&branch.built) {
             // Materialize hgraph's structural REF terminal even if the fields
             // reconstruct an input. A deferred arm must own its terminal.
             let refs = format!("::hgraph::REF<{schema}>");

@@ -26,7 +26,7 @@ use super::lifting::{
     while_connection,
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
-use super::operands::{branch_has_tail, branch_needs_context, takes_its_type};
+use super::operands::{branch_is_null, branch_needs_context};
 use super::range_passes::RangePasses;
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
@@ -2855,46 +2855,15 @@ fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
     })
 }
 
-/// The statements of a block.
+/// The names introduced by an iteration.
 #[ext(StatementSource)]
 impl SourceUse {
-    /// CTRL-5: all statements in a discarded block, including its tail.
-    pub(super) fn statements(&self) -> impl Iterator<Item = SourceUse> {
-        let steps = match self.term() {
-            Term::Region { steps, tail } => Some(steps.iter().chain(tail.iter())),
-            _ => None,
-        };
-        steps.into_iter().flatten().map(|step| self.to(*step))
-    }
-
     /// CTRL-15: the names introduced by this iteration.
     pub(super) fn iteration_names(&self) -> Vec<TokenSite> {
         let Term::Iterate { binders, .. } = self.term() else {
             return Vec::new();
         };
         binders.iter().filter_map(|b| b.name.clone()).collect()
-    }
-}
-
-/// True when a branch's value is `null`, `.member` or another operand
-/// that needs its place (TYPE-7, TYPE-14, ERR-2).
-pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
-    branch_has_tail(branch, takes_its_type)
-}
-
-/// True when a branch's value, found as [`branch_takes_its_type`] finds
-/// it, is `null`.
-pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
-    let branch = &ungrouped(branch.clone());
-    match branch.term() {
-        Term::Region { .. } if branch.block() => {
-            branch.tail().is_some_and(|value| branch_is_null(&value))
-        }
-        Term::Select { .. } if branch.conditional() => [true, false]
-            .into_iter()
-            .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_is_null(&inner)),
-        _ => takes_its_type(branch) && !branch.implied(),
     }
 }
 

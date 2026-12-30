@@ -280,25 +280,34 @@ auto struct_cast(hgraph::Wiring& wiring, const hgraph::Port<V>& value) {
     return hgraph::wire<CastStruct<R, Form, V>>(wiring, value);
 }
 
-/// GEN-39d, GEN-39e.7: a shared graph can have different plans in two
-/// tests. Select one during composition, including nested calls, and restore
-/// the enclosing program even when composition fails.
-struct DispatchProgram {
-    inline static thread_local std::size_t current{};
-    explicit DispatchProgram(std::size_t program) : previous(std::exchange(current, program)) {}
-    ~DispatchProgram() { current = previous; }
-    DispatchProgram(const DispatchProgram&) = delete;
-    DispatchProgram& operator=(const DispatchProgram&) = delete;
-    const std::size_t previous;
-};
-
 /// GEN-39e.4: the plan proves the selector's type for this child. Keep
 /// the same source and path, changing only the schema used by its reader.
 template <class Taken, class Given>
 hgraph::Port<Taken> dispatch_input(hgraph::Wiring& wiring, const hgraph::Port<Given>& selector) {
+    // The default can be the only place this leaf is read as its parent.
+    detail::register_leaf<schema_value_t<Given>>();
     auto source = selector.erased();
     source.schema = hgraph::schema_descriptor<Taken>::ts_meta();
     return hgraph::Port<Taken>{wiring, std::move(source)};
+}
+
+/// GEN-6, GEN-39b: a plain success for a fallible public result.
+template <class Public, class Own>
+struct DispatchResult {
+    static constexpr auto name = "hgl.dispatch_result";
+
+    static void eval(hgraph::In<"value", Own, hgraph::InputValidity::Unchecked> input, hgraph::Out<Public> out) {
+        if (fn_valid(input)) {
+            hglrt::publish(out, schema_value_t<Public>{checked_whole(input)}, std::source_location::current());
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class Public, class Own>
+hgraph::Port<Public> dispatch_result(hgraph::Wiring& wiring, const hgraph::Port<Own>& input) {
+    return hgraph::wire<DispatchResult<Public, Own>>(wiring, input);
 }
 
 // ---- Loss of a temporal condition or selector (CTRL-2, CTRL-13) ------------

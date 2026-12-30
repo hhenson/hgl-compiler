@@ -86,7 +86,6 @@ impl Emitter<'_> {
         // the order written, by value code "read as a constant's is ...
         // with no parameter in scope".
         let mut text = format!("{INDENT}::{library}::application::Store {SET};\n");
-        text.push_str(&self.dispatch_scope());
         // The C++ name of the application's `run_config`, where it
         // injects one, as the store's statements bind it.
         let mut configured: Option<String> = None;

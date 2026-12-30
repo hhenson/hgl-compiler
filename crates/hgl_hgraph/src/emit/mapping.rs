@@ -374,7 +374,7 @@ impl Emitter<'_> {
         }
         // FN-3: keep a map whose child holds a sink with one passive
         // no-output reader in the enclosing graph.
-        if map.child.holds_sink {
+        if self.holds_sink_for(&map.child) {
             scope.before.push(format!(
                 "::{}::keep({WIRING}, {children});",
                 crate::runtime::NAMESPACE

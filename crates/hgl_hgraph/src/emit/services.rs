@@ -361,6 +361,20 @@ impl<'a> Emitter<'a> {
         Holds { names }
     }
 
+    /// SVC-13: name the clients of the selected implementations.
+    pub(super) fn dispatch_holds(&mut self, bodies: Vec<BodyId>) -> Holds {
+        let clients =
+            self.services
+                .dispatch_clients(self.program, self.view.expect("dispatch plan"), bodies);
+        self.piece.services |= !clients.is_empty();
+        Holds {
+            names: clients
+                .into_iter()
+                .map(|number| self.service_name(number))
+                .collect(),
+        }
+    }
+
     /// Writes with `write` what composes `sites`.
     pub(super) fn with_sites<T>(
         &mut self,
@@ -507,6 +521,7 @@ impl<'a> Emitter<'a> {
                 BodyId::Declared(_) => None,
                 BodyId::Instance(position) => Some(self.instances.at(position)?.suffix.clone()),
             };
+            let suffix = self.call_suffix(body, suffix);
             let (module, declaration) = binding.adaptor;
             self.piece
                 .reach

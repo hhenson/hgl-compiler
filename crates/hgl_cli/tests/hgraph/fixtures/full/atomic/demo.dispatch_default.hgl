@@ -1,0 +1,13 @@
+# eval-run: compiler, 1 test: GEN-39e.4 reads the original concrete connection as its parent.
+module demo.dispatch_default
+
+abstract struct Instrument { id: str }
+struct Share : Instrument { last: f64 }
+
+dispatch name(what: atomic<Instrument>) -> str => what.id
+
+fn label(what: atomic<Share>) -> str => name(what)
+
+test plain_parent {
+    assert eval label([Share(id: "A", last: 3.0), Share(id: "B", last: 4.0)]) == ["A", "B"]
+}

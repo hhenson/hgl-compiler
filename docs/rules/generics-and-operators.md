@@ -181,6 +181,12 @@ analyser: partial
   and dictionary entries written as a sequence of pairs (CTRL-10, EXPR-9).
   It counts only the literals the candidate widens. Settling an empty list
   beside a fixed float field entry leaves that entry unchanged (GEN-5h.2, #4394).
+  R3 also follows the payloads of written `ok` and `err` values, including
+  in constructor fields and collection entries (GEN-5h.2, ERR-2, #4443).
+  R5 compares their written payloads in their own places, and R6 uses the
+  supplied payload when ranking inherited parents. R7 compares differing
+  literal readings separately for the success and failure sides
+  (GEN-5l, GEN-41, GEN-5h.4, ERR-2, #4443).
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
 - Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
 - For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).
@@ -806,6 +812,8 @@ lowering: partial
 hgraph: partial
 
 - A concrete selector wires a plain call. An abstract selector switches on the implementation number in the running program's plan. Each call has its own children. Loss stops the selected child. An unknown struct takes the block or raises `impl.unmatched` (GEN-39e, GEN-39f, CTRL-2, CTRL-13). Tests in `emit/dispatch.rs` and the `full/atomic` SDK fixtures.
+- Each program wires its own plan through callers, so a test's extra types, sink and deferred branches stay in that test (GEN-39e.7, TST-14, FN-3, FN-9). A candidate can supply the plain value of a nullable or fallible result (GEN-6, GEN-39b). Tests in `emit/dispatch.rs` and `emit/services.rs`.
+- A switch that takes or returns a plain abstract connection still needs its concrete source facts (TIME-9a.1). The writer reports this case.
 - Build a recursive call when chosen and hold the bound on layouts (GEN-39g, #3849).
 
 ## GEN-40

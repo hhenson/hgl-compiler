@@ -61,7 +61,6 @@ impl Emitter<'_> {
         let mut scope = Scope::test(body, &plan.copies);
         let mut text = format!("void {}()\n{{\n", names::test_identifier(test, index));
         text = self.debug_stamp(test.at, text);
-        text.push_str(&self.dispatch_scope());
         for (at, statement) in plan.body(body) {
             // ERR-1: preserve the source statement of a runtime failure.
             let directive = self.debug_position(at);
