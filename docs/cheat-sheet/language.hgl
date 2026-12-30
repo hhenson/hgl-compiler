@@ -107,12 +107,14 @@ const fn fenced<const posts: i64, const gaps: i64>(at: list<i64, posts>, widths:
 const fn posts_for<const posts: i64, const gaps: i64>(widths: list<i64, gaps>) -> i64
     requires posts == gaps + 1 => posts
 
-# UNIT-13, TYPE-10, TYPE-11. A size has no call in it; a constant may hold one.
+# UNIT-13, TYPE-10, TYPE-11. A size has no call and no `if` in it; a constant may hold either.
 const fn twice(count: i64) -> i64 => count * 2
 # expect-error(type, "list.size")
 fn listed_by_a_call(values: list<i64, twice(2)>) {}
 # expect-error(type, "rolling_window.size_kind")
 fn windowed_by_a_call(values: rolling_window<i64, twice(2)>) {}
+# expect-error(type, "list.size")
+fn listed_by_an_if(values: list<i64, if true { 2 } else { 1 }>) {}
 
 # GEN-17, UNIT-13. A pack-key predicate can select the size.
 const FIRST_SLOT: i64 = 0

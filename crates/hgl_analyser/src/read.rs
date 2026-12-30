@@ -590,10 +590,9 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
     }
 }
 
-/// UNIT-13: true where a size contains a written call or a callable
-/// construction at any evaluated depth. A named constant may hold what
-/// a call gives, and `type(e)` does not evaluate `e` (TYPE-18).
-pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
+/// What a size evaluates as it is written: each term it reaches short of the
+/// operand of a `type(e)`, which does not evaluate `e` (TYPE-18).
+fn evaluated(body: &OwnerBody, size: Use) -> Vec<walk::Reached> {
     let query = |term: crate::body::TermId| {
         matches!(
             body.term(term),
@@ -606,17 +605,45 @@ pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
     // The walk enters a root even when the stop predicate matches.
     let roots = Some(size).filter(|size| !query(size.term));
     walk::reached_short_of(body, roots, query)
+}
+
+/// UNIT-13: true where a size contains a written call or a callable
+/// construction at any evaluated depth. A named constant may hold what
+/// a call gives.
+fn writes_call(body: &OwnerBody, size: Use) -> bool {
+    evaluated(body, size).into_iter().any(|part| {
+        // GEN-17: the synthetic domain call shares the membership's origin.
+        matches!(
+            body.term(part.term),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            }
+        ) && body.origin(body.term_site(part.term)).form != WrittenForm::PackKeyMembership
+    })
+}
+
+/// UNIT-13: the first `if` written in a size at any evaluated depth. A named
+/// constant may hold what one gives. The body of a function that the size
+/// only forms is not evaluated.
+fn written_if(body: &OwnerBody, size: Use) -> Option<Use> {
+    evaluated(body, size)
         .into_iter()
-        .any(|part| {
-            // GEN-17: the synthetic domain call shares the membership's origin.
-            matches!(
-                body.term(part.term),
-                Term::Apply {
-                    head: Head::Callable(_),
-                    ..
-                }
-            ) && body.origin(body.term_site(part.term)).form != WrittenForm::PackKeyMembership
+        .filter(|part| !part.in_lambda)
+        .map(|part| Use {
+            term: part.term,
+            at: body.term_site(part.term),
         })
+        .find(|used| {
+            matches!(body.term(used.term), Term::Select { .. })
+                && body.origin(used.at).form == WrittenForm::If
+        })
+}
+
+/// UNIT-13: true where a size has a call or an `if` written in it, neither of
+/// which a size admits.
+pub(crate) fn no_size_form(body: &OwnerBody, size: Use) -> bool {
+    writes_call(body, size) || written_if(body, size).is_some()
 }
 
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.

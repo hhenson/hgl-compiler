@@ -952,30 +952,32 @@ impl Program {
     }
 
     pub(crate) fn resolve_instance_type(&self, ty: Type) -> Type {
-        fn fold_entries(program: &Program, ty: &mut Type) {
-            for_each_part(ty, &mut |part| match part {
-                TypePart::Type(ty) | TypePart::Key(ty) => fold_entries(program, ty),
-                TypePart::Constant(constant) => {
-                    if let Some(value) =
-                        crate::constant::fold_projected_entries(&constant.value, program)
-                    {
-                        constant.value = value;
-                    }
-                }
-            });
-        }
         let mut ty = self.resolve_query_types(ty, &|at, args| self.instance_query_type(at, args));
         if ty.any_part(&|_| false, &|constant| {
             crate::type_facts::contains_query(&constant.value, &|part| {
                 matches!(part, ConstantValue::Bool(_))
             })
         }) {
-            fold_entries(self, &mut ty);
+            self.fold_entries(&mut ty);
         }
         if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
             normalize_named_keys(self, &mut ty);
         }
         ty
+    }
+
+    /// GEN-17, UNIT-13: read each constant's entry in `ty` whose boolean
+    /// key a pack has supplied.
+    pub(crate) fn fold_entries(&self, ty: &mut Type) {
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(ty) | TypePart::Key(ty) => self.fold_entries(ty),
+            TypePart::Constant(constant) => {
+                if let Some(value) = crate::constant::fold_projected_entries(&constant.value, self)
+                {
+                    constant.value = value;
+                }
+            }
+        });
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {
@@ -2006,6 +2008,49 @@ pub(crate) enum TypePart<'t> {
     /// A list's size, a window's bound, a generic argument, a pack
     /// member's key.
     Constant(&'t mut Constant),
+}
+
+/// True where a constant in `ty` asks whether a pack has a key (GEN-17c).
+pub(crate) fn tests_a_pack_key(ty: &Type) -> bool {
+    ty.any_part(&|_| false, &|constant| holds_pack_key_test(&constant.value))
+}
+
+fn holds_pack_key_test(value: &ConstantValue) -> bool {
+    crate::type_facts::contains_query(value, &|value| {
+        matches!(value, ConstantValue::PackKeyMembership { .. })
+    })
+}
+
+/// GEN-17c: put what `known` says of a pack, by where it is declared, and a
+/// key in the place of each `key in arg_keys(Ps)` in `ty`. One it says
+/// nothing of stays as it is.
+pub(crate) fn place_pack_keys(
+    ty: &mut Type,
+    known: &dyn Fn(Location, &ConstantValue) -> Option<ConstantValue>,
+) {
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(inner) | TypePart::Key(inner) => place_pack_keys(inner, known),
+        TypePart::Constant(constant) if holds_pack_key_test(&constant.value) => {
+            // ERR-9: what fails with these keys is kept as written, for
+            // the check of the type to report.
+            constant.value = constant.value.placed(
+                &|_| None,
+                &|value| match value {
+                    ConstantValue::PackKeyMembership { pack, key } => {
+                        known(*pack, key).unwrap_or_else(|| value.clone())
+                    }
+                    ConstantValue::Type(ty) => {
+                        let mut ty = ty.clone();
+                        place_pack_keys(&mut ty, known);
+                        ConstantValue::Type(ty)
+                    }
+                    _ => value.clone(),
+                },
+                true,
+            );
+        }
+        TypePart::Constant(_) => {}
+    });
 }
 
 /// Calls `visit` with each part that stands directly in `ty`. One that is to

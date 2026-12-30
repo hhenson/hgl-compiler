@@ -31,7 +31,9 @@ use petgraph::graph::{DiGraph, NodeIndex};
 use crate::constant::{Constants, Fault, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
-use crate::substitution::{fixed_pack_position, project_pack_member, substitute};
+use crate::substitution::{
+    fixed_pack_position, place_pack_keys, project_pack_member, substitute, tests_a_pack_key,
+};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
     GenericKind, GenericParameter, Member, NamedKind, Scalar, StructType, StructWidths, Type,
@@ -602,6 +604,16 @@ struct PackBinding {
 }
 
 impl<'a> MemberBinding<'a> {
+    /// The ordinary type and value parameters, each with its argument.
+    pub(crate) fn singles(&self) -> &[(Location, &'a Argument)] {
+        &self.map
+    }
+
+    /// Where each type pack is declared.
+    pub(crate) fn pack_places(&self) -> Vec<Location> {
+        self.packs.iter().map(|pack| pack.at).collect()
+    }
+
     /// GEN-10: the types a pack takes between its neighbours.
     fn pack_types(arguments: &[Argument]) -> Option<Vec<Type>> {
         arguments
@@ -615,7 +627,11 @@ impl<'a> MemberBinding<'a> {
 
     /// GEN-10d, TYPE-4: inferred widths partition the arguments in
     /// declaration order. Written applications retain their usual split.
-    fn of(read: &StructType, arguments: &'a [Argument], widths: Option<&[usize]>) -> Option<Self> {
+    pub(crate) fn of(
+        read: &StructType,
+        arguments: &'a [Argument],
+        widths: Option<&[usize]>,
+    ) -> Option<Self> {
         if let Some(widths) = widths
             && (widths.len() != read.generics.len()
                 || widths.iter().sum::<usize>() != arguments.len())
@@ -906,13 +922,61 @@ impl Program {
         let indexed = |at, name: &str, key: &Constant| {
             Some(project_pack_member(at, name, key, sequence(at)?))
         };
-        substitute_with_packs(
+        let mut placed = substitute_with_packs(
             ty,
             &binding.map,
             &indexed,
             &|at| sequence(at).cloned(),
             bound,
-        )
+        );
+        // GEN-17c, TYPE-4: a field's size can ask whether the pack has a key.
+        if tests_a_pack_key(ty) {
+            place_pack_keys(&mut placed, &|at, key| {
+                self.applied_membership(sequence(at)?, key)
+            });
+            self.fold_entries(&mut placed);
+        }
+        placed
+    }
+
+    /// GEN-17c: whether a struct's pack that takes `types`, each under its
+    /// position (GEN-17a), has `key`. Past the types written out, a pack
+    /// passed on among them has the rest, so that pack is asked in its place.
+    /// `None` where that is not told here.
+    pub(crate) fn applied_membership(
+        &self,
+        types: &[Type],
+        key: &ConstantValue,
+    ) -> Option<ConstantValue> {
+        let passed_on: Vec<Location> = types
+            .iter()
+            .filter_map(|ty| match ty {
+                Type::Expansion { pack, .. } => Some(*pack),
+                _ => None,
+            })
+            .collect();
+        let written = i64::try_from(types.len() - passed_on.len()).ok()?;
+        let rest = match key {
+            ConstantValue::Str(_) => return Some(ConstantValue::Bool(false)),
+            ConstantValue::Int(position) if *position < written => {
+                return Some(ConstantValue::Bool(*position >= 0));
+            }
+            ConstantValue::Int(position) => ConstantValue::Int(position - written),
+            // A key that is still open has no known distance to go.
+            key if written == 0 => key.clone(),
+            _ => return None,
+        };
+        match passed_on[..] {
+            [] => matches!(rest, ConstantValue::Int(_)).then_some(ConstantValue::Bool(false)),
+            // A pack keyed by name has no positions to ask for.
+            [pack] if !self.generic_at(pack)?.keyed_by_name => {
+                Some(ConstantValue::PackKeyMembership {
+                    pack,
+                    key: Box::new(rest),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// TYPE-16 and TYPE-18: project stored fields for either storage
@@ -980,6 +1044,12 @@ impl Program {
 
     /// Whether the generic parameter declared at `at` is a type pack.
     pub(crate) fn is_type_pack(&self, at: Location) -> bool {
+        self.generic_at(at)
+            .is_some_and(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+    }
+
+    /// The generic parameter of a callable or a struct declared at `at`.
+    pub(crate) fn generic_at(&self, at: Location) -> Option<&GenericParameter> {
         self.modules
             .iter()
             .flat_map(|module| &module.details)
@@ -991,7 +1061,6 @@ impl Program {
                 };
                 generics.iter().find(|generic| generic.at == at)
             })
-            .is_some_and(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
     }
 }
 

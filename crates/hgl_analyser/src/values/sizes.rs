@@ -30,19 +30,28 @@ use std::collections::HashMap;
 
 use super::{Typer, inference::mentions};
 use crate::constant::Fault as ConstantFault;
-use crate::declared::substitute_within;
+use crate::declared::{MemberBinding, MemberTypes, substitute_within};
 use crate::hir::ValueCategory;
 use crate::program::Program;
-use crate::substitution::Specialization;
+use crate::substitution::{Specialization, tests_a_pack_key};
 use crate::type_facts::symbolic;
 use crate::type_parts::too_large;
 
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, NamedKind, Scalar, Type, WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar,
+    Signature, Type, WrittenType,
 };
 use crate::{codes, error};
 
-type SizeProjection<'a> = dyn Fn(&Type) -> Option<Type> + 'a;
+/// Puts the generic packs of one application, call or instance in place in
+/// the types of its declaration (GEN-10, GEN-17c).
+#[derive(Clone, Copy)]
+struct SizeProjection<'a> {
+    /// Where each pack it puts in place is declared.
+    packs: &'a [Location],
+    /// The type with what is given in place, where it is told.
+    place: &'a dyn Fn(&Type) -> Option<Type>,
+}
 
 impl<'a> Written<'a> {
     fn constructor(self) -> Option<TypeConstructor> {
@@ -402,8 +411,8 @@ impl<'a> Typer<'a> {
             } => true,
             _ => false,
         };
-        // UNIT-13: `read` has reported a size with a call written in it.
-        if crate::read::writes_call(size.body(), size.used) {
+        // UNIT-13: `read` has reported a size with a call or an `if` in it.
+        if crate::read::no_size_form(size.body(), size.used) {
             return None;
         }
         if size.null() || (contextual && size.used.at == size.body().term_site(size.used.term)) {
@@ -510,8 +519,8 @@ impl<'a> Typer<'a> {
             let Some(size) = ty.extents().next() else {
                 continue;
             };
-            // UNIT-13: `read` has reported a size with a call written in it.
-            if crate::read::writes_call(size.body(), size.used) {
+            // UNIT-13: `read` has reported a size with a call or an `if` in it.
+            if crate::read::no_size_form(size.body(), size.used) {
                 continue;
             }
             if !matches!(
@@ -643,7 +652,7 @@ fn signature_fault(
     declared: &Type,
     own: &[Location],
     given: &[Argument],
-    project: &SizeProjection<'_>,
+    project: SizeProjection<'_>,
 ) -> Option<Fault> {
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(given).collect();
     let mut seen = Vec::new();
@@ -666,35 +675,60 @@ fn signature_fault(
 pub(super) fn call_sizes(
     program: &Program,
     (at, callee): (Location, &str),
-    signature: &crate::types::Signature,
+    signature: &Signature,
     (own, given, type_packs): (&[Location], &[Argument], &[crate::hir::TypePackArgument]),
     diagnostics: &mut Diagnostics,
 ) {
     let packs = crate::pack_types::PackTypes::new(&signature.generics, type_packs);
     let map: Vec<_> = own.iter().copied().zip(given).collect();
-    let project = |ty: &Type| packs.project(ty, &map).ok();
+    let place = |ty: &Type| packs.project(ty, &map).ok();
+    // A pack that is still to be completed has no known number of types.
+    let open = |pack: &crate::hir::TypePackArgument| {
+        pack.infer_from_arguments || pack.forwarded_from.is_some()
+    };
+    let places = if type_packs.iter().any(open) {
+        Vec::new()
+    } else {
+        pack_places(signature)
+    };
+    let project = SizeProjection {
+        packs: &places,
+        place: &place,
+    };
     let what = format!("this call of `{callee}`");
     for parameter in &signature.parameters {
-        if let Some(fault) = signature_fault(program, &parameter.ty, own, given, &project) {
+        if let Some(fault) = signature_fault(program, &parameter.ty, own, given, project) {
             let place = format!("its parameter `{}`", parameter.name);
             diagnostics.emit(fault.report(at, &what, Some(&place)));
             return;
         }
     }
     if let Some(result) = &signature.result
-        && let Some(fault) = signature_fault(program, result, own, given, &project)
+        && let Some(fault) = signature_fault(program, result, own, given, project)
     {
         diagnostics.emit(fault.report(at, &what, Some("its result")));
     }
 }
 
+/// Where each type pack of `signature` is declared.
+fn pack_places(signature: &Signature) -> Vec<Location> {
+    (signature.generics.iter())
+        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .collect()
+}
+
 /// The generic parameters of the callable at `callee`, each where an
-/// instance's argument for it stands, with the types written in its body: a local's `list<i64, N - 3>`. The types of
+/// instance's argument for it stands, and its type packs among them, with the
+/// types written in its body: a local's `list<i64, N - 3>`. The types of
 /// its signature are held at each call by [`call_sizes`].
 fn body_types(
     program: &Program,
     (module, declaration): (usize, usize),
-) -> Option<(Vec<Location>, impl Iterator<Item = &WrittenType>)> {
+) -> Option<(
+    (Vec<Location>, Vec<Location>),
+    impl Iterator<Item = &WrittenType>,
+)> {
     let unit = program.modules.get(module)?;
     let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
         return None;
@@ -715,7 +749,7 @@ fn body_types(
     let owner = declared.typing_owner();
     let root = program.body_tree.owner(owner).root(Slot::Body)?;
     let written = program.annotations_in(owner, root);
-    Some((own, written))
+    Some(((own, pack_places(signature)), written))
 }
 
 /// GEN-7j, condition 2: holds a type written in a branch that a test of a
@@ -752,7 +786,7 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     let mut declarations = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
         for declaration in 0..unit.declarations.len() {
-            let Some((own, mut written)) = body_types(program, (module, declaration)) else {
+            let Some(((own, _), mut written)) = body_types(program, (module, declaration)) else {
                 continue;
             };
             if written.any(|written| sized_by(&written.ty, &own)) {
@@ -798,11 +832,15 @@ pub(crate) fn instance_sizes(
     program: &Program,
     callee: (usize, usize),
     given: &[Argument],
-    project: &SizeProjection<'_>,
+    place: &dyn Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) {
-    let Some((own, written)) = body_types(program, callee) else {
+    let Some(((own, packs), written)) = body_types(program, callee) else {
         return;
+    };
+    let project = SizeProjection {
+        packs: &packs,
+        place,
     };
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(given).collect();
     for written in written {
@@ -918,20 +956,29 @@ fn struct_fault(
     let Some(Detail::Struct(read)) = program.modules.get(*module)?.details.get(*declaration) else {
         return None;
     };
-    // A pack takes a sequence of the arguments, which is not put in place
-    // here.
-    let map = read.single_arguments_in(arguments, widths.as_deref());
-    let own: Vec<Location> = map.iter().map(|(at, _)| *at).collect();
+    // GEN-10d, GEN-17c: a pack takes a sequence of the arguments, which
+    // says which of its keys it has.
+    let binding = MemberBinding::of(read, arguments, widths.as_deref())?;
+    let packs = binding.pack_places();
+    let map = binding.singles();
+    let own: Vec<Location> = (map.iter().map(|(at, _)| *at))
+        .chain(packs.iter().copied())
+        .collect();
+    let place = |ty: &Type| Some(program.specialize_member(&binding, ty));
+    let project = SizeProjection {
+        packs: &packs,
+        place: &place,
+    };
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
         path.push(member.name.clone());
         fault_in(
             program,
             &member.ty,
-            (&map, &own),
+            (map, &own),
             (&path, depth + 1),
             seen,
-            None,
+            Some(project),
         )
     })
 }
@@ -956,15 +1003,15 @@ fn fault_in(
     (map, own): (&[(Location, &Argument)], &[Location]),
     (path, depth): (&[String], usize),
     seen: &mut Vec<Type>,
-    project: Option<&SizeProjection<'_>>,
+    project: Option<SizeProjection<'_>>,
 ) -> Option<Fault> {
     let projected = || {
-        let has_pack_test = declared.any_part(&|_| false, &|constant| {
-            crate::type_facts::contains_query(&constant.value, &|value| {
-                matches!(value, ConstantValue::PackKeyMembership { .. })
-            })
-        });
-        if has_pack_test && let Some(ty) = project.and_then(|project| project(declared)) {
+        // GEN-10d: an application's own packs take the types of these.
+        let applies = matches!(declared, Type::Named { .. });
+        if let Some(SizeProjection { packs, place }) = project
+            && (tests_a_pack_key(declared) || applies && mentions(declared, packs))
+            && let Some(ty) = place(declared)
+        {
             return program.resolve_instance_type(ty);
         }
         substitute_within(declared, map)

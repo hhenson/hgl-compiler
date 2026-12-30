@@ -5,11 +5,10 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
-use crate::constant::ConstantSubstitution;
 use crate::declared::{expand_pattern, substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
-use crate::substitution::{TypePart, for_each_part};
+use crate::substitution::{TypePart, for_each_part, place_pack_keys};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
     Type,
@@ -315,42 +314,12 @@ impl<'p> PackTypes<'p> {
 
     /// GEN-17: give each open membership the keys of its concrete pack.
     fn project_pack_keys(&self, ty: &mut Type, unresolved: &[Location]) {
-        for_each_part(ty, &mut |part| match part {
-            TypePart::Type(inner) | TypePart::Key(inner) => {
-                self.project_pack_keys(inner, unresolved);
+        place_pack_keys(ty, &|pack, key| {
+            if unresolved.contains(&pack) {
+                return None;
             }
-            TypePart::Constant(constant)
-                if crate::type_facts::contains_query(&constant.value, &|value| {
-                    matches!(value, ConstantValue::PackKeyMembership { .. })
-                }) =>
-            {
-                // ERR-9: what fails with these keys is kept as written, for
-                // the check of the type to report.
-                constant.value = constant.value.placed(
-                    &|_| None,
-                    &|value| match value {
-                        ConstantValue::PackKeyMembership { pack, key }
-                            if !unresolved.contains(pack) =>
-                        {
-                            self.packs
-                                .iter()
-                                .find(|(at, _)| at == pack)
-                                .and_then(|(_, given)| {
-                                    crate::constant::known_pack_membership(given, key)
-                                })
-                                .unwrap_or_else(|| value.clone())
-                        }
-                        ConstantValue::Type(ty) => {
-                            let mut ty = ty.clone();
-                            self.project_pack_keys(&mut ty, unresolved);
-                            ConstantValue::Type(ty)
-                        }
-                        _ => value.clone(),
-                    },
-                    true,
-                );
-            }
-            TypePart::Constant(_) => {}
+            let (_, given) = self.packs.iter().find(|(at, _)| *at == pack)?;
+            crate::constant::known_pack_membership(given, key)
         });
     }
 }
