@@ -29,8 +29,11 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod binding;
 mod defaults;
-pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
+pub(super) use defaults::{
+    FailedDefault, Implementation, Read, TakenDefault, reads_open_value, settled_operator_error,
+};
 mod exact;
 use exact::callback_input_from_arguments;
 mod listed;
@@ -133,7 +136,7 @@ use super::selection::{self, Specific};
 use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, infer, infer_whole_packs, tuple_pack_cardinality, type_pack,
+    bare_parameter, infer, infer_whole_packs, result_match, tuple_pack_cardinality, type_pack,
 };
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -1218,67 +1221,6 @@ impl<'a> Typer<'a> {
             }
         }
         admitted
-    }
-
-    /// Gives each argument its place in a candidate, with which of the
-    /// candidate's generic parameters the operator's `requires` decides.
-    /// `None` where the arguments have no such places.
-    fn bind_candidate<'r>(
-        &self,
-        reading: &AdmissionReading<'_, 'a>,
-        (module, declaration, signature): Candidate<'a>,
-        given: &'r [Given],
-    ) -> Option<(BoundCandidate<'r, 'a>, Vec<bool>)> {
-        let declared_in = &self.env.program.modules[module];
-        let candidate = &declared_in.declarations[declaration];
-        let dependent = dependent_slot(declared_in, signature);
-        let bound = bound(signature, reading.public, given, dependent)?;
-        // ERR-14 and ERR-15: a checked child's ordinary type is the
-        // child's value. A candidate that declares a result slot can
-        // take the failure whole. A bare generic does not infer that
-        // slot just because the child can fail when read.
-        let mut with_results = Cow::Borrowed(given);
-        for (position, (argument, place)) in given.iter().zip(&bound).enumerate() {
-            if !argument.reads_child() {
-                continue;
-            }
-            let Some(index) = place.parameter() else {
-                continue;
-            };
-            let expected = &signature.parameters[index].ty;
-            if matches!(expected, Type::Result { error, .. } if **error == Type::Error)
-                && let Some(result) = checked_child_result(&argument.value)
-                && (names_parameter(expected) || self.admits(expected, &result.ty))
-            {
-                with_results.to_mut()[position].value = result;
-            }
-        }
-        // FN-17: a static argument takes a declared function slot.
-        // Inference cannot turn an ordinary parameter into that slot.
-        // A pack declared for a callback takes one for the callback's
-        // own function parameter, as its call would (FN-8).
-        if with_results.iter().zip(&bound).any(|(given, place)| {
-            matches!(given.ty(), Type::Function(_))
-                && !matches!(place, Place::Parameter(index) if matches!(signature.parameters[*index].ty, Type::Function(_)))
-                && !matches!(place, Place::Pack(index, _) if Some(*index) == dependent)
-        }) {
-            return None;
-        }
-        let condition = candidate.requirement(self.env.program);
-        let (publicly_decided, payload_parameters) =
-            self.decided_parameters(reading, signature, condition.as_ref());
-        let tried = BoundCandidate {
-            module,
-            declaration,
-            signature,
-            declared_in,
-            candidate,
-            bound,
-            given: with_results,
-            condition,
-            payload_parameters,
-        };
-        Some((tried, publicly_decided))
     }
 
     /// For each generic parameter of a candidate, whether the operator's
@@ -4168,7 +4110,7 @@ impl CallbackRequest<'_> {
             operator_callback_type(public, taken, declared.kind.role() == Some(Role::Value));
         let callback = Expr {
             ty: Type::Function(Box::new(actual)),
-            kind: ExprKind::StaticCallable(Box::new(Callee::Candidate {
+            kind: ExprKind::StaticCallable(std::sync::Arc::new(Callee::Candidate {
                 operator: (operator.module, operator.declaration),
                 operator_defaulted: Box::default(),
                 operator_generics: Vec::new(),
@@ -4745,17 +4687,26 @@ fn instance<'s>(
             && let GenericKind::Value(expected) = &generic.kind
             && let Argument::Constant(value) = &resolved[index]
         {
-            let slot = given
-                .iter()
-                .zip(bound)
-                .find_map(|(given, place)| match place {
-                    Place::Parameter(slot) => typer.slot_type(
-                        generic.at,
-                        &signature.parameters[*slot].ty,
-                        &given.value.ty,
-                    ),
-                    _ => None,
-                });
+            // GEN-5: candidate_bindings tries the requested result first.
+            let slot_type = |pattern: &Type, actual: &Type| {
+                typer.inferred_slot_type(generic.at, pattern, actual, &pack_types)
+            };
+            let result_slot = signature.result.as_ref().and_then(|result| {
+                if let Some(listed) = listed {
+                    return slot_type(result, listed);
+                }
+                let (pattern, actual, _) =
+                    result_match(result, wanted.place?, wanted.explicit_result);
+                slot_type(pattern, actual)
+            });
+            let slot = result_slot.or_else(|| {
+                given.iter().zip(bound).find_map(|(given, place)| {
+                    let Place::Parameter(slot) = place else {
+                        return None;
+                    };
+                    slot_type(&signature.parameters[*slot].ty, &given.value.ty)
+                })
+            });
             if typer.unfit_inferred(&value.value, slot, expected).is_some() {
                 return None;
             }

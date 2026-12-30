@@ -11,7 +11,7 @@
 //! lines and top-level owners, and each owner's descriptor, in file and
 //! source order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
@@ -214,6 +214,23 @@ fn check_reserved_names(module: &Module, diagnostics: &mut Diagnostics) {
                 declaration.at,
                 "the type name `Type` is reserved for the descriptor type".to_string(),
                 "TYPE-18",
+            ));
+        }
+        // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
+        if declaration.name == "type"
+            && matches!(
+                declaration.kind,
+                DeclarationKind::Function(_)
+                    | DeclarationKind::NativeFunction(_)
+                    | DeclarationKind::Operator
+            )
+        {
+            diagnostics.emit(error(
+                Category::Name,
+                codes::NAME_RESERVED,
+                declaration.at,
+                "the name `type` is reserved for the type query `type(x)`".to_string(),
+                "UNIT-10",
             ));
         }
         if declaration.name == name && declaration.kind.binding_role().is_some() {
@@ -937,6 +954,7 @@ fn bind_declarations(module: &mut Module, diagnostics: &mut Diagnostics) {
 pub(crate) fn bind_test_declarations(
     program: &mut Program,
     index: usize,
+    import_conflicts: &HashSet<usize>,
     diagnostics: &mut Diagnostics,
 ) {
     let core = program.core();
@@ -950,7 +968,7 @@ pub(crate) fn bind_test_declarations(
             continue;
         };
         // A candidate is reached through its operator, with no binding of its own.
-        if !declaration.kind.binds_name() {
+        if !declaration.kind.binds_name() || import_conflicts.contains(&position) {
             continue;
         }
         let name = &declaration.name;
@@ -960,14 +978,7 @@ pub(crate) fn bind_test_declarations(
                 .lookup(name)
                 .find(|declaration| declaration.is_public())
         });
-        let imported = module.files[declaration.file]
-            .imports
-            .iter()
-            .find(|import| &import.name == name);
-        if let Some(first) = imported
-            .map(|import| import.at)
-            .or_else(|| visible.map(|decl| decl.at))
-        {
+        if let Some(first) = visible {
             diagnostics.emit(
                 error(
                     Category::Name,
@@ -976,7 +987,7 @@ pub(crate) fn bind_test_declarations(
                     format!("`{name}` takes a name test `{}` already sees", test.name),
                     "TST-2",
                 )
-                .with_related(first, "this name is already visible to the test"),
+                .with_related(first.at, "this name is already visible to the test"),
             );
             continue;
         }

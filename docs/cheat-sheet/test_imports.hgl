@@ -1,0 +1,8 @@
+module sheet.tests part imports
+
+test imported_helper {
+    # UNIT-12, TST-2: tests.hgl imports this name for the module.
+    # expect-error(name, "name.duplicate")
+    const fn costed() -> i64 => 1
+    assert true
+}

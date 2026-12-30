@@ -967,7 +967,9 @@ pub enum ExprKind {
     /// A literal.
     Literal(Value),
     /// A compile-time callable argument (FN-17). It is erased before emission.
-    StaticCallable(Box<Callee>),
+    /// Requests share its target, including an anonymous body. A pass that
+    /// changes it uses `Arc::make_mut` to copy only a shared target.
+    StaticCallable(std::sync::Arc<Callee>),
     /// A constant of a module read by its name (UNIT-13): "The constant
     /// has that one value wherever it is read".
     Constant {
@@ -1279,8 +1281,8 @@ pub enum ExprKind {
     DeferredEnumFrom(Box<Expr>),
     /// A field of a struct value, `quote.bid`; a property of a native
     /// value, `clock.now`; a property of a delta that is a type of
-    /// its own, `change.added` (TYPE-16); or [`IS_CONTIGUOUS`] of a
-    /// `bytes`, its one member, at 0 (TYPE-24).
+    /// its own, `change.added` (TYPE-16); or a property of a scalar,
+    /// `trade.year` (TYPE-2, TYPE-24).
     Field {
         /// The value.
         base: Box<Expr>,
@@ -1289,7 +1291,8 @@ pub enum ExprKind {
         /// `added` and 1 is `removed`; for a dictionary's, 0 is
         /// `updated` and 1 is `removed`; for a nullable's, 0 is
         /// `value`; for a struct's, the position of the field it is
-        /// the delta of.
+        /// the delta of. For a scalar's, its position among
+        /// [`crate::types::Scalar::properties`].
         member: usize,
     },
     /// A member read awaiting the base type (GEN-7) or a name supplied
@@ -1576,10 +1579,6 @@ pub enum ErrorPart {
 /// The code of the failure a `T?` read where a T is expected gives
 /// where it holds null (ERR-12; the catalogue's `value.null`).
 pub const NULL_READ_CODE: &str = "value.null";
-
-/// TYPE-24: the one member of a `bytes`, a read-only `bool`: whether its
-/// octets are in one block.
-pub const IS_CONTIGUOUS: &str = "is_contiguous";
 
 /// Where a failure raised by a place is raised (ERR-5: "This rule says
 /// what raised means"), for a result given where its T is expected
@@ -2865,7 +2864,7 @@ impl Expr {
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::StaticCallable(callee) => {
-                for value in callee
+                for value in std::sync::Arc::make_mut(callee)
                     .service_options_mut()
                     .into_iter()
                     .flat_map(ServiceOptions::values_mut)
@@ -3097,7 +3096,7 @@ pub fn remap_locals(statements: &mut [Stmt], slots: &[LocalId]) {
                 ..
             } => change(local),
             ExprKind::Call { callee, .. } => change_callee(callee),
-            ExprKind::StaticCallable(callee) => change_callee(callee),
+            ExprKind::StaticCallable(callee) => change_callee(std::sync::Arc::make_mut(callee)),
             _ => {}
         },
     });
@@ -3356,16 +3355,46 @@ impl Expr {
     /// The root of a place, such as `book` in `book.orders[0]`, even when
     /// a field's position awaits its instance (GEN-7, FN-15).
     /// A struct proof preserves the binding's place (EXPR-34, FN-15).
+    /// GEN-20g permits a projection through an ordinary nullable place.
     pub fn place_root(&self) -> &Expr {
         let mut root = self;
-        while let ExprKind::Field { base, .. }
-        | ExprKind::DeferredMember { base, .. }
-        | ExprKind::Index { base, .. }
-        | ExprKind::ProvedStruct(base) = &root.kind
-        {
+        while let Some(base) = root.projection_base() {
             root = base;
+            while let Some(value) = root.ordinary_nullable_base() {
+                root = value;
+            }
         }
         root
+    }
+
+    /// Whether looking up this place checks a nullable receiver (GEN-20g).
+    pub fn has_nullable_receiver(&self) -> bool {
+        let mut part = self;
+        while let Some(base) = part.projection_base() {
+            if base.ordinary_nullable_base().is_some() {
+                return true;
+            }
+            part = base;
+        }
+        false
+    }
+
+    fn ordinary_nullable_base(&self) -> Option<&Expr> {
+        match &self.kind {
+            // A reader of a nullable connection belongs to GEN-21c.
+            ExprKind::NullRead { value, raise, .. } if *raise != Raise::Reader => Some(value),
+            _ => None,
+        }
+    }
+
+    fn projection_base(&self) -> Option<&Expr> {
+        match &self.kind {
+            ExprKind::Field { base, .. }
+            | ExprKind::DeferredMember { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::ProvedStruct(base) => Some(base),
+            _ => None,
+        }
     }
 }
 
