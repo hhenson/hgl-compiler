@@ -277,7 +277,8 @@ impl Typed {
         })
     }
 
-    fn is_box(&self) -> bool {
+    /// TYPE-8: the operand retains a boxed value and its contained type.
+    pub(crate) fn is_box(&self) -> bool {
         self.ty().map(non_null) == Some(&Type::Scalar(Scalar::Any))
     }
 
@@ -2931,6 +2932,55 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     match value {
         ConstantValue::Bool(equal) => Some(equal),
         _ => None,
+    }
+}
+
+/// GEN-3: evaluate a closed Boolean requirement without treating its
+/// predicate nodes as ordinary value expressions.
+pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<bool> {
+    let node = at(scope.program, used).ok()?;
+    let node = node.to(Use {
+        term: node.used.term,
+        at: node.body.term_site(node.used.term),
+    });
+    let child = |slot| Some((node.owner, operand(node, slot)?.value));
+    match node.term() {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(predicate)),
+            ..
+        } => match predicate {
+            Predicate::Not => Some(!closed_requirement(child(Operand::Sole)?, scope)?),
+            Predicate::And | Predicate::Or => {
+                let both = *predicate == Predicate::And;
+                let left = closed_requirement(child(Operand::Left)?, scope);
+                if left == Some(!both) {
+                    return left;
+                }
+                let right = closed_requirement(child(Operand::Right)?, scope);
+                if right == Some(!both) {
+                    return right;
+                }
+                Some(if both { left? && right? } else { left? || right? })
+            }
+            Predicate::Equal | Predicate::NotEqual => {
+                let left = child(Operand::Left)?;
+                let right = child(Operand::Right)?;
+                let left = (left.0, walk::ungrouped(node.body, left.1));
+                let right = (right.0, walk::ungrouped(node.body, right.1));
+                Some(equal(left, right, scope)? == (*predicate == Predicate::Equal))
+            }
+            _ => None,
+        },
+        _ => match read(
+            (node.owner, node.used),
+            Some(&Type::Scalar(Scalar::Bool)),
+            scope,
+        )
+        .ok()?
+        {
+            ConstantValue::Bool(value) => Some(value),
+            _ => None,
+        },
     }
 }
 

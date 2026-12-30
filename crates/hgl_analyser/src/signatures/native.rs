@@ -5,7 +5,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::terms::Predicate;
 use crate::body::{BodyStore, Slot, Term, Use, walk};
-use crate::constant::{self, ConstantSubstitution, Constants, Scope};
+use crate::constant::{self, ConstantSubstitution, Constants, Scope, Typed};
 use crate::declare::NativeCompletions;
 use crate::declared::{same_type, substitute_within};
 use crate::hir::BinaryOperator;
@@ -464,32 +464,27 @@ fn same_constraints(
 /// Order and repeated members do not change a GEN-3 set. A missing
 /// counterpart disproves equality, even if another member is unresolved.
 fn same_set<T>(left: &[T], right: &[T], compare: impl Fn(&T, &T) -> Option<bool>) -> Option<bool> {
-    let mut unknown = false;
-    for (source, target, reversed) in [(left, right, false), (right, left, true)] {
-        for atom in source {
-            let mut possible = false;
-            let found = target.iter().any(|other| {
-                let (public, part) = if reversed {
-                    (other, atom)
-                } else {
-                    (atom, other)
-                };
-                match compare(public, part) {
-                    Some(true) => true,
-                    None => {
-                        possible = true;
-                        false
-                    }
-                    Some(false) => false,
-                }
-            });
-            if !found && !possible {
-                return Some(false);
-            }
-            unknown |= !found;
-        }
+    // A confirmed conjunct or member on both sides cannot stand in for
+    // a different unmatched element merely because it is still deferred.
+    let missing_left: Vec<_> = left
+        .iter()
+        .filter(|left| !right.iter().any(|right| compare(left, right) == Some(true)))
+        .collect();
+    let missing_right: Vec<_> = right
+        .iter()
+        .filter(|right| !left.iter().any(|left| compare(left, right) == Some(true)))
+        .collect();
+    if missing_left.is_empty() && missing_right.is_empty() {
+        return Some(true);
     }
-    (!unknown).then_some(true)
+    let possible = |left: &&T, right: &&T| compare(left, right).is_none();
+    let may_match = missing_left
+        .iter()
+        .all(|left| missing_right.iter().any(|right| possible(left, right)))
+        && missing_right
+            .iter()
+            .all(|right| missing_left.iter().any(|left| possible(left, right)));
+    (!may_match).then_some(false)
 }
 
 /// A GEN-3 conjunct. Generic slots are compared by position (GEN-8).
@@ -497,7 +492,7 @@ enum Constraint<'a> {
     False,
     Pair(usize, usize, bool),
     Types(usize, Vec<&'a Type>, Predicate),
-    Value(usize, ConstantValue, Predicate),
+    Value(usize, Box<Typed>, Predicate),
     Written(Shape, Vec<ConstraintToken>),
 }
 
@@ -525,9 +520,16 @@ impl Constraint<'_> {
                 if a != b || op != repeated {
                     return Some(false);
                 }
+                if value.is_box() || other.is_box() {
+                    let place = Type::Scalar(Scalar::Any);
+                    if value.contained_at(&place)? != other.contained_at(&place)? {
+                        return Some(false);
+                    }
+                }
+                let value = &value.value;
                 // UNIT-13: the test treats signed zeros alike, and
                 // two spellings of NaN yield the same test.
-                let other = other.substituted(&|at| {
+                let other = other.value.substituted(&|at| {
                     map.iter()
                         .find_map(|&(parameter, argument)| match argument {
                             Argument::Constant(constant) if parameter == at => {
@@ -557,8 +559,12 @@ impl Constraint<'_> {
                 let right: Vec<_> = right.iter().collect();
                 same_set(types, &right, |left, right| same_type(left, right))
             }
-            (Written(a, left), Written(b, right)) if a == b && left == right => {
-                (!left.is_empty()).then_some(true)
+            (Written(a, left), Written(b, right)) if a == b => {
+                if !left.is_empty() && left == right {
+                    Some(true)
+                } else {
+                    different_declarations(left, right).then_some(false)
+                }
             }
             (Written(shape, _), atom) | (atom, Written(shape, _)) if atom.has_shape(shape) => None,
             _ => Some(false),
@@ -574,6 +580,27 @@ impl Constraint<'_> {
             Self::False | Self::Pair(..) => false,
         }
     }
+}
+
+/// UNIT-10: two copies of the same written condition can resolve a
+/// reference to disjoint declarations through their files' imports.
+fn different_declarations(left: &[ConstraintToken], right: &[ConstraintToken]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut different = false;
+    for (left, right) in left.iter().zip(right) {
+        match (left, right) {
+            (ConstraintToken::Declaration(a, left), ConstraintToken::Declaration(b, right))
+                if a != b || !left.iter().any(|index| right.contains(index)) =>
+            {
+                different = true;
+            }
+            _ if left != right => return false,
+            _ => {}
+        }
+    }
+    different
 }
 
 /// Read a conjunct without resolving its generic parameters (GEN-3c).
@@ -661,21 +688,17 @@ fn constraint<'a>(
                     let atom = match &signature.generics[a].kind {
                         // GEN-3 and UNIT-13: compare the expression's
                         // value without changing the arithmetic it uses.
-                        GenericKind::Value(_) => constant::read((owner, operand), None, &scope)
+                        GenericKind::Value(_) => constant::typed((owner, operand), None, &scope)
                             .ok()
-                            .filter(|value| value.same(value) == Some(true))
-                            .map(|value| Constraint::Value(a, value, predicate)),
+                            .filter(|read| read.value.same(&read.value) == Some(true))
+                            .map(|value| Constraint::Value(a, Box::new(value), predicate)),
                         _ => ty(operand).map(|ty| Constraint::Types(a, vec![ty], predicate)),
                     };
                     if atom.is_some() {
                         return atom;
                     }
                 }
-                (None, None) => {
-                    if let Some(same) = constant::equal((owner, left), (owner, right), &scope) {
-                        return (same != equal).then_some(Constraint::False);
-                    }
-                }
+                (None, None) => {}
             }
             (used, Shape::Subject(slots.0.or(slots.1), predicate))
         }
@@ -686,10 +709,8 @@ fn constraint<'a>(
         parameter: &|_| None,
         ..scope
     };
-    match constant::read((owner, used), Some(&Type::Scalar(Scalar::Bool)), &closed) {
-        Ok(ConstantValue::Bool(true)) => return None,
-        Ok(ConstantValue::Bool(false)) => return Some(Constraint::False),
-        _ => {}
+    if let Some(held) = constant::closed_requirement((owner, used), &closed) {
+        return (!held).then_some(Constraint::False);
     }
 
     let mut references: std::collections::HashMap<_, _> = walk::references(body, used)

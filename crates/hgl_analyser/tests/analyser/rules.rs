@@ -1496,12 +1496,18 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
             "interface.hgl",
             concat!(
                 "module m\n",
-                "native const fn always() -> i64 requires 1 + 2 == 3\n",
+                "native const fn always() -> i64 requires !(1 + 2 == 4)\n",
                 "native const fn never() -> i64 requires 1 + 2 == 4\n",
                 "native const fn rounded<const N: f64>() -> i64 ",
                 "requires N == 9007199254740992 + 1 - 9007199254740992\n",
                 "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == str } && T == i64\n",
+                "const KEY: str = \"item\"\n",
+                "native const fn member<T, ...Ps>(value: T, f: const fn(...{Ps}) -> i64) -> i64 ",
+                "requires T in {Ps[KEY], i64} && T in {i64, str}\n",
+                "const I: any = 1\n",
+                "const F: any = 1.0\n",
+                "native const fn boxed<const N: i64>() -> i64 requires N == I\n",
             ),
         ),
         (
@@ -1513,6 +1519,9 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
                 "native const fn rounded<const N: f64>() -> i64 requires N == 0.0 {}\n",
                 "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
                 "requires any X in types(Ts) { X == str } && T == str {}\n",
+                "native const fn member<T, ...Ps>(value: T, f: const fn(...{Ps}) -> i64) -> i64 ",
+                "requires T in {Ps[KEY], i64} && T in {i64, bool} {}\n",
+                "native const fn boxed<const N: i64>() -> i64 requires N == F {}\n",
             ),
         ),
     ]);
@@ -1522,6 +1531,8 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
             "provider.hgl:3:17 name/native.signature NATIVE-2",
             "provider.hgl:4:17 name/native.signature NATIVE-2",
             "provider.hgl:5:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
         ],
         "{}",
         checked.report
@@ -1563,7 +1574,15 @@ fn native_candidate_completion_respects_imports_in_deferred_constraints() {
             ),
         ),
     ]);
-    assert_eq!(checked.summary(), [] as [&str; 0], "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:3:22 name/native.signature NATIVE-2",
+            "provider.hgl:4:22 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// NATIVE-2 compares known callback types. A symbolic size belongs to
