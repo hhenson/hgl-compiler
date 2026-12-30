@@ -264,7 +264,7 @@ impl Writer<'_> {
 
     /// TYPE-14, ERR-15. Propagate the expected representation into an
     /// untyped null or branch, and wrap a present scalar where required.
-    fn fitted(&mut self, value: &Value, expected: Option<Repr>, depth: usize) -> String {
+    pub(super) fn fitted(&mut self, value: &Value, expected: Option<Repr>, depth: usize) -> String {
         use ValueKind as K;
         let at = value.at;
         let intrinsic = Repr::of(&value.ty);
@@ -369,6 +369,7 @@ impl Writer<'_> {
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
             K::Call(call) => self.call(call, value, depth),
+            K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if value.has_call_text() => {
                 self.missing(at, "a formatter with `Call.text`")
             }
@@ -704,7 +705,7 @@ impl Writer<'_> {
         }
     }
 
-    fn missing(&mut self, at: Location, what: impl std::fmt::Display) -> String {
+    pub(super) fn missing(&mut self, at: Location, what: impl std::fmt::Display) -> String {
         self.decline(at, what);
         String::new()
     }

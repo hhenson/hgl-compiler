@@ -462,6 +462,110 @@ pub(crate) fn check(
         result: None,
         reference: false,
     };
+    read_constants(program, &empty, diagnostics, reports);
+    // CTRL-6: publish configured implementations before judging switch
+    // flow. Each declaration keeps its original slot and is typed once.
+    let candidates = label_candidates(program);
+    let early_modules = candidates.keys().map(|&index| (index, true));
+    let modules = (0..program.modules.len()).map(|index| (index, false));
+    for (index, early) in early_modules.chain(modules) {
+        let published = candidates.get(&index);
+        let selected = std::mem::take(&mut program.modules[index].selecting);
+        let module = &program.modules[index];
+        let (written, calls) = tables(module);
+        let selecting = RefCell::new(Vec::new());
+        let direct = RefCell::new(Vec::new());
+        let resolved_written = RefCell::new(Vec::new());
+        let found = Tables {
+            annotations: &written,
+            applications: &calls,
+            selecting: &selecting,
+        };
+        let mut read = ModuleRead {
+            program,
+            module,
+            index,
+            empty: &empty,
+            found,
+            reports,
+            diagnostics,
+            direct: &direct,
+            resolved_written: &resolved_written,
+        };
+        let mut declarations = read.read_declarations(early, published, selected, &mut headers);
+        if early {
+            for body in declarations.bodies.iter_mut().flatten() {
+                lifting::record(program, body, false);
+            }
+            let module = &mut program.modules[index];
+            module.bodies = declarations.bodies;
+            module.selecting = declarations.selected;
+            module.direct_anonymous.extend(direct.into_inner());
+            apply_resolved_written(module, resolved_written.into_inner());
+            program
+                .deferred_type_fits
+                .extend(declarations.deferred_type_fits);
+            program
+                .generic_field_loops
+                .extend(declarations.generic_field_loops);
+            continue;
+        }
+        let mut other = read.read_other_bodies(&tree);
+        read.read_defaults(&mut declarations);
+        declarations.lift_bodies(program, module);
+        other.lift(program);
+        declarations.lift_conditions_and_defaults(program);
+        if let Some(positions) = published {
+            for &position in positions {
+                declarations.bodies[position] = program.modules[index].bodies[position].take();
+            }
+        }
+        apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
+        program.modules[index].bodies = declarations.bodies;
+        program.modules[index].test_bodies = other.test_bodies;
+        program.modules[index].run_body = other.run_body;
+        program.modules[index].store_body = other.store_body;
+        program.modules[index].bind_bodies = other.bind_bodies;
+        program.modules[index].defaults = declarations.defaults;
+        program.modules[index].expectations = declarations.expectations;
+        program.modules[index].selecting = declarations.selected;
+        program.modules[index].expect_selecting = declarations.expect_selected;
+        program.modules[index].default_selecting = declarations.default_selected;
+        program.modules[index]
+            .direct_anonymous
+            .extend(direct.into_inner());
+        program.modules[index].graph_return_checks = declarations.graph_return_checks;
+        program.graph_sources.extend(declarations.graph_sources);
+        program
+            .generic_field_loops
+            .extend(declarations.generic_field_loops);
+        program
+            .deferred_type_fits
+            .extend(declarations.deferred_type_fits);
+        program
+            .callback_phase_bodies
+            .extend(declarations.callback_phase_bodies);
+        program
+            .deferred_list_sizes
+            .extend(declarations.deferred_list_sizes);
+        program.extend_inferred_key_exprs(declarations.inferred_keys);
+    }
+    // FMT-3, UNIT-13: plan a module-constant pattern now that the typed
+    // bodies it calls exist, before an operator's planned default is
+    // inherited by its candidates (GEN-6, UNIT-7, #1709).
+    retry_module_patterns(program, diagnostics, reports);
+    // GEN-3: a `requires` not told where a call passes on a generic
+    // parameter of its own is told where each call gives that one.
+    operators::inherit_configuration_defaults(program);
+    headers
+}
+
+fn read_constants(
+    program: &mut Program,
+    empty: &Signature,
+    diagnostics: &mut Diagnostics,
+    reports: Option<&Reports>,
+) {
     // UNIT-13: the value each constant is written with, read as a value
     // of the constant's type with no parameter in scope. Every module's
     // are read before any body, which may read one as a `switch` label
@@ -485,7 +589,7 @@ pub(crate) fn check(
                 let Some(Detail::Constant(ty)) = module.details.get(position) else {
                     return None;
                 };
-                Typer::new(program, module, declaration, &empty, found, diagnostics)
+                Typer::new(program, module, declaration, empty, found, diagnostics)
                     .report_calls(reports, Part::Body)
                     .record_resolved_written(&resolved_written)
                     .record_direct_anonymous(&direct)
@@ -501,285 +605,343 @@ pub(crate) fn check(
         program.modules[index].constants = constants;
         program.modules[index].direct_anonymous = direct.into_inner();
     }
-    // CTRL-6: publish configured implementations before judging switch
-    // flow. Each declaration keeps its original slot and is typed once.
-    let candidates = label_candidates(program);
-    let early_modules = candidates.keys().map(|&index| (index, true));
-    let modules = (0..program.modules.len()).map(|index| (index, false));
-    for (index, early) in early_modules.chain(modules) {
-        let published = candidates.get(&index);
-        let mut selected = std::mem::take(&mut program.modules[index].selecting);
-        let module = &program.modules[index];
-        let (written, calls) = tables(module);
-        let selecting = RefCell::new(Vec::new());
-        let direct = RefCell::new(Vec::new());
-        let resolved_written = RefCell::new(Vec::new());
-        let found = Tables {
-            annotations: &written,
-            applications: &calls,
-            selecting: &selecting,
-        };
-        let mut bodies = vec![None; module.declarations.len()];
+}
+
+/// The readers of one module share its lexical tables and report to
+/// the same diagnostics sink in the order in which they are called.
+struct ModuleRead<'a> {
+    program: &'a Program,
+    module: &'a Module,
+    index: usize,
+    empty: &'a Signature,
+    found: Tables<'a>,
+    reports: Option<&'a Reports>,
+    diagnostics: &'a mut Diagnostics,
+    direct: &'a RefCell<Vec<DirectAnonymous>>,
+    resolved_written: &'a RefCell<ResolvedWritten>,
+}
+
+/// Results kept by declaration slot until the module can be updated.
+/// The early pass publishes just the candidate bodies and their calls.
+struct DeclarationBodies {
+    bodies: Vec<Option<Body>>,
+    selected: Vec<Vec<Selecting>>,
+    graph_sources: Vec<(OwnerId, ReadSources)>,
+    graph_return_checks: Vec<Option<crate::program_tables::GraphReturnCheck>>,
+    deferred_type_fits: Vec<(usize, usize)>,
+    callback_phase_bodies: Vec<(usize, usize)>,
+    generic_field_loops: Vec<(usize, usize)>,
+    deferred_list_sizes: Vec<(usize, usize)>,
+    inferred_keys: HashMap<(usize, usize), Vec<TermKey>>,
+    expectations: Vec<hir::Expectations>,
+    expect_selected: Vec<Vec<Selecting>>,
+    defaults: Vec<Vec<Option<hir::DefaultExpr>>>,
+    default_selected: Vec<Vec<Selecting>>,
+}
+
+/// Bodies that have no declaration slot.
+struct OtherBodies {
+    test_bodies: Vec<Option<Body>>,
+    bind_bodies: Vec<Option<Body>>,
+    store_body: Option<Body>,
+    run_body: Option<hir::Run>,
+}
+
+impl ModuleRead<'_> {
+    fn read_declarations(
+        &mut self,
+        early: bool,
+        published: Option<&HashSet<usize>>,
+        mut selected: Vec<Vec<Selecting>>,
+        headers: &mut HeaderConstants,
+    ) -> DeclarationBodies {
+        let module = self.module;
         // The calls each body selects for each instance, by the
         // declaration whose body it is.
         selected.resize_with(module.declarations.len(), Vec::new);
-        let mut graph_sources = Vec::new();
-        let mut graph_return_checks = Vec::with_capacity(module.declarations.len());
-        let mut deferred_type_fits = Vec::new();
-        let mut callback_phase_bodies = Vec::new();
-        let mut generic_field_loops = Vec::new();
-        let mut deferred_list_sizes = Vec::new();
-        let mut inferred_keys: HashMap<(usize, usize), Vec<TermKey>> = HashMap::new();
-        let mut expectations = Vec::with_capacity(module.declarations.len());
-        let mut expect_selected = Vec::with_capacity(module.declarations.len());
+        let mut results = DeclarationBodies {
+            bodies: vec![None; module.declarations.len()],
+            selected,
+            graph_sources: Vec::new(),
+            graph_return_checks: Vec::with_capacity(module.declarations.len()),
+            deferred_type_fits: Vec::new(),
+            callback_phase_bodies: Vec::new(),
+            generic_field_loops: Vec::new(),
+            deferred_list_sizes: Vec::new(),
+            inferred_keys: HashMap::new(),
+            expectations: Vec::with_capacity(module.declarations.len()),
+            expect_selected: Vec::with_capacity(module.declarations.len()),
+            defaults: Vec::new(),
+            default_selected: Vec::new(),
+        };
         for (position, declaration) in module.declarations.iter().enumerate() {
             let candidate = published.is_some_and(|positions| positions.contains(&position));
             if early && !candidate {
                 continue;
             }
             if !early {
+                self.read_header(position, declaration, headers);
+            }
+            let check_return = if candidate && !early {
+                None
+            } else {
+                self.read_body(position, declaration, &mut results)
+            };
+            let mut calls = self.found.selecting.take();
+            if let Some(body) = &results.bodies[position] {
+                candidates::record_tag_tests(body, &mut calls);
+            }
+            results.selected[position].extend(calls);
+            if early {
+                continue;
+            }
+            results.graph_return_checks.push(check_return);
+            self.read_expectations(position, declaration, &mut results);
+        }
+        results
+    }
+
+    fn read_header(
+        &mut self,
+        position: usize,
+        declaration: &Declaration,
+        headers: &mut HeaderConstants,
+    ) {
+        let of_struct;
+        let header_signature = match self.module.details.get(position) {
+            Some(Detail::Callable(signature)) => signature,
+            Some(Detail::Struct(read)) => {
+                of_struct = Signature::of_struct(read);
+                &of_struct
+            }
+            _ => self.empty,
+        };
+        let mut header = Typer::bare(
+            self.program,
+            self.module,
+            declaration,
+            header_signature,
+            self.found,
+            self.diagnostics,
+        );
+        header.bind_required();
+        header.check_declaration_size_expressions();
+        header.check_configured_law_defaults();
+        defaults::header_constants(
+            (self.program, self.module, declaration),
+            header_signature,
+            self.found,
+            self.reports.filter(|reports| reports.every_call()),
+            self.diagnostics,
+            |slot, value| {
+                headers.insert(((self.index, position), slot), value);
+            },
+        );
+    }
+
+    fn read_body(
+        &mut self,
+        position: usize,
+        declaration: &Declaration,
+        results: &mut DeclarationBodies,
+    ) -> Option<crate::program_tables::GraphReturnCheck> {
+        let module = self.module;
+        let program = self.program;
+        let index = self.index;
+        let found = self.found;
+        let reports = self.reports;
+        let diagnostics = &mut *self.diagnostics;
+        let mut check_return = None;
+        let deferred_fit = Cell::new(false);
+        let generic_field_loop = Cell::new(false);
+        let body_inferred_keys = RefCell::new(Vec::new());
+        let callable = |signature, diagnostics| {
+            let mut typer = Typer::new(program, module, declaration, signature, found, diagnostics)
+                .report_calls(reports, Part::Body)
+                .record_direct_anonymous(self.direct);
+            let generic = !signature.generics.is_empty();
+            typer.results.collect_deferrals(
+                position,
+                &deferred_fit,
+                &generic_field_loop,
+                generic.then_some(&body_inferred_keys),
+            );
+            if !generic {
+                typer = typer.record_resolved_written(self.resolved_written);
+            }
+
+            typer
+        };
+        let body = match (&declaration.kind, module.details.get(position)) {
+            // FN-1: a `const fn`. GEN-4: "an `impl const fn` a value
+            // candidate", whose body is a value function's.
+            (
+                DeclarationKind::Function(Role::Value)
+                | DeclarationKind::Implementation(Role::Value, _),
+                Some(Detail::Callable(signature)),
+            ) => {
+                let typer = callable(signature, diagnostics);
+                typer.body()
+            }
+            // FN-2: a node, whose hooks are read as value code
+            // (FN-3: "In a hook a temporal parameter is a value of
+            // its declared type, read as in a value function"). A
+            // source is a node of another shape (SOURCE-1), which
+            // the phase pass holds it to.
+            (
+                DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Mesh
+                | DeclarationKind::Dispatch
+                | DeclarationKind::Implementation(Role::Temporal, _),
+                Some(Detail::Callable(signature)),
+            ) if module.phases.get(position) == Some(&Some(Phase::Node)) => {
+                let typer = callable(signature, diagnostics);
+                if crate::phases::is_source(program, declaration) {
+                    typer.source()
+                } else {
+                    typer.node_body()
+                }
+            }
+            // SVC-30: a native adaptor has no body, and what it
+            // serves is tested as another's is.
+            (DeclarationKind::NativeAdaptor, Some(Detail::Callable(signature))) => {
+                Typer::new(program, module, declaration, signature, found, diagnostics)
+                    .check_served();
+                None
+            }
+            // FN-2: a graph, whose body describes composition.
+            // SVC-10: an adaptor's body is one too.
+            (
+                DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Mesh
+                | DeclarationKind::Dispatch
+                | DeclarationKind::Implementation(Role::Temporal, _)
+                | DeclarationKind::Adaptor,
+                Some(Detail::Callable(signature)),
+            ) if module.phases.get(position) == Some(&Some(Phase::Graph)) => {
+                let mut typer = callable(signature, diagnostics);
+                let reported = typer.results.diagnostics.len();
+                typer.check_served();
+                let (body, pending) = typer.graph();
+                if typer.selection.unsettled_callback_pair() {
+                    results.callback_phase_bodies.push((index, position));
+                    typer.check_open_pair_reports(found, reported);
+                }
+                if typer.results.unsettled_list_size() {
+                    results.deferred_list_sizes.push((index, position));
+                }
+                if !typer.sources.is_empty() {
+                    results
+                        .graph_sources
+                        .push((declaration.typing_owner(), typer.sources));
+                }
+                check_return = pending;
+                body
+            }
+            // A declaration with no body to read writes types too:
+            // a struct's fields, an operator's parameters, a
+            // constant's type. Each is held to the `requires` of
+            // the structs it applies (GEN-3), which reading the
+            // declaration does. A struct's own generic parameters
+            // and its `requires` stand as a function's do (GEN-7).
+            (_, detail) => {
                 let of_struct;
-                let header_signature = match module.details.get(position) {
+                let signature = match detail {
                     Some(Detail::Callable(signature)) => signature,
                     Some(Detail::Struct(read)) => {
                         of_struct = Signature::of_struct(read);
                         &of_struct
                     }
-                    _ => &empty,
+                    _ => self.empty,
                 };
-                let mut header = Typer::bare(
-                    program,
+                let typer = Typer::new(program, module, declaration, signature, found, diagnostics);
+                if declaration.kind == DeclarationKind::Operator {
+                    typer.property_identities();
+                }
+                None
+            }
+        };
+        if generic_field_loop.get() {
+            results.generic_field_loops.push((index, position));
+        }
+        if deferred_fit.get() {
+            results.deferred_type_fits.push((index, position));
+        }
+        let body_keys = body_inferred_keys.into_inner();
+        if !body_keys.is_empty() {
+            results.inferred_keys.insert((index, position), body_keys);
+        }
+        results.bodies[position] = body;
+        check_return
+    }
+
+    fn read_expectations(
+        &mut self,
+        position: usize,
+        declaration: &Declaration,
+        results: &mut DeclarationBodies,
+    ) {
+        let module = self.module;
+        // FN-20: the `expect` lines, read where the declaration is.
+        let (lines, calls) = match module.details.get(position) {
+            Some(Detail::Callable(signature))
+                if expectations::has_lines(self.program, declaration) =>
+            {
+                // UNIT-8: a condition's directly invoked anonymous
+                // function keeps its body, as a body's does, so the
+                // cycle check reads the calls in it.
+                let facts = RefCell::new(Vec::new());
+                let mut typer = Typer::bare(
+                    self.program,
                     module,
                     declaration,
-                    header_signature,
-                    found,
-                    diagnostics,
-                );
-                header.bind_required();
-                header.check_declaration_size_expressions();
-                header.check_configured_law_defaults();
-                defaults::header_constants(
-                    (program, module, declaration),
-                    header_signature,
-                    found,
-                    reports.filter(|reports| reports.every_call()),
-                    diagnostics,
-                    |slot, value| {
-                        headers.insert(((index, position), slot), value);
-                    },
-                );
-            }
-            let mut check_return = None;
-            let deferred_fit = Cell::new(false);
-            let generic_field_loop = Cell::new(false);
-            let body_inferred_keys = RefCell::new(Vec::new());
-            let body = match (&declaration.kind, module.details.get(position)) {
-                _ if candidate && !early => None,
-                // FN-1: a `const fn`. GEN-4: "an `impl const fn` a value
-                // candidate", whose body is a value function's.
-                (
-                    DeclarationKind::Function(Role::Value)
-                    | DeclarationKind::Implementation(Role::Value, _),
-                    Some(Detail::Callable(signature)),
-                ) => {
-                    let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics)
-                            .report_calls(reports, Part::Body)
-                            .record_direct_anonymous(&direct);
-                    let generic = !signature.generics.is_empty();
-                    typer.results.collect_deferrals(
-                        position,
-                        &deferred_fit,
-                        &generic_field_loop,
-                        generic.then_some(&body_inferred_keys),
-                    );
-                    if !generic {
-                        typer = typer.record_resolved_written(&resolved_written);
-                    }
-                    typer.body()
-                }
-                // FN-2: a node, whose hooks are read as value code
-                // (FN-3: "In a hook a temporal parameter is a value of
-                // its declared type, read as in a value function"). A
-                // source is a node of another shape (SOURCE-1), which
-                // the phase pass holds it to.
-                (
-                    DeclarationKind::Function(Role::Temporal)
-                    | DeclarationKind::Mesh
-                    | DeclarationKind::Dispatch
-                    | DeclarationKind::Implementation(Role::Temporal, _),
-                    Some(Detail::Callable(signature)),
-                ) if module.phases.get(position) == Some(&Some(Phase::Node)) => {
-                    let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics)
-                            .report_calls(reports, Part::Body)
-                            .record_direct_anonymous(&direct);
-                    let generic = !signature.generics.is_empty();
-                    typer.results.collect_deferrals(
-                        position,
-                        &deferred_fit,
-                        &generic_field_loop,
-                        generic.then_some(&body_inferred_keys),
-                    );
-                    if !generic {
-                        typer = typer.record_resolved_written(&resolved_written);
-                    }
-                    if crate::phases::is_source(program, declaration) {
-                        typer.source()
-                    } else {
-                        typer.node_body()
-                    }
-                }
-                // SVC-30: a native adaptor has no body, and what it
-                // serves is tested as another's is.
-                (DeclarationKind::NativeAdaptor, Some(Detail::Callable(signature))) => {
-                    Typer::new(program, module, declaration, signature, found, diagnostics)
-                        .check_served();
-                    None
-                }
-                // FN-2: a graph, whose body describes composition.
-                // SVC-10: an adaptor's body is one too.
-                (
-                    DeclarationKind::Function(Role::Temporal)
-                    | DeclarationKind::Mesh
-                    | DeclarationKind::Dispatch
-                    | DeclarationKind::Implementation(Role::Temporal, _)
-                    | DeclarationKind::Adaptor,
-                    Some(Detail::Callable(signature)),
-                ) if module.phases.get(position) == Some(&Some(Phase::Graph)) => {
-                    let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics)
-                            .report_calls(reports, Part::Body)
-                            .record_direct_anonymous(&direct);
-                    let generic = !signature.generics.is_empty();
-                    typer.results.collect_deferrals(
-                        position,
-                        &deferred_fit,
-                        &generic_field_loop,
-                        generic.then_some(&body_inferred_keys),
-                    );
-                    if !generic {
-                        typer = typer.record_resolved_written(&resolved_written);
-                    }
-                    let reported = typer.results.diagnostics.len();
-                    typer.check_served();
-                    let (body, pending) = typer.graph();
-                    if typer.selection.unsettled_callback_pair() {
-                        callback_phase_bodies.push((index, position));
-                        typer.check_open_pair_reports(found, reported);
-                    }
-                    if typer.results.unsettled_list_size() {
-                        deferred_list_sizes.push((index, position));
-                    }
-                    if !typer.sources.is_empty() {
-                        graph_sources.push((declaration.typing_owner(), typer.sources));
-                    }
-                    check_return = pending;
-                    body
-                }
-                // A declaration with no body to read writes types too:
-                // a struct's fields, an operator's parameters, a
-                // constant's type. Each is held to the `requires` of
-                // the structs it applies (GEN-3), which reading the
-                // declaration does. A struct's own generic parameters
-                // and its `requires` stand as a function's do (GEN-7).
-                (_, detail) => {
-                    let of_struct;
-                    let signature = match detail {
-                        Some(Detail::Callable(signature)) => signature,
-                        Some(Detail::Struct(read)) => {
-                            of_struct = Signature::of_struct(read);
-                            &of_struct
+                    signature,
+                    self.found,
+                    self.diagnostics,
+                )
+                .report_calls(
+                    self.reports.filter(|reports| reports.every_call()),
+                    Part::Body,
+                )
+                .record_direct_anonymous(self.direct);
+                typer.results.collect_instance_facts(&facts);
+                let lines = typer.expectations(module.phases.get(position).copied().flatten());
+                // FN-20, ERR-10: some calls use these conditions unchanged.
+                module
+                    .warning_reads
+                    .borrow_mut()
+                    .extend(condition_drops(facts).map(|at| {
+                        crate::program::WarningRead::ConditionDrop {
+                            declaration: position,
+                            at,
                         }
-                        _ => &empty,
-                    };
-                    let typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics);
-                    if declaration.kind == DeclarationKind::Operator {
-                        typer.property_identities();
-                    }
-                    None
-                }
-            };
-            if generic_field_loop.get() {
-                generic_field_loops.push((index, position));
+                    }));
+                // GEN-7: the candidate a condition's call selects in an
+                // instance is no call of the body's: the lines keep
+                // their own, which each instance selects as it places
+                // them (`instance.rs`, #1871).
+                let mut calls = self.found.selecting.take();
+                candidates::record_tag_tests(&lines.as_body(), &mut calls);
+                (lines, calls)
             }
-            if deferred_fit.get() {
-                deferred_type_fits.push((index, position));
-            }
-            let body_keys = body_inferred_keys.into_inner();
-            if !body_keys.is_empty() {
-                inferred_keys.insert((index, position), body_keys);
-            }
-            let mut calls = selecting.take();
-            if let Some(body) = &body {
-                candidates::record_tag_tests(body, &mut calls);
-            }
-            bodies[position] = body;
-            selected[position].extend(calls);
-            if early {
-                continue;
-            }
-            graph_return_checks.push(check_return);
-            // FN-20: the `expect` lines, read where the declaration is.
-            let (lines, calls) = match module.details.get(position) {
-                Some(Detail::Callable(signature))
-                    if expectations::has_lines(program, declaration) =>
-                {
-                    // UNIT-8: a condition's directly invoked anonymous
-                    // function keeps its body, as a body's does, so the
-                    // cycle check reads the calls in it.
-                    let facts = RefCell::new(Vec::new());
-                    let mut typer =
-                        Typer::bare(program, module, declaration, signature, found, diagnostics)
-                            .report_calls(
-                                reports.filter(|reports| reports.every_call()),
-                                Part::Body,
-                            )
-                            .record_direct_anonymous(&direct);
-                    typer.results.collect_instance_facts(&facts);
-                    let lines = typer.expectations(module.phases.get(position).copied().flatten());
-                    // FN-20, ERR-10: some calls use these conditions unchanged.
-                    module
-                        .warning_reads
-                        .borrow_mut()
-                        .extend(condition_drops(facts).map(|at| {
-                            crate::program::WarningRead::ConditionDrop {
-                                declaration: position,
-                                at,
-                            }
-                        }));
-                    // GEN-7: the candidate a condition's call selects in an
-                    // instance is no call of the body's: the lines keep
-                    // their own, which each instance selects as it places
-                    // them (`instance.rs`, #1871).
-                    let mut calls = selecting.take();
-                    candidates::record_tag_tests(&lines.as_body(), &mut calls);
-                    (lines, calls)
-                }
-                _ => (hir::Expectations::default(), Vec::new()),
-            };
-            expectations.push(lines);
-            expect_selected.push(calls);
-        }
-        if early {
-            for body in bodies.iter_mut().flatten() {
-                lifting::record(program, body, false);
-            }
-            let module = &mut program.modules[index];
-            module.bodies = bodies;
-            module.selecting = selected;
-            module.direct_anonymous.extend(direct.into_inner());
-            apply_resolved_written(module, resolved_written.into_inner());
-            program.deferred_type_fits.extend(deferred_type_fits);
-            program.generic_field_loops.extend(generic_field_loops);
-            continue;
-        }
+            _ => (hir::Expectations::default(), Vec::new()),
+        };
+        results.expectations.push(lines);
+        results.expect_selected.push(calls);
+    }
+
+    fn read_other_bodies(&mut self, tree: &BodyStore) -> OtherBodies {
+        let module = self.module;
+        let program = self.program;
+        let found = self.found;
+        let reports = self.reports;
+        let diagnostics = &mut *self.diagnostics;
         for &(file_index, owner) in &module.instantiations {
             let body = tree.owner(owner);
             let at = Location::new(module.files[file_index].file, body.origin(body.at).span);
-            let stand_in = stand_in(&tree, "instantiate", at, file_index, owner, false);
-            let mut header = Typer::bare(program, module, &stand_in, &empty, found, diagnostics);
+            let stand_in = stand_in(tree, "instantiate", at, file_index, owner, false);
+            let mut header =
+                Typer::bare(program, module, &stand_in, self.empty, found, diagnostics);
             header.check_declaration_size_expressions();
         }
         // TST-3: "A test is a composition-phase block with assertions."
@@ -788,7 +950,7 @@ pub(crate) fn check(
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
-            let mut stand_in = stand_in(&tree, &test.name, test.at, test.file, test.owner, true);
+            let mut stand_in = stand_in(tree, &test.name, test.at, test.file, test.owner, true);
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
                 BodyKind::IntegrationTest
@@ -797,60 +959,74 @@ pub(crate) fn check(
             };
             let env = Env {
                 body: body_kind,
-                ..Env::new(program, module, &stand_in, &empty, found)
+                ..Env::new(program, module, &stand_in, self.empty, found)
             };
             let body = Typer::read(env, found.selecting, diagnostics)
                 .report_calls(reports, Part::Body)
-                .record_resolved_written(&resolved_written)
-                .record_direct_anonymous(&direct)
+                .record_resolved_written(self.resolved_written)
+                .record_direct_anonymous(self.direct)
                 .test();
             test_bodies.push(body);
         }
         // SVC-11: a `bind` is no declaration either. Each is read alone,
         // under its own owner, with what its test declares in reach.
-        let mut bind_bodies: Vec<Option<hir::Body>> = module
+        let bind_bodies: Vec<Option<hir::Body>> = module
             .binds
             .iter()
             .map(|bind| {
                 let in_test = bind.test.is_some();
-                let mut stand_in = stand_in(&tree, "bind", bind.at, bind.file, bind.owner, in_test);
+                let mut stand_in = stand_in(tree, "bind", bind.at, bind.file, bind.owner, in_test);
                 stand_in.test_owner = bind.test;
                 let env = Env {
                     body: bind_kind(bind),
-                    ..Env::new(program, module, &stand_in, &empty, found)
+                    ..Env::new(program, module, &stand_in, self.empty, found)
                 };
                 Typer::read(env, found.selecting, diagnostics)
                     .report_calls(reports, Part::Body)
-                    .record_resolved_written(&resolved_written)
-                    .record_direct_anonymous(&direct)
+                    .record_resolved_written(self.resolved_written)
+                    .record_direct_anonymous(self.direct)
                     .bind_statement()
             })
             .collect();
         // UNIT-14: the statements an application sets its run's store
         // with are no declaration either. They are read together, as
         // the statements of one block are.
-        let store_stand_ins = store_stand_ins(&tree, module);
-        let mut store_body = store_stand_ins.first().and_then(|first| {
+        let store_stand_ins = store_stand_ins(tree, module);
+        let store_body = store_stand_ins.first().and_then(|first| {
             let env = Env {
                 body: BodyKind::ApplicationStore,
-                ..Env::new(program, module, first, &empty, found)
+                ..Env::new(program, module, first, self.empty, found)
             };
             Typer::read(env, found.selecting, diagnostics)
                 .report_calls(reports, Part::Body)
-                .record_resolved_written(&resolved_written)
-                .record_direct_anonymous(&direct)
+                .record_resolved_written(self.resolved_written)
+                .record_direct_anonymous(self.direct)
                 .store(&module.store, &store_stand_ins)
         });
         // RUN-1, RUN-6: an application's run statement reads the
         // run configuration injected in the statements before it.
-        let mut run_body = module.run.as_ref().and_then(|run| {
-            let stand_in = stand_in(&tree, "run", run.at, run.file, run.owner, false);
-            Typer::new(program, module, &stand_in, &empty, found, diagnostics)
+        let run_body = module.run.as_ref().and_then(|run| {
+            let stand_in = stand_in(tree, "run", run.at, run.file, run.owner, false);
+            Typer::new(program, module, &stand_in, self.empty, found, diagnostics)
                 .report_calls(reports, Part::Body)
-                .record_resolved_written(&resolved_written)
-                .record_direct_anonymous(&direct)
+                .record_resolved_written(self.resolved_written)
+                .record_direct_anonymous(self.direct)
                 .run_statement(store_body.as_ref())
         });
+        OtherBodies {
+            test_bodies,
+            bind_bodies,
+            store_body,
+            run_body,
+        }
+    }
+
+    fn read_defaults(&mut self, results: &mut DeclarationBodies) {
+        let program = self.program;
+        let module = self.module;
+        let found = self.found;
+        let reports = self.reports;
+        let diagnostics = &mut *self.diagnostics;
         // UNIT-8: "Defaults remain required-constant/cold expressions
         // checked against the expected type. Any parameter but a pack
         // may have one: a value function's, const configuration, or a
@@ -859,7 +1035,7 @@ pub(crate) fn check(
         // an operator, or the contract of a native one.
         let mut defaults = Vec::with_capacity(module.declarations.len());
         let mut default_selected = Vec::with_capacity(module.declarations.len());
-        selecting.borrow_mut().clear();
+        found.selecting.borrow_mut().clear();
         for (position, declaration) in module.declarations.iter().enumerate() {
             if module.has_paired_default_names() {
                 defaults::check_default_names(program, module, position, found, diagnostics);
@@ -874,9 +1050,9 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .report_calls(reports, Part::Default)
-                            .record_direct_anonymous(&direct);
+                            .record_direct_anonymous(self.direct);
                     if signature.generics.is_empty() {
-                        typer = typer.record_resolved_written(&resolved_written);
+                        typer = typer.record_resolved_written(self.resolved_written);
                     }
                     typer.defaults()
                 }
@@ -891,9 +1067,9 @@ pub(crate) fn check(
                     let mut typer =
                         Typer::new(program, module, declaration, &signature, found, diagnostics)
                             .report_calls(reports, Part::Default)
-                            .record_direct_anonymous(&direct);
+                            .record_direct_anonymous(self.direct);
                     if signature.generics.is_empty() {
-                        typer = typer.record_resolved_written(&resolved_written);
+                        typer = typer.record_resolved_written(self.resolved_written);
                     }
                     typer.field_defaults(read)
                 }
@@ -901,39 +1077,39 @@ pub(crate) fn check(
                 _ => Vec::new(),
             };
             defaults.push(read);
-            let calls = selecting.take();
+            let calls = found.selecting.take();
             if declaration.kind == DeclarationKind::Operator {
                 // The operator has no body: its defaults are what it
                 // selects (UNIT-7).
-                selected[position].extend(calls.iter().cloned());
+                results.selected[position].extend(calls.iter().cloned());
             }
             default_selected.push(calls);
         }
+        results.defaults = defaults;
+        results.default_selected = default_selected;
+    }
+}
+
+impl DeclarationBodies {
+    fn lift_bodies(&mut self, program: &Program, module: &Module) {
         // What each expression is and which calls are lifted (FN-3,
         // FN-6), written on what was read for the stages after this
         // one. Only a graph's body composes.
-        for (position, body) in bodies.iter_mut().enumerate() {
+        for (position, body) in self.bodies.iter_mut().enumerate() {
             if let Some(body) = body {
                 let graph = module.phases.get(position) == Some(&Some(Phase::Graph));
                 lifting::record(program, body, graph);
             }
         }
-        for body in test_bodies
-            .iter_mut()
-            .chain(std::iter::once(&mut store_body))
-            .chain(&mut bind_bodies)
-            .flatten()
-        {
-            lifting::record(program, body, false);
-        }
-        if let Some(run) = &mut run_body {
-            lifting::record_run(program, run);
-        }
+    }
+
+    fn lift_conditions_and_defaults(&mut self, program: &Program) {
         // FN-20, FN-14, FN-17: a condition's calls are finished as a
         // body's are, its callback captures given as runtime arguments,
         // before the instances it asks for are made. A condition is value
         // code, in a graph too: it reads only what is fixed then.
-        for lines in expectations
+        for lines in self
+            .expectations
             .iter_mut()
             .filter(|lines| !lines.lines.is_empty())
         {
@@ -941,48 +1117,31 @@ pub(crate) fn check(
             lifting::record(program, &mut body, false);
             *lines = lines.with_body(body);
         }
-        for slot in defaults.iter_mut().flatten() {
+        for slot in self.defaults.iter_mut().flatten() {
             if let Some(default) = slot.take() {
                 let mut body = default.into_body();
                 lifting::record(program, &mut body, false);
                 *slot = Some(hir::DefaultExpr::from_body(body));
             }
         }
-        if let Some(positions) = published {
-            for &position in positions {
-                bodies[position] = program.modules[index].bodies[position].take();
-            }
-        }
-        apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
-        program.modules[index].bodies = bodies;
-        program.modules[index].test_bodies = test_bodies;
-        program.modules[index].run_body = run_body;
-        program.modules[index].store_body = store_body;
-        program.modules[index].bind_bodies = bind_bodies;
-        program.modules[index].defaults = defaults;
-        program.modules[index].expectations = expectations;
-        program.modules[index].selecting = selected;
-        program.modules[index].expect_selecting = expect_selected;
-        program.modules[index].default_selecting = default_selected;
-        program.modules[index]
-            .direct_anonymous
-            .extend(direct.into_inner());
-        program.modules[index].graph_return_checks = graph_return_checks;
-        program.graph_sources.extend(graph_sources);
-        program.generic_field_loops.extend(generic_field_loops);
-        program.deferred_type_fits.extend(deferred_type_fits);
-        program.callback_phase_bodies.extend(callback_phase_bodies);
-        program.deferred_list_sizes.extend(deferred_list_sizes);
-        program.extend_inferred_key_exprs(inferred_keys);
     }
-    // FMT-3, UNIT-13: plan a module-constant pattern now that the typed
-    // bodies it calls exist, before an operator's planned default is
-    // inherited by its candidates (GEN-6, UNIT-7, #1709).
-    retry_module_patterns(program, diagnostics, reports);
-    // GEN-3: a `requires` not told where a call passes on a generic
-    // parameter of its own is told where each call gives that one.
-    operators::inherit_configuration_defaults(program);
-    headers
+}
+
+impl OtherBodies {
+    fn lift(&mut self, program: &Program) {
+        for body in self
+            .test_bodies
+            .iter_mut()
+            .chain(std::iter::once(&mut self.store_body))
+            .chain(&mut self.bind_bodies)
+            .flatten()
+        {
+            lifting::record(program, body, false);
+        }
+        if let Some(run) = &mut self.run_body {
+            lifting::record_run(program, run);
+        }
+    }
 }
 
 /// The body and the evidence from the same GEN-7 reading.

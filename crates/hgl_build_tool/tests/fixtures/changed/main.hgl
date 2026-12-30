@@ -1,0 +1,5 @@
+module main
+
+use library::{n}
+
+const value: i64 = n

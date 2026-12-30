@@ -407,6 +407,10 @@ export fn refusals(order: atomic<Order>) -> str {
 }
 ```
 
+In `watched_market`, the first accepted order selects a market price by
+reference. A refusal stops the selector, but the price comes from outside
+the capture. The desk still sees it move from 2.0 to 2.2 ([ERR-8][errors]).
+
 Before the first failure, `gate.error` is not valid; after a failure, a
 later success ticks `gate.value` and leaves `gate.error` valid but
 unmodified ([ERR-7][errors]). To read both sides of one `capture` boundary
@@ -450,6 +454,11 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
+    assert eval watched_market(order: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        _,
+    ], market: [2.0, _, 2.2]) == [2.0, _, 2.2]
     assert eval until_refusal(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),

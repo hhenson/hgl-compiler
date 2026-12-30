@@ -691,6 +691,7 @@ dependencies = [
  "hgl_parser",
  "hgl_source",
  "hgl_test_paths",
+ "hgl_value_rules",
  "proc-macro2",
  "toml",
 ]

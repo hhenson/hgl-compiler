@@ -379,6 +379,10 @@ impl Emitter<'_> {
             let Some(ty) = self.written_type(&value.ty, value.at) else {
                 return "0".to_string();
             };
+            // TYPE-8, OPS-2: a `T?` lifted to an `any?` boxes its payload.
+            if !self.check_any_conversion(&value.ty, inner) {
+                return "0".to_string();
+            }
             let inner = self.expression(scope, inner);
             return format!("{ty}({inner})");
         }
@@ -1129,6 +1133,7 @@ impl Emitter<'_> {
             || self.written_type(&right.ty, right.at).is_none()
             || !self.check_boxed_equality(&left.ty, left.at)
             || !self.check_boxed_equality(&right.ty, right.at)
+            || (Self::compares_argument_boxes(left, right) && !self.check_argument_boxes(left.at))
         {
             return Some("0".to_string());
         }
