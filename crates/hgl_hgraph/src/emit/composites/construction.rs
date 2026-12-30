@@ -56,6 +56,8 @@ struct Given {
     /// of what was read, which for an element of a `list<bool>` is the
     /// vector's reference to its bit.
     ty: String,
+    /// True where moving an owned temporary avoids cloning a recursive field.
+    recursive: bool,
 }
 
 impl Emitter<'_> {
@@ -118,6 +120,7 @@ impl Emitter<'_> {
                 written.ty = ty;
                 written.refers = false;
             }
+            written.recursive = recursive_payload(program, &field_types[slot]).is_some();
             given.push(written);
         }
         // Each field left out, in the order of the fields: its default, or
@@ -159,6 +162,7 @@ impl Emitter<'_> {
                         changes: changes(&default),
                         refers: false,
                         ty: slot_type,
+                        recursive: recursive_payload(program, field_type).is_some(),
                     }
                 }
                 None if hgl_lower::types::is_nullable(field_type)
@@ -171,6 +175,7 @@ impl Emitter<'_> {
                         changes: false,
                         refers: false,
                         ty: slot_type,
+                        recursive: recursive_payload(program, field_type).is_some(),
                     }
                 }
                 None => {
@@ -197,6 +202,7 @@ impl Emitter<'_> {
             changes: changes(argument),
             refers: self.refers(argument),
             ty,
+            recursive: false,
         })
     }
 
@@ -234,7 +240,7 @@ impl Emitter<'_> {
     /// Adapts the expression `text` of HGL type `arg_ty` for `field_type`.
     ///
     /// - TYPE-6, TYPE-4, TYPE-3: delegates `::hglrt::recursive<P>` fields to
-    ///   [`Emitter::adapt_recursive_field`].
+    ///   [`Emitter::adapt_recursive_nullable`].
     /// - TYPE-4, TYPE-5, TYPE-8 (#3172): for a non-recursive one-field
     ///   aggregate (such as `struct BoxAny { item: any }` or
     ///   `struct OptAny { item: any? = null }`), wraps an argument of the
@@ -256,7 +262,7 @@ impl Emitter<'_> {
         text: String,
     ) -> Option<(String, Option<String>)> {
         if recursive_payload(self.program, field_type).is_some() {
-            return self.adapt_recursive_field(field_type, arg_ty, is_null_literal, at, text);
+            return self.adapt_recursive_nullable(field_type, arg_ty, is_null_literal, at, text);
         }
         if same_cpp && !is_null_literal {
             let field_cpp = self.written_type(field_type, at)?;
@@ -265,8 +271,8 @@ impl Emitter<'_> {
         Some((text, None))
     }
 
-    /// Adapts a C++ expression `text` of HGL type `arg_ty` for a struct field
-    /// of HGL type `field_type`.
+    /// Adapts a C++ expression of HGL type `arg_ty` for a field or value
+    /// parameter of HGL type `target_ty`.
     ///
     /// TYPE-6, TYPE-4, TYPE-3: a nullable field whose payload holds itself is
     /// written as `::hglrt::recursive<P>`. Constructing it explicitly:
@@ -281,15 +287,15 @@ impl Emitter<'_> {
     ///
     /// Returns `(text, Some(cpp_ty))` when wrapped so [`Emitter::made_in_order`]
     /// holds the temporary by value as `cpp_ty`.
-    fn adapt_recursive_field(
+    pub(in crate::emit) fn adapt_recursive_nullable(
         &mut self,
-        field_type: &Type,
+        target_ty: &Type,
         arg_ty: &Type,
         is_null_literal: bool,
         at: Location,
         text: String,
     ) -> Option<(String, Option<String>)> {
-        let Some(payload_ty) = recursive_payload(self.program, field_type) else {
+        let Some(payload_ty) = recursive_payload(self.program, target_ty) else {
             return Some((text, None));
         };
         // `null` is `::std::nullopt`, which calls `recursive(std::nullopt_t)`
@@ -301,37 +307,17 @@ impl Emitter<'_> {
         if *arg_value_ty == Type::Unknown {
             return Some((text, None));
         }
-        let field_cpp = self.written_type(field_type, at)?;
-        match arg_value_ty {
-            // Already `::hglrt::recursive<P>`: needs neither widening nor
-            // disambiguation from the struct's copy constructor.
-            Type::Nullable(arg_payload) if **arg_payload == *payload_ty => Some((text, None)),
-            // Nullable subtype `S?` (`recursive<S>` or `std::optional<S>`):
-            // convert through `P` when present, keeping null as `::std::nullopt`
-            // and evaluating `text` once (EXPR-2).
-            Type::Nullable(_) => {
-                let payload_cpp = self.written_type(payload_ty, at)?;
-                let wrapped = format!(
-                    "[](const auto& value_) -> {field_cpp} {{ return value_.has_value() ? {field_cpp}{{{payload_cpp}(*value_)}} : {field_cpp}{{::std::nullopt}}; }}({text})"
-                );
-                Some((wrapped, Some(field_cpp)))
-            }
-            // Exact payload `P`: construct `::hglrt::recursive<P>{text}`
-            // explicitly so a one-field struct cannot call its copy constructor.
-            other if *other == *payload_ty => {
-                Some((format!("{field_cpp}{{{text}}}"), Some(field_cpp)))
-            }
-            // Subtype `S` of abstract `P`: widen explicitly to `P` then wrap
-            // in `::hglrt::recursive<P>{P(text)}` so C++ needs no chained
-            // user-defined conversions.
-            _ => {
-                let payload_cpp = self.written_type(payload_ty, at)?;
-                Some((
-                    format!("{field_cpp}{{{payload_cpp}({text})}}"),
-                    Some(field_cpp),
-                ))
-            }
+        // An exact nullable already has the wrapper. Keep the explicit
+        // wrapper for an exact payload to disambiguate one-field aggregates.
+        if matches!(arg_value_ty, Type::Nullable(arg_payload) if **arg_payload == *payload_ty) {
+            return Some((text, None));
         }
+        // For subtypes, the runtime constructors preserve null and choose
+        // the copy or move path from the argument's value category. Widening
+        // a sub-abstract payload still copies its dynamic leaf through the
+        // generated const parent conversion.
+        let target_cpp = self.written_type(target_ty, at)?;
+        Some((format!("{target_cpp}{{{text}}}"), Some(target_cpp)))
     }
 
     /// A value of the C++ type `ty`, made by `made` (the type itself for
@@ -362,13 +348,16 @@ impl Emitter<'_> {
         let mut steps = String::new();
         for value in given {
             let name = names::temporary("field", self.temporary());
-            let held = if value.refers && !changing {
-                format!("const {}&", value.ty)
+            let borrowed = value.refers && !changing;
+            let (held, supplied) = if borrowed {
+                (format!("const {}&", value.ty), name.clone())
+            } else if value.recursive {
+                (value.ty, format!("::std::move({name})"))
             } else {
-                format!("const {}", value.ty)
+                (format!("const {}", value.ty), name.clone())
             };
             steps.push_str(&format!("{held} {name} = {}; ", value.text));
-            filled[value.slot] = name;
+            filled[value.slot] = supplied;
         }
         scope.acted = true;
         format!(
@@ -527,6 +516,7 @@ impl Emitter<'_> {
                     changes: false,
                     refers: false,
                     ty: property,
+                    recursive: false,
                 });
             }
         }

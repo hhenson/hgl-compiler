@@ -657,6 +657,9 @@ hgraph: partial
   #1234, #1228).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
+- Widens a struct or its nullable to a recursive abstract parent's nullable
+  in value call arguments, preserving null and evaluating each argument once
+  (TYPE-3, TYPE-6, EXPR-2). Test `audit.recursive_parent_conversions`.
 - An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
   The two are compared as the delta's nullable, on either side: a null `i64?` is no published null (OPS-2).
 - Writes a nullable tuple — including `tuple<>?` and nested empty tuple

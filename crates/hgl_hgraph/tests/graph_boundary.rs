@@ -66,7 +66,7 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     ("composites/layouts.rs", 113, 63),
     // TYPE-16 starts at 9105421ef (#3585).
-    ("composites/construction.rs", 70, 28),
+    ("composites/construction.rs", 70, 27),
 ];
 
 #[derive(Clone, Copy)]

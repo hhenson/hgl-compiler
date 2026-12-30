@@ -462,11 +462,22 @@ impl Emitter<'_> {
             Source::Default(_) => value.at,
             _ => at,
         };
+        // TYPE-3, TYPE-6, TYPE-14: widen to the parameter's recursive
+        // nullable before passing it through C++'s argument binding.
+        let (text, adapted_ty) = if let Some(target) = &argument.fits {
+            let is_null = matches!(argument.literal, Some(hgl_lower::simple::Simple::Null));
+            self.adapt_recursive_nullable(target, &value.ty, is_null, at, text)?
+        } else {
+            (text, None)
+        };
         // A copy names the type of what it reads first, and then its own.
         if argument.pass == Pass::Copy {
             self.held_type(&value.ty, at)?;
         }
-        let ty = self.held_type(&argument.held, at)?;
+        let ty = match adapted_ty {
+            Some(ty) => ty,
+            None => self.held_type(&argument.held, at)?,
+        };
         let text = match argument.pass {
             Pass::Entries => from_entries(&ty, &text),
             Pass::Copy => format!("{ty}({text})"),
