@@ -24,7 +24,7 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HINT: &str = "`std` is missing from `hgl.toml`. Run `hgl add std`";
 
 fn run(dir: &Path, args: &[&str], status: i32) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(dir)
         .env("HGL_LIBRARY_CACHE", dir.join("libraries"))
         .env("HGL_PROGRESS", "off")

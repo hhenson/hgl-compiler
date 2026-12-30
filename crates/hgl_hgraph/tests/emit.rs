@@ -140,6 +140,17 @@ struct Emitted {
 }
 
 impl Emitted {
+    /// Include numbered translation units when the writer splits a module.
+    fn module_cpp(&self, stem: &str) -> String {
+        let prefix = format!("modules/mod-{stem}.");
+        self.output
+            .files
+            .iter()
+            .filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".cpp"))
+            .map(|file| file.text.as_str())
+            .collect()
+    }
+
     /// A place as `file:line:column`.
     fn place(&self, at: hgl_diagnostics::Location) -> String {
         let source = self.sources.file(at.file);
@@ -369,7 +380,7 @@ fn provides(name: &str) -> bool {
 
 /// The directory of the goldens of the program `name`.
 fn goldens(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("tests/goldens")
         .join(name)
 }
@@ -1097,16 +1108,7 @@ fn configurations_are_written() {
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
-    // The module is long enough to be written as more than one unit.
-    let unit: String = emitted
-        .output
-        .files
-        .iter()
-        .filter(|file| {
-            file.path.starts_with("modules/mod-demo-configurations.") && file.path.ends_with(".cpp")
-        })
-        .map(|file| file.text.as_str())
-        .collect();
+    let unit = emitted.module_cpp("demo-configurations");
     for written in [
         "::hgraph::Scalar<\"by\", ::std::tuple<::hgraph::Int, ::hgraph::Int>> by_hgl",
         "::hgraph::Scalar<\"members\", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl",
@@ -2347,26 +2349,24 @@ fn a_field_assignment_rebinds_the_var() {
                     "    held[0] = second\n",
                     "    return held[0]\n",
                     "}\n",
+                    "fn nested(rows: list<list<i64>>, i: i64, value: i64) -> list<list<i64>> {\n",
+                    "    var copy = rows\n",
+                    "    copy[i][0] = value\n",
+                    "    return copy\n",
+                    "}\n",
                 ),
             ),
         ],
         &hgl_hgraph::runtime::provides,
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let growing = emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap();
-    assert!(growing.text.contains("::hglrt::replaced_index(held_hgl,"));
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-demo-rebind_place.cpp")
-        .unwrap()
-        .text;
+    let growing = emitted.module_cpp("m");
+    assert!(growing.contains("::hglrt::replaced_index(held_hgl,"));
+    // GEN-21e.2: copy[i] and next[key] in inserted use bracket readers.
+    let unit = emitted.module_cpp("demo-rebind_place");
+    for cpp in [&growing, &unit] {
+        assert!(cpp.contains("::hglrt::indexed_child<selected_"), "{cpp}");
+    }
     for written in [
         "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::rebind_place_hgl::m_::Point_hgl>> alias_hgl = chosen_hgl;",
         "chosen_hgl = ::hglrt::replaced_field<0>(chosen_hgl, second_hgl);",
@@ -2377,8 +2377,6 @@ fn a_field_assignment_rebinds_the_var() {
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
-    // GEN-21e.2: intermediate reads reuse the ordinary bracket reader.
-    assert!(unit.contains("::hglrt::indexed_child<selected_"));
     // GEN-21e.2–3: plain writeback reads after the selection. Compound
     // writeback must reuse the one path read before it (EXPR-18).
     let assignment = |name: &str| {

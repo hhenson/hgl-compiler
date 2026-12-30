@@ -168,7 +168,7 @@ fn command(root: &Path) -> Command {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut driver = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut driver = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     driver
         .args([
             "test",

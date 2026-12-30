@@ -33,7 +33,7 @@ const SCALAR: &str = "crates/bench_scalar/src/lib.rs";
 const MAIN: &str = "program/src/main.rs";
 
 fn golden() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/scalar")
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/scalar")
 }
 
 /// The files and crates of the hand-made program, with no test.

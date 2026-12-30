@@ -153,7 +153,7 @@ fn receiver_methods(files: &BTreeMap<String, String>) -> BTreeSet<String> {
 
 /// The crates the analyser depends on, and the methods those of this workspace define.
 fn foreign() -> Foreign {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
     let text = std::fs::read_to_string(manifest.join("Cargo.toml")).expect("Cargo.toml");
     let cargo: toml::Table = text.parse().expect("Cargo.toml is TOML");
     let mut foreign = Foreign {
@@ -194,7 +194,7 @@ fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
 
 /// The real analyser against the real table.
 fn real() -> (Report, String) {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
     let table = std::fs::read_to_string(manifest.join("layers.toml")).expect("layers.toml");
     (guard(&both_crates(manifest), &table, &foreign()), table)
 }
