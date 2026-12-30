@@ -175,6 +175,10 @@ analyser: partial
   connection as the S or the list that lifting passes (GEN-5d, GEN-5l, #2328).
 - A nullable conditional can supply its payload to an operator (ERR-12).
   R3 still counts the integer literals in its arms (CTRL-10, GEN-5h).
+- R3 follows inferred constructors through block results, conditional arms
+  and dictionary entries written as a sequence of pairs (CTRL-10, EXPR-9).
+  It counts only the literals the candidate widens. Settling an empty list
+  beside a fixed float field entry leaves that entry unchanged (GEN-5h.2, #4394).
 - For structural specificity, a `delta<atomic<W?>>` candidate beside a collection or other concrete pattern is compared as its twin `W` (TYPE-16), as `T?` is compared as `T` (#1165).
 - Keeping the value of an anonymous callback body with no written result counts as an exact match (GEN-5m, FN-17). An inferred callback input `R` beats its nullable widening `R?`, including when both candidates take the supplying argument as `R?` (#879, `values.rs`).
 - For a reflected callback, compare each written argument using the key it binds in each candidate's own pack. Omitted options contribute nothing. Different exact readings tie for that argument and preserve preferences at other arguments (GEN-5e, GEN-5m, GEN-6f, GEN-17, #1695, `candidates.rs`, `category_packs.rs`).
