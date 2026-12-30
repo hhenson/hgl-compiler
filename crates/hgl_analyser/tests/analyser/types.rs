@@ -2856,9 +2856,9 @@ fn a_service_given_as_a_function_drops_the_parts_it_does_not_use() {
     let used = |name: &str| services_used(&checked, &common::body(&checked, name).statements);
     let seen = ("seen".to_string(), "Bond".to_string());
     let members = ("members".to_string(), "Bond with key {.id}".to_string());
-    assert_eq!(used("plain"), [seen.clone()]);
-    assert_eq!(used("keyed"), [seen.clone()]);
-    assert_eq!(used("held"), [members.clone()]);
+    assert_eq!(used("plain"), std::slice::from_ref(&seen));
+    assert_eq!(used("keyed"), std::slice::from_ref(&seen));
+    assert_eq!(used("held"), std::slice::from_ref(&members));
 
     let mut made = None;
     hgl_analyser::hir::walk_statements(&common::body(&checked, "outer").statements, &mut |value| {
