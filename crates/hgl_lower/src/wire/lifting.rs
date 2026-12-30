@@ -3,7 +3,7 @@
 //! evaluated by the node. The target supplies the physical ports.
 
 use super::calls::{Order, default_operand};
-use super::reads::reader_chain;
+use super::reads::{null_test, reader_chain};
 use super::{
     Builder, Call, Input, Operand, Read, ReadKind, Run, Unwritten, Wired, anonymous_arguments,
     anonymous_signature, reader_inner, reader_operand,
@@ -480,27 +480,15 @@ pub(super) fn guarded_logic(program: &Program, value: &Expr) -> Option<Expr> {
     logic_operands(program, value, operator, &mut operands);
 
     let stop = operator == BinaryOperator::Or;
-    let test = if stop {
-        BinaryOperator::Equal
-    } else {
-        BinaryOperator::NotEqual
-    };
     let mut guarded = HashSet::new();
     if !operands.iter().any(|operand| {
         if !guarded.is_empty() && reads_guarded_connection(operand, &guarded) {
             return true;
         }
-        if let Some((comparison, left, right)) = operand.kind.binary()
-            && comparison == test
+        if let Some((tested, equal)) = null_test(operand)
+            && equal == stop
         {
-            let binding = if matches!(left.kind, ExprKind::Literal(Value::Null)) {
-                nullable_connection_local(right)
-            } else if matches!(right.kind, ExprKind::Literal(Value::Null)) {
-                nullable_connection_local(left)
-            } else {
-                None
-            };
-            guarded.extend(binding);
+            guarded.extend(nullable_connection_local(tested));
         }
         false
     }) {
@@ -579,20 +567,17 @@ fn logic_arguments<'a>(
     }
 }
 
-/// Follow eager inputs. A separately wired conditional or failure
-/// boundary can admit its own reads.
+/// Follow eager inputs, including a conditional's selector. Its arms
+/// and failure boundaries can admit their own reads.
 fn reads_guarded_connection(value: &Expr, guarded: &HashSet<LocalId>) -> bool {
     match &value.kind {
         ExprKind::NullRead { value, .. } => {
             nullable_connection_local(value).is_some_and(|local| guarded.contains(&local))
         }
-        ExprKind::Call {
-            arguments,
-            lifted: true,
-            ..
-        } => arguments
+        ExprKind::Call { arguments, .. } => arguments
             .iter()
             .any(|argument| reads_guarded_connection(&argument.value, guarded)),
+        ExprKind::If { condition, .. } => reads_guarded_connection(condition, guarded),
         ExprKind::Block {
             statements,
             value: Some(tail),
