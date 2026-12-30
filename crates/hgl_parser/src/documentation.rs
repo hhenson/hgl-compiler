@@ -275,21 +275,8 @@ impl<'a> Comment<'a> {
         let mut position = 0;
         let mut examples = Vec::new();
         for section in &self.sections {
-            let in_examples = section.heading == Some("Examples:");
-            read_examples(
-                &section.markdown_lines(),
-                in_examples,
-                &mut position,
-                &mut examples,
-            );
-            for entry in section.entries() {
-                // SDOC-7 renders an entry description with its key removed.
-                // A fence can begin right after that key.
-                read_examples(&entry.markdown_lines(), false, &mut position, &mut examples);
-            }
+            section.read_examples(&mut position, &mut examples);
         }
-        examples.sort_by_key(|example| example.fence.start);
-        examples.dedup_by_key(|example| example.fence.start);
         examples
     }
 }
@@ -374,6 +361,30 @@ pub struct Section<'a> {
 }
 
 impl<'a> Section<'a> {
+    /// SDOC-7, SDOC-9: fences in this section and its entry descriptions,
+    /// ordered by source site. Positions start at one within this section.
+    pub fn examples(&self) -> Vec<Example> {
+        let mut examples = Vec::new();
+        self.read_examples(&mut 0, &mut examples);
+        examples
+    }
+
+    fn read_examples(&self, position: &mut usize, examples: &mut Vec<Example>) {
+        let start = examples.len();
+        read_examples(
+            &self.markdown_lines(),
+            self.heading == Some("Examples:"),
+            position,
+            examples,
+        );
+        for entry in self.entries() {
+            // A fence can begin right after the key (SDOC-7).
+            read_examples(&entry.markdown_lines(), false, position, examples);
+        }
+        examples[start..].sort_by_key(|example| example.fence.start);
+        examples.dedup_by_key(|example| example.fence.start);
+    }
+
     /// The section's heading, including its colon. Unheaded prose has none.
     pub fn heading(&self) -> Option<&'static str> {
         self.heading

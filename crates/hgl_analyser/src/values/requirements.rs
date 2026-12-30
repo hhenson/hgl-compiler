@@ -18,6 +18,7 @@ use crate::constant::ConstantSubstitution;
 use crate::declared::MemberTypes;
 use crate::substitution::Specialization;
 use crate::values::call_terms::CallKeys;
+use crate::values::candidates::GivenOperands;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::tables::BranchTables;
@@ -33,6 +34,7 @@ mod omitted_arguments;
 mod options;
 mod pack_instances;
 mod pack_keys;
+mod pack_predicates;
 mod rejections;
 mod solving;
 mod stated;
@@ -60,6 +62,7 @@ use options::{check_options, options_of_operator};
 pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
+use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use solving::{
     strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
@@ -1117,6 +1120,10 @@ impl<'a> Typer<'a> {
                     .find(|(known, _)| known == at)
                     .map_or("_", |(_, name)| name);
                 let member = match member {
+                    // GEN-13b: a trial of type(N) does not give N a value.
+                    Argument::Type(ty) if self.value_parameter(*at).is_some() => {
+                        return format!("`type({parameter})` = `{ty}`");
+                    }
                     Argument::Type(ty) => ty.to_string(),
                     Argument::Constant(constant) => constant.text.clone(),
                     Argument::NoResult => "none".to_string(),
@@ -1246,14 +1253,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships: Vec<_> = domains
-            .memberships()
-            .into_iter()
-            .filter(|(parameter, choices)| {
-                relevant.contains(parameter)
-                    || (!choices.is_empty() && dependencies.contains(parameter))
-            })
-            .collect();
+        let memberships = self.call_memberships(&domains, &relevant, &dependencies, &values);
         let mut combinations = self.admitted_trials(&domains, &memberships);
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
@@ -1627,7 +1627,7 @@ impl<'a> Typer<'a> {
         let used: Vec<_> = bounds
             .iter()
             .filter(|member| {
-                keys.iter().any(|(pack, key)| {
+                keys.iter().any(|MemberKey { pack, key, .. }| {
                     *pack == member.pack
                         && match &member.key {
                             StatedPackKey::One(stated) => {
@@ -1662,27 +1662,36 @@ impl<'a> Typer<'a> {
         values: &[Location],
         bounds: &[StatedPackMember],
         constant_at: &impl Fn(Location) -> Option<ConstantValue>,
-    ) -> (usize, Vec<(Location, Constant)>) {
-        let remember = |keys: &mut Vec<(Location, Constant)>, pack, key: &Constant| {
+    ) -> (usize, Vec<MemberKey>) {
+        let remember = |keys: &mut Vec<MemberKey>, pack, key: &Constant, by_position| {
             let value = key.value.substituted(constant_at);
-            if !keys
-                .iter()
-                .any(|(at, known)| *at == pack && known.value.same(&value) == Some(true))
+            if let Some(known) = keys
+                .iter_mut()
+                .find(|known| known.pack == pack && known.key.value.same(&value) == Some(true))
             {
-                keys.push((
+                // GEN-17a: a known integer key also identifies its position.
+                known.by_position &= by_position;
+            } else {
+                keys.push(MemberKey {
                     pack,
-                    Constant {
+                    key: Constant {
                         text: key.text.clone(),
                         value,
                     },
-                ));
+                    by_position,
+                });
             }
         };
         let keys = RefCell::new(Vec::new());
         for ty in types {
             ty.any_part(
                 &|part| {
-                    if let Type::PackMember { pack, key, .. } = part
+                    if let Type::PackMember {
+                        pack,
+                        key,
+                        by_position,
+                        ..
+                    } = part
                         && self
                             .env
                             .signature
@@ -1690,7 +1699,7 @@ impl<'a> Typer<'a> {
                             .iter()
                             .any(|slot| slot.at == *pack)
                     {
-                        remember(&mut keys.borrow_mut(), *pack, key);
+                        remember(&mut keys.borrow_mut(), *pack, key, *by_position);
                     }
                     false
                 },
@@ -1706,14 +1715,14 @@ impl<'a> Typer<'a> {
             let binds_type = bound.types.values().iter().any(|ty| mentions(ty, ordinary));
             match &bound.key {
                 StatedPackKey::One(key) if binds_type || key.value.names_one_of(values) => {
-                    remember(&mut keys, bound.pack, key);
+                    remember(&mut keys, bound.pack, key, false);
                 }
                 StatedPackKey::Every(_) if binds_type => {
                     for named in bounds {
                         if named.pack == bound.pack
                             && let StatedPackKey::One(key) = &named.key
                         {
-                            remember(&mut keys, named.pack, key);
+                            remember(&mut keys, named.pack, key, false);
                         }
                     }
                 }
@@ -1744,8 +1753,22 @@ impl<'a> Typer<'a> {
             Argument::Type(_) | Argument::NoResult => None,
         };
         let (used, keys) = self.stated_member_keys(types, relevant, values, &bounds, &constant_at);
+        let predicates = self
+            .env
+            .declaration
+            .written_condition(self.env.program)
+            .map(|condition| self.pack_predicates(&condition))
+            .unwrap_or_default();
         let mut choices = Vec::new();
-        for (index, (pack, key)) in keys.into_iter().enumerate() {
+        for (
+            index,
+            MemberKey {
+                pack,
+                key,
+                by_position,
+            },
+        ) in keys.into_iter().enumerate()
+        {
             let matching = bounds
                 .iter()
                 .filter(|member| {
@@ -1776,7 +1799,15 @@ impl<'a> Typer<'a> {
                         .collect()
                 })
                 .collect();
-            let types = self.intersect_member_bounds(matching)?;
+            let mut types = self.intersect_member_bounds(matching)?;
+            if !types.is_empty() {
+                for predicate in predicates.iter().filter(|predicate| predicate.pack == pack) {
+                    types.retain(|ty| predicate.admits(self, given, &key, by_position, ty));
+                    if types.is_empty() {
+                        return None;
+                    }
+                }
+            }
             // Unused keys establish reachability only. Multiplying by their
             // possible types would repeat the same check of this call.
             if index < used && !types.is_empty() {
@@ -2241,7 +2272,9 @@ impl<'a> Typer<'a> {
                         by_position,
                         ..
                     } = part
-                        && guaranteed_member(program, *pack, key, *by_position)
+                        && (guaranteed_member(program, *pack, key, *by_position)
+                            || matches!(key.value, ConstantValue::Parameter { at, .. }
+                                if self.flow.symbolic_pack(at) == Some(*pack)))
                         && !members.contains(part)
                     {
                         members.push(part.clone());
@@ -2258,41 +2291,17 @@ impl<'a> Typer<'a> {
         else {
             return Vec::new();
         };
-        let mut quantifiers = Vec::new();
-        conjoined_terms(
-            &condition,
-            &|node| node.quantifier() == Some(CollectionMode::All),
-            &mut quantifiers,
-        );
         let mut found = Vec::new();
-        for each in quantifiers {
-            let (Some((view, name)), Some(body), Some(bound)) = (
-                each.iteration_domain().and_then(pack_view),
-                each.iteration_body(),
-                each.quantifier_name(),
-            ) else {
-                continue;
-            };
-            let Some(Binding::Local { at: over, .. }) = self.binding(&name) else {
-                continue;
-            };
-            if self.binding(&view).is_some() {
-                continue;
-            }
+        for predicate in self.pack_predicates(&condition) {
             for member in &members {
                 let Type::PackMember { pack, key, .. } = member else {
                     continue;
                 };
-                if pack != over {
+                if *pack != predicate.pack {
                     continue;
                 }
-                let one = if view.bare_name() == Some("types") {
-                    Argument::Type(member.clone())
-                } else {
-                    Argument::Constant(key.clone())
-                };
-                let binding = [(Location::new(self.env.file, bound.span), one)];
-                let stated = self.stated_guarantees(&body, &binding);
+                let binding = [(predicate.bound, predicate.argument(member, key))];
+                let stated = self.stated_guarantees(&predicate.body, &binding);
                 found.extend(
                     stated
                         .into_iter()
@@ -2524,6 +2533,9 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut stating = self.stating(operator, given, (requested, expected), written);
+        // A quantified use has no fixed slot. Let stated_use defer
+        // the actual selection to each instance (GEN-7e).
+        stating.retain(|said| said.required.index != usize::MAX);
         // GEN-16g, condition 3: where the candidate that an instance selects
         // takes a place, what the body gives it is one (FN-15). A `var` mark
         // is the candidate's, so the instance tells.
@@ -2630,7 +2642,8 @@ impl<'a> Typer<'a> {
                 stating
                     .iter()
                     .map(|said| (said.required.index, true))
-                    .chain(unmatched.iter().map(|said| (said.required.index, false))),
+                    .chain(unmatched.iter().map(|said| (said.required.index, false)))
+                    .filter(|(index, _)| *index != usize::MAX),
             );
         }
         let gives = said_result(&stating)
@@ -2666,7 +2679,13 @@ impl<'a> Typer<'a> {
         else {
             return Vec::new();
         };
-        let requirements = self.requirements();
+        let mut requirements = self.requirements();
+        // GEN-7b, GEN-10: the speculative loop pass has no fixed
+        // requirement slot. Its each evidence lasts only for this read.
+        if self.modes.admitting_branch() {
+            let types: Vec<_> = given.iter().map(|argument| argument.ty()).collect();
+            requirements.extend(self.member_requirements(&types));
+        }
         if !requirements
             .iter()
             .any(|requirement| requirement.operator == operator)

@@ -231,31 +231,14 @@ void clear_silent_dictionaries(const hgraph::TSOutputView& part) {
     }
 }
 
-/// Clears the size of each growing list in the fixed `part` that lost every
-/// value, which clearing `part` itself would leave.
-void clear_vacant_sizes(const hgraph::TSOutputView& part) {
-    const auto size = part.data_view().indexed_child_count();
-    for (std::size_t index = 0; index < size; ++index) {
-        const auto child = part.indexed_child_at(index);
-        if (is_fixed_composite(child)) {
-            clear_vacant_sizes(child);
-        } else if (child.schema()->is_unbounded_tsl() && !child.valid() &&
-                   child.data_view().indexed_child_count() != 0) {
-            withdraw(child);
-        }
-    }
-}
-
 /// Clears `part`, which its list has dropped, and all it holds (TIME-10,
 /// END-10, SET-1, MAP-1). Because the list has already shrunk, clearing `part`
 /// wakes the readers of each part and its key set without marking the list's
 /// live entries.
 void clear_dropped(const hgraph::TSOutputView& part) {
     clear_silent_dictionaries(part);
-    if (is_fixed_composite(part)) {
-        clear_vacant_sizes(part);
-    }
-    if (part.valid() || (part.schema()->is_unbounded_tsl() && part.data_view().indexed_child_count() != 0)) {
+    detail::clear_vacant_sizes(part);
+    if (part.valid()) {
         withdraw(part);
     }
     detail::clear_windows(part, detail::WindowReset::Withdrawn);
@@ -395,6 +378,29 @@ class EmptyTail final : public hgraph::LifecycleObserver {
 };
 
 } // namespace
+
+void detail::clear_vacant_sizes(const hgraph::TSOutputView& part) {
+    if (is_fixed_composite(part)) {
+        const auto size = part.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < size; ++index) {
+            clear_vacant_sizes(part.indexed_child_at(index));
+        }
+    } else if (part.schema()->is_unbounded_tsl() && !part.valid() && part.data_view().indexed_child_count() != 0) {
+        withdraw(part);
+        // IDX-7: invalidating an already invalid row can leave its storage
+        // untouched. Its end moved even though it lost no value. Wake the
+        // row's readers without publishing a value on its parent.
+        if (part.data_view().indexed_child_count() != 0) {
+            clear_silent_sizes(part);
+        }
+        const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+        if (owner.bound() && !owner.forwarding()) {
+            const auto& data = owner.data_view();
+            const auto& ops = data.ops();
+            ops.mutable_tracking_impl(ops.context, data.mutable_data())->observers.notify(part.evaluation_time());
+        }
+    }
+}
 
 // By the schema, as `clear_windows` (windows.cpp): the forms of the parts do
 // not matter to what is cleared.

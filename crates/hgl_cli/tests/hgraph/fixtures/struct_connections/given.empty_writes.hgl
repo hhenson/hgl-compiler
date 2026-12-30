@@ -1,0 +1,64 @@
+module given.empty_writes
+
+use given.shapes::{Shape, Round, radius}
+
+fn from_loop(const n: i64, i: i64, first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [for j in 0..<n: first]
+    row[i] = second
+    return radius(row[0])
+}
+
+# FN-3, CTRL-14: pass the literal through a connection parameter before
+# binding the var so that the moving write is part of the graph.
+fn from_list(i: i64, second: Round) -> f64 => write_list([], i, second)
+
+fn write_list(original: list<Shape>, i: i64, second: Round) -> f64 {
+    var row = original
+    row[i] = second
+    return radius(row[i])
+}
+
+fn from_book(key: str, second: Round) -> f64 => write_book({:}, key, second)
+
+fn write_book(original: dict<str, Shape>, key: str, second: Round) -> f64 {
+    var book = original
+    book[key] = second
+    return radius(book[key])
+}
+
+test empty_sources {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval from_loop{n: 0}(i: [0], first: [a], second: [b]) == [5.0]
+    assert eval from_loop{n: 1}(i: [0, 1], first: [a], second: [b]) == [5.0, 2.0]
+    assert eval from_list(i: [0, 1, 1], second: [b]) == [5.0, 5.0, _]
+    assert eval from_book(key: ["x", "y", "y"], second: [b]) == [5.0, 5.0, _]
+}
+
+fn selected_length(key: str, original: list<Shape>, replacement: list<Shape>) -> i64 {
+    var rows: dict<str, list<Shape>> = {"x": original}
+    rows[key] = replacement
+    return len(rows["x"])
+}
+
+fn row_length(const n: i64, const reverse: bool, key: str, first: Round, second: Round) -> i64 {
+    var row: list<Shape> = [first]
+    row[1] = second
+    let empty: list<Shape> = [for j in 0..<n: first]
+    if reverse { return selected_length(key, empty, row) }
+    return selected_length(key, row, empty)
+}
+
+# IDX-7, FN-11: the radius alone cannot extend the selected row. The
+# incomplete Round must only count once its position exists.
+test empty_alternative {
+    let a = Round(name: "a", radius: 2.0)
+    assert eval row_length{n: 0, reverse: false}(
+        key: ["y"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [1, 2]
+    assert eval row_length{n: 0, reverse: true}(
+        key: ["x"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [1, 2]
+}
+
+# eval-run: compiler, 2 tests: Hgraph concrete fields and length guards with empty collections #4054
