@@ -2892,7 +2892,10 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
     };
     let values = parts.iter().map(|part| part.value.clone()).collect();
     let places = parts.iter().filter_map(|part| part.place).collect();
-    let value = kind.told_apart(values, places, sides[0]);
+    // EXPR-9, TYPE-8: Written checked the source types as well as the
+    // values. Until fitting, two distinct typed nulls both read as Null.
+    // Recheck in refitted once the destination type is known.
+    let value = kind.collection(values, places, sides[0]);
     Ok(Typed {
         parts: if expected.is_none() {
             parts
