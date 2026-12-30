@@ -120,6 +120,27 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
                                                    dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }
           && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }
           && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> dict<K, R>
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || Ps[arg] in {set<K>, K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> dict<K, R>
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && strip_null(Ps[arg]) in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
+                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || strip_null(Ps[arg]) in {set<K>, K, atomic<K>} }
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>}
+                                         || As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
     (r#"native impl fn map<R, ...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
 }(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> list<R>
@@ -149,6 +170,27 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
           && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
                                                    dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }
           && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}), args: ...{As for f without key})
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || Ps[arg] in {set<K>, K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}), args: ...{As for f without key})
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && strip_null(Ps[arg]) in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
+                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || strip_null(Ps[arg]) in {set<K>, K, atomic<K>} }
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>}
+                                         || As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
           && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
     (r#"native impl fn map<...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,

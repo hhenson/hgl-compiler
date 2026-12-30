@@ -1,11 +1,11 @@
 === fixture functions/m.hgl
 === instances 13
---- core instance 0 `lt_` @s3:159579..159582 line 4182
+--- core instance 0 `lt_` @s3:160812..160815 line 4232
   suffix:
     "i64"
   key:
     InstanceKey {
-      declaration: (0, 111),
+      declaration: (0, 113),
       generics: [Type(Whole("i64"))],
       packs: [],
       functions: [],
@@ -13,8 +13,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: (0, 39),
+          declaration: (0, 548),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -28,7 +28,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:159586..159589,
+          at: @s3:160819..160822,
           configuration: false,
           constant: false,
           var: false,
@@ -40,7 +40,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:159594..159597,
+          at: @s3:160827..160830,
           configuration: false,
           constant: false,
           var: false,
@@ -56,12 +56,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `gt_` @s3:160479..160482 line 4200
+--- core instance 1 `gt_` @s3:161712..161715 line 4250
   suffix:
     "f64"
   key:
     InstanceKey {
-      declaration: (0, 115),
+      declaration: (0, 117),
       generics: [Type(Whole("f64"))],
       packs: [],
       functions: [],
@@ -69,8 +69,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: (0, 39),
+          declaration: (0, 548),
           generics: [Type(Whole("f64"))],
           requirements: [],
         },
@@ -84,7 +84,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:160486..160489,
+          at: @s3:161719..161722,
           configuration: false,
           constant: false,
           var: false,
@@ -96,7 +96,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:160494..160497,
+          at: @s3:161727..161730,
           configuration: false,
           constant: false,
           var: false,
@@ -112,63 +112,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 2 `gt_` @s3:160479..160482 line 4200
-  suffix:
-    "i64"
-  key:
-    InstanceKey {
-      declaration: (0, 115),
-      generics: [Type(Whole("i64"))],
-      packs: [],
-      functions: [],
-      pack_entries: None,
-      constants: [],
-      answers: [
-        Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
-          generics: [Type(Whole("i64"))],
-          requirements: [],
-        },
-      ],
-      scope: None,
-      whole: true,
-    }
-  signature:
-    Signature {
-      generics: [],
-      parameters: [
-        Parameter {
-          name: "lhs",
-          at: @s3:160486..160489,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Scalar(I64),
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-        Parameter {
-          name: "rhs",
-          at: @s3:160494..160497,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Scalar(I64),
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-      ],
-      result: Some(Scalar(Bool)),
-      reference: false,
-    }
-  materialized/pack_use:
-    (false, None)
---- core instance 3 `ge_` @s3:160838..160841 line 4206
+--- core instance 2 `gt_` @s3:161712..161715 line 4250
   suffix:
     "i64"
   key:
@@ -181,8 +125,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: (0, 39),
+          declaration: (0, 548),
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -196,7 +140,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:160845..160848,
+          at: @s3:161719..161722,
           configuration: false,
           constant: false,
           var: false,
@@ -208,7 +152,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:160853..160856,
+          at: @s3:161727..161730,
           configuration: false,
           constant: false,
           var: false,
@@ -224,12 +168,68 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 4 `join` @s3:175969..175973 line 4548
+--- core instance 3 `ge_` @s3:162071..162074 line 4256
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (0, 119),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate {
+          operator: (0, 39),
+          declaration: (0, 548),
+          generics: [Type(Whole("i64"))],
+          requirements: [],
+        },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "lhs",
+          at: @s3:162078..162081,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "rhs",
+          at: @s3:162086..162089,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Bool)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 4 `join` @s3:177202..177206 line 4598
   suffix:
     "arguments_1_0__list_str_"
   key:
     InstanceKey {
-      declaration: (0, 177),
+      declaration: (0, 179),
       generics: [],
       packs: [],
       functions: [],
@@ -245,7 +245,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:175974..175983,
+          at: @s3:177207..177216,
           configuration: true,
           constant: false,
           var: false,
@@ -257,7 +257,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:175996..176002,
+          at: @s3:177229..177235,
           configuration: false,
           constant: false,
           var: false,
@@ -278,14 +278,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 184),
+      declaration: (0, 186),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -313,7 +313,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -329,14 +329,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 185),
+      declaration: (0, 187),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -364,7 +364,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -380,14 +380,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 192),
+      declaration: (0, 194),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -427,7 +427,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -443,14 +443,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 193),
+      declaration: (0, 195),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: (0, 181), declaration: (0, 185), generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -490,7 +490,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -506,7 +506,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 194),
+      declaration: (0, 196),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -551,7 +551,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -567,7 +567,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 195),
+      declaration: (0, 197),
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -612,7 +612,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -773,8 +773,8 @@
       @0:638..640 bool fails call core eq_(i64, i64, f64, f64) hold No
         to 2 Refer @0:636..637 i64 read #0
         to 3 Value @0:641..642 i64 literal Written(Int(0))
-        to 0 Value default @s20:8105..8108 f64 literal Written(Float(0.0))
-        to 1 Value default @s20:8121..8124 f64 literal Written(Float(0.0))
+        to 0 Value default @s21:8223..8226 f64 literal Written(Float(0.0))
+        to 1 Value default @s21:8239..8242 f64 literal Written(Float(0.0))
       @0:643..660 Unknown fails changes do Returning(false)
         @0:645..658 give @0:652..658 str literal Written(Str("none"))
       @0:666..671 i64 fails do Plain

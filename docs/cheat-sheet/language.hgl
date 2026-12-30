@@ -276,6 +276,7 @@ test value_code {
     assert (2 <=> 3) == CmpResult.less
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3
+    assert sqrt(9.0) == 3.0
     assert 6.0 /{zero: ZeroPolicy.fail} 2.0 == 3.0
     assert opens == @08:00[Europe/London]
     assert format("{*}", Marked<i64>(value: 5, ticked: true)) == "*5"
