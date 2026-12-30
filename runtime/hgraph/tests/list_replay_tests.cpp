@@ -474,9 +474,15 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
     // First selection, as the book loses its ask: the bid alone (the removal is not the reader's).
     CHECK(run_case(Dense<i64>{std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
           Seen{D{.updated = {{0, 10}}}});
-    // Selecting it again from a list that held both: the sample is again the held bid.
+    // From a list that held both, the reader loses the ask it held there (CTRL-13.2),
+    // in the cycle in which the new list loses its own and in a later one.
     CHECK(run_case(Dense<i64>{0, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
-          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}}});
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}, .removed = {1}}});
+    CHECK(run_case(Dense<i64>{0, std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}, .removed = {1}}});
+    // From a list that lost its ask before, nothing is lost.
+    CHECK(run_case(Dense<i64>{0, std::nullopt, 1}, Dense<i64>{0, 1}, Dense<i64>{0, 1}) ==
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.removed = {1}}, D{.updated = {{0, 10}}}});
     // Keeping the list throughout: the removal is the reader's own loss.
     CHECK(run_case(Dense<i64>{1, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
           Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.removed = {1}}});

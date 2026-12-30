@@ -1,0 +1,46 @@
+module review.moved_collections
+
+# eval-run: compiler, 2 tests: fields of each collection form, each followed by a link of its own #3021
+# CTRL-13.2, TIME-10, TYPE-16i, END-7: a field that is a collection or a struct is
+# removed as a scalar is, where the reader held it and the next source has none.
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+struct Sheet {
+    step: i64
+    ids: set<i64>
+    book: dict<str, i64>
+    sizes: list<i64>
+    pair: list<i64, 2>
+    quote: Quote
+}
+
+fn removed_forms(sheet: Sheet) -> tuple<bool, bool> {
+    when modified(sheet) {
+        let none: set<str> = {,}
+        let every: set<str> = {"ids", "book", "sizes", "pair", "quote"}
+        let change = delta_value(sheet)
+        return (change.removed == none, change.removed == every)
+    }
+}
+
+fn forms(side: bool, a: Sheet, b: Sheet) -> tuple<bool, bool> =>
+    removed_forms(if side { a } else { b })
+
+test each_form_of_field_is_removed {
+    let whole = Sheet(step: 1, ids: {1, 2}, book: {"x": 1}, sizes: [1, 2], pair: [3, 4],
+        quote: Quote(bid: 1, ask: 9))
+    assert eval forms(side: [true, false], a: [whole], b: [delta<Sheet>(step: 2)]) ==
+        [(true, false), (false, true)]
+}
+
+test no_form_of_field_never_held_is_removed {
+    let whole = Sheet(step: 1, ids: {1, 2}, book: {"x": 1}, sizes: [1, 2], pair: [3, 4],
+        quote: Quote(bid: 1, ask: 9))
+    assert eval forms(side: [true, false], a: [delta<Sheet>(step: 2)], b: [whole]) ==
+        [(true, false), (true, false)]
+    assert eval forms(side: [_, true], a: [whole], b: [_]) == [_, (true, false)]
+}

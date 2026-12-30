@@ -719,13 +719,35 @@ bool has_update(const E& child) {
     return has_delta(child) && !only_departures(child);
 }
 
-/// Whether the reader of the input `parent` holds nothing to lose in this cycle
-/// of its child `index` (END-3): the reader was given its first source in the
-/// cycle, as a branch is entered (CTRL-2), or moved from one that had no value
-/// there (TIME-10, CTRL-13), or the child has shown it no value yet, as where a
-/// branch is entered in the cycle in which the source is cleared. A sample of
-/// the source that the reader had already is none of these.
-[[nodiscard]] bool newly_given(const hgraph::TSInputView& parent, std::size_t index);
+/// What a reader held of a child as the cycle began, where the child has no
+/// value now (END-3, CTRL-13.2, TIME-10, TYPE-16i).
+enum class Before {
+    /// The child's source is the one it had. The reader lost what that source
+    /// lost in the cycle. A sample of the same source changes nothing here.
+    Unmoved,
+    /// The reader moved in the cycle, from a source that held a value there.
+    Held,
+    /// The reader held nothing: it was given its first source in the cycle, as
+    /// a branch is entered (CTRL-2), or moved from one that had no value there,
+    /// or the child has shown it no value yet.
+    Nothing,
+};
+
+/// What the reader of the input `parent` held of its child `index`, which has
+/// no value now.
+[[nodiscard]] Before before_cycle(const hgraph::TSInputView& parent, std::size_t index);
+
+/// What a reader held of a list that it moved away from in the cycle: the size,
+/// and each position that held a value.
+struct ListBefore {
+    std::size_t size{0};
+    std::vector<std::size_t> held{};
+};
+
+/// What the reader of `list` held before it moved to it from another list in
+/// this cycle (CTRL-13.2, CTRL-13.4). None where it did not move, or held
+/// nothing.
+[[nodiscard]] std::optional<ListBefore> list_before(const hgraph::TSInputView& list);
 
 /// Keeps, for the cycle, that `part` of the output of a struct or a tuple, which
 /// holds no value now and was not cleared in the cycle, held none before it. A
@@ -744,33 +766,38 @@ void remember_vacant_parts(const hgraph::TSOutputView& target, const hgraph::TSI
 /// target can be a struct or a tuple, or hold one, is made through this.
 void forward_change(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
 
-/// [`newly_given`] of the child `index` of the endpoint `parent`, a view or a
-/// `Child` (TIME-9: a struct in a list, read by itself). An output is given
-/// nothing.
+/// [`before_cycle`] of the child `index` of the endpoint `parent`, a view or a
+/// `Child` (TIME-9: a struct in a list, read by itself). An output does not
+/// move.
 template <class E>
-bool newly_given_child(const E& parent, std::size_t index) {
+Before child_before_cycle(const E& parent, std::size_t index) {
     if (!present(parent)) {
-        return false;
+        return Before::Unmoved;
     }
     const auto& view = viewed(parent);
-    if constexpr (requires { newly_given(view, index); }) {
-        return newly_given(view, index);
-    } else if constexpr (requires { newly_given(view.base(), index); }) {
-        return newly_given(view.base(), index);
+    if constexpr (requires { before_cycle(view, index); }) {
+        return before_cycle(view, index);
+    } else if constexpr (requires { before_cycle(view.base(), index); }) {
+        return before_cycle(view.base(), index);
     } else {
-        return false;
+        return Before::Unmoved;
     }
 }
 
 /// Whether the delta of `parent` names its child `child`, at `index`, in
-/// `removed` (TYPE-16i): it lost its value in the cycle, and the reader held it
-/// before (END-3). hgraph tells of a scalar alone, and of one that had no value
-/// before a write that the same evaluation cleared (#2026). It tells what the
-/// producer did, also to an input bound to it in that cycle.
+/// `removed` (TYPE-16i): it has no value, and the reader held one before the
+/// cycle (END-3). A reader that moved lost what the source it left held there,
+/// whatever the new source did (CTRL-13.2). For one that did not move, hgraph
+/// tells of a clear, of a scalar alone, and also of one that had no value before
+/// a write that the same evaluation cleared (#2026).
 template <class P, class E>
 bool lost(const P& parent, const E& child, std::size_t index) {
     if constexpr (requires { child.invalidated(); }) {
-        return child.invalidated() && !fn_valid(child) && !newly_given_child(parent, index);
+        if (fn_valid(child)) {
+            return false;
+        }
+        const Before before = child_before_cycle(parent, index);
+        return before == Before::Held || (before == Before::Unmoved && child.invalidated());
     } else {
         return false;
     }
