@@ -32,7 +32,10 @@ impl fn worth(what: atomic<Option>, spot: f64) -> f64 =>
 
 impl fn worth(what: atomic<Warrant>, spot: f64) -> f64 => share_worth(what.on, spot) / 10.0
 
-impl fn worth(what: atomic<Strip>, spot: f64) -> f64 => worth(not_null(what.on), spot) / 10.0
+impl fn worth(what: atomic<Strip>, spot: f64) -> f64 {
+    let option = not_null(what.on)
+    return worth(option, spot) / 10.0
+}
 
 impl fn worth(what: atomic<Pair>, spot: f64) -> f64 =>
     worth(not_null(what.left), spot) + worth(not_null(what.right), spot)

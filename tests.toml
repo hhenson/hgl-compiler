@@ -59,6 +59,20 @@ time = "40m"
 parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
+# Check each changed fixture program with the packed compiler, without the SDK.
+[[step]]
+name = "check-changed-fixtures"
+on = ["pull-request"]
+paths = ["crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed check-fixtures"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+time = "10m"
+parser = "lines"
+needs = ["tool:tar"]
+
 # Check only the changed Rust test sources before they join the landing stack.
 # SDK fixtures stay on the stack. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
