@@ -291,7 +291,10 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
-        fs::write(tree.join(CHANGED_PATHS), b"crates/sample/tests/selected.rs\0")?;
+        fs::write(
+            tree.join(CHANGED_PATHS),
+            b"crates/sample/tests/selected.rs\0",
+        )?;
         assert!(run(root.path(), &pack).is_err());
         fs::write(tree.join(PLAN), b"invalid JSON")?;
         assert!(run(root.path(), &pack).is_err());
