@@ -1070,7 +1070,6 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
-                self.check_constant_input(node, &value, slot, takes);
                 if slot.name.is_empty()
                     && let Some(index) = parameter
                 {
@@ -1088,34 +1087,13 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// ERR-9, GEN-7l: a fixed argument can still fail. Revisit
-    /// a symbolic constant when the instance supplies its value.
-    pub(super) fn check_constant_input(
-        &mut self,
-        node: &SourceUse,
-        value: &Expr,
-        slot: &Slot,
-        takes: Takes,
-    ) {
-        if takes == Takes::Parameters
-            && slot.constant
-            && !self.modes.graph()
-            && !self.modes.value_code()
-            && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
-            && !self.defer_value_check(&read.value, node.view())
-            && read.evaluation_failed()
-        {
-            self.report_failed_constant(node.view(), &value.ty, value.at, "a constant argument");
-        }
-    }
-
     /// The trace given to a parameter of an eval's call, where it is a
     /// `null` or the parameter is a `signal`.
     ///
     /// TST-5: a signal "takes a trace of ticks, written out where it is
     /// given", so a trace that is bound is none. A `null` is no trace for
     /// any parameter (TYPE-14); one that leaves its input out has not come
-    /// this far (UNIT-8, [`null_is_omission`](super::slots::null_is_omission)).
+    /// this far (UNIT-8, [`null_is_omission`](super::held::null_is_omission)).
     pub(super) fn written_trace(&mut self, node: &SourceUse, slot: &Slot) -> Expr {
         let ticks = takes_ticks(&slot.ty);
         if written_null(node) {
@@ -1270,7 +1248,7 @@ impl<'a> Typer<'a> {
     /// The caller decides whether the parameter accepts any size (GEN-2b).
     /// Keep the original connection for FN-12 admission.
     pub(super) fn fixed_list_input(&self, expected: &Type, listed: bool, value: &Expr) -> bool {
-        fixed_list_for_parameter(expected, &value.ty)
+        fixed_list_for_parameter(expected, self.omission_removed(&value.ty))
             || listed && self.lifted_fixed_list(expected, value)
     }
 
@@ -1500,8 +1478,8 @@ pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
 }
 
 /// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
-/// Only these Core calls and a service's (SVC-3, SVC-7) keep their sites
-/// through the call checks.
+/// These Core calls, a service's (SVC-3, SVC-7) and one of a function with a
+/// `const` parameter (FN-1) keep their sites through the call checks.
 #[derive(Default)]
 pub(super) enum CheckedArguments {
     /// No source check on this call.
@@ -1522,22 +1500,32 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
 }
 
 impl CheckedArguments {
-    /// Native renderers, schedule, services and meshes have a source-based
-    /// call check.
+    /// The call checks that read the source: those of [`Self::settles`], and
+    /// what a `const` parameter is given.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
+        let constant = matches!(
+            &program.modules[module].details[declaration],
+            Detail::Callable(signature)
+                if signature.parameters.iter().any(|parameter| parameter.constant)
+        );
+        if constant || Self::settles(program, module, declaration) {
+            Self::Bound(Vec::new())
+        } else {
+            Self::Skip
+        }
+    }
+
+    /// Native renderers, schedule, services and meshes have a source-based
+    /// check that a graph makes again once the call settles.
+    pub(super) fn settles(program: &Program, module: usize, declaration: usize) -> bool {
         let declared = &program.modules[module].declarations[declaration];
-        let checked = declared.kind.interface().is_some()
+        declared.kind.interface().is_some()
             || declared.kind == crate::program::DeclarationKind::Mesh
             || Some(module) == program.core()
                 && matches!(
                     declared.name.as_str(),
                     "schedule" | "format" | "_format" | "_format_value"
-                );
-        if checked {
-            Self::Bound(Vec::new())
-        } else {
-            Self::Skip
-        }
+                )
     }
 
     /// Keep the position of an unwritten witness too (GEN-6).

@@ -739,21 +739,20 @@ impl<'a> Typer<'a> {
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
-        self.conditional_in_place(condition, (then, otherwise), node, place)
+        self.runtime_conditional(node, condition, branches, place)
     }
 
-    /// CTRL-10, CTRL-13: an `if` that keeps its branches where it is
-    /// written. Its state stays off the stack of an `if` that defers its
-    /// arms to the instance, since a chain of pack guards nests those.
+    /// The `if` whose condition selects no arm here: both are read.
+    // `conditional` recurs through the arms it selects or defers, which need
+    // none of this state. Keep it out of that frame.
     #[inline(never)]
-    fn conditional_in_place(
+    fn runtime_conditional(
         &mut self,
-        condition: Expr,
-        (then, otherwise): (SourceUse, Option<SourceUse>),
         node: &SourceUse,
+        condition: Expr,
+        (then, otherwise): (&SourceUse, Option<&SourceUse>),
         (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
     ) -> (Expr, Outcome, Use) {
-        let at = node.at();
         // CTRL-1: "A wiring-time condition chooses which branch to
         // compose. A temporal condition in composition selects a child
         // graph at runtime."
@@ -796,16 +795,16 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let by_place = branch_needs_context;
-        let (then, other) = match &otherwise {
-            None => (self.branch(&then, expected, value_use, in_then, fit), None),
-            Some(otherwise) if !told && by_place(&then) && !by_place(otherwise) => {
+        let (then, other) = match otherwise {
+            None => (self.branch(then, expected, value_use, in_then, fit), None),
+            Some(otherwise) if !told && by_place(then) && !by_place(otherwise) => {
                 let other = self.branch(otherwise, expected, value_use, in_else, fit);
-                let hint = from_other(&other.outcome, &then);
-                let then = self.branch(&then, hint.as_ref().or(expected), value_use, in_then, fit);
+                let hint = from_other(&other.outcome, then);
+                let then = self.branch(then, hint.as_ref().or(expected), value_use, in_then, fit);
                 (then, Some(other))
             }
             Some(otherwise) => {
-                let then = self.branch(&then, expected, value_use, in_then, fit);
+                let then = self.branch(then, expected, value_use, in_then, fit);
                 let hint = if !told && by_place(otherwise) {
                     from_other(&then.outcome, otherwise)
                 } else {
@@ -823,37 +822,32 @@ impl<'a> Typer<'a> {
         };
         self.flow.leave_runtime_branch(outer);
         self.join_conditional(
-            at,
+            node.at(),
             &then,
             other.as_ref(),
             &before,
             before_returned,
             &when_false,
         );
-
-        let fixed_place = any && value_use.is_used()
-            || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
-        let arms = (then, other);
-        self.joined_conditional(
-            node,
-            (condition, selects),
-            arms,
-            (expected, value_use),
-            fixed_place,
-        )
+        let place = (expected, value_use, fit);
+        self.joined_arms(node, condition, (then, other), place, selects)
     }
 
-    /// CTRL-10, CTRL-13: the value and type of an `if` whose branches are
-    /// read. `fixed_place` says that the place alone gives its type.
-    fn joined_conditional(
+    /// CTRL-10, CTRL-13: the `if` its two arms make, once both are read.
+    // Apart from the reading, so that its state is not on the stack then.
+    #[inline(never)]
+    fn joined_arms(
         &mut self,
         node: &SourceUse,
-        (condition, selects): (Expr, ValueCategory),
+        condition: Expr,
         (mut then, mut other): (Branch, Option<Branch>),
-        (expected, value_use): (Option<&Type>, ValueUse),
-        fixed_place: bool,
+        (expected, value_use, fit): (Option<&Type>, ValueUse, ExpressionFit),
+        selects: ValueCategory,
     ) -> (Expr, Outcome, Use) {
+        let told = expected.is_some_and(|expected| !no_context(expected));
         let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
+        let fixed_place = any && value_use.is_used()
+            || told && !self.keep_branch_input(fit, expected, &then, other.as_ref());
         // CTRL-10, TYPE-8: box the selected arm before adding the missing
         // path. The enclosing place reads the resulting optional box.
         // TYPE-14, ERR-9: a rejected null has no type to box. Preserve
@@ -935,12 +929,12 @@ impl<'a> Typer<'a> {
         // widened at the branch's value.
         if matches!(ty, Type::Nullable(_)) {
             if matches!(then.outcome, Outcome::Value(_)) {
-                widen_tail(&mut then.value, &ty);
+                widen_tail(self.env.program, &mut then.value, &ty);
             }
             if let Some(other) = &mut other
                 && matches!(other.outcome, Outcome::Value(_))
             {
-                widen_tail(&mut other.value, &ty);
+                widen_tail(self.env.program, &mut other.value, &ty);
             }
         }
         // CTRL-10: record the surviving branch from the same outcomes
