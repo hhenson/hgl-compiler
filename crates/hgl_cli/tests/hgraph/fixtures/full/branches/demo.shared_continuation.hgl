@@ -324,6 +324,9 @@ test an_argument_whose_call_has_no_work {
 
 # A graph that calls itself in a branch is wired a few times for each level, and not
 # twice as often at each. In the first the branch returns, in the second it goes on.
+# Each statement is evaluated once at each level: three visits in the first, two in
+# the second. The depth is not larger because of a fault of hgraph 0.9.41, where the
+# memory of nested switches doubles with each level: 16 ask for 240 MB, 24 for 61 GB.
 const fn visit(store: GlobalState) {
     let visits: i64 = get(store, "continued_visits")
     put(store, "continued_visits", visits + 1)
@@ -349,14 +352,21 @@ fn deep_first(b: bool, n: i64, const depth: i64) -> i64 {
     visit(global_state)
     return from + 1
 }
-fn deep(b: bool, n: i64, const last: bool) -> i64 {
+fn deep(b: bool, n: i64, const last: bool, const depth: i64) -> i64 {
     inject global_state
     put(global_state, "continued_visits", 0)
-    return if last { deep_last(b, n, 24) } else { deep_first(b, n, 24) }
+    return if last { deep_last(b, n, depth) } else { deep_first(b, n, depth) }
+}
+fn deep_visits(b: bool, n: i64, const last: bool, const depth: i64) -> i64 {
+    return visits_now(deep(b, n, last, depth))
 }
 test at_a_depth {
-    assert eval deep(b: [false], n: [1], last: true) == [25]
-    assert eval deep(b: [true], n: [1], last: false) == [25]
+    assert eval deep(b: [false], n: [1], last: true, depth: 16) == [17]
+    assert eval deep(b: [true], n: [1], last: false, depth: 16) == [17]
+    assert eval deep_visits(b: [false], n: [1], last: true, depth: 8) == [24]
+    assert eval deep_visits(b: [false], n: [1], last: true, depth: 16) == [48]
+    assert eval deep_visits(b: [true], n: [1], last: false, depth: 8) == [16]
+    assert eval deep_visits(b: [true], n: [1], last: false, depth: 16) == [32]
 }
 
 # ERR-7, CTRL-5: a branch and what follows the `if` read the same capture.
