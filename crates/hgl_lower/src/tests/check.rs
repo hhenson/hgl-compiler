@@ -1218,6 +1218,42 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
     });
 }
 
+/// TYPE-8, GEN-8, ERR-12. A placed constant can box an f64 directly.
+/// An existing box needs no conversion and an optional box needs a read.
+#[test]
+fn hook_value_checks_boxed_generic_constants() {
+    use crate::code::ValueKind as K;
+    use hgl_analyser::{Scalar, Type};
+
+    let mut node = checked_node(
+        "module m
+fn pick<const n: any>(x: f64) -> bool {
+    when {
+        let held = n
+        return held == x
+    }
+}
+fn use_pick(x: f64) -> bool => pick<1.0>(x)
+",
+        "pick",
+    );
+    let value = hook_value(&mut node, 0);
+    let K::Convert(payload) = &value.kind else {
+        panic!("expected a boxed constant");
+    };
+    let any = Type::Scalar(Scalar::Any);
+    assert_eq!(value.ty, any);
+    assert_eq!(payload.ty, Type::Scalar(Scalar::F64));
+    for ty in [any.clone(), Type::nullable(any)] {
+        breaks(&node, 0, "invalid widening", |value| {
+            let K::Convert(payload) = &mut value.kind else {
+                panic!()
+            };
+            payload.ty = ty;
+        });
+    }
+}
+
 /// GEN-8, ERR-12. A null instance supplies either a test or a typed null.
 #[test]
 fn hook_value_recognises_a_placed_null() {
