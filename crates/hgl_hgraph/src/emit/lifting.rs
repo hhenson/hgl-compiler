@@ -13,6 +13,7 @@
 //! | A lifted call, `scaled(value, factor: 2)` (FN-6) | a node of its own, a struct `lifted_00_` in the graph's struct, wired with `::hgraph::wire<lifted_00_>(wiring_, value, ::hgraph::Int{2})`: each argument that is a connection an input, and each other configuration, an `hgraph::Scalar`; its `eval` calls the function and publishes what it gives, each time it is evaluated; one that gives nothing is a sink |
 //! | An input that must be valid (FN-11) | `hgraph::In<"value", S>`, which hgraph evaluates the node only once valid, and read checked (TIME-1) |
 //! | An input whose parameter has a default, or admits null (FN-11) | `hgraph::In<"factor", S, InputValidity::Unchecked>` under a name of its own, `input_00_`, and the value bound to the parameter's name at the top of `eval`: `::hglrt::fn_valid(input_00_) ? T{read} : T{default}`; T the parameter's `T?` where the input is a connection of T (TYPE-14) |
+//! | A dictionary given to one, whose entries can have a size and no value (TIME-3, END-7) | the call runs only for a wake: `if (!(::hglrt::ticked(view) \|\| ...)) return;`, with a `::hglrt::LossWatch` of each input that has a default or admits null, kept in the node's state |
 //! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
 //! | `ok(quote)` of a connection (ERR-15) | a read node, whose input is `InputValidity::Unchecked`: it publishes the value `::hglrt::whole_if_held(input_)` gives as a success, and where that gives none clears its output and fails nothing |
@@ -35,7 +36,7 @@ use super::forms::Family;
 use super::given::{Given, HeldBack};
 use super::graphs::{Printer, WIRING};
 use super::names;
-use super::nodes::{Context, Kind, OUT, Role};
+use super::nodes::{Context, Kind, OUT, Role, START_NOW, STATE};
 use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
@@ -342,6 +343,12 @@ impl Emitter<'_> {
         let indent = INDENT.repeat(2);
         let mut unique = false;
         let mut held_back = Vec::new();
+        // TIME-3: what woke the node, asked where a dictionary given to it can
+        // change with no wake: the tests, and the watches of the inputs whose
+        // loss the call runs for (LIFT-8).
+        let mut asks_wake = false;
+        let mut wakes: Vec<String> = Vec::new();
+        let mut watches: Vec<String> = Vec::new();
         // UNIT-12: `eval` names and labels its parameters as the body it
         // holds reads them, two that share a name apart (FN-14, #3053).
         let mut lifted_scope = Scope::cold(program, body);
@@ -361,6 +368,9 @@ impl Emitter<'_> {
                     let whole = admit.holds_back;
                     let admitted = format!("::{}::fn_admitted", runtime::NAMESPACE);
                     let valid = format!("::{}::fn_valid", runtime::NAMESPACE);
+                    let ticked = format!("::{}::ticked", runtime::NAMESPACE);
+                    let sized = super::nodes::holds_sized_entries(program, ty);
+                    asks_wake |= sized;
                     match &admit.fallback {
                         // FN-11: "Every other input must satisfy ordinary
                         // `valid(input)`": hgraph evaluates the node only
@@ -368,14 +378,16 @@ impl Emitter<'_> {
                         // more, of its length or its elements (LIFT-1,
                         // LIFT-9, LIFT-10, LIFT-20, LIFT-21).
                         None => {
+                            // END-7: hgraph calls a dictionary valid that has
+                            // only entries with a size and no value.
+                            wakes.push(format!("{ticked}({name})"));
+                            if !whole && (observes_failures || sized) {
+                                admission
+                                    .push_str(&format!("{indent}if (!{valid}({name})) return;\n"));
+                            }
                             let policy = if observes_failures {
                                 // ERR-12 and ERR-15: observe failures even
                                 // while another input is still invalid.
-                                if !whole {
-                                    admission.push_str(&format!(
-                                        "{indent}if (!{valid}({name})) return;\n"
-                                    ));
-                                }
                                 ", ::hgraph::InputValidity::Unchecked"
                             } else {
                                 ""
@@ -406,6 +418,13 @@ impl Emitter<'_> {
                             let view = names::temporary("input", self.temporary());
                             parameters.push(format!(
                                 "::hgraph::In<{label}, {schema}, ::hgraph::InputValidity::Unchecked> {view}"
+                            ));
+                            let loss = names::input_loss(id);
+                            wakes.push(format!("{ticked}({view}, {loss})"));
+                            watches.push(format!(
+                                "{indent}const ::{}::LossWatch {loss}{{{view}, {STATE}.modify().of[{}], {STATE}.ref().started}};\n",
+                                runtime::NAMESPACE,
+                                watches.len()
                             ));
                             if let Some(form) = watched {
                                 checks.push_str(&self.check_read_tick(form, &view, &indent));
@@ -484,9 +503,25 @@ impl Emitter<'_> {
             });
         }
         for held in held_back {
+            wakes.push(format!("::{}::ticked({})", runtime::NAMESPACE, held.name));
             parameters.push(held.parameter);
             wired.push(held.port);
             labels.push(None);
+        }
+        // The records of the watches, which the node keeps between evaluations.
+        let mut start = String::new();
+        if !asks_wake {
+            watches.clear();
+        } else if !watches.is_empty() {
+            let library = runtime::NAMESPACE;
+            let state = format!("::hgraph::State<::{library}::InputRecords> {STATE}");
+            start = format!(
+                "{INDENT}static void start({state}, ::hgraph::DateTime {START_NOW})\n{INDENT}{{\n\
+                 {indent}{STATE}.set(::{library}::InputRecords{{{START_NOW}, ::std::vector<::{library}::InputRecord>({})}});\n\
+                 {INDENT}}}\n",
+                watches.len()
+            );
+            parameters.push(state);
         }
         let schema = match result {
             Some(result) => {
@@ -499,7 +534,13 @@ impl Emitter<'_> {
         let mut context = Context::new(Kind::Lifted, roles.len(), lifted_scope.local_names.clone());
         context.roles = roles;
         context.result = result.cloned();
-        let mut statements = checks;
+        // The losses are seen before a check can fail the evaluation (ERR-8).
+        // The wake is asked before `admission`, which can walk a dictionary.
+        let mut statements = watches.concat();
+        statements.push_str(&checks);
+        if asks_wake {
+            statements.push_str(&format!("{indent}if (!({})) return;\n", wakes.join(" || ")));
+        }
         statements.push_str(&admission);
         statements.push_str(&bindings);
         self.pending.selected.set(lifted.call.instance);
@@ -526,7 +567,7 @@ impl Emitter<'_> {
         let text = format!(
             "// The call of `{callee_name}` on line {line}, lifted (FN-6).\n\
              struct {name}\n{{\n\
-             {INDENT}static constexpr auto name = {};\n\
+             {INDENT}static constexpr auto name = {};\n{start}\
              {INDENT}static void eval({})\n{INDENT}{{\n{statements}{INDENT}}}\n}};\n",
             names::string(&format!("{graph}:{callee_name}")),
             parameters

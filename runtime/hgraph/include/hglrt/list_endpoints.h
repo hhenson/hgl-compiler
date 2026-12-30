@@ -225,6 +225,11 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
+/// A position whose delta can take its last value without clearing it: a list
+/// keeps what each such position held before the cycle (`position_values`).
+template <class S>
+concept tracked_position = has_parts<S> || sized_entries<S>;
+
 /// TIME-7, END-5: the first validity of each composite position touched
 /// this cycle. A dropped slot may no longer be addressable by the reader.
 using PositionValues = std::unordered_map<std::size_t, bool>;
@@ -403,7 +408,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         }
         // TIME-7, END-5: a nested delta can lose the last value without
         // clearing the child. Conversely a clear can undo a transient write.
-        if constexpr (detail::has_parts<C>) {
+        if constexpr (detail::tracked_position<C>) {
             const auto* before = detail::position_values(view.base().data_view(), view.evaluation_time());
             if (before) {
                 for (const auto& [index, held] : *before) {
@@ -656,7 +661,7 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
                         if constexpr (list_schema<S>::growing) {
                             remember_list_value(endpoint.base());
                         }
-                        if constexpr (has_parts<schema_of<Part>>) {
+                        if constexpr (tracked_position<schema_of<Part>>) {
                             writing_position(endpoint.base(), static_cast<std::size_t>(position),
                                              PositionWrite::Invalidate);
                         }
@@ -720,7 +725,7 @@ void resized(const O& out, std::size_t size) {
 template <class O>
 auto written_position(const O& out, std::size_t index) {
     using C = typename list_schema<schema_of<O>>::element;
-    if constexpr (has_parts<C>) {
+    if constexpr (tracked_position<C>) {
         writing_position(out.base(), index, PositionWrite::Supply);
     } else if (!out.base().indexed_child_at(index).valid()) {
         writing_position(out.base(), index, PositionWrite::Supply);
@@ -843,7 +848,7 @@ struct publisher<hgraph::TSL<C, N>> {
                 if (!fn_valid(part)) {
                     continue;
                 }
-                if constexpr (detail::has_parts<C>) {
+                if constexpr (detail::tracked_position<C>) {
                     if (detail::removing_position(out.base(), static_cast<std::size_t>(index))) {
                         continue;
                     }
