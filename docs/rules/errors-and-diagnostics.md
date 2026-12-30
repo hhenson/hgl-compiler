@@ -184,9 +184,11 @@ hgraph: partial
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
 - `.value` is an output of the boundary's own. It takes the sample of a change of
-  branch inside the call (CTRL-13) and keeps its last value after the part stops
-  (ERR-8). Where the call may return a designation, a node beside it publishes that
-  one, and a `ref` input given `.value` takes it: a `ref` result, or a graph that
+  branch inside the call (CTRL-13). After failure it continues to observe an
+  outside endpoint through a returned reference. For the part's own endpoint it
+  keeps the last value without a tick. A new part takes over when its result
+  holds a value (ERR-8.5, #4492). A node beside the boundary publishes the
+  designation for a `ref` input given `.value`. This covers a `ref` result or a graph that
   gives on one, an argument, a part of one or a temporal selection, also through
   nested captures (`hglrt::designated`, FN-16, TIME-10, #2111). `.error` has none.
   An argument given on is a reference only where the caller gives one, such as a
@@ -250,6 +252,14 @@ hgraph: partial
   (`captured_reference.hgl`, `fixtures::captures`, TIME-10).
   A parent node retains both outputs. A feed read inside contributes a tick
   too, including one that a map callback reads (SVC-4).
+- After failure an outside endpoint returned by reference still supplies
+  publications, withdrawals (END-4) and silent key changes (SET-1). A local
+  endpoint leaves its last value. Each position of a tuple or fixed list made
+  of separate connections counts by itself (EXPR-9). A withdrawal in the
+  failing pass clears the value (ERR-8.1). Selecting an empty endpoint in a successor
+  leaves the outside observation in place until the successor has a value.
+  Its first publication takes precedence over a simultaneous endpoint tick
+  (CTRL-13, `review.capture_results`).
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside

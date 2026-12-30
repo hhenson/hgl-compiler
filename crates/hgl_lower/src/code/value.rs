@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Lower, Reads, Source};
+use super::{Block, Call, Calls, Format, Lower, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -38,6 +38,8 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
+    /// FMT-2. What a typed call of `format` evaluates and writes.
+    pub format: Option<Box<Format>>,
 }
 
 impl Value {
@@ -151,6 +153,11 @@ impl Value {
             K::Do(block, tail, Flow::Returning(_)) => {
                 block.leaves() || tail.as_deref().is_some_and(Self::leaves)
             }
+            // EXPR-2: a call of `format` evaluates each, as any call does.
+            K::Typed(_) => self.format.as_ref().is_some_and(|format| {
+                let mut arguments = format.arguments.iter();
+                arguments.any(|argument| argument.value.leaves())
+            }),
             _ => false,
         }
     }
@@ -338,7 +345,14 @@ impl Lower<'_> {
 impl Values<'_> {
     /// Lower a value, retaining one typed leaf where lowering stops.
     pub fn value(&self, expr: &Expr) -> Value {
-        self.lower(expr).unwrap_or_else(|| self.typed(expr))
+        self.lower(expr).unwrap_or_else(|| {
+            // Not in `typed`, which ends a default that calls itself (UNIT-8).
+            let format = self.format(expr).map(Box::new);
+            Value {
+                format,
+                ..self.typed(expr)
+            }
+        })
     }
 
     /// `expr` as a typed leaf.
@@ -383,6 +397,7 @@ impl Values<'_> {
             fails: self.reads.may_fail_here(expr),
             changes,
             kind,
+            format: None,
         }
     }
 

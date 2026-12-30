@@ -14,12 +14,15 @@
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
-//! - `nodes`: a written node's interface, guards and hooks.
+//! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
+//!   written in `nodes::format`.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
+#[cfg(test)]
+mod format_tests;
 mod graphs;
 mod names;
 mod natives;
