@@ -36,7 +36,7 @@ use super::inference::{Misfit, defaulted_argument, generic_value_place, mentions
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
-use super::unification::{infer, whole_parameter};
+use super::unification::{infer, mentions_any, mentions_open_type};
 use super::{Typer, tables};
 
 /// Populates [`crate::Module::instantiation_requests`] for every module in `program`
@@ -1274,10 +1274,9 @@ fn bind_candidate_generics(
                 _ => (pattern, requested),
             });
     if let Some((cand_res, req_res)) = result
-        // Only a bare parameter, or an atomic of one (TYPE-9), could bind
-        // the wrapper itself. A structured pattern already selects the
-        // payload (GEN-6).
-        && !(whole_parameter(cand_res, &cand_sig.generics).is_some()
+        // Only a bare parameter could bind the wrapper itself. A structured
+        // pattern already selects the payload (GEN-6).
+        && !(matches!(cand_res, Type::Parameter { .. })
             && matches!(req_res, Type::Nullable(_) | Type::Result { .. }))
     {
         infer_requested(cand_res, req_res, &cand_sig.generics, open, &mut found);
@@ -1540,25 +1539,6 @@ fn wild_any_as_unknown(ty: &Type) -> Type {
 
 fn is_open_public_param(ty: &Type, open_public: &[Location]) -> bool {
     matches!(ty, Type::Parameter { at, .. } if open_public.contains(at))
-}
-
-fn mentions_open_type(ty: &Type, open: &[Location]) -> bool {
-    !open.is_empty()
-        && ty.any_part(
-            &|part| matches!(part, Type::Parameter { at, .. } if open.contains(at)),
-            &|constant| constant.value.names_one_of(open),
-        )
-}
-
-fn mentions_any(argument: &Argument, open: &[Location]) -> bool {
-    if open.is_empty() {
-        return false;
-    }
-    match argument {
-        Argument::Type(ty) => mentions_open_type(ty, open),
-        Argument::Constant(constant) => constant.value.names_one_of(open),
-        Argument::NoResult => false,
-    }
 }
 
 /// True when a concrete candidate parameter type `cand_ty` admits an operand

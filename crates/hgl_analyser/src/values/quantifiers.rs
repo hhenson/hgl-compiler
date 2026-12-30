@@ -156,6 +156,28 @@ pub(super) fn positive_anys(program: &Program, declaration: &Declaration) -> Vec
     conjuncts.into_iter().filter(binding_any).collect()
 }
 
+/// GEN-31: a private trial holds a newly inferred sequence as a tuple
+/// until the call commits it to its pack table. Project through that
+/// sequence when checking the trial and reading dependent conjuncts.
+pub(super) fn trial_packs<'a>(
+    generics: &[GenericParameter],
+    packs: &'a [TypePackArgument],
+    found: &[Option<Argument>],
+) -> Cow<'a, [TypePackArgument]> {
+    let mut known = Cow::Borrowed(packs);
+    for (index, (generic, value)) in generics.iter().zip(found).enumerate() {
+        if matches!(generic.kind, GenericKind::Pack { .. })
+            && let Some(Argument::Type(Type::Tuple(types))) = value
+            && !packs.iter().any(|pack| pack.parameter == index)
+        {
+            known
+                .to_mut()
+                .push(TypePackArgument::positional(index, types.clone()));
+        }
+    }
+    known
+}
+
 /// Solves deterministic positive type equalities to a fixed point without
 /// choosing existential `any` witnesses (GEN-3c).
 pub(super) fn bind_type_equalities(
@@ -171,10 +193,11 @@ pub(super) fn bind_type_equalities(
     };
     let mut conjuncts = Vec::new();
     positive(&condition, &mut conjuncts);
-    let types = PackTypes::new(generics, packs);
-    let known = (&types, held);
     for _ in 0..=generics.len() {
         let before = found.iter().filter(|argument| argument.is_some()).count();
+        let sequences = trial_packs(generics, packs, found);
+        let types = PackTypes::new(generics, &sequences);
+        let known = (&types, held);
         for condition in &conjuncts {
             if condition.relation() {
                 equality(program, condition, generics, known, &[], found);
@@ -402,10 +425,9 @@ impl Witnesses<'_, '_> {
         );
         let mut links = petgraph::unionfind::UnionFind::<usize>::new(count + terms.len());
         let open = || {
-            self.generics
-                .iter()
-                .enumerate()
-                .filter(|(i, g)| unsettled(*i) && !matches!(g.kind, GenericKind::Pack { .. }))
+            self.generics.iter().enumerate().filter(|(i, _)| {
+                unsettled(*i) && !self.packs.iter().any(|pack| pack.parameter == *i)
+            })
         };
         for (i, generic) in open() {
             if let GenericKind::Value(ty) = &generic.kind {
@@ -569,16 +591,17 @@ impl Witnesses<'_, '_> {
         let view = condition.iteration_domain()?;
         let body = condition.iteration_body()?.condition_term();
         let name = condition.quantifier_name()?;
+        let sequences = trial_packs(self.generics, self.packs, state);
         let (elements, mut complete) = view_elements_with_completeness(
             self.program,
             view,
             &name.text,
             self.generics,
-            self.packs,
+            &sequences,
             state,
         )?;
         let at = Location::new(self.declaration.at.file, name.span);
-        let types = PackTypes::new(self.generics, self.packs);
+        let types = PackTypes::new(self.generics, &sequences);
         let mut offers = Vec::new();
         let mut refuted = self.typer.is_none() && complete;
         let mut first_possible = None;
@@ -684,7 +707,7 @@ impl Witnesses<'_, '_> {
             .enumerate()
             .filter(|(i, g)| {
                 unsettled(*i)
-                    && !matches!(g.kind, GenericKind::Pack { .. })
+                    && !self.packs.iter().any(|pack| pack.parameter == *i)
                     && (reads.contains(&g.at) || body_mentions_generic(self.program, &body, g.at))
             })
             .map(|(i, _)| i)
@@ -1131,6 +1154,7 @@ fn equality(
         let mut map: Vec<_> = generics
             .iter()
             .zip(values)
+            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
             .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
             .collect();
         map.extend_from_slice(keys);
@@ -1170,13 +1194,25 @@ fn equality(
     } else {
         return false;
     }
+    let sequences = trial_packs(generics, &[], &trial);
+    if sequences.iter().any(|pack| {
+        !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
+    }) {
+        return false;
+    }
     let map: Vec<_> = generics
         .iter()
         .zip(&trial)
+        .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
         .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
         .collect();
-    let left = crate::declared::substitute_within(&left, &map);
-    let right = crate::declared::substitute_within(&right, &map);
+    let projected = PackTypes::new(generics, &sequences);
+    let (Ok(left), Ok(right)) = (
+        projected.project(&left, &map),
+        projected.project(&right, &map),
+    ) else {
+        return false;
+    };
     if names_parameter(&left) || names_parameter(&right) || same_type(&left, &right) != Some(true) {
         return false;
     }

@@ -377,6 +377,56 @@ fn kept(x: i64?) -> i64? => held(x)
     }
 }
 
+/// GEN-2b, GEN-3: a `requires` that makes T a nullable is no argument. The
+/// `i64?` place says `i64` before it, which the requirement then refuses.
+#[test]
+fn a_requirement_does_not_decide_an_atomic_result_before_its_place() {
+    let checked = module(
+        "fn listed<T>(xs: list<T>) -> atomic<T> requires T is i64? {
+    inject out
+    when { invalidate(out) }
+}
+fn empty() -> i64? => listed([])
+",
+    );
+    let summary = checked.summary();
+    assert!(
+        matches!(&summary[..], [one] if one.starts_with("m.hgl:6:") && one.contains("requires.unmet")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, FN-17: the place types the callback of an operator whose result is
+/// an `atomic<T>`, where no argument makes T a nullable.
+#[test]
+fn a_nullable_place_types_a_callback_beside_an_atomic_result() {
+    let checked = module(
+        "operator apply<T>(f: const fn(T) -> T, x: atomic<T>) -> atomic<T>
+impl fn apply<T>(f: const fn(T) -> T, x: atomic<T>) -> atomic<T> { when { return f(x) } }
+fn literal() -> f64? => apply(fn(v) => v, 1)
+fn nullable(x: i64?) -> i64? => apply(fn(v) => v, x)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(call_generics(&checked, "literal", "apply"), [["f64"]]);
+    assert_eq!(call_generics(&checked, "nullable", "apply"), [["i64?"]]);
+}
+
+/// GEN-5, ERR-12: a candidate that is tried with the payload of its bare `T`
+/// argument, as its `requires` refuses the nullable, has the payload for T.
+#[test]
+fn an_atomic_result_follows_the_form_its_argument_is_tried_in() {
+    let checked = module(
+        "operator take<P, R>(x: P) -> R
+impl fn take<T>(x: T) -> atomic<T> requires T in {i64} { when { return x } }
+fn placed(x: i64?) -> i64? => take(x)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(call_generics(&checked, "placed", "take"), [["i64"]]);
+}
+
 /// GEN-7, TYPE-9: an instance keeps what the declaration settled, though its
 /// place `atomic<U?>` is then an `i64?`.
 #[test]

@@ -237,6 +237,13 @@ struct ResolvedCall<'r> {
 }
 
 impl Inferred {
+    /// What each generic parameter is by an argument, where one decided it.
+    fn decided_by_arguments(&self) -> Vec<Option<Argument>> {
+        (self.found.iter().zip(&self.by_argument))
+            .map(|(found, by_argument)| found.clone().filter(|_| *by_argument))
+            .collect()
+    }
+
     /// GEN-2b, TYPE-10: a list inferred from an argument fixes the
     /// size. Infer it again in declaration order so the instance
     /// distinguishes it from a written or expected unsized list.
@@ -420,6 +427,22 @@ impl<'a> Typer<'a> {
         given: Option<&CallArguments>,
         (evaluating, reads_activity): (bool, bool),
     ) -> (ExprKind, Type) {
+        let flags = (evaluating, reads_activity, &mut Vec::new());
+        self.read_function_call(name, list, (module, declaration), expected, given, flags)
+    }
+
+    /// [`Typer::call_function_with`], with `argued` given what the arguments
+    /// themselves decide of the generic parameters, and neither the place, the
+    /// `requires` nor a default.
+    fn read_function_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+        expected: Option<&Type>,
+        given: Option<&CallArguments>,
+        (evaluating, reads_activity, argued): (bool, bool, &mut Vec<Option<Argument>>),
+    ) -> (ExprKind, Type) {
         let program = self.env.program;
         let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
         else {
@@ -479,9 +502,8 @@ impl<'a> Typer<'a> {
         let expected = self.inference_place(call, given, &mut found, reads_activity);
         let call = FunctionCall { expected, ..call };
 
-        // The requested output: `let names: list<str> = repeat(3)` says
-        // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
-        // What the call writes is found already, and is not changed.
+        // `let names: list<str> = repeat(3)` says what the `T` of
+        // `repeat<T>(count: i64) -> list<T>` is, if the call does not write it.
         let fixed_keys = fixed_key_parameters(program, signature, &found, expected);
         let result_fallback = signature
             .result
@@ -520,6 +542,7 @@ impl<'a> Typer<'a> {
                 .collect(),
         };
         let mut read = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        *argued = read.decided_by_arguments();
         if read.unknown && self.modes.graph() {
             read.reopen_list_sizes(&places);
         }
@@ -578,12 +601,12 @@ impl<'a> Typer<'a> {
             && self.may_reread()
         {
             let mark = self.mark();
-            let flags = (call.evaluating, reads_activity);
-            let (kind, _) =
-                self.call_function_with(call.name, call.list, call.callee, None, given, flags);
-            self.take_back(mark, false);
-            if let ExprKind::Call { callee: read, .. } = &kind
-                && let Some(Argument::Type(ty @ Type::Nullable(_))) = read.generics().get(index)
+            let mut argued = Vec::new();
+            let flags = (call.evaluating, reads_activity, &mut argued);
+            self.read_function_call(call.name, call.list, call.callee, None, given, flags);
+            // ERR-9: a trial that is rejected says nothing of T.
+            if self.take_back(mark, false)
+                && let Some(Some(Argument::Type(ty @ Type::Nullable(_)))) = argued.get(index)
                 && whole(ty)
             {
                 found[index] = Some(Argument::Type(ty.clone()));
@@ -845,8 +868,20 @@ impl<'a> Typer<'a> {
         call: FunctionCall<'_, 'a>,
         mut read: ReadCall<'_>,
     ) -> (ExprKind, Type) {
-        let packs = self.call_type_packs(call, &mut read);
+        let mut packs = self.call_type_packs(call, &mut read);
         let waits = self.settle_generic_values(call, &mut read, &packs);
+        // GEN-31: retain sequences resolved by the final requirement pass.
+        for pack in tuple_pack_bindings(
+            &call.signature.generics,
+            &mut read.read.found,
+            &self.env.signature.generics,
+        ) {
+            if packs.by_generic[pack.parameter].is_none() {
+                packs.by_generic[pack.parameter] = Some(pack.clone());
+                packs.known.push(pack);
+            }
+        }
+        packs.known.sort_by_key(|pack| pack.parameter);
         self.check_inferred_inputs(call, &read);
         let unstated = self.settle_unstated(call, &mut read, &packs.known, waits);
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));

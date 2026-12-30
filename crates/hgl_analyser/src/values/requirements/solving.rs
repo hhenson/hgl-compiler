@@ -1390,8 +1390,8 @@ impl<'a> Typer<'a> {
         let said = found.iter().any(Option::is_some);
         // GEN-8: the place the call's output is expected at takes part
         // in the output it asks for, as an arrow does.
-        from_place(public, wanted.place, &mut found);
         let supplied = crate::values::requests::public_inputs(public, given);
+        from_place(public, wanted.place, &supplied, &mut found);
         let Requested {
             place: requested,
             unfit,
@@ -1477,9 +1477,9 @@ impl<'a> Typer<'a> {
         };
         let mut found = options_of_operator(public, &asking.options);
         let said = found.iter().any(Option::is_some);
-        from_place(public, result, &mut found);
         let supplied =
             requirement_inputs(public, operands.iter().map(|(_, ty)| ty), &asking.options);
+        from_place(public, result, &supplied, &mut found);
         let Requested {
             place: requested,
             unfit,
@@ -1662,8 +1662,8 @@ impl<'a> Typer<'a> {
     ) -> Result<ReadCall, TypeStorageLimit> {
         let mut found = options_of_operator(public, &asking.options);
         let said = found.iter().any(Option::is_some);
-        from_place(public, result, &mut found);
         let supplied = requirement_inputs(public, operands.iter().copied(), &asking.options);
+        from_place(public, result, &supplied, &mut found);
         let Requested {
             place: requested,
             result_sets,

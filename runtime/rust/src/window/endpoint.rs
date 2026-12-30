@@ -17,11 +17,17 @@ macro_rules! endpoint {
             $name<T, MAX, MIN> { Self(window) }
         }
 
+        impl<T: Value, const MAX: $size, const MIN: $size> Clone for $name<T, MAX, MIN> {
+            fn clone(&self) -> Self {
+                Self(self.0.clone())
+            }
+        }
+
         impl<T: Value + Send + Sync, const MAX: $size, const MIN: $size>
             crate::mesh::Moving for $name<T, MAX, MIN>
         {
             const SNAPSHOT: Option<fn(&Self, Time) -> Self> =
-                Some(|value, _| Self(value.0.clone()));
+                Some(|value, _| value.clone());
         }
 
         impl<T: Value, const MAX: $size, const MIN: $size> Default for $name<T, MAX, MIN> {

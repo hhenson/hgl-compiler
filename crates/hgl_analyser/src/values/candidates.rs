@@ -138,7 +138,7 @@ use super::shared_packs::{is_pack, reopen_where};
 use super::slots::Takes;
 use super::unification::{
     atomic_result_input, bare_parameter, infer, infer_key_parts, infer_whole_packs, result_match,
-    type_pack,
+    settle_atomic_result, type_pack,
 };
 use super::{Candidate, Typer};
 use crate::body::terms::Predicate;
@@ -281,7 +281,8 @@ impl<'a> AdmissionReading<'_, 'a> {
         given: &[Given],
     ) -> (Vec<Argument>, Vec<usize>) {
         let asked = (self.wanted.place, self.wanted.said);
-        typer.public_arguments(self.operator, self.public, taken, asked, given)
+        let found = typer.public_inputs_at_call(self.public, taken, asked, given);
+        typer.public_arguments(self.operator, self.public, &[], found)
     }
 
     /// The trial of a candidate as `taken`, for the ties in it.
@@ -1062,10 +1063,10 @@ impl<'a> Typer<'a> {
         // GEN-5, GEN-6: a complete fallible place may also receive a candidate
         // that guarantees its success. Infer each reading independently: the
         // same generic implementation may give a whole result in one instance
-        // and a plain value in another. FN-17 still requires an exact template.
+        // and a plain value in another. FN-17: keep the callback constraints
+        // for both readings and check the complete promise in fits_request.
         // Condition 6: a lifted value function is given the completed success.
-        if wanted.callback.is_none()
-            && let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
+        if let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
             && **error == Type::Error
             && (wanted.lifted.as_ref()).is_none_or(|lifted| {
                 self.result_passes(&lifted.place, result, options.requirement_probe)
@@ -1078,7 +1079,13 @@ impl<'a> Typer<'a> {
                 explicit_result: false,
                 lifted: None,
                 said: wanted.said,
-                callback: None,
+                callback: wanted.callback,
+            };
+            // A callback must also match any outer nullable in its template.
+            let success = if wanted.callback.is_some() {
+                wanted.place
+            } else {
+                Some(result)
             };
             admitted.include(self.admitted_result_form(
                 operator,
@@ -1086,7 +1093,7 @@ impl<'a> Typer<'a> {
                 given,
                 &payload,
                 (widening, forms, options),
-                Some(result),
+                success,
             ));
         }
         admitted
@@ -1648,7 +1655,7 @@ impl<'a> Typer<'a> {
         taken: &TakenCandidate<'a>,
     ) -> bool {
         let (given, bound) = (&*tried.given, &tried.bound[..]);
-        if let Some(result) = reading.success
+        if let Some(result) = not_null(reading.success)
             && !tried.candidate.kind.candidate().is_some_and(|(role, _)| {
                 guarantees_success(reading.public, &taken.signature, role, result)
             })
@@ -1667,7 +1674,10 @@ impl<'a> Typer<'a> {
         // FN-17: a function reference supplies a signature.
         // Contextual operand or result reads do not make it fit.
         reading.wanted.callback.as_ref().is_none_or(|callback| {
-            let promised = reading.wanted.place.and_then(|requested| {
+            // GEN-6d: the payload guides inference, but the receiver sees
+            // the full result even for a reflected pack (FN-17, FN-19).
+            let requested = reading.success.or(reading.wanted.place);
+            let promised = requested.and_then(|requested| {
                 callback_result(
                     reading.public,
                     &taken.signature,
@@ -1675,21 +1685,18 @@ impl<'a> Typer<'a> {
                     requested,
                 )
             });
-            callback.matches(
-                &taken.signature,
-                (given, bound),
-                reading.wanted.place,
-                promised.as_ref(),
-            ) && callback.receiver_admits(
-                self,
-                (reading.operator, reading.public),
-                promised,
-                (
-                    (tried.module, tried.declaration, &taken.signature),
-                    &taken.generics,
-                    &taken.type_packs,
-                ),
-            )
+            let result = promised.as_ref();
+            callback.matches(&taken.signature, (given, bound), requested, result)
+                && callback.receiver_admits(
+                    self,
+                    (reading.operator, reading.public),
+                    promised,
+                    (
+                        (tried.module, tried.declaration, &taken.signature),
+                        &taken.generics,
+                        &taken.type_packs,
+                    ),
+                )
         })
     }
 
@@ -1871,65 +1878,15 @@ impl<'a> Typer<'a> {
         ) == literals::TypeCondition::Fails
     }
 
-    /// [`Typer::public_arguments`], with the operator's type packs: each
-    /// one a tuple captures, moved into its own sequence, and each one a
-    /// variadic parameter takes. GEN-10: a pack is a sequence, so in
-    /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
-    /// into the enclosing tuple; it is never one tuple-valued type.
-    pub(super) fn public_bindings(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        (taken, places): (&Signature, PackPlaces<'_>),
-        asked: (Option<&Type>, Option<&[Option<Argument>]>),
-        given: &[Given],
-    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let (arguments, _) = self.public_arguments(operator, public, taken, asked, given);
-        let (arguments, mut packs) = self.public_packs(public, arguments);
-        // A call of an operator that reflects a pack is judged with its
-        // packs, and what they bind, before its candidates are read
-        // ([`Typer::reflected_operator_call`]).
-        if !reflects(&self.env.program.modules[operator.module], public) {
-            // GEN-10: how many types a pack has, where that is one number.
-            // One that holds a pack of the caller's has as many as it takes.
-            let width = |pack: &hir::TypePackArgument| {
-                let (low, high) = self.call_pack_widths(pack);
-                (Some(low) == high).then_some(low)
-            };
-            add_value_packs(public, (taken, places), given, &width, &mut packs);
-        }
-        (arguments, packs)
-    }
-
-    /// `arguments` for the operator's generic parameters, with each type
-    /// pack a tuple captures moved into its own sequence (GEN-10).
-    pub(super) fn public_packs(
-        &self,
-        public: &Signature,
-        arguments: Vec<Argument>,
-    ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let mut found: Vec<Option<Argument>> = arguments.into_iter().map(Some).collect();
-        let packs = super::inference::tuple_pack_bindings(
-            &public.generics,
-            &mut found,
-            &self.env.signature.generics,
-        );
-        // Every slot was filled above; `flatten` only unwraps them.
-        (found.into_iter().flatten().collect(), packs)
-    }
-
     /// The operator's generic arguments at a call that takes a candidate
-    /// as `taken` (GEN-2, GEN-4). One that nothing decides is unknown.
-    pub(super) fn public_arguments(
+    /// as `taken` (GEN-2, GEN-4), before a requirement or default adds any.
+    fn public_inputs_at_call(
         &self,
-        operator: OperatorRef,
         public: &Signature,
         taken: &Signature,
         (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
-    ) -> (Vec<Argument>, Vec<usize>) {
-        let declaration =
-            &self.env.program.modules[operator.module].declarations[operator.declaration];
+    ) -> Vec<Option<Argument>> {
         // The public parameter each candidate parameter supplies, taken
         // with its resolved type: the typed argument decides its generic
         // (GEN-2).
@@ -1939,7 +1896,7 @@ impl<'a> Typer<'a> {
             .collect();
         // GEN-2: what the call writes, then its place, then its arguments.
         let mut found = written.map_or(vec![None; public.generics.len()], <[_]>::to_vec);
-        from_place(public, expected, &mut found);
+        from_place(public, expected, &supplied, &mut found);
         self.infer_operator_inputs(public, &mut found, &supplied);
         let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
         // GEN-2, GEN-8: what the call writes of a public generic value
@@ -1964,9 +1921,23 @@ impl<'a> Typer<'a> {
                 value,
             }));
         }
+        found
+    }
+
+    /// `found` completed by requirements and defaults, else unknown, and the slots defaulted.
+    pub(super) fn public_arguments(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        packs: &[hir::TypePackArgument],
+        mut found: Vec<Option<Argument>>,
+    ) -> (Vec<Argument>, Vec<usize>) {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
         // An omitted public value parameter takes its default, read at
         // the operator declaration (GEN-2, GEN-6).
-        let defaults = self.resolve_public_defaults(declaration, public, &own, &[], &mut found);
+        let defaults = self.resolve_public_defaults(declaration, public, &own, packs, &mut found);
         let arguments = public
             .generics
             .iter()
@@ -4675,7 +4646,7 @@ fn instance<'s>(
     if generics.is_empty() {
         return Some(trial);
     }
-    let (mut found, type_packs, nullable_result_fallback) = candidate_bindings(
+    let (mut found, mut type_packs, nullable_result_fallback) = candidate_bindings(
         typer,
         signature,
         (module, declaration),
@@ -4701,6 +4672,9 @@ fn instance<'s>(
         defaults,
         &mut found,
     );
+    // GEN-2d, GEN-31: with a default's size, an equality can capture a pack.
+    let call = (declaration, signature, given, bound, wanted);
+    packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -4972,15 +4946,16 @@ fn candidate_bindings(
     let open_result = listed::bind_listed(listed, signature, &mut found);
     let result = signature.result.as_ref();
     let result = result.zip(wanted.place.filter(|_| listed.is_none()));
-    if let Some((_, place)) = result.filter(|_| !wanted.explicit_result)
-        && let Some(index) = atomic_result_input(signature, place, &found)
-        && let Some(nullable) = binding::nullable_input(signature, (given, bound), index)
-    {
-        found[index] = Some(nullable);
-    }
-    let result_fallback = result.and_then(|(result, place)| {
-        infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
-    });
+    // GEN-2b, TYPE-9: an argument, in the form tried here, that makes the `T`
+    // of an `atomic<T>` result a nullable goes before an `i64?` place.
+    let open_atomic = result
+        .filter(|_| !wanted.explicit_result)
+        .and_then(|(_, place)| Some((atomic_result_input(signature, place, &found)?, place)));
+    let result_fallback = result
+        .filter(|_| open_atomic.is_none())
+        .and_then(|(result, place)| {
+            infer_from_place(result, place, wanted.explicit_result, generics, &mut found)
+        });
     let program = typer.env.program;
     let candidate = (signature, declaration);
     let fixed = listed::fix_key_parts(program, candidate, wanted.said, &mut found);
@@ -5150,7 +5125,16 @@ fn candidate_bindings(
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
+            if let Some((index, place)) = open_atomic
+                && found[index].is_some()
+            {
+                settle_atomic_result(signature, place, index, &mut found);
+            }
         }
+    }
+    if let Some((index, place)) = open_atomic {
+        super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+        settle_atomic_result(signature, place, index, &mut found);
     }
     super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
     // GEN-2b (item 4), GEN-5: a tuple known in part, `(1, null)`, decides no
@@ -5261,13 +5245,15 @@ fn candidate_bindings(
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
-    let bind = |found: &mut [Option<Argument>]| {
+    let own = |found: &mut [Option<Argument>]| {
         if !contextual.is_empty() && reflects(owner, signature) {
             typer.bind_before_literal_fit(declaration, generics, &type_packs, &contextual, found);
         } else {
             typer.bind_by_requirement(declaration, generics, &type_packs, found);
         }
     };
+    let call = (declaration, signature, given, bound, wanted);
+    let bind = |found: &mut [Option<Argument>]| typer.bind_in_turn(call, &type_packs, found, &own);
     // GEN-3: a positive equality can solve the result without the
     // nullable place's guess. Keep the original admission bindings
     // when that trial does not resolve the result.
@@ -5290,6 +5276,7 @@ fn candidate_bindings(
         found[index] = Some(Argument::Type(listed.clone()));
         bind(&mut found);
     }
+    packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
     Some((
         found,
         type_packs,

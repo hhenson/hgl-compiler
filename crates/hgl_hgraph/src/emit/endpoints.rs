@@ -796,6 +796,12 @@ pub(super) fn optional_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> 
         .is_some_and(endpoints::optional_child)
 }
 
+/// True where `value` is a part of what an atomic or a window of its path
+/// holds, which is read of that value and is no endpoint (TYPE-9, TYPE-11).
+pub(super) fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+    matches!(declared(emitter, scope, value), Some(Declared::Payload))
+}
+
 /// The library's reader of a child whose read is checked when it runs
 /// (ERR-14), in the form of a `result` or as the value. TIME-9: where
 /// `all_valid` of its parent admits it, an optional child that is not valid

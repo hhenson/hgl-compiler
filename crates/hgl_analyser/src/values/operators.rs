@@ -44,6 +44,7 @@ use super::operands::{ungrouped, written_null};
 use super::requirements::cycle_reported;
 use super::slice_constants::Part;
 use super::slots::Takes;
+use super::unification::atomic_result_input;
 use super::{Candidate, Typer, Written};
 use crate::declared::{agree, names_parameter, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
@@ -585,8 +586,13 @@ impl<'a> Typer<'a> {
         let binding = taken.map_or(PlaceBinding::Binds, |expected| {
             self.place_binding(operator, public, (&said_public, &said_public), expected)
         });
-        if binding == PlaceBinding::Binds {
-            from_place(public, call.expected, &mut found);
+        // GEN-2b: where an argument can decide the result before its place, the
+        // place waits for the operands (`settle_atomic_place`).
+        let waits = call.expected.is_some_and(|place| {
+            !no_context(place) && atomic_result_input(public, place, &found).is_some()
+        });
+        if binding == PlaceBinding::Binds && !waits {
+            from_place(public, call.expected, &[], &mut found);
         }
         Some(PublicRequest {
             named_spread,
@@ -978,9 +984,49 @@ impl<'a> Typer<'a> {
         supplies_field_schema(*literal, &schema).then_some(schema)
     }
 
+    /// GEN-2b, TYPE-9: settles the `T` of an `atomic<T>` result at an `i64?`
+    /// place before an operand takes its context from it. The operands are
+    /// read on trial, as only one that makes T a nullable goes before the place.
+    fn settle_atomic_place(&mut self, request: &mut PublicRequest<'_, 'a>) {
+        let public = request.call.public;
+        let Some(place) = request.call.expected.filter(|place| !no_context(place)) else {
+            return;
+        };
+        if request.binding != PlaceBinding::Binds
+            || atomic_result_input(public, place, &request.found).is_none()
+            || !self.may_reread()
+        {
+            return;
+        }
+        let mark = self.mark();
+        let probe = self.read_operator_arguments(
+            request.signature,
+            request.operands.iter().cloned(),
+            OperatorContext {
+                generics: Some(&request.found),
+                said: &request.explicit,
+                brace_schemas: &[],
+                call_at: None,
+                probing_callback: true,
+                lambda_kinds: &request.lambda_kinds,
+            },
+            request.pack.as_ref(),
+            request.call.replay,
+            &[],
+        );
+        let clean = self.take_back(mark, false);
+        let supplied = if clean {
+            public_inputs(public, &probe)
+        } else {
+            Vec::new()
+        };
+        from_place(public, Some(place), &supplied, &mut request.found);
+    }
+
     /// Reads the arguments of a named call in source order, against what
     /// the operator's public signature says of them.
     fn read_operator_operands(&mut self, request: &mut PublicRequest<'_, 'a>) -> Vec<Given> {
+        self.settle_atomic_place(request);
         let public = request.call.public;
         let operands: Vec<_> = request
             .operands
@@ -1337,7 +1383,12 @@ impl<'a> Typer<'a> {
             let said = (&request.said_public[..], &known[..]);
             request.binding = self.place_binding(operator, public, said, expected);
             if request.binding != PlaceBinding::Open {
-                from_place(public, Some(expected), &mut request.found);
+                from_place(
+                    public,
+                    Some(expected),
+                    &public_inputs(public, given),
+                    &mut request.found,
+                );
             }
         }
         Some(self.lifted_place(public, expected, &request.found))

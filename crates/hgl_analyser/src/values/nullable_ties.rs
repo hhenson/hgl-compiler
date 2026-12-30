@@ -43,7 +43,7 @@ use super::read_state::{
 };
 use super::requirement_solver::Tested;
 use super::requirements::{CandidateOption, category_disjunction, strip_null_where_resolved};
-use super::unification::{atomic_result_input, infer, type_pack};
+use super::unification::{atomic_result_input, infer, settle_atomic_result, type_pack};
 
 /// Whether `ty` is a `T?` or holds one, as `list<str?>` does. A read of
 /// a `T?` argument can change such an operand of a requirement.
@@ -417,9 +417,9 @@ fn bound_at_read(
     let generics = &declared.generics;
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
     let requested = call.as_ref().and_then(|(place, _)| place.as_ref());
-    if let (Some(result), Some(place)) = (&declared.result, requested)
-        && atomic_result_input(declared, place, &found).is_none()
-    {
+    let open =
+        requested.and_then(|place| Some((atomic_result_input(declared, place, &found)?, place)));
+    if let (Some(result), Some(place), None) = (&declared.result, requested, open) {
         infer_from_place(result, place, false, generics, &mut found);
     }
     // A value pack is bound by the operands it captures, each as read,
@@ -456,6 +456,17 @@ fn bound_at_read(
         let before = bound(&found);
         for (slot, read) in &operands {
             infer(&declared.parameters[*slot].ty, read, generics, &mut found);
+            if let Some((index, place)) = open
+                && found[index].is_some()
+            {
+                settle_atomic_result(declared, place, index, &mut found);
+            }
+        }
+        // As the trial has it: the place says what no operand did.
+        if let Some((index, place)) = open
+            && bound(&found) == before
+        {
+            settle_atomic_result(declared, place, index, &mut found);
         }
         if bound(&found) == before {
             break;
