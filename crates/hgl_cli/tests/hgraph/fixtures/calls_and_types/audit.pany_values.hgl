@@ -430,6 +430,17 @@ test projected_box_layouts {
     assert raises("value.null") { take_box<VIA_BOXES[2]>() }
 }
 
+# GEN-5k, TYPE-14: the enclosing index selects an absent or present box.
+const OPTIONS: list<any?> = [null, 1]
+struct Pick<const I: i64> { t: OptionalTag<OPTIONS[I]> }
+
+test indexed_optional_box_layouts {
+    let absent = Pick<0>(t: OptionalTag<null>(v: 3))
+    let present = Pick<1>(t: OptionalTag<1>(v: 4))
+    assert absent.t.v == 3
+    assert present.t.v == 4
+}
+
 test boxed_layout_arguments {
     let holder = TagHolder<1>(t: Tag<1>(v: 2))
     let called = Tag<CALLED>(v: 3)

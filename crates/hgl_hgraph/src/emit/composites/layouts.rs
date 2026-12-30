@@ -824,11 +824,15 @@ fn type_tag(
     value: &ConstantValue,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
-    // GEN-5k: a projected read can reduce to a name, field or entry.
+    // GEN-5k, TYPE-14: a projected optional box can resolve to null.
+    // Use the same tag as a directly supplied constant in either case.
     if (value.is_box_projection()
         || matches!(
             value,
-            ConstantValue::Boxed(..) | ConstantValue::BoxRead(..) | ConstantValue::Named { .. }
+            ConstantValue::Boxed(..)
+                | ConstantValue::BoxRead(..)
+                | ConstantValue::Named { .. }
+                | ConstantValue::Null
         ))
         && let Some(tag) = value_tag(program, value)
     {
