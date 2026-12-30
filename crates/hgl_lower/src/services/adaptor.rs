@@ -246,14 +246,6 @@ pub struct CalledBody {
     pub received: Received,
 }
 
-impl CalledBody {
-    /// The connection taken by this site alone, immediately after its
-    /// name in [`ChannelInput::ALL`]. A send beside the child has no wake.
-    pub fn wake(&self) -> LocalId {
-        self.name + 1
-    }
-}
-
 /// A member that the body reads of a channel it calls at several places,
 /// of which one call is composed (SVC-13 item 2, CTRL-15).
 #[derive(Debug, Clone)]

@@ -205,7 +205,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
+        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{::hglrt::run_store(wiring_)};
         [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"q"}; const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl argument_02_ = ::hgl::demo_hgl::store_hgl::m_::Quote_hgl{5, 6}; return ::hglrt::put_GlobalState_str_V<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
         [[maybe_unused]] const ::hgl::demo_hgl::store_hgl::m_::Quote_hgl q_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgl::demo_hgl::store_hgl::m_::Quote_hgl>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"q"})), ::std::source_location::current());
         return ::hgl::demo_hgl::store_hgl::m_::w_::bid_plus_hgl(wiring_, x_hgl, (q_hgl).bid_hgl);
@@ -235,7 +235,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
+        [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{::hglrt::run_store(wiring_)};
         [[maybe_unused]] const ::hgraph::Int by_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"by"})), ::std::source_location::current());
         const auto port_00_ = ::hgl::demo_hgl::store_hgl::m_::w_::ticks_hgl(wiring_, values_hgl);
         return ::hgl::demo_hgl::store_hgl::m_::w_::bid_plus_hgl(wiring_, port_00_, by_hgl);

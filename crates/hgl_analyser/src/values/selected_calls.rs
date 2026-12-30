@@ -1692,7 +1692,7 @@ impl<'a> Typer<'a> {
                 value: if given.retried && !given.by_function {
                     if let Some(schema) = &given.explicit
                         && (super::braces::contains_braced_literal(given.source().view())
-                            || !given.by_place && super::fit::collection_pattern(schema))
+                            || !given.by_place && super::fit::aggregate_pattern(schema))
                     {
                         self.read_source_with_fit(
                             given.source(),

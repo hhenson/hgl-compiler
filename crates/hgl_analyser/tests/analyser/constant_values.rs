@@ -1855,10 +1855,15 @@ fn a_member_keeps_its_enum() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        keys,
-        [Some("m::A.x".to_string()), Some("m::B.x".to_string())]
-    );
+    // TYPE-8: the key records the box's type and its qualified member.
+    assert_ne!(keys[0], keys[1]);
+    for (key, member) in keys.iter().zip(["m::A.x", "m::B.x"]) {
+        let key = key.as_ref().unwrap();
+        assert!(
+            key.starts_with("any<") && key.ends_with(&format!(">({member})")),
+            "{key}"
+        );
+    }
 }
 
 /// Siblings of the member's enum and the list's size: a member
@@ -2652,8 +2657,7 @@ fn braces_give_a_generic_value_parameter_a_set_or_a_dictionary() {
 }
 
 /// TYPE-8, EXPR-9: two boxes are one constant only where what they contain has
-/// one type. A constant does not hold that type, so braces that only it tells
-/// apart are not worked out, and repeat nothing.
+/// one type. Typed nulls stay distinct, but an alias repeats its source.
 #[test]
 fn boxes_in_braces_are_told_apart_by_the_type_they_contain() {
     let shared = concat!(
@@ -2684,21 +2688,14 @@ fn boxes_in_braces_are_told_apart_by_the_type_they_contain() {
                 "const fn d(x: any) -> i64 => open(x, S: {NONE_I, NONE_S})\n",
             )
         ),
-        &[
-            "7 generic.argument_constant",
-            "8 set.duplicate_member",
-            "9 set.duplicate_member",
-            "10 generic.argument_constant",
-        ],
+        &["8 set.duplicate_member", "9 set.duplicate_member"],
     );
 }
 
-/// TYPE-8, UNIT-13: braces with one box are refused too where the constant
-/// would lose the type in it: the nulls of an `i64?` and of a `str?` would
-/// make one instance. So for a key, a dictionary's value, and a box in a list
-/// or a tuple, read before or after the type of the place is known.
+/// TYPE-8, UNIT-13: the payload type survives in a member, a key, a
+/// dictionary value and a nested collection, including after inference.
 #[test]
-fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
+fn boxes_in_braces_keep_their_payload_types() {
     let shared = concat!(
         "const NONE_I: i64? = null\n",
         "const SOME_I: i64? = 1\n",
@@ -2762,18 +2759,19 @@ fn a_box_whose_type_a_constant_does_not_tell_is_refused_in_braces() {
         "lists(x, L: [{SOME_S,}])",
         "open(x, D: {\"a\": SOME_S})",
     ] {
-        let checked = module(&format!("{shared}const fn a(x: any) -> i64 => {call}\n"));
-        assert_eq!(
-            found(&checked),
-            ["19 generic.argument_constant"],
-            "{call}: {}",
-            checked.report
+        expect(
+            &format!("{shared}const fn a(x: any) -> i64 => {call}\n"),
+            &[],
         );
     }
-    let checked = module(&format!(
-        "{shared}const fn a(x: Held<{{NONE_I,}}>) -> i64 => 1\n"
-    ));
-    assert_eq!(found(&checked), ["19 generic.argument_constant"]);
+    expect(
+        &format!("{shared}const fn a(x: Held<{{NONE_I,}}>) -> Held<NAMED> => x\n"),
+        &[],
+    );
+    expect(
+        &format!("{shared}const fn a(x: Held<{{SOME_I,}}>) -> Held<{{ONE,}}> => x\n"),
+        &["19 type.mismatch"],
+    );
 }
 
 /// GEN-7, D1: what the `requires` equates is one in braces too, as it is in

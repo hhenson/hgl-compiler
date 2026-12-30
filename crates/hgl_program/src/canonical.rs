@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use crate::{Argument as GenericArgument, Constant, Program, Type};
+use crate::{Argument as GenericArgument, ConstantValue, Program, Type};
 
 /// A type as text that no other type is written as: part of the key of
 /// a generic instance (GEN-2) and of a generic struct's application,
@@ -32,7 +32,7 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
                 out.push_str("list<");
                 match size {
                     Some(size) => {
-                        suffixes.push(Cow::Owned(format!(", {}>", canonical_constant(size)?)));
+                        suffixes.push(Cow::Owned(format!(", {}>", size.value.key()?)));
                     }
                     None => suffixes.push(Cow::Borrowed(">")),
                 }
@@ -86,12 +86,10 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
                 match minimum {
                     Some(minimum) => suffixes.push(Cow::Owned(format!(
                         ", {}, {}>",
-                        canonical_constant(maximum)?,
-                        canonical_constant(minimum)?
+                        maximum.value.key()?,
+                        minimum.value.key()?
                     ))),
-                    None => {
-                        suffixes.push(Cow::Owned(format!(", {}>", canonical_constant(maximum)?)))
-                    }
+                    None => suffixes.push(Cow::Owned(format!(", {}>", maximum.value.key()?))),
                 }
                 ty = value;
             }
@@ -205,7 +203,7 @@ fn write_canonical_argument(
     match argument {
         GenericArgument::Type(ty) => write_canonical(program, ty, out),
         GenericArgument::Constant(constant) => {
-            out.push_str(&canonical_constant(constant)?);
+            out.push_str(&canonical_value(program, &constant.value)?);
             Some(())
         }
         GenericArgument::NoResult => {
@@ -215,13 +213,13 @@ fn write_canonical_argument(
     }
 }
 
-/// A constant inside a type as [`canonical`] text: what it comes to,
-/// however it was written, as the analyser keys it
-/// (`ConstantValue::key`): two constants it holds the same have one
-/// text. `None` for one whose value is not known as the module is
-/// written.
-fn canonical_constant(constant: &Constant) -> Option<String> {
-    constant.value.key()
+/// TYPE-8, UNIT-13, TST-1: a constant in a target's instance name.
+/// Qualify boxed types by module and test so file order cannot change
+/// the name. An unresolved value has no canonical text.
+pub fn canonical_value(program: &Program, value: &ConstantValue) -> Option<String> {
+    // UNIT-13: a declaration identifies the same value at every depth,
+    // including in a box inside a list or tuple.
+    crate::instance_set::declared_text(program, value)
 }
 
 /// What prevents a selector from reaching a field.

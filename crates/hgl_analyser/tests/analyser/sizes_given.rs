@@ -845,6 +845,10 @@ fn a_size_can_test_for_a_pack_key() {
         "    when { return 1 }\n}\n",
         "const fn row_for<...Ps>(xs: ...Ps) -> list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
         "const fn concrete() -> list<i64, 2>? => row_for(1)\n",
+        "const BOXED_WIDTHS: dict<any, i64> = {true: 2, false: 4}\n",
+        "const fn boxed_row<...Ps>(xs: ...Ps) -> list<i64, BOXED_WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
+        "const fn present() -> list<i64, 2>? => boxed_row(1)\n",
+        "const fn absent() -> list<i64, 4>? => boxed_row()\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }

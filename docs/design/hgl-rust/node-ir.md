@@ -468,8 +468,8 @@ designation", `hgl_lower` nodes.rs:214); the second port of a connection on two 
 which a call takes a result [S]; holding operands in lambdas; the copy of a `list<bool>` element given to a `var`;
 `KeyedEvaluation` and when writes are staged (keyed.rs:478-578), derived from `Output.writes` and `read`; the invalidation
 mark, from `clears` and `writes`; dated wakes and the dropped-wake log; the coroutine of a source; `#line`; names.
-Until their own changes land: the watch for a failing read of a `T?` connection, which empties `required` in those variants
-(nodes.rs:581, :726; goes with #2157), and the branch built on selection (`Built::on_activation`; goes with #2429).
+Until its own change lands: the watch for a failing read of a `T?` connection, which empties `required` in those variants
+(nodes.rs:581, :726; goes with #2157).
 
 ## 10. Slices
 Every slice: the C++ goldens are not edited, `compare-emit.sh` exits 0, temporary numbers included, refusals keep their text
