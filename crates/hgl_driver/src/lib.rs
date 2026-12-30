@@ -14,6 +14,7 @@ pub mod replace;
 pub mod report;
 pub mod results;
 pub mod source;
+pub mod stdout;
 pub mod target;
 pub mod tree;
 

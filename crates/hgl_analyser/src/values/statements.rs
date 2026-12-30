@@ -599,6 +599,20 @@ impl<'a> Typer<'a> {
                     .and_then(|v| node.child(v))
                     .map(|value| self.returned(&value));
                 let at = node.at();
+                // FN-20: every path through the condition must give a
+                // bool. A nested function's return targets that function.
+                if self.modes.expecting() && self.env.anonymous.is_none() {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        at,
+                        "an `expect` condition must give a bool and cannot return from the function"
+                            .to_string(),
+                        "FN-20",
+                    ));
+                    self.flow.record_return();
+                    return Stmt::Return { value, at };
+                }
                 // FN-7: "A value return yields an ordinary value." One
                 // with nothing written yields none.
                 // In a temporal function a `return` with no value "ends
