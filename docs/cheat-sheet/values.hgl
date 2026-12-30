@@ -531,7 +531,7 @@ test keys_with_parts {
     }
 }
 
-abstract struct Shape { area: f64 }
+export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 
 # TYPE-3, TYPE-9

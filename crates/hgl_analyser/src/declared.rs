@@ -8,8 +8,9 @@
 //! * the fields a struct has from its parents and its own agree in
 //!   type, `name = value` overrides a field a parent declares, and only
 //!   an optional field's default is null (TYPE-4);
-//! * a struct that refers back to itself does so through an optional
-//!   field, `T?` or `atomic<T?>` (TYPE-6);
+//! * a struct that refers back to itself does so through a field that can
+//!   end the recursion, and by way of another module's struct only inside
+//!   an `atomic<...>` (TYPE-6);
 //! * an enum's members are numbered, each number an `i64` no other
 //!   member has (TYPE-7).
 //!
@@ -486,6 +487,71 @@ struct FieldEdge {
     named: Vec<Held>,
 }
 
+impl FieldEdge {
+    /// TYPE-6: true when the field holds `held` by a struct of another
+    /// module that it names inside an `atomic<...>`. "A cycle through such
+    /// a field counts for the fields of its own module alone".
+    fn crosses(&self, held: &Held) -> bool {
+        held.in_atomic && held.declared_in.0 != self.owner.0
+    }
+}
+
+/// TYPE-6: the group of structs that hold one another that each struct is
+/// in, as the fields of one module are judged.
+struct Groups {
+    /// For a module with no field that [`FieldEdge::crosses`]: all such
+    /// fields are left out.
+    common: HashMap<Id, usize>,
+    /// For each module that has one, with its own such fields and no
+    /// other module's.
+    apart: HashMap<usize, HashMap<Id, usize>>,
+}
+
+impl Groups {
+    fn new(ids: &[Id], edges: &[FieldEdge]) -> Self {
+        let crossing: HashSet<usize> = edges
+            .iter()
+            .filter(|edge| edge.named.iter().any(|held| edge.crosses(held)))
+            .map(|edge| edge.owner.0)
+            .collect();
+        Self {
+            common: Self::judged_from(None, ids, edges),
+            apart: crossing
+                .into_iter()
+                .map(|module| (module, Self::judged_from(Some(module), ids, edges)))
+                .collect(),
+        }
+    }
+
+    /// The strongly connected groups of the graph with a node for each
+    /// struct and an edge from each to every struct it holds, without the
+    /// edges that cross from a module other than `module`.
+    fn judged_from(module: Option<usize>, ids: &[Id], edges: &[FieldEdge]) -> HashMap<Id, usize> {
+        let mut graph: DiGraph<Id, ()> = DiGraph::new();
+        let nodes: HashMap<Id, NodeIndex> =
+            ids.iter().map(|&id| (id, graph.add_node(id))).collect();
+        for edge in edges {
+            for held in &edge.named {
+                if module == Some(edge.owner.0) || !edge.crosses(held) {
+                    graph.add_edge(nodes[&edge.owner], nodes[&held.id], ());
+                }
+            }
+        }
+        let mut group_of = HashMap::new();
+        for (group, members) in kosaraju_scc(&graph).into_iter().enumerate() {
+            for node in members {
+                group_of.insert(graph[node], group);
+            }
+        }
+        group_of
+    }
+
+    /// The group of each struct, as the fields of `module` are judged.
+    fn of(&self, module: usize) -> &HashMap<Id, usize> {
+        self.apart.get(&module).unwrap_or(&self.common)
+    }
+}
+
 /// The default one field takes: the last one its parents in list order
 /// and its own body give (UNIT-9).
 #[derive(Debug, Clone, Copy)]
@@ -531,9 +597,14 @@ struct Structs<'a> {
 struct Held {
     /// The struct.
     id: Id,
-    /// True when it is reached through the elements of a collection
-    /// outside an `atomic<...>`.
+    /// True when it is reached, outside an `atomic<...>`, through a
+    /// dictionary's keys or the elements of a collection, other than an
+    /// unsized list or a dictionary whose elements are each an
+    /// `atomic<...>` (TYPE-6).
     in_collection: bool,
+    /// True when the type names it, or the abstract struct it inherits
+    /// from, inside an `atomic<...>`.
+    in_atomic: bool,
     /// True when it is reached through the elements of a collection
     /// that may be empty: an unsized list, a list of size zero, a set
     /// or a dictionary (TYPE-6).
@@ -2453,6 +2524,7 @@ impl Structs<'_> {
                     found.push(Held {
                         id: *child,
                         in_collection,
+                        in_atomic: false,
                         may_be_empty,
                         declared_in: id,
                     });
@@ -2511,6 +2583,7 @@ impl Structs<'_> {
                 found.push(Held {
                     id,
                     in_collection,
+                    in_atomic: false,
                     may_be_empty,
                     declared_in: id,
                 });
@@ -2555,21 +2628,29 @@ impl Structs<'_> {
                     self.walk(element, in_collection, may_be_empty, found, path, budget);
                 }
             }
-            // TYPE-6: "a collection that may be empty, an unsized list, a
-            // list of size zero, a set, or a dictionary".
+            // TYPE-6: a collection that may be empty is "an unsized list, a
+            // list of size zero, a set, or a dictionary". Outside an
+            // `atomic<...>` only "an unsized list or a dictionary whose
+            // elements are each an `atomic<...>`" is admitted.
             Type::List { element, size } => {
+                let unsized_list = size
+                    .as_ref()
+                    .is_none_or(|size| matches!(size.value, ConstantValue::Unbounded));
+                let through =
+                    in_collection || !unsized_list || !matches!(element.as_ref(), Type::Atomic(_));
                 let empty = match size {
                     None => true,
                     Some(size) => {
                         matches!(size.value, ConstantValue::Int(0) | ConstantValue::Unbounded)
                     }
                 };
-                self.walk(element, true, may_be_empty || empty, found, path, budget);
+                self.walk(element, through, may_be_empty || empty, found, path, budget);
             }
             Type::Set(element) => self.walk(element, true, true, found, path, budget),
             Type::Dict { key, value } => {
                 self.walk(key, true, true, found, path, budget);
-                self.walk(value, true, true, found, path, budget);
+                let through = in_collection || !matches!(value.as_ref(), Type::Atomic(_));
+                self.walk(value, through, true, found, path, budget);
             }
             Type::RollingWindow { value, .. } => {
                 self.walk(value, true, may_be_empty, found, path, budget);
@@ -2581,6 +2662,7 @@ impl Structs<'_> {
                 self.walk(inner, false, may_be_empty, &mut inside, path, budget);
                 found.extend(inside.into_iter().map(|held| Held {
                     in_collection,
+                    in_atomic: true,
                     ..held
                 }));
             }
@@ -2609,26 +2691,24 @@ impl Structs<'_> {
         }
     }
 
-    /// TYPE-6: "Recursive fields stay within their defining module. So
-    /// that the recursion can end, a recursive field has a value that
-    /// holds no struct of its cycle. It is optional (TYPE-4) ... or,
-    /// inside an `atomic<...>`, it holds the struct only as elements of
-    /// a collection that may be empty ... A recursive field's default,
+    /// TYPE-6: "Wherever the type of a recursive field names a struct of
+    /// another module, by which the field holds its own, it names it
+    /// inside an `atomic<...>`." So that the recursion can end, a
+    /// recursive field "is optional (TYPE-4) ... or it holds the struct
+    /// only as elements of a collection that may be empty". Its default,
     /// its own or a descendant's, is such a value: `null`, or the empty
-    /// collection `[]`. Descendants cannot remove a null default it has
-    /// ... Cycles through ... collection elements outside an
-    /// `atomic<...>`" are rejected.
+    /// collection. "Descendants cannot remove a null default it has."
+    /// Outside an `atomic<...>`, cycles through a dictionary's keys and
+    /// the elements of a collection are rejected, but for an unsized list
+    /// or a dictionary of `atomic<...>` elements.
     fn recursion(&mut self, ids: &[Id]) -> HashSet<(Id, Location)> {
-        // A graph with a node for each struct, and an edge from each to
-        // every struct it holds: the structs its fields hold, those it
-        // has from its parents included, with the parents' arguments in
+        // Each struct holds the structs its fields hold, those it has
+        // from its parents included, with the parents' arguments in
         // place. A value of an abstract struct's type is a value of one
-        // of the structs that inherit from it, so an abstract struct
-        // has an edge to each of those. A struct that holds itself,
-        // directly or through others, is in a strongly connected group.
-        let mut graph: DiGraph<Id, ()> = DiGraph::new();
-        let nodes: HashMap<Id, NodeIndex> =
-            ids.iter().map(|&id| (id, graph.add_node(id))).collect();
+        // of the structs that inherit from it, so a field of that type
+        // holds each of those. A struct that holds itself, directly or
+        // through others, is in a strongly connected group ([`Groups`]).
+        let judged: HashSet<Id> = ids.iter().copied().collect();
         // Each field that names a struct.
         let mut edges: Vec<FieldEdge> = Vec::new();
         for &id in ids {
@@ -2637,10 +2717,7 @@ impl Structs<'_> {
             };
             for field in &fields.all {
                 let mut named = self.holds(&field.ty);
-                named.retain(|held| nodes.contains_key(&held.id));
-                for held in &named {
-                    graph.add_edge(nodes[&id], nodes[&held.id], ());
-                }
+                named.retain(|held| judged.contains(&held.id));
                 if !named.is_empty() {
                     edges.push(FieldEdge {
                         owner: id,
@@ -2659,13 +2736,9 @@ impl Structs<'_> {
                 }
             }
         }
-        // The group each struct is in.
-        let mut group_of: HashMap<Id, usize> = HashMap::new();
-        for (group, members) in kosaraju_scc(&graph).into_iter().enumerate() {
-            for node in members {
-                group_of.insert(graph[node], group);
-            }
-        }
+        // TYPE-6: a library is judged as it is without the application,
+        // so what is a cycle depends on the module of the field.
+        let groups = Groups::new(ids, &edges);
 
         // The fields that are recursive edges: they hold a struct of
         // the group their own struct is in. `recursive` has where each
@@ -2674,6 +2747,7 @@ impl Structs<'_> {
         let mut recursive: Vec<(Id, (Id, usize))> = Vec::new();
         let mut faulty: Vec<(&FieldEdge, String)> = Vec::new();
         for edge in &edges {
+            let group_of = groups.of(edge.owner.0);
             let group = group_of[&edge.owner];
             let back: Vec<&Held> = edge
                 .named
@@ -2687,13 +2761,14 @@ impl Structs<'_> {
             // type `atomic<T>` is one in `Node : Base<Node>` and not in
             // `Value : Base<i64>`.
             recursive.push((edge.owner, edge.origin));
-            // "Recursive fields stay within their defining module." A
-            // struct of another module is reached back through an
-            // abstract struct declared there.
-            let abroad = back.iter().find(|held| held.declared_in.0 != edge.owner.0);
-            // "Cycles through ... collection elements outside the
-            // `atomic<...>`" are rejected; inside it a collection is
-            // part of one snapshot.
+            // A struct of another module, by which the field holds its
+            // own, is named inside an `atomic<...>` at every place.
+            let abroad = back
+                .iter()
+                .find(|held| held.declared_in.0 != edge.owner.0 && !held.in_atomic);
+            // Outside an `atomic<...>`, cycles through a dictionary's keys
+            // and through the elements of most collections are rejected;
+            // inside it a collection is part of one snapshot.
             let through_collection = back.iter().any(|held| held.in_collection);
             // Where the struct that has the field declares its generic
             // parameters: after the parents' arguments stand in place,
@@ -2713,8 +2788,8 @@ impl Structs<'_> {
                 faulty.push((
                     edge,
                     format!(
-                        " through `{}` of module `{}`: a recursive field stays within its \
-                         module",
+                        " through `{}` of module `{}`: a recursive field names a struct of \
+                         another module inside an `atomic<...>`",
                         self.declaration(held.declared_in).name,
                         self.program.modules[held.declared_in.0].path
                     ),
@@ -2759,6 +2834,7 @@ impl Structs<'_> {
 
         let mut reports = Vec::new();
         for (edge, fault) in &faulty {
+            let group_of = groups.of(edge.owner.0);
             let owner = &self.declaration(edge.owner).name;
             // A field from a parent is at fault where it is declared
             // when its type there holds this struct whatever the
