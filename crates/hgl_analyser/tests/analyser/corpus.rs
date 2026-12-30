@@ -219,11 +219,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-3b, GEN-7: a listed type or value that the same `requires` rules out (#2404)",
     ),
     (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_integer_literals",
-        "GEN-5h: a literal given to a constructor (#2277)",
-    ),
-    (
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",

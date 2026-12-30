@@ -38,6 +38,10 @@ use crate::{
 };
 
 type Slot = (Declaration, usize);
+
+/// TIME-12: marks a proof in a source instance's encoded const value.
+pub(crate) const FIXED_STORE: &str = "fixed-store:";
+
 /// Const-slot dependency edges in a declaration or type-instance call graph.
 type StoreUses<N> = HashMap<(N, usize), Vec<((N, usize), Demand)>>;
 
@@ -335,7 +339,7 @@ impl Program {
                 if store_fixed {
                     // Source instance identity includes the proof, not just the
                     // string: another route may read that string only at runtime.
-                    key.insert_str(0, "fixed-store:");
+                    key.insert_str(0, FIXED_STORE);
                 }
                 Ok(ConstInput {
                     slot,

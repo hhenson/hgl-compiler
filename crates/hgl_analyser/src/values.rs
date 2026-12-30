@@ -236,7 +236,7 @@ pub use endpoints::EndpointShapes;
 pub(crate) use forwarded_packs::CallPackInputs;
 pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
-pub(crate) use operands::DeclarationOperands;
+pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
 pub(crate) use operator_defaults::OperatorDefaultReads;
 pub use part_equalities::PartEqualities;

@@ -117,6 +117,15 @@ mesh heading<T>(row: T) -> result<str, error> => ok("batch")
 impl fn heading(row: str) -> result<str, error> => ok(row)
 ```
 
+The `cover` adaptor asks for the heading from outside the mesh. Its key
+reaches the host one cycle later. If the heading is already live, the
+adaptor reads it immediately ([MESH-3][meshes], [MESH-8][meshes]).
+
+```hgl
+feed cover_title() -> result<str, error>
+adaptor cover serves cover_title { cover_title = book_heading("Trades") }
+```
+
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
 
 ```hgl
@@ -428,8 +437,15 @@ impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 test a_pair_of_readings_has_its_own_candidate {
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
+    # GEN-5h. The second candidate widens the differing literal in closing.
+    assert closing_reading(ReadingBounds(opening: 2, closing: 5)) == 5.0
 }
 ```
+
+`closing_reading(ReadingBounds(opening: 2, closing: 5))` takes the
+`ReadingBounds<f64, f64>` candidate and returns `5.0`. Both candidates
+take the opening as an `f64`, so the choice turns on the closing literal
+([GEN-5h][generics]).
 
 `changed_fields` is instantiated for `Money`, whose fields are compared
 in declaration order. Each audit row starts with the names of the
@@ -866,13 +882,34 @@ test reads_a_fill_side_member {
 }
 ```
 
+### Checking a native signature
+
+This two-file fixture checks a native signature. The declaration in
+[spread.hgl](spread.hgl) requires the bid and ask to have the same type
+([GEN-3][generics]).
+
+```hgl
+export native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U
+```
+
+The [provider part](spread_provider.hgl) names the same two positions
+in reverse order in its equality ([NATIVE-2][natives], [GEN-8][generics]).
+
+```hgl
+native const fn spread<A, B>(bid: A, ask: B) -> i64 requires B == A {}
+```
+
+The project check covers both files. Removing the part's `requires`
+gives `native.signature`. The empty braces mark the provider part.
+The fixture supplies no C++ body or call to `spread`.
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
-passed   rejection   ./generic_stats.hgl:287 const fn mixed_currencies
+passed   rejection   ./generic_stats.hgl:291 const fn mixed_currencies
 passed   executable  examples.generic_stats::money_uses_its_own_operator_candidates
 passed   executable  examples.generic_stats::summary_runs_for_numbers
 passed   executable  examples.generic_stats::summary_runs_for_money
@@ -913,7 +950,7 @@ uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 1 file in 1 module: no errors
+checked 3 files in 2 modules: no errors
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
@@ -936,6 +973,7 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md

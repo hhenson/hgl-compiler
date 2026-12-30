@@ -415,6 +415,15 @@ impl<'a> Typer<'a> {
             }
             (None, _) => (resolved_type(pattern), false),
         };
+        // GEN-2b, TYPE-16: a plain value gives a bare delta pattern no
+        // type argument, since several types can publish the same value.
+        let ty = if matches!((&ty, pattern), (Type::Delta(of), Type::Delta(parameter))
+            if **of == Type::Unknown && matches!(**parameter, Type::Parameter { .. }))
+        {
+            Type::Unknown
+        } else {
+            ty
+        };
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).

@@ -5,7 +5,7 @@
 use super::pack_entries::{ForwardedInput, pack_operand, spread_operands};
 use crate::body::{
     Term,
-    terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
+    terms::{CoreName, Head, Operand, Policy, Predicate, Primitive},
 };
 use crate::const_inputs::ConstInputReads;
 use crate::instance::InstanceReads;
@@ -32,8 +32,11 @@ use crate::hir::{
 };
 use crate::instance_set::called_or_referenced;
 use crate::program::{Binding, LocalKind};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Pack, Scalar, Type};
 use crate::{codes, error};
+
+/// Bound the number of full cache-key comparisons per forwarding root.
+const COMPLETED_WALKS_PER_DECLARATION: usize = 16;
 
 /// Binding and written-type passes still record source information for
 /// both arms. Keep their diagnostics with the innermost CTRL-16 arm.
@@ -465,25 +468,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-17: the parser keeps a bare projection in generic arguments
-    /// as an index until the base's binding tells whether it names a type.
-    fn is_pack_member_type_argument(&self, node: &SourceUse) -> bool {
-        let bare = |slot| {
-            node.operand(slot)
-                .filter(|part| part.is_name() && !part.qualified())
-        };
-        node.parent().is_some_and(|parent| {
-            parent
-                .view()
-                .inputs()
-                .iter()
-                .any(|input| input.role == Role::Generic && input.value == node.used)
-        }) && bare(Operand::Key).is_some()
-            && bare(Operand::Base)
-                .and_then(|base| self.binding(&base))
-                .is_some_and(|binding| self.is_type_pack(binding))
-    }
-
     fn check_pack_iterable(&mut self, node: &SourceUse) {
         let Some(iterable) = node.iteration_domain().map(ungrouped) else {
             return;
@@ -523,7 +507,7 @@ impl<'a> Typer<'a> {
     fn check_pack_conditions(&mut self, mut entry: SourceUse) {
         while entry.conditional() {
             if let Some(condition) = entry.guard()
-                && self.reads_runtime_binding(&condition)
+                && self.reads_runtime_binding(&condition, None)
             {
                 self.results.diagnostics.emit(error(
                     Category::Type,
@@ -539,71 +523,6 @@ impl<'a> Typer<'a> {
                 break;
             };
             entry = next;
-        }
-    }
-
-    /// Follow value operands, including fields, indices and call arguments.
-    /// Type inputs and the symbolic key of a pack pass can stay unresolved.
-    fn reads_runtime_binding(&self, expression: &SourceUse) -> bool {
-        let expression = expression.ungrouped();
-        if expression.type_input() || self.is_pack_member_type_argument(&expression) {
-            return false;
-        }
-        match expression.term() {
-            Term::Ref(_) => self.is_runtime_guard_name(&expression),
-            Term::Apply {
-                head: Head::Identity(CoreName::Binary(_)),
-                ..
-            } => [Operand::Left, Operand::Right].into_iter().any(|slot| {
-                expression
-                    .operand(slot)
-                    .is_some_and(|operand| self.reads_runtime_binding(&operand))
-            }),
-            Term::Apply {
-                head: Head::Identity(CoreName::Unary(_)),
-                ..
-            } => expression
-                .operand(Operand::Sole)
-                .is_some_and(|operand| self.reads_runtime_binding(&operand)),
-            Term::Apply {
-                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
-                ..
-            } => expression
-                .parts()
-                .any(|part| self.reads_runtime_binding(&part)),
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } => expression
-                .view()
-                .arguments()
-                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain())),
-            // In particular, a cold type query reads no value (TYPE-18).
-            _ => false,
-        }
-    }
-
-    fn is_runtime_guard_name(&self, expression: &SourceUse) -> bool {
-        let Some(Binding::Local { kind, .. }) = self.binding(expression) else {
-            return false;
-        };
-        let local = self.source_local(expression);
-        match kind {
-            LocalKind::Parameter => !local
-                .and_then(|local| self.env.signature.parameters.get(local))
-                .is_some_and(|parameter| parameter.constant),
-            // A loop without a known iterable is judged where it is
-            // written. Its iteration binding does not settle a guard.
-            LocalKind::Iteration => local.is_some_and(|local| {
-                self.flow.locals()[local].ty != Type::Unknown
-                    && !self.flow.unrolled_range_bindings().contains(&local)
-            }),
-            LocalKind::Let
-            | LocalKind::Var
-            | LocalKind::State
-            | LocalKind::Cache
-            | LocalKind::Inject(_) => true,
-            _ => false,
         }
     }
 
@@ -740,12 +659,6 @@ impl<'a> Typer<'a> {
             ));
         }
         valid
-    }
-
-    fn is_type_pack(&self, binding: &Binding) -> bool {
-        matches!(binding, Binding::Local { at, kind: LocalKind::GenericParameter }
-            if self.env.signature.generics.iter().any(|generic| generic.at == *at
-                && matches!(generic.kind, GenericKind::Pack { .. })))
     }
 
     /// CTRL-16 also applies to a constant condition nested in an entry.
@@ -1394,7 +1307,16 @@ pub(super) fn check_instances(
         .filter(|report| report.code == Code::Catalogued(codes::PACK_NAME))
         .map(|report| report.primary)
         .collect();
-    for (initial, at) in roots {
+    // GEN-7: keep completed walks that only discovered ordinary instance
+    // roots. Another caller reuses their order and supplies its own path.
+    let mut completed = HashMap::<_, VecDeque<(ForwardingCheck, std::ops::Range<usize>)>>::new();
+    let mut rejections = program.rejected_instances.borrow().len();
+    'roots: for (initial, at) in roots {
+        let known_rejections = program.rejected_instances.borrow().len();
+        if rejections != known_rejections {
+            completed.clear();
+            rejections = known_rejections;
+        }
         // GEN-3, ERR-9: a call rejected by its own `requires` makes no
         // forwarding instance, and its body is not read for it.
         if rejected_instance(
@@ -1405,6 +1327,30 @@ pub(super) fn check_instances(
         ) {
             continue;
         }
+        let root_key = (diagnostics.is_empty()
+            && !initial
+                .functions
+                .iter()
+                .any(|(_, callee)| matches!(callee, Callee::Anonymous(_))))
+        .then(|| ForwardingCheck::of(program, &initial));
+        if let Some(key) = &root_key
+            && let Some((_, range)) = completed.get(&key.declaration).and_then(|walks| {
+                walks.iter().rev().find(|(checked, _)| {
+                    #[cfg(test)]
+                    tests::COMPLETED_WALK_COMPARISONS
+                        .set(tests::COMPLETED_WALK_COMPARISONS.get() + 1);
+                    checked == key
+                })
+            })
+        {
+            let mut paths = HashMap::new();
+            for index in range.clone() {
+                discovered.push(discovered[index].at_forwarding_root(at, &mut paths));
+            }
+            continue;
+        }
+        let first_discovery = discovered.len();
+        let mut reusable = root_key.is_some();
         let mut waiting = VecDeque::from([(initial, at, None::<usize>)]);
         let mut parents = Vec::<ForwardingParent>::new();
         let mut seen = Vec::new();
@@ -1423,7 +1369,7 @@ pub(super) fn check_instances(
                 .map(|index| parents[index].shape);
             if shape.exceeds_growth(ancestors) {
                 past_pack_growth_limit(at, instance.declaration, program, PACK_GROWTH, diagnostics);
-                break;
+                continue 'roots;
             }
             if bounded_instance_key(
                 instance.declaration,
@@ -1434,7 +1380,7 @@ pub(super) fn check_instances(
             .is_none()
             {
                 past_the_limit(&[at], instance.declaration, program, diagnostics);
-                break;
+                continue 'roots;
             }
             // GEN-2: the instance is made once, with what reading it
             // reported; this walk reads the table's entry.
@@ -1475,11 +1421,13 @@ pub(super) fn check_instances(
                     continue;
                 }
             }
+            #[cfg(test)]
+            tests::FORWARDING_VISITS.set(tests::FORWARDING_VISITS.get() + 1);
             let count = counts.entry(instance.declaration).or_insert(0);
             *count += 1;
             if *count > crate::INSTANCES {
                 past_the_limit(&[at], instance.declaration, program, diagnostics);
-                break;
+                continue 'roots;
             }
             let here = MakingPath::new(
                 MakingCall::new(
@@ -1492,6 +1440,8 @@ pub(super) fn check_instances(
                 parent.map(|index| parents[index].path.clone()),
             );
             let path = || here.calls().cloned().collect::<Vec<_>>();
+            // Reports can be suppressed at one root and emitted at another.
+            reusable &= graph_reports.is_empty();
             for report in graph_reports.as_slice() {
                 // A missing member in the written signature rejects the
                 // making call already. Its body supplies no second pack
@@ -1508,6 +1458,7 @@ pub(super) fn check_instances(
                 if let Some(result_uses) = &checked.result_uses
                     && !result_uses.reports.is_empty()
                 {
+                    reusable = false;
                     super::requirements::report_instance_result_uses(
                         program,
                         (
@@ -1526,7 +1477,7 @@ pub(super) fn check_instances(
                 }
                 if !graph_reports.has_errors() {
                     let paths = || vec![path()];
-                    store_keys.in_instance(
+                    reusable &= !store_keys.in_instance(
                         program,
                         instance.declaration,
                         (Some(checked), false),
@@ -1552,6 +1503,7 @@ pub(super) fn check_instances(
                         &instance.functions,
                         instance.test_candidates,
                     ) {
+                        reusable = false;
                         if !super::requirements::unmet_within(diagnostics, at) {
                             emit_instance_report(report, &[path()], diagnostics);
                         }
@@ -1601,13 +1553,17 @@ pub(super) fn check_instances(
                             Some(here.clone()),
                         );
                         let mut default_reports = hgl_diagnostics::Diagnostics::new();
+                        let before_defaults = discovered.len();
                         super::operator_defaults::check_forwarded_default(
                             program,
                             value,
                             discovered,
                             &mut default_reports,
                         );
-                        if !default_reports.as_slice().is_empty() {
+                        // Default discoveries can have paths of their own.
+                        reusable &=
+                            before_defaults == discovered.len() && default_reports.is_empty();
+                        if !default_reports.is_empty() {
                             let path: Vec<_> = via.calls().cloned().collect();
                             for report in default_reports.as_slice() {
                                 emit_instance_report(
@@ -1642,10 +1598,21 @@ pub(super) fn check_instances(
                 });
                 if outgrown {
                     past_the_limit(&[at], instance.declaration, program, diagnostics);
-                    break;
+                    continue 'roots;
                 }
             }
             seen.push(checking);
+        }
+        if reusable
+            && diagnostics.is_empty()
+            && program.rejected_instances.borrow().len() == known_rejections
+            && let Some(key) = root_key
+        {
+            let walks = completed.entry(key.declaration).or_default();
+            if walks.len() == COMPLETED_WALKS_PER_DECLARATION {
+                walks.pop_front();
+            }
+            walks.push_back((key, first_discovery..discovered.len()));
         }
     }
 }
@@ -1655,6 +1622,112 @@ mod tests {
     use super::{ForwardingInstance, PACK_GROWTH, PackInput, PackKey, PackShape, Scalar, Type};
     use crate::hir::{ReflectedInputs, TypePackArgument};
     use crate::{Argument, Constant, ConstantValue};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Concrete instances visited by the forwarding walk during analysis.
+        pub(super) static FORWARDING_VISITS: Cell<usize> = const { Cell::new(0) };
+        /// Full equality checks made while looking for completed walks.
+        pub(super) static COMPLETED_WALK_COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// FN-19, GEN-7: distinct inputs to one declaration have bounded lookup work.
+    #[test]
+    fn distinct_pack_roots_have_bounded_lookup_work() {
+        use super::COMPLETED_WALKS_PER_DECLARATION;
+        use std::fmt::Write;
+
+        let mut body = String::from(concat!(
+            "const fn sink<...Ts>(xs: ...Ts) -> i64 => 1\n",
+            "const fn top<const N: i64, ...Ts>(xs: ...Ts) -> i64 => N + sink(...xs)\n",
+        ));
+        let roots = 3 * COMPLETED_WALKS_PER_DECLARATION;
+        for index in 0..roots {
+            writeln!(
+                body,
+                "const fn call{index}(a: i64) -> i64 => top<{index}>(a)"
+            )
+            .unwrap();
+        }
+        let (diagnostics, comparisons) = crate::tests::analyse_with_core(
+            &body,
+            || COMPLETED_WALK_COMPARISONS.set(0),
+            || COMPLETED_WALK_COMPARISONS.get(),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let limit = roots * COMPLETED_WALKS_PER_DECLARATION;
+        assert!(
+            (roots..=limit).contains(&comparisons),
+            "{comparisons} comparisons"
+        );
+    }
+
+    /// FN-19, GEN-7: equal outside calls walk one concrete forwarding graph.
+    #[test]
+    fn equal_pack_roots_share_their_walk() {
+        let chain = concat!(
+            "const fn sink<...Ts>(xs: ...Ts) -> i64 => 1\n",
+            "const fn leaf<...Ts>(xs: ...Ts) -> i64 => sink(...xs)\n",
+            "const fn mid<...Ts>(xs: ...Ts) -> i64 => leaf(...xs)\n",
+            "const fn top<...Ts>(xs: ...Ts) -> i64 => mid(...xs)\n",
+            "const fn first(a: i64) -> i64 => top(a, 1.0)\n",
+        );
+        let visits = |body: &str| {
+            let (diagnostics, count) = crate::tests::analyse_with_core(
+                body,
+                || FORWARDING_VISITS.set(0),
+                || FORWARDING_VISITS.get(),
+            );
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            count
+        };
+        let once = visits(chain);
+        assert!(once >= 3);
+        let equal = format!("{chain}const fn second(a: i64) -> i64 => top(a, 1.0)\n");
+        assert_eq!(visits(&equal), once);
+        let different = format!("{chain}const fn second(a: f64) -> i64 => top(a, 1.0)\n");
+        assert!(visits(&different) > once);
+    }
+
+    /// FN-19, GEN-7p, FMT-4: each equal failing root keeps its own report.
+    #[test]
+    fn equal_failing_pack_roots_keep_their_call_paths() {
+        use super::{Code, codes};
+
+        let call = r#"top("{:x}", 1.5)"#;
+        let body = concat!(
+            "operator lab<T>{const pattern: str = \"<{}>\"}(value: T) -> str\n",
+            "impl const fn lab{const pattern: str}(value: f64) -> str => format(pattern, value)\n",
+            "impl const fn lab{const pattern: str}(value: i64) -> str => format(pattern, value)\n",
+            "const fn top<...As>(const p: str, args: ...As) -> str => lab{pattern: p}(args[0])\n",
+            "test first { assert top(\"{:x}\", 1.5) == \"\" }\n",
+            "test second { assert top(\"{:x}\", 1.5) == \"\" }\n",
+        );
+        let (diagnostics, ()) = crate::tests::analyse_with_core(body, || {}, || {});
+        let mut roots = Vec::new();
+        for report in diagnostics.as_slice() {
+            assert_eq!(report.code, Code::Catalogued(codes::FORMAT_SPECIFIER));
+            assert!(
+                report
+                    .notes
+                    .iter()
+                    .any(|note| { note.contains("this call makes the instance `top<[f64]>`") })
+            );
+            assert!(
+                report
+                    .related
+                    .iter()
+                    .any(|label| { label.message == "the instance's body rejects here" })
+            );
+            roots.push(report.primary.span.start as usize);
+        }
+        roots.sort_unstable();
+        let expected: Vec<_> = body
+            .match_indices(call)
+            .map(|(offset, _)| offset + "module m\n".len())
+            .collect();
+        assert_eq!(roots, expected, "{diagnostics:?}");
+    }
 
     /// FN-4, GEN-3, ERR-9: binding a live callback selects the graph
     /// overload. Its failed requirement stops the walk before the nested

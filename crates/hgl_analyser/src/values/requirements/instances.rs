@@ -22,6 +22,7 @@ use crate::values::{self, lifting};
 /// A call, in a typed body, of a function or a struct with generic
 /// parameters: what it calls, what it gives those parameters, and where
 /// it is written.
+#[derive(Clone)]
 pub(in crate::values) struct Made {
     /// EXPR-5, ERR-9: this call's arguments failed to fit. Still check
     /// the instance for independent errors, but its drops need a fitting call.
@@ -54,6 +55,18 @@ pub(in crate::values) struct Made {
 type Given<'a> = (&'a [Argument], &'a [hir::TypePackArgument]);
 
 impl Made {
+    /// GEN-7p: reuse a forwarding discovery at an equal outside call.
+    pub(in crate::values) fn at_forwarding_root(
+        &self,
+        at: Location,
+        paths: &mut HashMap<*const MakingPath, Rc<MakingPath>>,
+    ) -> Self {
+        let mut made = self.clone();
+        made.at = at;
+        made.via = self.via.as_deref().map(|path| path.with_root(at, paths));
+        made
+    }
+
     /// GEN-7p: the same instance and pack bindings at every step of the path.
     fn making_call(&self, program: &Program) -> MakingCall {
         MakingCall::new(
@@ -1438,6 +1451,34 @@ impl MakingPath {
     /// Each call on the path, from this one out.
     pub(in crate::values) fn calls(&self) -> impl Iterator<Item = &MakingCall> {
         std::iter::successors(Some(self), |path| path.outer.as_deref()).map(|path| &path.call)
+    }
+
+    /// GEN-7p: copy the path for a new outside call, sharing already copied
+    /// tails by their original node identity for this root.
+    fn with_root(&self, at: Location, paths: &mut HashMap<*const Self, Rc<Self>>) -> Rc<Self> {
+        let mut pending = Vec::new();
+        let mut next = Some(self);
+        let mut outer = None;
+        while let Some(path) = next {
+            let key = std::ptr::from_ref(path);
+            if let Some(copied) = paths.get(&key) {
+                outer = Some(Rc::clone(copied));
+                break;
+            }
+            pending.push((key, path));
+            next = path.outer.as_deref();
+        }
+        for (key, path) in pending.into_iter().rev() {
+            let mut call = path.call.clone();
+            if path.outer.is_none() {
+                call.at = at;
+            }
+            let copied = Self::new(call, outer);
+            paths.insert(key, Rc::clone(&copied));
+            outer = Some(copied);
+        }
+        // The walk starts with this path, so it always finds or copies a node.
+        outer.unwrap()
     }
 }
 
