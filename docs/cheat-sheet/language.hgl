@@ -2,6 +2,7 @@ module sheet.language
 
 use sheet.tests::{beats}
 use sheet.nodes as nodes
+use sheet.values as values
 
 # An operator, its laws, a candidate for each type, and one made in advance.
 operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative, identity = 0 }
@@ -24,6 +25,17 @@ test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
     assert eval label(what: [Share(id: "a")]) == ["a"]
+}
+
+# TYPE-6. A field holds its own struct by way of another module's parent.
+struct Frame : values::Shape { inner: atomic<values::Shape?> = null }
+struct Group : values::Shape { parts: dict<str, atomic<values::Shape>> = {:} }
+const fn framed(frame: Frame) -> bool => frame.inner != null
+const fn parts_in(group: Group) -> i64 => len(group.parts)
+test structs_that_hold_their_own {
+    let dot = Frame(area: 0.5)
+    assert !framed(dot) && framed(Frame(area: 2.0, inner: dot))
+    assert parts_in(Group(area: 3.0, parts: {"dot": dot})) == 1
 }
 
 # MESH-1, MESH-9. An ask in composition, checked only.

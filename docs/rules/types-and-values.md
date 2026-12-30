@@ -165,8 +165,9 @@ hgraph: partial
 
 analyser: partial
 
-- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
-- Cycles through another module's struct inside an `atomic`, and unsized lists or dictionaries of atomic elements outside it, remain pending (#3865).
+- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
+- A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
+- A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.
 
 lowering: partial
 
