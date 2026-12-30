@@ -4897,45 +4897,7 @@ fn candidate_bindings(
 ) -> Option<(Vec<Option<Argument>>, Vec<hir::TypePackArgument>, bool)> {
     let generics = &signature.generics;
     let value_candidate = declaration.kind.role() == Some(Role::Value);
-    let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
-    if let Some(callback) = &wanted.callback {
-        for (index, generic) in generics.iter().enumerate() {
-            if matches!(generic.kind, GenericKind::Value(_))
-                && let Some(option) = callback
-                    .values
-                    .iter()
-                    .find(|option| option.name == generic.name)
-            {
-                found[index] = Some(Argument::Constant(option.value.clone()));
-            }
-        }
-    }
-    // GEN-2: what the call writes decides first. A generic value
-    // parameter it gives by name is that, whatever an argument's type
-    // would say of it: `pick(pair, N: 3)` for `value: list<i64, N>` asks
-    // for a list of three, and a list of two is then no argument for it.
-    for (position, place) in bound.iter().enumerate() {
-        if let Place::Generic(index) = *place {
-            let given = &given[position];
-            // EXPR-5: a value of the option's type, as this candidate
-            // declares it: `scale: 1` is the `f64` one.
-            let expected = match &generics[index].kind {
-                GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
-                _ => None,
-            };
-            // GEN-6h: synthetic calls have the option's value but no source node.
-            let text = match &given.node {
-                Some(node) => constant_text(node),
-                None if given.constant.is_some() => String::new(),
-                None => continue,
-            };
-            let value = typer
-                .option_constant(given, expected)
-                .and_then(Result::ok)
-                .unwrap_or(ConstantValue::Unknown);
-            found[index] = Some(Argument::Constant(Constant { text, value }));
-        }
-    }
+    let mut found = binding::written_values(typer, generics, (given, bound), wanted);
     if Some(module) == typer.env.program.core() && declaration.name == "convert" {
         listed::bind_enum_destination(signature, wanted, &mut found);
     }
