@@ -718,38 +718,36 @@ fn pack_places(signature: &Signature) -> Vec<Location> {
         .collect()
 }
 
-/// The generic parameters of the callable at `callee`, each where an
-/// instance's argument for it stands, and its type packs among them, with the
-/// types written in its body: a local's `list<i64, N - 3>`. The types of
+/// Where each generic parameter of `signature` is declared. An instance's
+/// generic arguments are aligned with every generic of the signature, a pack
+/// keeping a placeholder, so a value parameter declared after a pack, given by
+/// name or by default (GEN-8), has its own place as it does at the call
+/// ([`call_sizes`]).
+fn generic_places(signature: &Signature) -> Vec<Location> {
+    (signature.generics.iter())
+        .map(|generic| generic.at)
+        .collect()
+}
+
+/// The signature of the generic callable at `callee`, with the types
+/// written in its body: a local's `list<i64, N - 3>`. The types of
 /// its signature are held at each call by [`call_sizes`].
 fn body_types(
     program: &Program,
     (module, declaration): (usize, usize),
-) -> Option<(
-    (Vec<Location>, Vec<Location>),
-    impl Iterator<Item = &WrittenType>,
-)> {
+) -> Option<(&Signature, impl Iterator<Item = &WrittenType>)> {
     let unit = program.modules.get(module)?;
     let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
         return None;
     };
-    // An instance's generic arguments are aligned with every generic of
-    // the signature, a pack keeping a placeholder, so a value parameter
-    // declared after a pack, given by name or by default (GEN-8), has
-    // its own place as it does at the call (`call_sizes`).
-    let own: Vec<Location> = signature
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .collect();
-    if own.is_empty() {
+    if signature.generics.is_empty() {
         return None;
     }
     let declared = unit.declarations.get(declaration)?;
     let owner = declared.typing_owner();
     let root = program.body_tree.owner(owner).root(Slot::Body)?;
     let written = program.annotations_in(owner, root);
-    Some(((own, pack_places(signature)), written))
+    Some((signature, written))
 }
 
 /// GEN-7j, condition 2: holds a type written in a branch that a test of a
@@ -786,9 +784,10 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     let mut declarations = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
         for declaration in 0..unit.declarations.len() {
-            let Some(((own, _), mut written)) = body_types(program, (module, declaration)) else {
+            let Some((signature, mut written)) = body_types(program, (module, declaration)) else {
                 continue;
             };
+            let own = generic_places(signature);
             if written.any(|written| sized_by(&written.ty, &own)) {
                 declarations.push((module, declaration));
             }
@@ -835,9 +834,10 @@ pub(crate) fn instance_sizes(
     place: &dyn Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) {
-    let Some(((own, packs), written)) = body_types(program, callee) else {
+    let Some((signature, written)) = body_types(program, callee) else {
         return;
     };
+    let (own, packs) = (generic_places(signature), pack_places(signature));
     let project = SizeProjection {
         packs: &packs,
         place,
