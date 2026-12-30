@@ -257,8 +257,11 @@ test selected {
         &text,
         &[
             "SelectionReads::read(",
+            "branch_inputs(inputs_)",
             "SelectionReads reads_",
+            "compile_branch<",
             "reads_.input(",
+            "shaped_.sources[",
         ],
     );
 }

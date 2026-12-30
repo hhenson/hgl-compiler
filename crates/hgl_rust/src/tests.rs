@@ -17,7 +17,7 @@ use crate::program::{TestPiece, krate, main, pieces};
 use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
 
 /// Gives `look` the lowered program of `files`, each a name and its text.
-fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
+pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
     let (seen, said) = lowering(files, look);
     assert!(!said.contains("error["), "{said}");
     seen

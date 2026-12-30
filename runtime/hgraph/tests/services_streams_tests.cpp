@@ -121,9 +121,9 @@ TEST_CASE("a rebound variable in the entry leaves out its incoming port (CTRL-14
             {
                 services::SelectionReads nested;
                 services::SelectionReads::read(0, variable);
-                nested.input(wiring, 0, variable, true);
+                CHECK(nested.input(0, variable, true));
             }
-            const auto input = outer.input(wiring, 0, original);
+            const auto input = outer.input(0, original) ? original : hglrt::never<TS<i64>>(wiring);
             CHECK((input.node() == original.node()) == !rebind);
             hgraph::wire<Read>(wiring, input);
             services::check_cycles();

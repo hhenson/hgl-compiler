@@ -46,6 +46,7 @@ catalogue! {
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
     ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), None;
+    BOXED_EQUALITY = "boxing `{}` into `any` with declared equality for `{}`", Some("TYPE-8"), None;
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
     NATIVE_TYPE = "the native type `{}`{}", Some("NATIVE-7"), Some(519);
@@ -103,6 +104,7 @@ catalogue! {
     NO_RESULT_TEMPLATE_ARGUMENT = "a generic argument with no result", Some("GEN-2"), None;
     CONSTANT_TEMPLATE_ARGUMENT = "the generic argument `{}`", Some("GEN-13"), None;
     DEFAULT_FAILURE = "a default that propagates a failure", Some("UNIT-8"), None;
+    CALLABLE_TOTAL_LIMIT = "a function argument to `{}` whose specialization would take the total above {} copied nodes", Some("FN-17"), None;
     CALLABLE_SIZE_LIMIT = "a function argument to `{}` whose specialization copies more than {} nodes", Some("FN-17"), None;
     CALLABLE_DEPTH_LIMIT = "a function argument to `{}` with a specialized body deeper than {} nodes", Some("FN-17"), None;
     CALLABLE_GROWTH_LIMIT = "a function argument to `{}` with more than {} deeper specializations on one call chain", Some("FN-17"), None;

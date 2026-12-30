@@ -1130,20 +1130,19 @@ class SelectionReads {
         return port;
     }
 
-    /// A silent port preserves the common boundary schema without a
-    /// spurious dependency on an input excluded by ordinary control flow.
+    /// Keep the shaped source when used. Otherwise the caller substitutes
+    /// a silent port of the same type after composing the branches.
     template <class S>
-    hgraph::Port<S> input(hgraph::Wiring& wiring, std::size_t local, const hgraph::Port<S>& port,
-                          bool inherited = false) const {
+    bool input(std::size_t local, const hgraph::Port<S>& port, bool inherited = false) const {
         if (tracing_ && !used_.contains(local)) {
-            return hglrt::never<S>(wiring);
+            return false;
         }
         // Only a capture of the enclosing selection in the same body
         // shares a local number with its source.
         if (inherited && previous_) {
             previous_->observe(local, port);
         }
-        return port;
+        return true;
     }
 
   private:
