@@ -124,32 +124,110 @@ impl Declaration {
     }
 }
 
-/// NATIVE-2, GEN-3: expose the operands of a single relation to the
-/// signature pass. Only a bare name can be a generic parameter itself.
+/// NATIVE-2, GEN-3c: expose the plain conjuncts of a requirement.
 pub(crate) fn native_relation(
     program: &Program,
     declaration: &Declaration,
-) -> Option<crate::signatures::Relation> {
+) -> Vec<crate::signatures::Relation> {
     use crate::body::terms::Predicate;
     use crate::signatures::Relation;
 
-    let Some(requires) = declaration.requirement(program) else {
-        return Some(Relation::Unrestricted);
+    let Some(condition) = declaration.written_condition(program) else {
+        return Vec::new();
     };
-    let relation = requires.ungrouped();
-    let predicate = relation.predicate()?;
-    let (left, right) = relation.predicate_pair()?;
+    let mut clauses = Vec::new();
+    conjoined_terms(
+        &condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut clauses,
+    );
+    clauses
+        .into_iter()
+        .map(
+            |condition| match (condition.predicate(), condition.predicate_pair()) {
+                (Some(Predicate::Membership), Some((left, right))) => {
+                    let right = right.ungrouped();
+                    if right.constraint_set() {
+                        Relation::Membership(
+                            condition.used,
+                            left.ungrouped().used,
+                            right.parts().map(|part| part.ungrouped().used).collect(),
+                        )
+                    } else {
+                        Relation::Other(condition.used, condition.predicate(), None)
+                    }
+                }
+                (Some(op @ (Predicate::Equal | Predicate::NotEqual)), Some((left, right))) => {
+                    Relation::Comparison(
+                        op,
+                        left.ungrouped().used,
+                        right.ungrouped().used,
+                        condition.used,
+                    )
+                }
+                _ => Relation::Other(
+                    condition.used,
+                    condition.predicate(),
+                    existential_type_operand(&condition),
+                ),
+            },
+        )
+        .collect()
+}
+
+/// The type operand in an existential test of the form `any X in types(Ps) { X == T }`.
+fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
+    if condition.quantifier()? != CollectionMode::Any {
+        return None;
+    }
+    let (view, _) = pack_view(condition.iteration_domain()?)?;
+    if view.bare_name()? != "types" {
+        return None;
+    }
+    let bound = condition.quantifier_name()?.text.as_ref();
+    let body = condition.iteration_body()?.condition_term();
+    if body.predicate()? != crate::body::terms::Predicate::Equal {
+        return None;
+    }
+    let (left, right) = body.predicate_pair()?;
     let left = left.ungrouped();
     let right = right.ungrouped();
-    match predicate {
-        Predicate::Membership if left.is_name() && right.constraint_set() => {
-            let members = right.parts().map(|part| part.ungrouped().used).collect();
-            Some(Relation::Membership(left.used, members))
+    let names_type = |node: &SourceUse| {
+        node.is_name()
+            || node.named_type()
+            || matches!(
+                node.term(),
+                Term::Ref(NameKey::Builtin(_))
+                    | Term::Apply {
+                        head: Head::Primitive(Primitive::Type(_) | Primitive::Specialize),
+                        ..
+                    }
+            )
+    };
+    if left.bare_name() == Some(bound) && names_type(&right) {
+        Some(right.used)
+    } else if right.bare_name() == Some(bound) && names_type(&left) {
+        Some(left.used)
+    } else {
+        None
+    }
+}
+
+/// Select terms only from the condition itself and the sides of `&&`.
+pub(super) fn conjoined_terms(
+    node: &SourceUse,
+    take: &dyn Fn(&SourceUse) -> bool,
+    terms: &mut Vec<SourceUse>,
+) {
+    use crate::body::terms::Predicate;
+
+    let node = &node.condition_term();
+    if take(node) {
+        terms.push(node.clone());
+    } else if node.predicate() == Some(Predicate::And) {
+        for side in node.parts() {
+            conjoined_terms(&side, take, terms);
         }
-        Predicate::Equal | Predicate::NotEqual if left.is_name() || right.is_name() => {
-            Some(Relation::Comparison(predicate, left.used, right.used))
-        }
-        _ => None,
     }
 }
 
@@ -723,15 +801,7 @@ impl SourceUse {
 
     /// GEN-3: generic parameters read in this condition.
     pub(crate) fn generic_reads(&self, program: &Program) -> impl Iterator<Item = Location> {
-        walk::references(self.body(), self.used).filter_map(move |used| {
-            match program.binding_of(self.owner, used) {
-                Some(Binding::Local {
-                    at,
-                    kind: crate::program::LocalKind::GenericParameter,
-                }) => Some(*at),
-                _ => None,
-            }
-        })
+        crate::constant::generic_reads(program, (self.owner, self.used))
     }
 
     /// GEN-3: a generic option can occupy a written type name. A lexical

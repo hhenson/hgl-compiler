@@ -3044,6 +3044,32 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
     }
 }
 
+/// TYPE-8: compare the contained types where either operand is boxed.
+pub(crate) fn box_contents_agree(left: &Typed, right: &Typed) -> Option<bool> {
+    if !left.is_box() && !right.is_box() {
+        return Some(true);
+    }
+    let required = Type::Scalar(Scalar::Any);
+    let place = [left.ty(), right.ty()]
+        .into_iter()
+        .flatten()
+        .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
+        .unwrap_or(&required);
+    let a = left.contained_at(place);
+    let b = right.contained_at(place);
+    let known = |read: &Typed, contained: &Option<String>| match contained {
+        Some(contained) => names_contents(contained),
+        None => matches!(read.value, ConstantValue::Null),
+    };
+    if known(left, &a) && known(right, &b) {
+        Some(a == b)
+    } else {
+        // One box is equal to itself, whatever it holds. Two that are
+        // written alike need not be one: their values say no type.
+        (names_one(&left.value) && left.value.same(&right.value) == Some(true)).then_some(true)
+    }
+}
+
 /// The operands of `==` or `!=`, each written at its node, as the values
 /// the operation compares. What it comes to instead where their kinds
 /// settle it, or where no `==` takes the two.
@@ -3078,31 +3104,15 @@ fn equated(
     }
     // TYPE-8: comparing the unboxed constants alone would equate
     // distinct nullable types and apply mixed numeric comparison.
-    if left.is_box() || right.is_box() {
-        let required = Type::Scalar(Scalar::Any);
-        let place = [left.ty(), right.ty()]
-            .into_iter()
-            .flatten()
-            .find(|ty| matches!(ty, Type::Nullable(inner) if **inner == required))
-            .unwrap_or(&required);
-        let a = left.contained_at(place);
-        let b = right.contained_at(place);
-        let known = |read: &Typed, contained: &Option<String>| match contained {
-            Some(contained) => names_contents(contained),
-            None => matches!(read.value, ConstantValue::Null),
-        };
-        if !known(&left, &a) || !known(&right, &b) {
-            // One box is equal to itself, whatever it holds. Two that are
-            // written alike need not be one: their values say no type.
-            if !names_one(&left.value) || left.value.same(&right.value) != Some(true) {
-                return Err(untyped());
-            }
-        } else if a != b {
+    match box_contents_agree(&left, &right) {
+        Some(true) => {}
+        Some(false) => {
             return Err(Box::new(Typed::scalar(
                 ConstantValue::Bool(operator == BinaryOperator::NotEqual),
                 Scalar::Bool,
             )));
         }
+        None => return Err(untyped()),
     }
     // OPS-2: "`==` and `!=` compare two values of one type", and so
     // of two whose types are known, a generic value parameter's
@@ -3113,6 +3123,36 @@ fn equated(
         return Err(untyped());
     }
     Ok((left, right))
+}
+
+/// GEN-3: the generic bindings a written expression reads.
+pub(crate) fn generic_reads(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+) -> impl Iterator<Item = Location> + '_ {
+    let body = program.body_tree.owner(owner);
+    walk::references(body, used).filter_map(move |used| match program.binding_of(owner, used) {
+        Some(Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        }) => Some(*at),
+        _ => None,
+    })
+}
+
+/// GEN-6e, GEN-6f: a standalone candidate comparison selects a
+/// candidate without supplying an omitted option.
+pub(crate) fn value_offer_eligible(
+    program: &Program,
+    kind: DeclarationKind,
+    operand: (OwnerId, Use),
+    has_keys: bool,
+    is_own: impl FnMut(Location) -> bool,
+) -> bool {
+    has_keys
+        || (kind.candidate().is_none()
+            && !matches!(kind, DeclarationKind::NativeCandidateImplementation(_)))
+        || generic_reads(program, operand).any(is_own)
 }
 
 /// Whether `contained`, which [`Typed::contained_at`] gives, says what the box
@@ -3152,6 +3192,70 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     match value {
         ConstantValue::Bool(equal) => Some(equal),
         _ => None,
+    }
+}
+
+/// GEN-3: evaluate a Boolean connective. A missing operand is distinct
+/// from a written operand whose truth is still unknown.
+pub(crate) fn requirement_connective(
+    predicate: Predicate,
+    mut operand: impl FnMut(Operand) -> Option<Option<bool>>,
+) -> Option<bool> {
+    let both = match predicate {
+        Predicate::Not => return operand(Operand::Sole)?.map(|held| !held),
+        Predicate::And => true,
+        Predicate::Or => false,
+        _ => return None,
+    };
+    let left = operand(Operand::Left)?;
+    if left == Some(!both) {
+        return left;
+    }
+    let right = operand(Operand::Right)?;
+    if right == Some(!both) {
+        return right;
+    }
+    left.zip(right).map(|_| both)
+}
+
+/// GEN-3: evaluate a closed Boolean requirement without treating its
+/// predicate nodes as ordinary value expressions.
+pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<bool> {
+    let node = at(scope.program, used).ok()?;
+    let node = node.to(Use {
+        term: node.used.term,
+        at: node.body.term_site(node.used.term),
+    });
+    let child = |slot| Some((node.owner, operand(node, slot)?.value));
+    match node.term() {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(predicate)),
+            ..
+        } => match predicate {
+            Predicate::Not | Predicate::And | Predicate::Or => {
+                requirement_connective(*predicate, |slot| {
+                    child(slot).map(|used| closed_requirement(used, scope))
+                })
+            }
+            Predicate::Equal | Predicate::NotEqual => {
+                let left = child(Operand::Left)?;
+                let right = child(Operand::Right)?;
+                let left = (left.0, walk::ungrouped(node.body, left.1));
+                let right = (right.0, walk::ungrouped(node.body, right.1));
+                Some(equal(left, right, scope)? == (*predicate == Predicate::Equal))
+            }
+            _ => None,
+        },
+        _ => match read(
+            (node.owner, node.used),
+            Some(&Type::Scalar(Scalar::Bool)),
+            scope,
+        )
+        .ok()?
+        {
+            ConstantValue::Bool(value) => Some(value),
+            _ => None,
+        },
     }
 }
 
