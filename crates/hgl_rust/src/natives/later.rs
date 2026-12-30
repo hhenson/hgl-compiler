@@ -1,5 +1,5 @@
 //! Core natives with no Rust body in the table: they wait for engine or emitter
-//! work beyond the four value families, or are written from a plan of lowering.
+//! work beyond the four value families, or are written elsewhere (`nodes`).
 
 use super::Native;
 
@@ -10,6 +10,8 @@ pub(super) const WRITTEN: &[Native] = &[];
 const CAPABILITIES: &str = "Capability emission (2c.3)";
 #[cfg(test)]
 const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
+#[cfg(test)]
+const LENGTH: &str = "Written in value code (`nodes::lists`). A lifted call waits";
 #[cfg(test)]
 const SLICES: &str = "Slices of a str, a bytes and a list, with ClosedEnds (3b)";
 #[cfg(test)]
@@ -67,7 +69,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn has(store: GlobalState, const key: str) -> bool", CAPABILITIES),
     ("native impl const fn put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
     ("native const fn _store_put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
-    ("native impl const fn len<T>(values: list<T>) -> i64", COLLECTIONS),
+    ("native impl const fn len<T>(values: list<T>) -> i64", LENGTH),
     ("native impl const fn len<T>(values: set<T>) -> i64", COLLECTIONS),
     ("native impl const fn len<K, V>(values: dict<K, V>) -> i64", COLLECTIONS),
     ("native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool", COLLECTIONS),
@@ -120,6 +122,27 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
                                                    dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }
           && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }
           && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> dict<K, R>
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || Ps[arg] in {set<K>, K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> dict<K, R>
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && strip_null(Ps[arg]) in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
+                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || strip_null(Ps[arg]) in {set<K>, K, atomic<K>} }
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>}
+                                         || As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
     (r#"native impl fn map<R, ...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
 }(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> list<R>
@@ -149,6 +172,27 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
           && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
                                                    dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }
           && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}), args: ...{As for f without key})
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || Ps[arg] in {set<K>, K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}), args: ...{As for f without key})
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && strip_null(Ps[arg]) in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
+                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || strip_null(Ps[arg]) in {set<K>, K, atomic<K>} }
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>}
+                                         || As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
           && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
     (r#"native impl fn map<...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,

@@ -43,6 +43,7 @@ pub(super) const WRITTEN: &[Native] = numbers![
     Native::new("mul_", &["i64", "i64"], "i64", "hgl_value_rules::multiply(lhs, rhs)").raises(),
     Native::new("mul_", &["f64", "f64"], "f64", "lhs * rhs"),
     Native::new("mul_", &["i64", "f64"], "f64", "lhs as f64 * rhs"),
+    Native::new("sqrt", &["f64"], "f64", "value.sqrt()"),
     Native::new("neg_", &["i64"], "i64", "hgl_value_rules::negate(value)").raises(),
     Native::new("neg_", &["f64"], "f64", "-value"),
     Native::new("div_", &["i64", "i64"], "f64", "hgl_value_rules::divide(lhs, rhs)").with_policy(Zero(Some("ieee"))),

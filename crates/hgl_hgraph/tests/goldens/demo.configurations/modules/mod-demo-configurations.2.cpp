@@ -111,11 +111,11 @@ struct impl_
         // when, line 284 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<0>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<0>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -168,7 +168,7 @@ namespace w_
 // pair_over(x: f64, by: tuple<f64, f64>) -> bool (`const fn`), module demo.configurations, line 301
 ::hgraph::Bool pair_over_hgl([[maybe_unused]] ::hgraph::Float x_hgl, [[maybe_unused]] const ::std::tuple<::hgraph::Float, ::hgraph::Float>& by_hgl)
 {
-    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, ::hglrt::tuple_position<1>(by_hgl)), 0.0);
+    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, ::hglrt::tuple_position<1>(by_hgl)), 0.0);
 }
 
 namespace n_::lifted_pair_signs_hgl
@@ -236,11 +236,11 @@ struct impl_
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child<0>(of_hgl))) && ::hglrt::fn_valid(::hglrt::child<1>(of_hgl)))
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child<0>(of_hgl)))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child<0>(of_hgl)))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<1>(of_hgl))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<1>(of_hgl))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -279,11 +279,11 @@ struct impl_
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current()))) && ::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current()))))
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current())))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current())))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current())))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current())))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -383,7 +383,7 @@ struct impl_
     {
         // when, line 346 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value().held)), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value().held)), 0.0));
             return;
         }
     }
@@ -420,7 +420,7 @@ struct impl_
     {
         // when, line 350 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0)), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0)), 0.0));
             return;
         }
     }
@@ -515,7 +515,7 @@ struct impl_
     {
         // when, line 358 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), by_hgl.value()), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), by_hgl.value()), 0.0));
             return;
         }
     }
@@ -570,7 +570,7 @@ struct impl_
     {
         // when, line 367 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), (s_hgl.value()).factor_hgl), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), (s_hgl.value()).factor_hgl), 0.0));
             return;
         }
     }
@@ -625,7 +625,7 @@ struct impl_
     {
         // when, line 374 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item((s_hgl.value()).weights_hgl, 0)), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item((s_hgl.value()).weights_hgl, 0)), 0.0));
             return;
         }
     }
@@ -672,7 +672,7 @@ namespace w_
 // scaled_value(x: f64, s: Scale) -> bool (`const fn`), module demo.configurations, line 383
 ::hgraph::Bool scaled_value_hgl([[maybe_unused]] ::hgraph::Float x_hgl, [[maybe_unused]] const ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl& s_hgl)
 {
-    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, (s_hgl).factor_hgl), 0.0);
+    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, (s_hgl).factor_hgl), 0.0);
 }
 
 namespace n_::lifted_bundle_signs_hgl
@@ -737,7 +737,7 @@ struct impl_
     {
         // when, line 394 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), (s_hgl.value().held).factor_hgl), 0.0));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), (s_hgl.value().held).factor_hgl), 0.0));
             return;
         }
     }
@@ -795,7 +795,7 @@ namespace w_
 // over_value(x: f64, by: f64) -> bool (`const fn`), module demo.configurations, line 403
 ::hgraph::Bool over_value_hgl([[maybe_unused]] ::hgraph::Float x_hgl, [[maybe_unused]] ::hgraph::Float by_hgl)
 {
-    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, by_hgl), 0.0);
+    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, by_hgl), 0.0);
 }
 
 namespace n_::lifted_signs_hgl

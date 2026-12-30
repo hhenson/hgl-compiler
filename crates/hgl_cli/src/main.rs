@@ -1406,18 +1406,27 @@ fn test(arguments: TestArgs) -> ExitCode {
         Err(status) => return status,
     };
     // No target was named, so no case is run.
-    let report = hgl_runner::prepare(
+    let hgl_runner::PreparedRun { report, program } = hgl_runner::prepare(
         &sources,
         &files,
         &diagnostics,
         &selection,
         &arguments.deny.denied,
-    )
-    .report;
-    if !report.prevented()
-        && let Err(status) = hgl_driver::report::Warnings::new(&sources, &report.surviving).show()
-    {
-        return status;
+    );
+    // ERR-10, MESH-10: lowering has warnings too. `hgl check` rejects a run
+    // that fails admission; here no case is run.
+    if let Some(program) = &program {
+        let target = Target::default().driver();
+        let warnings = hgl_driver::report::Warnings::checked(
+            &sources,
+            program,
+            &report.surviving,
+            target.callable_limits(),
+            target.returning_passes(),
+        );
+        if let Err(status) = warnings.show() {
+            return status;
+        }
     }
     if selection.source_files.is_some() && report.cases.is_empty() && !report.prevented() {
         return print_empty_test_selection(true, arguments.results_json.as_deref());

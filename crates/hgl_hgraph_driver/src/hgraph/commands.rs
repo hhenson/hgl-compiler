@@ -335,10 +335,9 @@ impl<'a> BuildRequest<'a> {
                 failure,
             );
         }
-        let warnings = Warnings::new(&checked.sources, &checked.diagnostics);
-        warnings.show()?;
-        let written = self.lower(
+        let (written, warnings) = self.lower(
             &checked.program,
+            checked.diagnostics,
             &checked.sources,
             &inputs.trees,
             checked.original_source.as_ref(),
@@ -347,6 +346,7 @@ impl<'a> BuildRequest<'a> {
                 .as_deref()
                 .filter(|_| self.running && !self.debug),
         );
+        warnings.show()?;
         let program = plan::Program::new(&written.output, None, &checked.sources, warnings);
         Ok((written, program, checked.chosen))
     }
@@ -374,9 +374,15 @@ impl<'a> BuildRequest<'a> {
                 matches!(failure, TestFailure::Summary),
             ));
         };
-        let warnings = Warnings::new(&sources, &checked.report.surviving);
+        let (written, warnings) = self.lower(
+            &program,
+            checked.report.surviving.clone(),
+            &sources,
+            trees,
+            original_source,
+            None,
+        );
         warnings.show()?;
-        let written = self.lower(&program, &sources, trees, original_source, None);
         let program =
             plan::Program::new(&written.output, Some(&checked.report), &sources, warnings);
         let chosen = self
@@ -387,14 +393,17 @@ impl<'a> BuildRequest<'a> {
         Ok((written, program, chosen))
     }
 
+    /// Lowers and writes `program`. `diagnostics` is what its check reported;
+    /// the warnings given back are those and lowering's (ERR-10, MESH-10).
     fn lower(
         &self,
         program: &Program,
+        mut diagnostics: Diagnostics,
         sources: &SourceMap,
         trees: &SourceTrees,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
         application: Option<&str>,
-    ) -> Written {
+    ) -> (Written, Warnings) {
         hgl_driver::progress::begin(hgl_driver::progress::Phase::Lowering);
         let bundled = RefCell::new(BTreeMap::new());
         let position = |at: Location, line: usize| {
@@ -422,13 +431,13 @@ impl<'a> BuildRequest<'a> {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
         };
-        let mut unwritten = Diagnostics::new();
         let lowered = hgl_lower::lower(
             program,
             hgl_hgraph::CALLABLE_LIMITS,
             hgl_hgraph::RETURNING_PASSES,
-            &mut unwritten,
+            &mut diagnostics,
         );
+        let warnings = Warnings::lowered(sources, &diagnostics);
         let entries = if let Some(path) = application {
             hgl_hgraph::Entries::Application(path)
         } else if self.tests {
@@ -443,7 +452,7 @@ impl<'a> BuildRequest<'a> {
             entries,
             self.debug,
             &|at| super::library_source(trees, at),
-            &mut unwritten,
+            &mut diagnostics,
         );
         if self.debug {
             output
@@ -459,7 +468,7 @@ impl<'a> BuildRequest<'a> {
                 );
         }
         let providers = Providers::new(&output, sources, trees);
-        Written { output, providers }
+        (Written { output, providers }, warnings)
     }
 
     fn failed(&self, path: Option<&str>, reason: String) -> ExitCode {

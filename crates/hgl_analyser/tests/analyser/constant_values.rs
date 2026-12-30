@@ -889,11 +889,12 @@ fn a_graph_locals_list_size_cannot_be_a_connection() {
     expect(
         concat!(
             "const LENGTH: i64 = 2\n",
+            "const LENGTHS: dict<Type, i64> = {type(0): 2, type(\"a\"): 1}\n",
             "fn sized<const N: i64>(const configured: i64, input: i64) -> i64 {\n",
             "    let fixed: list<i64, LENGTH> = [4, 5]\n",
             "    var generic: list<i64, N>\n",
             "    var ordinary: list<i64, configured>\n",
-            "    var typed: list<i64, if type(input) == type(0) { 2 } else { 1 }>\n",
+            "    var typed: list<i64, LENGTHS[type(input)]>\n",
             "    return input + fixed[0]\n",
             "}\n",
         ),

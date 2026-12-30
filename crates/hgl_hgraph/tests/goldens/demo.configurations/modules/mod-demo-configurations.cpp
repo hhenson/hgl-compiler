@@ -1094,7 +1094,7 @@ struct impl_
     {
         // when, line 200 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d119_::of_bool_hgl(::hglrt::checked_whole(a_hgl), ::hglrt::checked_whole(b_hgl)));
+            ::hglrt::publish(out_, ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d121_::of_bool_hgl(::hglrt::checked_whole(a_hgl), ::hglrt::checked_whole(b_hgl)));
             return;
         }
     }
@@ -1230,11 +1230,11 @@ struct impl_
         // when, line 228 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<0>(by_hgl.value())), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<0>(by_hgl.value())), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value())), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value())), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -1265,11 +1265,11 @@ struct impl_
         // when, line 237 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item(by_hgl.value(), 0)), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item(by_hgl.value(), 0)), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item(by_hgl.value(), 1)), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::item(by_hgl.value(), 1)), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -1305,11 +1305,11 @@ struct impl_
                 return;
             }
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<0>((*by_hgl.value()))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<0>((*by_hgl.value()))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d115_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>((*by_hgl.value()))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d117_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_whole(x_hgl), ::hglrt::tuple_position<1>((*by_hgl.value()))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }

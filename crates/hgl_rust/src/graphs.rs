@@ -38,6 +38,7 @@ use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
 use crate::program::place;
+use crate::windows::port_type;
 use crate::{TARGET, codes};
 
 mod lifted;
@@ -271,7 +272,12 @@ impl<'a> Writer<'a> {
             return structs::WIRE.to_string();
         }
         self.piece.engine.insert("Wire");
-        format!("Wire<{}>", self.scalar(ty, at))
+        format!("Wire<{}>", self.port(ty, at))
+    }
+
+    /// The Rust of what a connection of `ty` carries, which is no struct.
+    fn port(&mut self, ty: &Type, at: Location) -> String {
+        port_type(ty).unwrap_or_else(|| self.scalar(ty, at).to_string())
     }
 
     /// `statements`, at `depth`. `ends` where they are a value-returning

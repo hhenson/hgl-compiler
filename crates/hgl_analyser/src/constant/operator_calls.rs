@@ -20,7 +20,8 @@ use hgl_source::FileId;
 use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    Binder, CoreName, Head, Literal, NameKey, Operand, Policy, Primitive, Role, TypeConstructor,
+    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Policy, Primitive, Role,
+    TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
@@ -358,12 +359,70 @@ fn arguments<'b>(
 }
 
 /// The type of the expression `used`, where it is plain from the source.
+/// CTRL-10: a block has the type of its last expression, and an `if` the one
+/// type that its branches have.
+///
+/// An `if` with no `else`, one with a branch that is null or has no value,
+/// and one of an integer literal and an `f64` give none here: a condition
+/// that tests a type selects one branch, with the type that branch has by
+/// itself (CTRL-16).
 fn value_type(
     program: &Program,
     (owner, body): (OwnerId, &OwnerBody),
     used: Use,
 ) -> Option<Written> {
-    let used = walk::ungrouped(body, used);
+    let mut agreed: Option<Written> = None;
+    // A list and no recursion: each `else if` of a chain is inside the one
+    // before it.
+    let mut pending = vec![used];
+    while let Some(used) = pending.pop() {
+        let used = walk::ungrouped(body, used);
+        match body.term(used.term) {
+            Term::Region { tail, .. } => pending.push((*tail)?),
+            Term::Select {
+                subject: None,
+                arms,
+            } => match arms.as_slice() {
+                [then, otherwise]
+                    if matches!(then.test, Match::Boolean(_))
+                        && matches!(otherwise.test, Match::Default) =>
+                {
+                    pending.extend([then.body, otherwise.body]);
+                }
+                _ => return None,
+            },
+            _ => {
+                let next = plain_type(program, (owner, body), used)?;
+                agreed = Some(match agreed {
+                    Some(other) => one_type(other, next)?,
+                    None => next,
+                });
+            }
+        }
+    }
+    agreed
+}
+
+/// The type of two branches, where they have the same one. An integer
+/// literal beside an `i64` stays one: where it is the branch selected, an
+/// `f64` may take it (EXPR-5).
+fn one_type(one: Written, other: Written) -> Option<Written> {
+    (settled(one.shape) == settled(other.shape)).then_some(Written {
+        shape: match one.shape {
+            Shape::Integer => Shape::Integer,
+            _ => other.shape,
+        },
+        whole: one.whole && other.whole,
+    })
+}
+
+/// The type of `used`, an expression with no parentheses around it that is
+/// neither a block nor an `if`: see [`value_type`].
+fn plain_type(
+    program: &Program,
+    (owner, body): (OwnerId, &OwnerBody),
+    used: Use,
+) -> Option<Written> {
     let whole = |shape| Written { shape, whole: true };
     match body.term(used.term) {
         Term::Atom(literal) => Some(whole(match literal {

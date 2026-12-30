@@ -458,8 +458,6 @@ fn null_sink_keeps_charge() {
     let source = r#"module probe.sinks
 
 fn charge(x: i64) -> i64 { when { return x + 1 } }
-@suppress_warning("node.no_activation")
-fn null_sink(x: i64) { when modified([]) { } }
 fn invoice(x: i64) -> i64 {
     null_sink(charge(x))
     return x
