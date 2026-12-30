@@ -4886,12 +4886,10 @@ fn holds_subtree(
         return Some(true);
     }
     match node.predicate() {
-        Some(Predicate::Not) => {
-            requirement_connective(Predicate::Not, |slot| {
-                node.operand(slot)
-                    .map(|operand| holds_with_packs(&operand, of, scope, keys))
-            })
-        }
+        Some(Predicate::Not) => requirement_connective(Predicate::Not, |slot| {
+            node.operand(slot)
+                .map(|operand| holds_with_packs(&operand, of, scope, keys))
+        }),
         None if node.quantifier().is_some() => each_holds(node, of, scope?, keys),
         None if matches!(node.term(), Term::Ref(_)) => {
             let name = node.name()?;
