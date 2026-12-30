@@ -311,6 +311,9 @@ hgraph: partial
   An inferred optional recording keeps the run's result type through aliases,
   including atomic and delta results, and is checked for presence before
   extracting its publications (CTRL-10, TYPE-9, TYPE-16, ERR-12).
+  A choice of optional recordings uses their emitted recording types.
+  A window and a scalar can share storage when the window records arrivals
+  of that scalar type (TYPE-11). A list and its delta require different storage.
   A dictionary of windows passes the arrival for each updated key and an empty
   dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
   A list, a fixed list and a tuple of windows pass each position's arrival

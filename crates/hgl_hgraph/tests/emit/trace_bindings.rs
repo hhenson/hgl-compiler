@@ -245,6 +245,42 @@ test collections {
     assert!(!cpp.contains("testing::Recording<::hglrt::list<"), "{cpp}");
 }
 
+/// CTRL-10, TYPE-11, TST-16: a window records the same arrival type
+/// as a scalar even though their run results differ.
+#[test]
+fn optional_window_and_scalar_share_recording_storage() {
+    let cpp = written(
+        "fn keep(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+const fn accept(x: any) -> bool => true
+test mixed {
+    let a = if true { eval keep([1]) }
+    let b = if true { eval pass([2]) }
+    let picked = if true { a } else { b }
+    assert accept(picked)
+}",
+    );
+    let storage = "::std::optional<::hglrt::testing::Recording<::hgraph::Int>>";
+    assert!(cpp.contains(&format!("{storage} picked_hgl = ")), "{cpp}");
+}
+
+/// CTRL-10, TYPE-16, TST-14, TST-16: a list and a list delta both
+/// publish list deltas, but their recordings store different whole values.
+#[test]
+fn incompatible_optional_recordings_are_refused_at_the_choice() {
+    refused_once(
+        "fn same(xs: list<i64>) -> list<i64> => xs
+fn changed(xs: list<i64>) -> delta<list<i64>> {
+    when modified(xs) { return delta_value(xs) }
+}
+test incompatible {
+    let a = if true { eval same([[1]]) }
+    let b = if true { eval changed([[1]]) }
+    let picked = if true { a } else { b }
+}",
+        "if true { a } else { b }",
+    );
+}
+
 /// CTRL-10, TST-4, TST-16: a block with just a tail preserves the
 /// trace binding and the harness's first-mismatch report.
 #[test]

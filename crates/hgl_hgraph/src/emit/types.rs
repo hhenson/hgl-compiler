@@ -272,13 +272,21 @@ impl Emitter<'_> {
         &mut self,
         ty: &Type,
         at: Location,
-        origin: impl FnOnce(&TestPlan) -> Option<TraceOrigin<'_>>,
+        origins: impl FnOnce(&TestPlan) -> Vec<TraceOrigin<'_>>,
     ) -> Option<String> {
         if is_optional_trace(ty)
             && let Some(plan) = self.test.and_then(|test| self.runs.test(self.module, test))
-            && let Some(source) = origin(plan)
+            && let [source, others @ ..] = origins(plan).as_slice()
         {
             let (_, types) = self.trace_types(source.ty, source.at)?;
+            // TYPE-11, TYPE-16: a window records its arrivals, while a
+            // list and its delta can have the same cells but distinct storage.
+            for other in others {
+                let (_, arguments) = self.trace_types(other.ty, other.at)?;
+                if source.kind != other.kind || types != arguments {
+                    return self.written_type(ty, at);
+                }
+            }
             let recording = names::testing("Recording");
             return Some(format!("::std::optional<{recording}<{types}>>"));
         }

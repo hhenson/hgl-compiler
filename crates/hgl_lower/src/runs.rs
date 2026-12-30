@@ -220,12 +220,13 @@ impl TestPlan {
         })
     }
 
-    /// CTRL-10, TST-16: the run supplying a possibly absent recording.
-    /// A publication cell alone cannot distinguish a whole atomic list
-    /// from a list whose publications are changes (TYPE-9, TYPE-16).
-    pub fn recording_origin(&self, value: &Value, locals: &[Local]) -> Option<TraceOrigin<'_>> {
-        let mut origin: Option<TraceOrigin<'_>> = None;
-        let incompatible = value.any_result(&mut |arm| {
+    /// CTRL-10, TST-16: the runs supplying a possibly absent recording.
+    /// Leave storage compatibility to the target. A window and its
+    /// arrival type can share a representation (TYPE-11).
+    /// An unresolved non-null arm leaves the choice without a plan.
+    pub fn recording_origins(&self, value: &Value, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
+        let mut origins = Vec::new();
+        let unresolved = value.any_result(&mut |arm| {
             let next = if let Some(local) = arm.local() {
                 self.trace_origin(local, locals)
             } else {
@@ -235,15 +236,10 @@ impl TestPlan {
             let Some(next) = next else {
                 return !arm.null_only;
             };
-            // Equal publication cells need not mean equal recording types.
-            // Leave a choice with no common storage to the target's refusal.
-            if let Some(first) = &origin {
-                return first.ty != next.ty || first.kind != next.kind;
-            }
-            origin = Some(next);
+            origins.push(next);
             false
         });
-        if incompatible { None } else { origin }
+        if unresolved { Vec::new() } else { origins }
     }
 
     /// The run here, or its first copy for an unrolled loop (CTRL-12).

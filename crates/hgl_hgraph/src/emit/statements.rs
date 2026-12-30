@@ -374,6 +374,8 @@ impl Emitter<'_> {
                 let declared = &body.locals[*local];
                 let Some(ty) = self.storage_type(&declared.ty, declared.at, |plan| {
                     plan.trace_origin(*local, &body.locals)
+                        .into_iter()
+                        .collect()
                 }) else {
                     return;
                 };
@@ -649,6 +651,8 @@ impl Emitter<'_> {
         let written = self.code_value(scope, value);
         let Some(ty) = self.storage_type(&declared.ty, declared.at, |plan| {
             plan.trace_origin(local, &scope.body.locals)
+                .into_iter()
+                .collect()
         }) else {
             return;
         };

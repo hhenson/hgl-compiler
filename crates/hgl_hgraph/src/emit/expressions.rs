@@ -253,7 +253,7 @@ impl Emitter<'_> {
                     return "0".to_string();
                 }
                 let Some(ty) = self.storage_type(&value.ty, at, |plan| {
-                    plan.recording_origin(value, &scope.body.locals)
+                    plan.recording_origins(value, &scope.body.locals)
                 }) else {
                     return "0".to_string();
                 };
@@ -736,7 +736,7 @@ impl Emitter<'_> {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
         let Some(ty) = self.storage_type(expected, value.at, |plan| {
-            plan.recording_origin(value, &scope.body.locals)
+            plan.recording_origins(value, &scope.body.locals)
         }) else {
             return "0".to_string();
         };
@@ -782,7 +782,7 @@ impl Emitter<'_> {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
         }
         let Some(ty) = self.storage_type(expected, value.at, |plan| {
-            plan.recording_origin(value, &scope.body.locals)
+            plan.recording_origins(value, &scope.body.locals)
         }) else {
             return "0".to_string();
         };

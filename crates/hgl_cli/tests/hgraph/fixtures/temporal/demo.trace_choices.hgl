@@ -1,6 +1,6 @@
 module demo.trace_choices
 
-# eval-run: compiler, 6 tests: Check publication reads before boxing and the C++ storage of optional recordings.
+# eval-run: compiler, 7 tests: Check publication reads before boxing and the C++ storage of optional recordings.
 # TST-16, CTRL-10, TYPE-8: the selected recording is a publication list
 # before the value function receives it as any.
 fn pass(x: i64) -> i64 => x
@@ -26,6 +26,18 @@ test optional_binding {
     let absent = if false { seen }
     assert matches_first(saved)
     assert raises("value.null") { matches_first(absent) }
+}
+
+# CTRL-10, TST-16, TYPE-11: the window and the scalar both record i64.
+fn keep(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+
+test optional_window_and_scalar {
+    let arrivals = if true { eval keep([1]) }
+    let values = if true { eval pass([2]) }
+    let picked = if true { arrivals } else { values }
+    let other = if false { arrivals } else { values }
+    assert matches_first(picked)
+    assert !matches_first(other)
 }
 
 # TST-16, TYPE-9, TYPE-16: the recording retains the result wrapper
