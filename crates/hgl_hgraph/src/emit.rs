@@ -154,6 +154,9 @@ pub(crate) struct Piece {
     pub(crate) reach: Reach,
     /// TYPE-8, TST-1, UNIT-14: payloads to check again in the caller's view.
     pub(crate) boxes: Vec<(Location, hgl_analyser::Type)>,
+    /// TYPE-3, TYPE-8: generic descendants constructed by this definition,
+    /// including helpers and defaults written inline.
+    pub(crate) constructed_leaves: std::collections::BTreeMap<String, hgl_analyser::Type>,
     /// For a test, where each of its statements starts: the line of
     /// its text, counted from 0, and the place in the source.
     pub(crate) statements: Vec<(usize, Location)>,
