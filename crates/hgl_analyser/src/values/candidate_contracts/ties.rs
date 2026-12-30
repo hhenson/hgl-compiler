@@ -1564,7 +1564,12 @@ fn judge_witness<'t>(
         return CachedOutcome::MissingPublicConfiguration;
     }
     let mut found = vec![None; public.generics.len()];
-    from_place(public, witness.output, &mut found);
+    from_place(
+        public,
+        witness.output,
+        &public_inputs(public, given),
+        &mut found,
+    );
     let request = typer.argument_output_requested(operator, public, found, given, false);
     if request.unfit.is_some() {
         typer.take_back(mark, false);
@@ -1643,7 +1648,7 @@ fn public_requirement_holds(
         })
         .collect();
     let mut found = vec![None; public.generics.len()];
-    from_place(public, expected, &mut found);
+    from_place(public, expected, &supplied, &mut found);
     let Some(arguments) = typer.public_witness_arguments(operator, public, found, &supplied) else {
         return false;
     };
