@@ -690,6 +690,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         | ConstantValue::RangeLength(first, second) => {
             sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
         }
+        ConstantValue::Choice(parts) => sum(&mut parts.iter().map(constant_weight)),
         _ => own,
     }
 }

@@ -9,12 +9,12 @@
 use super::fields::FieldCondition;
 use super::options::written_options;
 use super::{
-    Categories, FiniteDomains, category_holds, conjoined_terms, declared_requirement, field_view,
+    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
     forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
-    strip_null_where_resolved,
+    requires_holds, strip_null_where_resolved,
 };
-use crate::body::Site;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
+use crate::body::{Site, TokenSite};
 use crate::constant::ConstantSubstitution;
 use crate::constant::Scope;
 use crate::declared::MemberTypes;
@@ -275,7 +275,7 @@ impl Typer<'_> {
     /// call is judged for what the body admits, so not for the `i64` of
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
-    pub(super) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+    pub(in crate::values) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let own = program.modules.iter().enumerate().find_map(|(at, module)| {
@@ -322,7 +322,7 @@ impl Typer<'_> {
             type_packs: &[],
             constants: &self.constants,
         };
-        if declared_requirement(&scope, own, &arguments) == Some(false) {
+        if declared_requirement(&scope, own, &arguments, &[]) == Some(false) {
             return false;
         }
         // GEN-10h: S itself may still be open. Its selected field has a
@@ -338,10 +338,10 @@ impl Typer<'_> {
                 continue;
             };
             for fact in self.field_conditions(&condition, *subject) {
-                if super::declared_condition_with_field(
+                if declared_condition_with_field(
                     &scope,
                     own,
-                    &arguments,
+                    (&arguments, &[]),
                     &fact.term,
                     Some((&fact.name, ty)),
                 ) == Some(false)
@@ -1525,4 +1525,69 @@ pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option
         return None;
     }
     Categories::of(program, ty).map(|category| category == Some(Categories::ABSTRACT_STRUCT))
+}
+
+/// GEN-6: what the operator's condition says of the types and values
+/// bound by the candidate's declared parameters. Callability requirements
+/// and options the declaration leaves open still need call-site facts.
+pub(in crate::values) fn declared_requirement(
+    scope: &Scope,
+    operator: (usize, usize),
+    arguments: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<bool> {
+    let (_, condition) = required(scope.program, operator)?;
+    declared_condition(scope, operator, (arguments, type_packs), &condition)
+}
+
+/// [`declared_requirement`] of `condition` alone, a part of the `requires` of
+/// the declaration `owner`.
+pub(in crate::values) fn declared_condition(
+    scope: &Scope,
+    owner: (usize, usize),
+    given: (&[Argument], &[TypePackArgument]),
+    condition: &SourceUse,
+) -> Option<bool> {
+    declared_condition_with_field(scope, owner, given, condition, None)
+}
+
+/// GEN-10h: a field trial binds the quantified type in the same
+/// declaration scope that dispatch uses for a standalone condition.
+fn declared_condition_with_field(
+    scope: &Scope,
+    owner: (usize, usize),
+    (arguments, type_packs): (&[Argument], &[TypePackArgument]),
+    condition: &SourceUse,
+    field: Option<(&TokenSite, &Type)>,
+) -> Option<bool> {
+    requires_holds(
+        scope.program,
+        owner,
+        arguments,
+        condition,
+        &Told {
+            field,
+            stated: &[],
+            value_types: &[],
+            used_value_type: None,
+            options: &[],
+            constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
+            equal: &|left, right, given| {
+                let scope = Scope {
+                    arguments: given,
+                    ..*scope
+                };
+                crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+            },
+            callable: &|_| None,
+            quantified: &|_, _, _| None,
+            field_category: &|_, _| None,
+            unvalued: &std::cell::Cell::new(None),
+            open_alternatives: true,
+            type_packs,
+            caller_pack: &|_| StatedPack::default(),
+            member_fault: None,
+            nested_member: None,
+        },
+    )
 }

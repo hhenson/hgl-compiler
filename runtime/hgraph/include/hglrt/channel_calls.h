@@ -31,6 +31,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -184,6 +185,7 @@ class End {
     virtual ~End() = default;
 
     [[nodiscard]] Instance& instance() const noexcept { return instance_; }
+    [[nodiscard]] std::source_location bind_site() const { return instance_.bind_site(); }
     void live(bool is_live, datetime now) { instance_.live(is_live, now); }
     void sends_beside(services::detail::Wake node) { instance_.sends_beside(node); }
     [[nodiscard]] bool sends(bool ticked, datetime now) { return instance_.sends(ticked, now); }

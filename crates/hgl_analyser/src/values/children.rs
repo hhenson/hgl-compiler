@@ -1347,6 +1347,7 @@ impl<'a> Typer<'a> {
                     | ConstantValue::Parameter { .. }
                     | ConstantValue::Unary(..)
                     | ConstantValue::Binary(..)
+                    | ConstantValue::Choice(..)
                     | ConstantValue::Field(..)
                     | ConstantValue::Entry(..) => Step::Awaited,
                     value => self.step_named(ty, value)?,
@@ -1552,13 +1553,14 @@ impl<'a> Typer<'a> {
     /// names (TIME-9, END-8): "A child of a collection is an endpoint
     /// whether or not it is valid: `valid`, `modified`, `delta_value`
     /// and `last_modified` take it, and `all_valid` where it is a
-    /// collection". `found` is what [`Typer::child_endpoint`] found.
+    /// collection". `found` is what [`Typer::child_endpoint`] found, and
+    /// `published` its type without a `?` that marks omission (TYPE-14).
     pub(super) fn child_operation(
         &mut self,
         operation: EndpointOperation,
         at: Location,
         given: Written<'_>,
-        found: Option<Expr>,
+        (found, published): (Option<Expr>, Option<Type>),
         reported: usize,
     ) -> (ExprKind, Type) {
         let ty = match operation {
@@ -1633,10 +1635,10 @@ impl<'a> Typer<'a> {
                 self.admit_deferred_path(input, entry.as_ref(), path, named, DeferredRead::Delta);
             }
         }
-        let ty = match operation {
-            EndpointOperation::DeltaValue if child.ty != Type::Unknown => self
-                .endpoint_delta_type(&child.ty, at)
-                .unwrap_or(Type::Unknown),
+        let ty = match (operation, published) {
+            (EndpointOperation::DeltaValue, Some(of)) if of != Type::Unknown => {
+                self.endpoint_delta_type(&of, at).unwrap_or(Type::Unknown)
+            }
             _ => ty,
         };
         (
@@ -2612,7 +2614,8 @@ impl<'a> Typer<'a> {
                         | ConstantValue::Field(..)
                         | ConstantValue::Entry(..)
                         | ConstantValue::Unary(..)
-                        | ConstantValue::Binary(..),
+                        | ConstantValue::Binary(..)
+                        | ConstantValue::Choice(..),
                     )
                     | Err(_) => deferred(),
                     Ok(_) => Vec::new(),

@@ -367,7 +367,7 @@ fn a_decided_parameter_takes_no_other_list_size() {
             "const fn same(u: list<i64>, s: list<i64, 1>) -> i64 => one(u, u) + one(s, s) + one(u, [1])\n",
         ),
         &[
-            "m.hgl:3:63 type/type.mismatch GEN-2b",
+            "m.hgl:3:63 type/type.mismatch EXPR-5",
             "m.hgl:4:65 type/type.mismatch TYPE-10",
         ],
     );

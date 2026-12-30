@@ -1115,11 +1115,12 @@ fn public_and_candidate_equalities_share_only_resolved_arguments() {
              const fn t() -> list<tuple<str, str>> {{\n    let made = o(1)\n    return made\n}}\n"
         ));
     }
-    // GEN-2: an open public size leaves its type partial too.
+    // GEN-2: an open public size leaves its type partial too. The candidate
+    // says that X is such a list, as its result must (GEN-6d).
     for order in ["list<T, 2>, list<i64, N>", "list<i64, N>, list<T, 2>"] {
         admitted(&format!(
             "operator o<T, const N: i64>(x: i64) -> list<tuple<{order}>> requires T == i64\n\
-             impl const fn o<X>(x: i64) -> list<tuple<X, X>> => []\n\
+             impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n\
              const fn t() -> list<tuple<list<i64, 2>, list<i64, 2>>> {{\n    let made = o(1)\n    return made\n}}\n"
         ));
     }
@@ -1197,7 +1198,7 @@ fn an_expression_of_an_open_public_size_decides_no_type() {
     ] {
         let operator = format!(
             "operator o<T, const N: i64>(x: i64) -> list<tuple<{order}>> requires T == i64\n\
-             impl const fn o<X>(x: i64) -> list<tuple<X, X>> => []\n"
+             impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n"
         );
         for (size, codes) in [(2, 0), (3, 1)] {
             let checked = module(&format!(
@@ -1209,7 +1210,7 @@ fn an_expression_of_an_open_public_size_decides_no_type() {
     }
     refused(
         "operator o<T, const N: i64>(x: i64) -> list<tuple<list<i64, N + 1>, T>> requires T == i64\n\
-         impl const fn o<X, Y>(x: i64) -> list<tuple<Y, X>> => []\n\
+         impl const fn o<X, Y, U>(x: i64) -> list<tuple<Y, X>> requires Y == list<U, 2> => []\n\
          const fn t() -> i64 {\n    let made = o(1)\n    return 1\n}\n",
         NO_CANDIDATE,
     );
@@ -1227,6 +1228,12 @@ fn public_tuple_capture_respects_candidate_cardinality() {
     };
     admitted(&source(2));
     refused(&source(3), NO_CANDIDATE);
+    // GEN-6b: no pack makes the result's tuple a list.
+    refused(
+        "operator o<T>(x: i64) -> list<T> requires T == list<str>\n\
+         impl const fn o<...Ts>(x: i64) -> list<tuple<...Ts>> => []\n",
+        "operator/impl.requires",
+    );
 }
 
 /// GEN-2d, GEN-31: the equality can capture the pack only once N defaults.
@@ -1239,6 +1246,33 @@ fn a_candidate_keeps_the_pack_bound_after_defaults() {
         "const fn t() -> list<tuple<list<i64, 2>, str>> {\n",
         "    let made = o(1)\n    return made\n}\n",
     ));
+}
+
+/// GEN-6b, GEN-7g, GEN-16c, TYPE-9, TYPE-16: neither widening an entire
+/// container nor normalizing a nested wrapper determines its type parameter.
+#[test]
+fn no_arrow_defers_a_widened_or_normalized_input() {
+    let checked = module(
+        "struct Quote { price: i64 }
+struct Box<X> { value: X }
+operator label_of<V>(items: list<V>) -> tuple<V, i64>
+impl const fn label_of(items: any) -> tuple<any, i64> => (items, 0)
+const fn label<T>(v: list<T>) -> tuple<any, i64>
+    requires label_of(list<T>) => label_of(v)
+operator unpack<V>(b: Box<delta<V>>) -> V
+impl const fn unpack(b: Box<delta<set<i64>>>) -> delta<set<i64>> => b.value
+const fn change<T>(b: Box<delta<T>>) -> delta<set<i64>>
+    requires unpack(Box<delta<T>>) => unpack(b)
+operator changes<V>(b: Box<delta<V>>) -> list<V>
+impl const fn changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator checked_changes<V>(b: Box<delta<V>>) -> result<list<V>, error>
+impl const fn checked_changes(b: Box<delta<set<i64>>>) -> list<delta<set<i64>>> => [b.value]
+operator unwrap_item<V>(xs: list<atomic<V>>) -> V
+impl fn unwrap_item(xs: list<atomic<Quote>>) -> Quote => Quote(price: 1)
+fn item<T>(xs: list<atomic<T>>) -> Quote
+    requires unwrap_item(list<atomic<T>>) => unwrap_item(xs)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 /// GEN-3 and GEN-8: an undecidable reflected requirement must not hide
