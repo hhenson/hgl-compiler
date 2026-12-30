@@ -1093,7 +1093,7 @@ impl<'a> Typer<'a> {
     /// TST-5: a signal "takes a trace of ticks, written out where it is
     /// given", so a trace that is bound is none. A `null` is no trace for
     /// any parameter (TYPE-14); one that leaves its input out has not come
-    /// this far (UNIT-8, [`null_is_omission`](super::slots::null_is_omission)).
+    /// this far (UNIT-8, [`null_is_omission`](super::held::null_is_omission)).
     pub(super) fn written_trace(&mut self, node: &SourceUse, slot: &Slot) -> Expr {
         let ticks = takes_ticks(&slot.ty);
         if written_null(node) {
@@ -1248,7 +1248,7 @@ impl<'a> Typer<'a> {
     /// The caller decides whether the parameter accepts any size (GEN-2b).
     /// Keep the original connection for FN-12 admission.
     pub(super) fn fixed_list_input(&self, expected: &Type, listed: bool, value: &Expr) -> bool {
-        fixed_list_for_parameter(expected, &value.ty)
+        fixed_list_for_parameter(expected, self.omission_removed(&value.ty))
             || listed && self.lifted_fixed_list(expected, value)
     }
 

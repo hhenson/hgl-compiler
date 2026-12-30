@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
-    DeclarationKind, Detail, InterfaceKind, Parameter, REQUEST_TIMEOUT, Type, interface_signature,
+    DeclarationKind, Detail, InterfaceKind, Parameter, Program, REQUEST_TIMEOUT, Type,
+    interface_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
 
@@ -269,7 +270,9 @@ impl Builder<'_, '_> {
             let given = held.given.iter().position(|&p| p == position);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
-            let mut from = if !parameter.constant && fixed_for_unsized(&parameter.ty, &value.ty) {
+            let mut from = if !parameter.constant
+                && fixed_for_unsized(self.site.program, &parameter.ty, &value.ty)
+            {
                 Err(Unwritten::new(value.at, &reasons::WIRE_FIXED_LIST))
             } else if let Some(index) = given {
                 let mut of = Operand::Input { index };
@@ -302,7 +305,7 @@ impl Builder<'_, '_> {
                 Ok(of)
             } else if parameter.constant {
                 Ok(self.ordinary(value))
-            } else if leaves_out(&parameter.ty, value) {
+            } else if leaves_out(program, &parameter.ty, value) {
                 let ty = parameter.ty.clone();
                 Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
             } else if reading.is_some() {
@@ -352,7 +355,7 @@ impl Builder<'_, '_> {
             }
             // TYPE-10: fixed entries taken as an unsized list, including held captures.
             if parameter.constant
-                && fixed_for_unsized(&parameter.ty, &value.ty)
+                && fixed_for_unsized(self.site.program, &parameter.ty, &value.ty)
                 && let Type::List { element, .. } = &value.ty
             {
                 input.entries = Some((
@@ -509,8 +512,8 @@ impl Builder<'_, '_> {
 /// True where `value`, written for a temporal parameter of `ty`, is the
 /// argument left out (UNIT-8): a `null` where the type is a `V?` of a V that
 /// is no ordinary value, whose `?` says only that (TYPE-14).
-fn leaves_out(ty: &Type, value: &Expr) -> bool {
-    !std::ptr::eq(ty, ty.omission_removed()) && matches!(value.kind, ExprKind::Literal(Value::Null))
+fn leaves_out(program: &Program, ty: &Type, value: &Expr) -> bool {
+    omission_removed(program, ty) != ty && matches!(value.kind, ExprKind::Literal(Value::Null))
 }
 
 impl Input {
@@ -534,9 +537,9 @@ impl Input {
 }
 
 /// TYPE-10: whether a list of a fixed size is given to an unsized parameter.
-fn fixed_for_unsized(parameter: &Type, given: &Type) -> bool {
+fn fixed_for_unsized(program: &Program, parameter: &Type, given: &Type) -> bool {
     matches!(
-        (unwidened(parameter), given.omission_removed()),
+        (unwidened(parameter), omission_removed(program, given)),
         (
             Type::List { size: None, .. },
             Type::List { size: Some(_), .. }

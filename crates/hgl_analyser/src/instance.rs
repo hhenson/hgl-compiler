@@ -664,6 +664,8 @@ impl Program {
             }
             if node {
                 place_hook_read(self, locals, expression);
+            } else {
+                place_connection_read(self, expression);
             }
         });
     }
@@ -728,11 +730,7 @@ impl Program {
         functions: &[(usize, Callee)],
     ) {
         expression.ty = instance.project(&expression.ty);
-        // TYPE-14: a `T` marked widened to a `T?` is no `T` where this
-        // instance makes `T` a nullable itself.
-        if matches!(expression.ty, Type::Nullable(_)) {
-            expression.widened = false;
-        }
+        settle_widened(self, expression);
         // TYPE-18: a generic query holds the instance's operand type,
         // even though the literal's own type is always `Type`.
         if let ExprKind::Literal(Value::Type(ty)) = &mut expression.kind {
@@ -1334,6 +1332,43 @@ impl Program {
     }
 }
 
+/// TYPE-12, TYPE-14: true where the `?` of a `ty?` can only mark omission,
+/// as `ty` is no ordinary value type.
+pub(crate) fn never_nullable(program: &Program, ty: &Type) -> bool {
+    let optional = Type::Nullable(Box::new(ty.clone()));
+    *crate::values::omission_removed(program, &optional) != optional
+}
+
+/// TYPE-14: a `T` marked widened to a `T?` is no `T` where the instance makes
+/// `T` a nullable itself. Nor is one where it makes that `?` a mark of
+/// omission, which is no part of what the place takes.
+fn settle_widened(program: &Program, expression: &mut Expr) {
+    let ty = &expression.ty;
+    if expression.widened && (matches!(ty, Type::Nullable(_)) || never_nullable(program, ty)) {
+        expression.widened = false;
+    }
+}
+
+/// TYPE-14, ERR-12: a generic graph reads a `list<T>?` given where a `list<T>`
+/// is taken. Where the instance makes that `?` a mark of omission the
+/// connection publishes no null, and is given on as it is. A type whose `?`
+/// marks omission is that of a connection alone (TYPE-12).
+fn place_connection_read(program: &Program, expression: &mut Expr) {
+    while let ExprKind::NullRead { value, .. } = &mut expression.kind
+        && crate::values::omission_removed(program, &value.ty) != &value.ty
+    {
+        // The read's operand takes the read's place, and a unit its own.
+        let read = std::mem::replace(&mut value.kind, ExprKind::Unread);
+        *expression = Expr {
+            kind: read,
+            ty: value.ty.clone(),
+            at: value.at,
+            category: value.category,
+            widened: value.widened,
+        };
+    }
+}
+
 /// TYPE-14: only the instance may know that an input's `?` marks omission.
 /// The walk visits a use before its operands, so adjust the enclosing read
 /// while its operand still has the generic body's projected type.
@@ -1343,7 +1378,7 @@ fn place_hook_read(program: &Program, locals: &[Local], expression: &mut Expr) {
     let omitted = |value: &Expr| {
         let local = value.local_read()?;
         let declared = &locals[local].ty;
-        let published = declared.omission_removed();
+        let published = crate::values::omission_removed(program, declared);
         (published != declared && (value.ty == *declared || value.ty == *published))
             .then_some((local, published))
     };

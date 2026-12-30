@@ -17,10 +17,10 @@ use crate::types::{
 };
 use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::{NullReturns, display_sized_type, not_null, placed, whole};
-use crate::values::held::{publications, takes_ticks, trace_input_type};
+use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
 use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
-use crate::values::slots::{Assigned, Slot, Takes, marks_omission, takes_any_size};
+use crate::values::slots::{Assigned, Slot, Takes, takes_any_size};
 use crate::values::unification::{has_tuple_equation, tuple_pack_bindings};
 use crate::values::{SourceUse, Typer};
 use crate::{codes, error};
@@ -431,6 +431,7 @@ impl<'a> Typer<'a> {
         let Assigned {
             pack, value: node, ..
         } = &placing.assigned[position];
+        let program = self.env.program;
         let mut resolved_type = |ty| {
             let ty = placing
                 .pack_types
@@ -469,13 +470,10 @@ impl<'a> Typer<'a> {
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).
-        if may_omit
-            && whole(&ty)
-            && (marks_omission(&ty) || ty.trace_payload().as_ref().is_some_and(marks_omission))
-        {
+        if may_omit && whole(&ty) && input_marks_omission(program, &ty) {
             return None;
         }
-        let ty = if form_trace { trace_input_type(ty) } else { ty };
+        let ty = settled_input_type(program, ty, form_trace);
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body

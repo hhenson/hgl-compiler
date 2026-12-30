@@ -1903,7 +1903,7 @@ impl<'a> Typer<'a> {
             && self.may_reread()
         {
             let typed = Slot {
-                ty: trace_input_type(ty.clone()),
+                ty: trace_input_type(self.env.program, ty.clone()),
                 ..*slot
             };
             self.take_back(mark, false);
