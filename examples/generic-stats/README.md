@@ -46,6 +46,7 @@ function compares two values of any struct field by field.
   default multiplies each reading by `1.0` ([GEN-6g][generics], [FN-6][functions]).
 - A generic struct, `Summary<T>` ([TYPE-3][types], [GEN-1][generics],
   [GEN-2][generics]).
+- A generic record of a change, `Revision<T>` ([TYPE-16a][types]).
 - A generic node, `summary<T>`, taking and returning an `atomic<...>`
   connection ([TYPE-9][types]), keeping nullable `state`
   ([FN-2][functions], [TYPE-14][types], [ERR-12][errors],
@@ -915,6 +916,21 @@ test audit_headings_follow_the_update_key {
 }
 ```
 
+A count publishes its new value. A set of symbols publishes additions
+and removals. The same field holds either change ([TYPE-16a][types]).
+
+```hgl
+struct Revision<T> { change: delta<T> }
+
+test records_a_count_and_a_change_of_symbols {
+    let count = Revision<i64>(change: 3)
+    let symbols = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"], removed: ["BP.L"]))
+    assert count.change == 3
+    assert symbols.change.added == {"VOD.L",}
+    assert symbols.change.removed == {"BP.L",}
+}
+```
+
 ### Checking a native signature
 
 This two-file fixture checks a native signature. The declaration in
@@ -971,8 +987,9 @@ passed   executable  examples.generic_stats::audits_only_the_chosen_amount_field
 passed   executable  examples.generic_stats::an_audit_row_passes_a_check_of_its_cells
 passed   executable  examples.generic_stats::reads_a_fill_side_member
 passed   executable  examples.generic_stats::audit_headings_follow_the_update_key
+passed   executable  examples.generic_stats::records_a_count_and_a_change_of_symbols
 rejection cases: 1 passed, 0 failed
-executable cases: 28 passed, 0 failed, 0 not run
+executable cases: 29 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

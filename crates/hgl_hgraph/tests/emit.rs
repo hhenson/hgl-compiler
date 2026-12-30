@@ -4087,10 +4087,10 @@ test returning_arg { assert eval choose<3>([true, false], [10, 20], [99, 99]) ==
     assert_eq!(emitted.blocked("returning_arg"), None);
 }
 
-/// EXPR-6 and ERR-12: a composed Boolean cannot guard the read of a
-/// nullable connection wired as an independent dependency.
+/// EXPR-6 and ERR-12: temporal Boolean guards wire the nullable read
+/// inside a selected branch.
 #[test]
-fn a_composed_nullable_guard_declines_the_independent_read() {
+fn a_composed_nullable_guard_wires_the_read_in_a_branch() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -4129,26 +4129,14 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
         )],
         &hgl_hgraph::runtime::provides,
     );
-    for (test, operator) in [
-        ("generic_and", "&&"),
-        ("generic_or", "||"),
-        ("and_chain", "&&"),
-        ("or_chain", "||"),
-        ("pack_chain", "&&"),
-        ("grouped_and", "&&"),
-        ("grouped_or", "||"),
-    ] {
-        let blocked = emitted
-            .blocked(test)
-            .expect("nullable graph guard is declined");
-        assert!(
-            blocked.ends_with(&format!(
-                "the hgraph target does not write a nullable payload read guarded by a composed `{operator}` yet"
-            )),
-            "{blocked}"
-        );
-    }
     for test in [
+        "generic_and",
+        "generic_or",
+        "and_chain",
+        "or_chain",
+        "pack_chain",
+        "grouped_and",
+        "grouped_or",
         "unrelated",
         "grouped_unrelated",
         "mixed_connectives",
