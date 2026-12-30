@@ -142,10 +142,10 @@ The generated program still has to match hgraph.
 | 8c | M | Typed values read in place over the one layout | A delta of `dict<str, f64>` read where it lies; another definition refused | copies a key only where the result lacks it | 8b, 3a |
 | 9 | M each | Status page, event ring, `hgl ps`, trace and profile readers | none | observation off costs nothing in generated code | R4 |
 
-R2's scalar graph and node wiring is complete through R2.7. In the scalar
-golden from #3071, the value functions `step` and `mixed` and the piece that lifts `step`
-are still written by hand (2b), as are the stateful `check` node (2b)
-and the `ticks` source (3d). R2.5 tracks operations and their failure
+R2's scalar graph and node wiring is complete through R2.7. The first part
+of 2b writes the value functions `step` and `mixed` and the piece that lifts
+`step` in the scalar example from #3071. The stateful `check` node (2b)
+and the `ticks` source (3d) still need hand-written Rust. R2.5 tracks operations and their failure
 locations inside handlers.
 
 ## 6. Side by side

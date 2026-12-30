@@ -101,9 +101,7 @@ SDOC-3
 SDOC-4
 SDOC-8
 # rules/core.md
-NUM-4
 NUM-6
-NUM-11
 NUM-12
 OPS-1
 OPS-2

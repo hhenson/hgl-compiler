@@ -98,9 +98,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- The duration ratio implements `.ieee`, `.nan`, `.error` and `.fail`. The
-  shared cases check signed infinities, NaNs, returned errors and escaping
-  failures. Temporal and result emission still wait.
+- Ordinary and lifted numeric division use the selected `.ieee`, `.nan` or
+  `.fail` policy. A zero divisor under `.fail` raises at the operator.
+  Emitting the tagged result of `.error` remains open.
 
 ## NUM-4
 
@@ -113,11 +113,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Written nodes and lifted calls compare two `i64` values or two `f64` values
-  with the default zero tolerances. The target checks the options before
-  selecting or sharing a body and names a nonzero option when declining it.
-  Mixed numeric equality, configured
-  tolerances and `numeric.invalid_tolerance` emission remain open (#3274).
+- Scalar equality compares mixed numeric inputs exactly and applies configured
+  absolute and relative tolerances. Invalid tolerances raise at the operation.
+  Computed graph settings remain limited to supported operands.
 
 ## NUM-5
 
@@ -146,7 +144,7 @@ hgraph: done
 hgl-rust: partial
 
 - Implements the four numeric outcomes, including exact mixed comparison and
-  unordered. The transpiler still needs enum values and generic dispatch.
+  unordered. Scalar comparisons can publish a `CmpResult` or pass it to another function. Composite comparisons remain open.
 
 ## NUM-7
 
@@ -217,10 +215,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- Written nodes and lifted scalar equality calls accept omitted tolerances and
-  numeric zero literals, including signed floating zero and fitted integer zero.
-  The target names a nondefault option before body selection or sharing.
-- Left: runtime tolerances, mixed numeric equality and configured inequality.
+- Scalar equality uses the exact comparison for omitted or zero tolerances.
+  Configured comparisons check both settings and include them in call sharing.
+  Some computed settings in graphs still lack lowered operands.
 
 ## NUM-12
 
@@ -238,7 +235,7 @@ hgl-rust: partial
 
 - The duration ratio has bodies for all four policies. Division by a number,
   floor division and modulo of two durations have `.fail` and `.error` bodies.
-  The emitter still needs temporal and result types.
+  The emitter supports the plain numeric and duration results. Tagged results remain open.
 
 ## NUM-13
 
@@ -327,8 +324,9 @@ hgl-rust: partial
 - Temporal cases test order and equality for `date`, `time`, `datetime`,
   `civil_datetime` and `duration`. Civil chronology follows the proposed
   sentence of OPS-2.
-- Left: emission of text, byte, enum and temporal types, dispatch of the shared
-  generic `compare_` candidate, and zoned equality (V3b).
+- The shared generic `compare_` candidate uses concrete scalar types, including
+  text and unzoned temporal values. Byte connections, general enum connections
+  and zoned equality remain open.
 
 ## OPS-3
 
@@ -340,8 +338,8 @@ hgl-rust: partial
 
 - The shared numeric and Boolean cases verify the four outcome values and their
   numbers. The text, byte and temporal cases check the three ordered outcomes
-  through the same Rust type. The emitter still needs the HGL enum representation
-  and generic dispatch.
+  through the same Rust type. Scalar `<=>` uses the concrete argument types
+  and records qualified outcome names. Composite emission remains open.
 
 ## OPS-4
 
@@ -376,9 +374,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Writes lifted `and_`, `or_` and `not_`. The value rules also test `all_`
-  and `any_`; their lifted argument packs and short-circuiting in value code
-  still wait.
+- Value code short-circuits Boolean symbols. Lifted `and_`, `or_`, `not_`,
+  `all_` and `any_` wait for all required connections. Expanded calls support
+  up to twelve connected operands.
 
 ## OPS-6
 
@@ -497,8 +495,7 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  Scalar Boolean equality specializes core’s ordered equality default. Other
-  HGL comparison defaults and generic `compare_` dispatch remain open.
+  Scalar comparisons use core’s ordered defaults and the concrete comparison operation. Composite emission remains open.
 
 ## OPS-13
 
@@ -518,7 +515,7 @@ hgl-rust: partial
 
 - Both duration modulo bodies use the exact floor remainder. The least
   duration modulo `-1us` is `0us`. Shared cases distinguish a returned
-  zero-divisor error from a raised one. Temporal and result emission still wait.
+  zero-divisor error from a raised one. Tagged result emission remains open.
 
 ## OPS-14
 

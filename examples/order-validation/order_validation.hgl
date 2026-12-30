@@ -94,7 +94,10 @@ export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
-export fn fills_batch(count: i64?) -> bool => count != null && count >= 3
+export fn fills_batch(count: i64?) -> bool => count != null && ({
+    let lot_count = count
+    lot_count >= 3
+})
 
 /** The code of an error, or `"uncoded"` where none was set. */
 const fn code_of(refusal: error) -> str {

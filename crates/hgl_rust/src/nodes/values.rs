@@ -1,15 +1,15 @@
-//! Rust for lowered statements and scalar values inside a written node.
+//! Rust for lowered value functions, ordinary assertions and node hooks.
 //! Each translated expression evaluates its operands where the IR puts them,
 //! including reads inside short-circuiting conditions and branch blocks.
 
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
-use hgl_analyser::{Detail, Type};
+use hgl_analyser::{Detail, NamedKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Block, Call, Change, Constant, Flow, Hold, Pass, Source, StatementKind, Taken, Target, Tested,
-    Value, ValueKind,
+    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, Source,
+    StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
@@ -18,25 +18,45 @@ use crate::program::place;
 
 use super::{Writer, indent, scalar_type};
 
-/// The representations of ordinary hook values. Temporal inputs and the
-/// result have only the scalar representation in this slice.
+/// Ordinary values. Iteration over a collection takes its entries in order.
+/// Graph ports have a separate, smaller set of types.
 #[derive(Clone, Copy)]
-enum Repr {
+pub(super) enum Repr {
     Scalar(&'static str),
     Optional(&'static str),
+    Elements(&'static str),
+    Entries(&'static str, &'static str),
 }
 
+const BYTES: &str = "::std::vec::Vec<u8>";
+
 impl Repr {
-    fn of(ty: &Type) -> Option<Self> {
+    pub(super) fn of(ty: &Type) -> Option<Self> {
         match ty {
+            Type::Named {
+                kind: NamedKind::Enum,
+                ..
+            } => Some(Self::Scalar(scalar_type(ty).unwrap_or("usize"))),
+            Type::List { element, .. } | Type::Set(element) => {
+                scalar_type(element).map(Self::Elements)
+            }
+            Type::Dict { key, value } => {
+                Some(Self::Entries(scalar_type(key)?, scalar_type(value)?))
+            }
+            Type::Scalar(Scalar::Bytes) => Some(Self::Scalar(BYTES)),
+            Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Bytes) => {
+                Some(Self::Optional(BYTES))
+            }
             Type::Nullable(inner) => scalar_type(inner).map(Self::Optional),
             _ => scalar_type(ty).map(Self::Scalar),
         }
     }
 
-    fn text(self) -> String {
+    pub(super) fn text(self) -> String {
         match self {
             Self::Scalar(ty) => ty.into(),
+            Self::Elements(ty) => format!("::std::vec::Vec<{ty}>"),
+            Self::Entries(key, value) => format!("::std::vec::Vec<({key}, {value})>"),
             Self::Optional(ty) => format!("::std::option::Option<{ty}>"),
         }
     }
@@ -50,8 +70,8 @@ impl Writer<'_> {
         for statement in &block.statements {
             match &statement.kind {
                 StatementKind::Let { local, value, .. } => {
-                    // EXPR-3, FN-13. Supported ordinary values are Copy.
-                    let ty = &self.node.locals[*local].ty;
+                    // EXPR-3, FN-13. Bind an owned snapshot.
+                    let ty = &self.bindings[*local].ty;
                     if let Some(repr) = Repr::of(ty) {
                         let from = self.fitted(value, Some(repr), depth);
                         let name = &self.locals[*local];
@@ -88,18 +108,148 @@ impl Writer<'_> {
                     // FN-7. A bare return and a publishing return both leave.
                     let _ = writeln!(text, "{tab}return Ok(());");
                 }
-                // FN-7. Only a value function gives a value.
-                StatementKind::Give(_) => {
-                    self.decline(statement.at, "a value function's `return` in a node");
+                StatementKind::Give(value) => {
+                    let result = self.result.and_then(Repr::of);
+                    let value = value
+                        .as_ref()
+                        .map_or_else(|| "()".into(), |v| self.fitted(v, result, depth));
+                    let _ = writeln!(text, "{tab}return Ok({value});");
                 }
-                StatementKind::Var { .. }
-                | StatementKind::Set { .. }
-                | StatementKind::Do { .. }
-                | StatementKind::Append { .. }
-                | StatementKind::For { .. }
-                | StatementKind::While { .. }
-                | StatementKind::Switch { .. } => {
-                    self.decline(statement.at, "a value function statement in a node")
+                StatementKind::Var { local, value } => {
+                    let Some(repr) = Repr::of(&self.bindings[*local].ty) else {
+                        self.decline(statement.at, "a non-scalar variable");
+                        continue;
+                    };
+                    let init = match value {
+                        Some(v) => format!(" = {}", self.fitted(v, Some(repr), depth)),
+                        None if matches!(repr, Repr::Optional(_)) => " = None".to_owned(),
+                        None => String::new(),
+                    };
+                    let _ = writeln!(
+                        text,
+                        "{tab}let mut {}: {}{init};",
+                        self.locals[*local],
+                        repr.text()
+                    );
+                }
+                StatementKind::Set { local, value }
+                | StatementKind::Do {
+                    value,
+                    effect: Effect::Store(local),
+                } => {
+                    let repr = Repr::of(&self.bindings[*local].ty);
+                    let from = self.fitted(value, repr, depth);
+                    let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                }
+                StatementKind::Do { value, .. } => {
+                    let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
+                }
+                StatementKind::Append {
+                    local,
+                    kind: Append::Text,
+                    parts,
+                } => {
+                    let _ = writeln!(
+                        text,
+                        "{tab}{{ let mut temp0 = ::std::string::String::new();"
+                    );
+                    for part in parts {
+                        let _ =
+                            writeln!(text, "{tab}temp0.push_str(&({}));", self.value(part, depth));
+                    }
+                    let name = &self.locals[*local];
+                    let _ = writeln!(
+                        text,
+                        "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &temp0].concat()); }}"
+                    );
+                }
+                StatementKind::Append {
+                    local,
+                    kind: Append::Bytes(nullable),
+                    parts,
+                } => {
+                    // EXPR-18. The receiver check follows evaluation of the operand.
+                    let more = self.value(&parts[0], depth);
+                    let mut destination = self.locals[*local].clone();
+                    if let Some(site) = nullable {
+                        destination =
+                            self.take(format!("{destination}.as_mut()"), "value.null", *site);
+                    }
+                    let _ = writeln!(
+                        text,
+                        "{tab}{{ let temp0 = {more}; {destination}.extend(temp0); }}"
+                    );
+                }
+                StatementKind::While { cond, body, .. } => {
+                    let cond = self.value(cond, depth);
+                    let pass = self.block(body, depth + 1);
+                    let _ = writeln!(text, "{tab}while ({cond}) {{\n{pass}{tab}}}");
+                }
+                StatementKind::For {
+                    binds,
+                    over: Over::Range { from, to },
+                    body,
+                } if binds.len() == 1 => {
+                    let lo = self.value(from, depth);
+                    let hi = self.value(to, depth);
+                    let pass = self.block(body, depth + 1);
+                    let _ = writeln!(
+                        text,
+                        "{tab}for {} in ({lo})..({hi}) {{\n{pass}{tab}}}",
+                        self.locals[binds[0].0]
+                    );
+                }
+                StatementKind::For {
+                    binds,
+                    over: Over::Values { value, .. },
+                    body,
+                } => {
+                    // CTRL-17. Read one snapshot even if the body changes the source.
+                    let sequence = self.value(value, depth);
+                    let pattern = match (Repr::of(&value.ty), binds.as_slice()) {
+                        (Some(Repr::Elements(_)), [(local, _)]) => self.locals[*local].clone(),
+                        (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
+                            format!("({}, {})", self.locals[*key], self.locals[*value])
+                        }
+                        _ => {
+                            self.decline(statement.at, "an unsupported collection loop binding");
+                            continue;
+                        }
+                    };
+                    let pass = self.block(body, depth + 1);
+                    let _ = writeln!(text, "{tab}for {pattern} in ({sequence}) {{\n{pass}{tab}}}");
+                }
+                StatementKind::For { .. } => {
+                    self.decline(statement.at, "a range without one binding")
+                }
+                StatementKind::Switch {
+                    reserve,
+                    on,
+                    cases,
+                    otherwise,
+                } => {
+                    text.push_str(&self.block(reserve, depth));
+                    let selector = self.value(on, depth);
+                    let _ = writeln!(text, "{tab}match {selector} {{");
+                    for (label, arm) in cases {
+                        let label = self.value(label, depth);
+                        let arm = self.block(arm, depth + 2);
+                        let _ = writeln!(
+                            text,
+                            "{tab}    temp0 if temp0 == {label} => {{\n{arm}{tab}    }}"
+                        );
+                    }
+                    let other = match otherwise {
+                        Otherwise::Default(arm) => self.block(arm, depth + 2),
+                        Otherwise::Covered => "unreachable!()".into(),
+                        Otherwise::Unmatched => {
+                            let at = place(self.lowered, self.module, statement.at);
+                            format!(
+                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}));"
+                            )
+                        }
+                    };
+                    let _ = writeln!(text, "{tab}    _ => {{ {other} }}\n{tab}}}");
                 }
                 StatementKind::Typed(_) => self.decline(statement.at, "a `Typed` statement"),
             }
@@ -131,7 +281,26 @@ impl Writer<'_> {
                     written
                 }
             }
-            K::Literal(_) => self.missing(at, "a named constant or enum member"),
+            K::Literal(Constant::Member(module, declaration, index))
+                if Some(*module) == self.lowered.program.core()
+                    && self.lowered.program.modules[*module].declarations[*declaration].name
+                        == "CmpResult" =>
+            {
+                crate::graphs::comparison_member(*index)
+            }
+            K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
+            K::Literal(Constant::Named(module, declaration)) => {
+                let Some(literal) = Constant::literal(self.lowered.program, *module, *declaration)
+                else {
+                    return self.missing(at, "a computed named constant");
+                };
+                let written = self.literal(literal, repr, at);
+                if matches!(repr, Some(Repr::Optional(_))) && !matches!(literal, Literal::Null) {
+                    format!("Some({written})")
+                } else {
+                    written
+                }
+            }
             K::Read(local) => self.read(*local, at),
             K::Proved(local) => {
                 // ERR-12. Lowering records which read uses the refined binding.
@@ -205,7 +374,7 @@ impl Writer<'_> {
     /// NATIVE-7, ERR-17.3. Choose the same operation body as a lifted call
     /// and attach an escaping failure to this operation's source location.
     fn call(&mut self, call: &Call, value: &Value, depth: usize) -> String {
-        let at = value.at;
+        let at = call.site;
         let program = self.lowered.program;
         let (module, declaration) = match &call.target {
             Ok(Target::Anonymous(_)) => return self.missing(at, "a `Target::Anonymous` call"),
@@ -230,22 +399,10 @@ impl Writer<'_> {
         if let Some((_, _, stop)) = &call.stop {
             return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
         }
-        // NUM-11. Check equality options before selecting the exact body.
-        if name == "eq_" {
-            for argument in &call.arguments {
-                let Some(parameter) = signature.parameters.get(argument.parameter) else {
-                    continue;
-                };
-                if parameter.configuration
-                    && natives::is_tolerance(&parameter.name)
-                    && !natives::zero_tolerance(argument.literal)
-                {
-                    return self.missing(
-                        at,
-                        format_args!("the operation `eq_` with a nondefault `{}`", parameter.name),
-                    );
-                }
-            }
+        if matches!(call.target, Ok(Target::Function(..)))
+            && !natives::boolean_equality(program, module, declaration, &call.generics)
+        {
+            return self.invoke(call, (module, declaration), depth);
         }
         let native = match call.target {
             Ok(Target::Operation(id)) => match natives::resolve(id, signature, &call.generics) {
@@ -256,20 +413,9 @@ impl Writer<'_> {
                     return self.missing(at, format_args!("the operation `{name}`{suffix}"));
                 }
             },
-            _ if natives::boolean_equality(program, module, declaration, &call.generics) => {
-                &natives::BOOL_EQUAL
-            }
-            _ => {
-                if let Some(symbol) = call.symbol {
-                    return self.missing(
-                        at,
-                        format_args!("the `Target::Function` call of `{name}` (`{symbol}`)"),
-                    );
-                }
-                return self.missing(at, format_args!("the `Target::Function` call of `{name}`"));
-            }
+            _ => &natives::BOOL_EQUAL,
         };
-        if scalar_type(&value.ty).is_none() {
+        if !matches!(Repr::of(&value.ty), Some(Repr::Scalar(_))) {
             return self.missing(
                 at,
                 format_args!("the result type `{}` of `{name}`", value.ty),
@@ -278,8 +424,80 @@ impl Writer<'_> {
         self.operation(call, signature, native, at, depth)
     }
 
-    /// EXPR-2, EXPR-13. Lowering chooses when to hold operands. Scalar
-    /// operands are Copy, so both ordered forms use the same Rust binding.
+    /// UNIT-7. A default has its own local IDs and can call other functions.
+    fn argument(
+        &mut self,
+        argument: &hgl_lower::code::Argument,
+        repr: Repr,
+        depth: usize,
+    ) -> String {
+        if let Source::Default(scope) = &argument.source {
+            let locals = scope.locals();
+            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
+            self.piece.expression(nested.finish())
+        } else {
+            self.fitted(&argument.value, Some(repr), depth)
+        }
+    }
+
+    /// EXPR-2. Bind in evaluation order and invoke in parameter order.
+    fn invoke(&mut self, call: &Call, id: (usize, usize), depth: usize) -> String {
+        use hgl_lower::code::Instance;
+        let instance = match call.instance {
+            Instance::Single => None,
+            Instance::Made(position) => self.lowered.instances.at(position),
+            Instance::Missing(_) => {
+                return self.missing(call.site, "a missing value function instance");
+            }
+        };
+        let suffix = instance.map(|i| i.suffix.as_str());
+        let Some(function) = self.lowered.functions.get(id, suffix) else {
+            let name = &self.lowered.program.modules[id.0].declarations[id.1].name;
+            return self.missing(
+                call.site,
+                format_args!("the call of `{name}` without a lowered function"),
+            );
+        };
+        if Some(self.module) == self.lowered.program.core() && id.0 != self.module {
+            return self.missing(
+                call.site,
+                "a core specialization that calls back into the program",
+            );
+        }
+        if function.parameters != call.order.len() {
+            return self.missing(call.site, "an incomplete value call");
+        }
+        let mut before = String::new();
+        for (index, argument) in evaluation(call) {
+            let Some(ty) = function
+                .locals
+                .get(argument.parameter)
+                .and_then(|l| Repr::of(&l.ty))
+            else {
+                return self.missing(call.site, "a non-scalar function argument");
+            };
+            let mut operand = self.argument(argument, ty, depth);
+            if matches!(ty, Repr::Scalar("f64")) && scalar_type(&argument.value.ty) == Some("i64") {
+                operand = format!("({operand} as f64)");
+            }
+            let _ = write!(before, "let temp{}: {} = {operand}; ", index + 3, ty.text());
+        }
+        let args = call
+            .order
+            .iter()
+            .map(|index| format!("temp{}", index + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let path = self.names.path(self.module, id, instance);
+        self.piece
+            .reach
+            .uses
+            .insert((id.0, id.1, function.of.instance.clone()));
+        format!("{{ {before}{path}({args})? }}")
+    }
+
+    /// EXPR-2, EXPR-13. Lowering chooses when to hold operands.
     fn operation(
         &mut self,
         call: &Call,
@@ -288,14 +506,33 @@ impl Writer<'_> {
         at: Location,
         depth: usize,
     ) -> String {
-        let hold = call.hold(false) != Hold::No;
+        if matches!(native.name, "all_" | "any_") {
+            self.piece.rules = true;
+            let args = evaluation(call)
+                .map(|(_, arg)| self.argument(arg, Repr::Scalar("bool"), depth))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("{{ let values = &[{args}]; {} }}", native.rust);
+        }
+        let hold = call.hold(false) != Hold::No || call.arguments.iter().any(|a| a.last);
+        let tolerance = native.name == "eq_"
+            && call.arguments.iter().any(|a| {
+                signature
+                    .parameters
+                    .get(a.parameter)
+                    .is_some_and(|p| p.configuration && natives::is_tolerance(&p.name))
+                    && !natives::zero_tolerance(a.literal)
+            });
         let mut before = String::new();
         let mut values = vec![String::new(); call.arguments.len()];
         let mut parameters = vec![String::new(); call.arguments.len()];
-        for (index, argument) in call.arguments.iter().enumerate() {
-            let parameter = &signature.parameters[argument.parameter];
+        for (index, argument) in evaluation(call) {
+            let Some(parameter) = signature.parameters.get(argument.parameter) else {
+                return self.missing(at, "an expanded native argument");
+            };
             let value = &argument.value;
-            if native.name == "eq_"
+            if !tolerance
+                && native.name == "eq_"
                 && parameter.configuration
                 && natives::is_tolerance(&parameter.name)
             {
@@ -308,14 +545,10 @@ impl Writer<'_> {
                     format_args!("the argument type `{ty}` of `{}`", native.name),
                 );
             };
-            // A default belongs to another scope. Only scalar literals can
-            // be emitted here without borrowing that scope's bindings.
-            if matches!(argument.source, Source::Default(_))
-                && !matches!(value.kind, ValueKind::Literal(Constant::Written(_)))
-            {
-                return self.missing(at, format_args!("the default for `{}`", parameter.name));
+            if rust_ty == "usize" {
+                return self.missing(at, "an enum argument without a native representation");
             }
-            let mut operand = self.fitted(value, Some(repr), depth);
+            let mut operand = self.argument(argument, repr, depth);
             if rust_ty == "f64" && scalar_type(&value.ty) == Some("i64") {
                 operand = format!("({operand} as f64)");
             }
@@ -337,15 +570,28 @@ impl Writer<'_> {
         };
         self.piece.rules |= native.uses_rules();
         self.piece.fails |= native.fails;
-        let body = native.rust;
+        let body = if tolerance {
+            self.piece.rules = true;
+            format!("{}(lhs, rhs, abs, rel)", native.tolerance_body())
+        } else {
+            native.rust.to_string()
+        };
         let params = ordered(&parameters);
         let values = ordered(&values);
         // Call arguments evaluate outside the closure, so a return or
         // failure from an operand still exits the surrounding node.
         let mut result = format!("(|{params}| {{ {body} }})({values})");
+        if tolerance {
+            let at = place(self.lowered, self.module, at);
+            result =
+                format!("{result}.map_err(|fault| ::hgl_engine::Fault::new(fault.code(), {at}))?");
+        }
         if native.fails {
-            let at = place(self.lowered, self.node.of.declaration.0, at);
+            let at = place(self.lowered, self.module, at);
             result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))?");
+        }
+        if native.result == "str" {
+            result = format!("::hgl_engine::types::Str::from({result})");
         }
         format!("{{ {before}{result} }}")
     }
@@ -364,18 +610,37 @@ impl Writer<'_> {
                 };
                 format!("None::<{ty}>")
             }
-            _ => self.missing(at, "a literal outside the scalar node types"),
+            _ => crate::graphs::scalar_literal(literal)
+                .unwrap_or_else(|| self.missing(at, "a literal outside the scalar node types")),
         }
     }
 
     /// TIME-1, TIME-7. Read the endpoint at the point the value is needed.
     fn read(&mut self, local: LocalId, at: Location) -> String {
-        match self.node.locals[local].role {
+        match self.bindings[local].role {
             Role::Input | Role::Out => {
                 let view = self.view(local);
-                self.take(format!("{view}.value().copied()"), "value.unset_read", at)
+                let how = if scalar_type(&self.bindings[local].ty) == Some(crate::graphs::STR) {
+                    "cloned"
+                } else {
+                    "copied"
+                };
+                self.take(format!("{view}.value().{how}()"), "value.unset_read", at)
             }
-            Role::Setting | Role::Plain => self.locals[local].clone(),
+            Role::Setting | Role::Plain => {
+                let name = &self.locals[local];
+                match Repr::of(&self.bindings[local].ty) {
+                    Some(
+                        Repr::Elements(_)
+                        | Repr::Entries(..)
+                        | Repr::Scalar(crate::graphs::STR | BYTES)
+                        | Repr::Optional(crate::graphs::STR | BYTES),
+                    ) => {
+                        format!("{name}.clone()")
+                    }
+                    _ => name.clone(),
+                }
+            }
             _ => self.missing(at, "a read of a cell or capability"),
         }
     }
@@ -389,7 +654,10 @@ impl Writer<'_> {
         locals: Option<&[LocalId]>,
         at: Location,
     ) -> String {
-        let all: Vec<_> = self.node.inputs.iter().map(|input| input.local).collect();
+        let Some(node) = self.node else {
+            return self.missing(at, "an endpoint question outside a node");
+        };
+        let all: Vec<_> = node.inputs.iter().map(|input| input.local).collect();
         let selected = locals.unwrap_or(&all);
         match operation {
             EndpointOperation::Valid => format!("({})", self.valid(selected)),
@@ -397,8 +665,7 @@ impl Writer<'_> {
                 format!("!({})", self.modified(&all))
             }
             EndpointOperation::Modified => self.modified(selected),
-            EndpointOperation::IsActive if let [local] = selected => self
-                .node
+            EndpointOperation::IsActive if let [local] = selected => node
                 .inputs
                 .iter()
                 .any(|input| input.local == *local && input.active)
@@ -429,4 +696,12 @@ impl Writer<'_> {
         self.decline(at, what);
         String::new()
     }
+}
+
+/// EXPR-18. Read the compound assignment receiver after the right operand.
+fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Argument)> {
+    let args = call.arguments.iter().enumerate();
+    args.clone()
+        .filter(|(_, a)| !a.last)
+        .chain(args.filter(|(_, a)| a.last))
 }

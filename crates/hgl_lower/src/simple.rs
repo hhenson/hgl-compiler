@@ -194,3 +194,50 @@ pub(crate) fn fitted_literal(value: &Expr) -> Option<Simple> {
     }
     literal(value)
 }
+
+/// LEX-8, LEX-11. Other scalar literals, borrowing the decoded text or calendar parts.
+pub fn scalar_literal(expr: &Expr) -> Option<&Value> {
+    match &expr.kind {
+        ExprKind::Literal(value @ (Value::Str(_) | Value::Temporal(_) | Value::Duration(_)))
+            if !expr.widened =>
+        {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+/// OPS-3. The member index of a core comparison outcome in an operand or trace.
+pub fn comparison_member(program: &Program, expr: &Expr) -> Option<usize> {
+    let ExprKind::EnumMember {
+        module,
+        declaration,
+        member,
+    } = &expr.kind
+    else {
+        return None;
+    };
+    (Some(*module) == program.core()
+        && program.modules[*module].declarations[*declaration].name == "CmpResult")
+        .then_some(*member)
+}
+
+impl Operand {
+    /// UNIT-7. Lower a specialized default in its isolated declaration scope.
+    pub fn lowered_default(
+        &self,
+        lowered: &crate::Lowered,
+    ) -> Option<(Vec<crate::nodes::Local>, crate::code::Value)> {
+        let Operand::Default { value, .. } = self else {
+            return None;
+        };
+        let (body, value) = crate::code::Pending::default().lower_default(
+            lowered.program,
+            &lowered.instances,
+            &lowered.operations,
+            &crate::calls::DefaultValue::Declared(value),
+            false,
+        );
+        Some((crate::code::locals(&body), value))
+    }
+}

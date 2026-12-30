@@ -1188,6 +1188,14 @@ fn nested_payload_reads_select_a_child_graph() {
 struct Quote { bid: i64 }
 const fn positive(p: tuple<i64, i64>) -> bool => p[0] > 0
 fn field(q: Quote?) -> bool => q != null && q.bid > 3
+fn alias_bid(q: Quote?) -> bool => q != null && ({
+    let current = q
+    current.bid > 3
+})
+fn alias_number(x: i64?) -> bool => x != null && ({
+    let current = x
+    current > 3
+})
 fn block_base(q: Quote?) -> bool => q != null && ({ q }).bid > 3
 fn chosen_base(c: bool, q: Quote?, r: Quote?) -> bool =>
     q != null && (if c { r } else { q }).bid > 3
@@ -1206,6 +1214,8 @@ fn inside(x: i64?) -> bool => x != null && ({
         "pair",
         "arm",
         "inside",
+        "alias_bid",
+        "alias_number",
         "block_base",
         "chosen_base",
         "negated",
@@ -1267,4 +1277,40 @@ fn above(a: i64?) -> bool {
             ..
         }))
     ));
+}
+
+/// EXPR-6, ERR-12, FN-15. A by-value argument leaves the entire
+/// continuation, including independent calls, inside the presence branch.
+#[test]
+fn anonymous_value_arguments_keep_the_guard() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn sibling(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && x > 3
+}
+fn sibling_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && q.bid > 3
+}
+fn guarded_direct(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(a: i64, b: i64) -> bool => a > b)(x, y)
+}
+fn guarded_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(a: i64, b: i64) -> bool => a > b)(q.bid, y)
+}
+"#,
+    )]);
+    for name in ["sibling", "sibling_bid", "guarded_direct", "guarded_bid"] {
+        let at = At::new(&program, name, 1);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
+            "{name}"
+        );
+    }
 }

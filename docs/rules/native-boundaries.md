@@ -18,14 +18,14 @@ analyser: partial
 
 analyser: partial
 
-- Compares what the rule names, where known, and reports its codes.
+- Compares what the rule names, where known, and reports its codes; known duplicates are `name.duplicate`.
 - Agreed readings (#517). Public parameter names match, generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
 - Plain conjuncts match in any order and grouping, equalities and inequalities between generic parameters in either operand order, and finite memberships in any type order (GEN-3, GEN-8).
 - Closed equalities use the requirement's constant comparison. Constant operands are evaluated before box conversion; against an `any` constant, a parameter is boxed by its declared type (TYPE-8). Numbers compare exactly, in lists and tuples too; nothing equals NaN (NUM-2, NUM-5, UNIT-13).
+- Concrete equalities and singleton memberships settle the parameters of `strip_null`, `atomic` and `delta`. An equality between parameters gives both a known type (GEN-3, #4477).
 - An equality that can bind a value must offer the same value: opposite zeros differ (UNIT-13). Self-equality does not restrict types, `i64`, `bool`, `str` and `duration` (GEN-3c.4). Other domains await comparison.
-- Repeated candidates with known equivalent constraints report `name.duplicate`, as does a part's second body for a candidate its first is confirmed to complete.
 - Dependent type operands compare by generic position where type identity is known. Repeated deferred conditions can match by written form and resolved references.
-- Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs. Provider selection remains open (NATIVE-4).
+- Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs.
 
 ## NATIVE-3
 
