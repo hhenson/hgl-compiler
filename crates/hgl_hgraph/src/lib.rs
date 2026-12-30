@@ -62,10 +62,11 @@ pub const GENERATED_HEADER: &str =
 /// The name `hgl emit --target` takes for this target.
 pub const TARGET: &str = "hgraph";
 
-/// FN-17: bound the copied callable bodies, their nesting and how many
+/// FN-17: bound copies per request and across the pass, nesting and how many
 /// deeper requests a declaration can make along one request chain.
 pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 200_000,
+    total: 2_000_000,
     depth: 512,
     growth: 64,
 };

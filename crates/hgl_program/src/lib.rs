@@ -56,7 +56,8 @@ pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, InstantiationRequest, Member, MemberOf, NamedKind, NativeType, Pack,
-    Parameter, ReflectedPack, Scalar, Signature, StructType, TraceStyle, Type, WrittenType,
+    Parameter, ReflectedPack, Scalar, ScalarProperty, Signature, StructType, TraceStyle, Type,
+    WrittenType,
 };
 
 /// The most instances of one generic declaration that one call is
@@ -763,8 +764,12 @@ pub mod codes {
         /// calls core's `slice` where the core a program holds declares none.
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
+        /// A trace comparison requests a tolerance this compiler cannot apply (TST-4).
+        pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 28] = [
+        pub const ALL: [&str; 29] = [
+            TRACE_TOLERANCE_UNSUPPORTED,
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,
