@@ -59,7 +59,7 @@ pub enum Selector {
         key: Result<Operand, Unwritten>,
         /// GEN-21a.2: the type of that connection. A key that is an ordinary
         /// value is given whole, as an atomic.
-        key_ty: Type,
+        key_ty: Box<Type>,
         /// The key's own source location.
         at: Location,
         /// The fields and tuple positions read of the entry's value,
@@ -401,7 +401,7 @@ impl Builder<'_, '_> {
             };
             let by = Selector::Entry {
                 key: self.connection(index, &key_ty),
-                key_ty,
+                key_ty: Box::new(key_ty),
                 at: index.at,
                 path,
                 ty: value.ty.clone(),
