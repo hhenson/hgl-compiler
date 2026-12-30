@@ -4,14 +4,17 @@
 use hgl_analyser::hir::{
     AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, LocalId, ValueCategory,
 };
-use hgl_analyser::{DeclarationKind, Detail, InterfaceKind, Phase, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, DispatchChoice, DispatchRound, InterfaceKind, Phase, Type,
+    dispatch_choices, dispatch_round, dispatch_selector,
+};
 use hgl_diagnostics::Location;
 
 use super::super::{bodies::Named, omitted_null};
 use super::generics::Generics;
 use super::shape::{Certainty, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
-use super::walk::{node, read, root, source};
+use super::walk::{Arm, node, read, root, source};
 use super::{BodyId, CallId, Flows, Given, Id, ServiceCall};
 use crate::calls::{
     KeyedMap, KeyedMapInput, LeftOut, OrderedReduction, keyed_map_call, left_out,
@@ -161,8 +164,7 @@ impl<'a> Flows<'a> {
             // that is not known.
             return Shape::Leaf(all(&given).possible());
         };
-        let (program, instances) = (self.program, self.instances);
-        let owner = &program.modules[module];
+        let owner = &self.program.modules[module];
         // MESH-8, SVC-23 item 1: an outside ask behaves like a subscribe
         // even if the implementation ignores the key. Connections cuts the
         // send at its feedback and reads the host directly (MESH-3).
@@ -174,6 +176,98 @@ impl<'a> Flows<'a> {
                 path,
             );
         }
+        if owner.declarations[declaration].kind == DeclarationKind::Dispatch {
+            let choices = dispatch_choices(self.program, callee, arguments);
+            if let Some(view) = self.view {
+                let choice = choices.iter().find(|one| one.programs.contains(&view));
+                return match choice {
+                    Some(choice) => self.dispatch(choice, (callee, at), arguments, &given, path),
+                    None => Shape::Leaf(all(&given).possible()),
+                };
+            }
+            // GEN-39g: programs with identical arms can differ on rounds.
+            let given = &given;
+            let mut arms: Vec<Arm<'_, 'a>> = Vec::new();
+            for choice in &choices {
+                for &view in &choice.programs {
+                    arms.push(Box::new(move |flows, path| {
+                        flows.view = Some(view);
+                        let result = flows.dispatch(choice, (callee, at), arguments, given, path);
+                        flows.view = None;
+                        result
+                    }));
+                }
+            }
+            return match arms.len() {
+                0 => Shape::Leaf(all(given).possible()),
+                1 => arms[0](self, path),
+                _ => self.choose(path, arms),
+            };
+        }
+        self.implementation(callee, arguments, given, false, path)
+    }
+
+    /// GEN-39e, GEN-39g.4: abstract selectors and calls on a round gate
+    /// every reachable implementation. Entering a round alone does not.
+    fn dispatch(
+        &mut self,
+        choice: &DispatchChoice,
+        (callee, at): (&Callee, Location),
+        arguments: &[Argument],
+        given: &[Given],
+        path: &mut Path,
+    ) -> Shape {
+        let body = self
+            .base
+            .active
+            .last()
+            .copied()
+            .or_else(|| self.active.last().map(|frame| frame.key.visit.call.body));
+        let caller = body.and_then(|id| crate::rounds::caller(self.program, self.instances, id));
+        let view = self.view.expect("dispatch program");
+        let on_round = dispatch_round(self.program, view, callee, caller.as_ref(), at)
+            == Some(DispatchRound::On);
+        if let [only] = choice.arms.as_slice()
+            && !choice.chooses
+            && !on_round
+        {
+            let inputs = only.arguments(arguments);
+            return self.implementation(&only.callee, &inputs, given.to_vec(), false, path);
+        }
+        let (slot, _) = dispatch_selector(self.program, callee, arguments).expect("dispatch");
+        let selector = arguments
+            .iter()
+            .zip(given)
+            .find(|(argument, _)| argument.parameter == Some(slot))
+            .map(|(_, input)| input.shape.whole())
+            .unwrap_or_default();
+        // GEN-39f: an unmatched value fails at runtime. With no known
+        // arms, wiring still continues after the call.
+        if choice.arms.is_empty() {
+            return node(selector, path);
+        }
+        let arms = choice.arms.iter().map(|arm| -> Arm<'_, 'a> {
+            Box::new(move |flows, path| {
+                let inputs = arm.arguments(arguments);
+                flows.implementation(&arm.callee, &inputs, given.to_vec(), on_round, path)
+            })
+        });
+        self.select(&selector, &all(given), path, arms.collect())
+    }
+
+    /// Enter a resolved call directly. A selected default has the dispatch's
+    /// own declaration and must not start selection again (GEN-39e.5).
+    fn implementation(
+        &mut self,
+        callee: &Callee,
+        arguments: &[Argument],
+        given: Vec<Given>,
+        on_round: bool,
+        path: &mut Path,
+    ) -> Shape {
+        let (module, declaration) = callee.declaration().expect("resolved call");
+        let (program, instances) = (self.program, self.instances);
+        let owner = &program.modules[module];
         let graph = owner.phases.get(declaration).copied().flatten() == Some(Phase::Graph);
         if !graph {
             return self.native(arguments, &given, path);
@@ -254,7 +348,7 @@ impl<'a> Flows<'a> {
             })
         });
         let slots = slots.collect();
-        let exit = self.body(key, body, slots, generics);
+        let exit = self.body(key, body, slots, generics, on_round);
         enter(exit, self, path)
     }
 

@@ -1109,14 +1109,20 @@ fn a_failing_default_of_a_losing_candidate_does_not_reject() {
             "const fn u() -> i64 => tie(1, 2, a: 0)\n",
             Some("m.hgl:8:24 operator/operator.ambiguous GEN-5"),
         ),
+        (
+            "const fn u() -> i64 => tie(1, 2, a: 1)\n",
+            Some("m.hgl:8:24 operator/operator.ambiguous GEN-5"),
+        ),
     ] {
         let checked = module(&format!("{wide}{uses}"));
-        assert_eq!(
-            checked.summary(),
-            Vec::from_iter(expected),
-            "{uses}{}",
-            checked.report
-        );
+        // GEN-6h: both declarations match tie(1, 2, a: 1) equally,
+        // even in modules whose only call is to wide.
+        let mut findings = vec![
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:7:15 warning/operator.candidates_tie GEN-6",
+        ];
+        findings.extend(expected);
+        assert_eq!(checked.summary(), findings, "{uses}{}", checked.report);
     }
 }
 
@@ -1727,7 +1733,12 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
         "const fn nullable_rejects_empty() -> i64 => empty_list(\"hi\")\n",
         "const fn non_nullable_rejects_list() -> i64 => pick_required(\"hi\")\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:19:48 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
 
     let parameter_of = |callee: &Callee| {
         let (module, declaration) = callee.declaration().unwrap();
@@ -1808,16 +1819,6 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
             "{caller}: expected LeftOut::Null"
         );
     }
-
-    // Known validation limit (#2243): candidate selection on `main` still
-    // selects this incompatible non-nullable candidate; here we check only
-    // that `left_out` refuses to admit the default.
-    let rejected_callee = sole_candidate_call(&checked, "non_nullable_rejects_list");
-    let rejected_parameter = parameter_of(&rejected_callee);
-    assert!(
-        left_out(&checked.program, &rejected_callee, 1, &rejected_parameter).is_none(),
-        "non-nullable candidate must not admit incompatible aggregate default"
-    );
 }
 
 /// GEN-6b.4, TYPE-8, EXPR-5: a candidate that widens a concrete operator

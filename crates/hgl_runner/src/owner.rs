@@ -70,9 +70,8 @@ pub(crate) fn file_owner(
         )
     })?;
     let header_span = header.span();
-    // A documentation comment on a `module` line is the node's first
-    // token (SDOC-1); the `module` or `application` line starts at the
-    // first non-trivia token (TST-21).
+    // An attached documentation comment is the header node's first token
+    // (SDOC-1). The header line starts at its first non-trivia token (TST-21).
     let start = header
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
