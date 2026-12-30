@@ -195,7 +195,7 @@ fn existential_type_operand(condition: &SourceUse) -> Option<Use> {
     let names_type = |node: &SourceUse| {
         node.is_name()
             || node.named_type()
-            || walk::form(node.body(), node.used) == crate::body::WrittenForm::ScalarType
+            || matches!(node.term(), Term::Ref(NameKey::Builtin(_)))
     };
     if left.bare_name() == Some(bound) && names_type(&right) {
         Some(right.used)
