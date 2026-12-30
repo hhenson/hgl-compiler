@@ -874,9 +874,10 @@ fn a_size_rejects_a_boolean_pack_membership_key() {
 fn a_pack_key_can_select_an_invalid_size_in_an_instance() {
     let checked = module(concat!(
         "const FIRST: i64 = 0\n",
-        "const WIDTHS: dict<bool, i64> = {true: -1, false: 4}\n",
+        "const INDICES: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const WIDTHS: dict<i64, i64> = {2: -1, 4: 4}\n",
         "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
-        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    let row: list<i64, WIDTHS[INDICES[FIRST in arg_keys(Ps)]]>? = null\n",
         "    return 0\n}\n",
         "const fn concrete() -> i64 => width(1)\n",
     ));
@@ -886,6 +887,28 @@ fn a_pack_key_can_select_an_invalid_size_in_an_instance() {
                 .summary()
                 .iter()
                 .any(|line| line.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-11, GEN-7, ERR-9: judge the maximum first even when only pack
+/// projection reveals its failure and value substitution reveals the minimum's.
+#[test]
+fn a_projected_window_maximum_failure_precedes_a_minimum_failure() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {false: 4}\n",
+        "fn windows<const N: i64, ...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], (10 // N)> {\n",
+        "    when { return 1 }\n}\n",
+        "fn concrete(x: i64) -> i64 {\n",
+        "    when { return len(windows<0>(x)) }\n}\n",
+    ));
+    assert!(
+        checked
+            .report
+            .contains("evaluating a window's size, `WIDTHS[")
+            && !checked.report.contains("evaluating a window's size, `(10"),
         "{}",
         checked.report
     );

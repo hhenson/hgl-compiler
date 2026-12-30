@@ -1025,30 +1025,32 @@ fn fault_in(
             );
             if named.0 || named.1 {
                 let holder = projected();
-                if let Some(size) = [(Some(maximum), named.0), (minimum.as_ref(), named.1)]
+                let projected_sizes = match &holder {
+                    Type::RollingWindow {
+                        maximum, minimum, ..
+                    } => [Some(maximum), Some(minimum.as_ref().unwrap_or(maximum))],
+                    _ => [None, None],
+                };
+                let evaluation_failure = [(Some(maximum), named.0), (minimum.as_ref(), named.1)]
                     .into_iter()
-                    .find_map(|(size, named)| size.filter(|size| named && fails(size)))
-                {
-                    let problem = failure("a window's size", size);
+                    .zip(projected_sizes)
+                    .find_map(|((size, named), projected)| {
+                        size.filter(|size| {
+                            named
+                                && (fails(size)
+                                    || projected.is_some_and(|size| {
+                                        crate::constant::fails_when_given(&size.value, &|_| None)
+                                    }))
+                        })
+                    })
+                    .map(|size| failure("a window's size", size));
+                if let Some(problem) = evaluation_failure {
                     return Some(fault(holder, (codes::CONSTANT_FAILURE, "TYPE-11", problem)));
                 }
                 if let Type::RollingWindow {
                     maximum, minimum, ..
                 } = &holder
                 {
-                    let evaluation_failure =
-                        [(Some(maximum), named.0), (minimum.as_ref(), named.1)]
-                            .into_iter()
-                            .find_map(|(size, named)| {
-                                size.filter(|size| {
-                                    named
-                                        && crate::constant::fails_when_given(&size.value, &|_| None)
-                                })
-                            })
-                            .map(|size| failure("a window's size", size));
-                    if let Some(problem) = evaluation_failure {
-                        return Some(fault(holder, (codes::CONSTANT_FAILURE, "TYPE-11", problem)));
-                    }
                     if let Some(problem) = window_problem((maximum, minimum.as_ref()), named) {
                         return Some(fault(holder, problem));
                     }

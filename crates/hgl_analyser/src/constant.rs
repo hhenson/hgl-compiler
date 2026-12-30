@@ -3780,7 +3780,9 @@ pub(crate) fn fold_projected_entries(
     fn has_boolean_index(value: &ConstantValue) -> bool {
         match value {
             ConstantValue::Entry(base, key) => {
-                matches!(**key, ConstantValue::Bool(_)) || has_boolean_index(base)
+                matches!(**key, ConstantValue::Bool(_))
+                    || has_boolean_index(base)
+                    || has_boolean_index(key)
             }
             ConstantValue::Field(base, _)
             | ConstantValue::Unary(_, base)
