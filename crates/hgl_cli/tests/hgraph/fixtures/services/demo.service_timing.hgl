@@ -183,8 +183,12 @@ test no_cycle_in_the_chosen_graph {
 # SVC-23 items 1 and 2, CTRL-1. The channel observes key changes
 # without deciding their timing. Its arrival takes one step (SVC-25).
 channel changes() -> i64
-fn enabled() -> bool { when { return true } }
-fn one() -> i64 { when { return 1 } }
+
+# A parameterless when has no input wake (TIME-11). Publish at start
+# (SOURCE-3) so the temporal if selects and samples its result at 0s
+# (CTRL-13), including when that result supplies the subscription key.
+fn enabled() -> bool { yield 0s: true }
+fn one() -> i64 { yield 0s: 1 }
 
 adaptor selected_count{on: bool} serves scaled, joined, changes {
     let n = count_of(scaled.keys)
