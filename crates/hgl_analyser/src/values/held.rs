@@ -108,15 +108,53 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
 /// `Recent`, is no part of what is published (TYPE-14). A type is left as it
 /// is while a generic parameter still decides.
 pub fn omission_removed<'t>(program: &Program, ty: &'t Type) -> &'t Type {
-    match ty.omission_removed() {
-        Type::Nullable(payload)
-            if payload.any_part(&|part| declared(program, part).is_some(), &|_| false)
-                && (connection_in_ordinary(program, payload)
-                    || matches!(struct_with_a_window(program, payload), Ok(Some(_)))) =>
-        {
-            payload
+    checked_omission_removed(program, ty).unwrap_or(ty)
+}
+
+/// TYPE-14: determine whether the outer question mark denotes omission.
+/// An incomplete field walk cannot decide between omission and a null.
+fn checked_omission_removed<'t>(
+    program: &Program,
+    ty: &'t Type,
+) -> Result<&'t Type, TypeStorageLimit> {
+    let present = ty.omission_removed();
+    if let Type::Nullable(payload) = present
+        && payload.any_part(&|part| declared(program, part).is_some(), &|_| false)
+        && (connection_in_ordinary(program, payload)
+            || struct_with_a_window(program, payload)?.is_some())
+    {
+        return Ok(payload);
+    }
+    Ok(present)
+}
+
+/// UNIT-8, GEN-13: check the omission boundary of each declared temporal
+/// input before body typing can use its nullable type to bind a null.
+pub(crate) fn check_omission_limits(
+    program: &Program,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    use crate::program::{DeclarationKind, Role};
+
+    for module in &program.modules {
+        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
+            if declaration.kind.role() != Some(Role::Temporal)
+                && declaration.kind != DeclarationKind::Operator
+            {
+                continue;
+            }
+            let Detail::Callable(signature) = detail else {
+                continue;
+            };
+            for parameter in &signature.parameters {
+                if !parameter.constant
+                    && parameter.pack.is_none()
+                    && checked_omission_removed(program, &parameter.ty).is_err()
+                {
+                    diagnostics.emit(crate::key_types::storage_limit(parameter.at));
+                }
+            }
         }
-        other => other,
     }
 }
 

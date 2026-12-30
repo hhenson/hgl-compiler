@@ -371,6 +371,7 @@ fn analyse_store(
     values::settle_served_arguments(&mut program, diagnostics);
     declared::check(&mut program, &structs, diagnostics);
     check_ordinary_inputs(&program, ordinary_inputs, diagnostics);
+    values::check_omission_limits(&program, diagnostics);
     signatures::check_defaults(&program, store, diagnostics);
     laws::check_requirements(&program, store, diagnostics);
     values::check_requirement_operands(&program, diagnostics);
