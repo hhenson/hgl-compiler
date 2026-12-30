@@ -265,6 +265,16 @@ fn formatted_text_on_the_sdk() {
     }
 }
 
+/// TYPE-5, TYPE-9, TIME-9, EXPR-7. Same record as the generated Rust runner's
+/// `fixed_parts_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn fixed_parts_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("composites", "", 0);
+    }
+}
+
 /// TYPE-11, END-9, EXPR-7. Same record as the generated Rust runner's
 /// `rolling_windows_have_one_record_on_both_targets`.
 #[test]

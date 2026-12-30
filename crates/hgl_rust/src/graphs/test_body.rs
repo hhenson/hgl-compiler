@@ -13,6 +13,7 @@ use hgl_lower::simple;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
+use crate::composites::Shape;
 use crate::names;
 use crate::program::place;
 
@@ -268,8 +269,14 @@ impl Writer<'_> {
     /// The engine's own `replay` of a trace written out (CEVAL-1, CEVAL-2). Core's
     /// is not needed for it.
     fn replay(&mut self, replayed: &Replayed, start: i64) -> String {
-        if struct_of(&replayed.ty).is_some() {
-            return self.struct_replay(replayed, start);
+        let program = self.lowered.program;
+        if struct_of(&replayed.ty).is_some() || Shape::of(program, &replayed.ty).is_some() {
+            return self.parts_replay(replayed, start);
+        }
+        if let Type::Atomic(whole) = &replayed.ty
+            && Shape::of(program, whole).is_some()
+        {
+            return self.atomic_replay(replayed, whole, start);
         }
         let ty = self.scalar(&replayed.ty, replayed.at);
         let cells = match &replayed.trace {

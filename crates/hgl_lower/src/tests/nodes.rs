@@ -2,10 +2,11 @@
 //! read from the kind the analyser records and the parameter's position
 //! (FN-3, FN-16, TIME-8).
 
+use hgl_analyser::hir::EndpointOperation;
 use hgl_analyser::{Injectable, LocalKind};
 use hgl_diagnostics::Diagnostics;
 
-use crate::code::{Change, StatementKind, Value, ValueKind};
+use crate::code::{Change, Effect, StatementKind, Step, Value, ValueKind};
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
 use super::{LIMITS, PASSES, body, declaration, program, signature};
@@ -130,4 +131,105 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
     assert_eq!(value.local(), Some(1));
     assert_eq!(element(read).0, Some(*local));
     assert!(returned("child").element.is_none());
+}
+
+/// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
+/// have the way to it beside the typed leaf, and a value put together its parts in
+/// the order written. A field left to its default has a scope of its own, so that
+/// construction has no plan.
+#[test]
+fn a_part_and_a_construction_have_plans() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64 = 1.0
+}
+fn read(p: tuple<bool, list<Quote, 2>>, i: i64) -> f64 {
+    when all_valid(p) { return p[1][i].ask }
+}
+fn asked(q: Quote) -> bool { when { return valid(q.ask) } }
+fn made(x: f64) -> Quote { when { return Quote(ask: x, bid: 2.0) } }
+fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let returned = |name: &str| -> &Value {
+        let id = (module, declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } = &handlers[0].body.code.statements[0].kind
+        else {
+            panic!("a publication");
+        };
+        assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
+        value
+    };
+    let part = returned("read").part.as_ref().unwrap();
+    assert_eq!((part.root, part.asks), (0, None));
+    let [Step::Member(1), Step::Position(index), Step::Member(1)] = part.path.as_slice() else {
+        panic!("{part:?}");
+    };
+    assert_eq!(index.local(), Some(1));
+    let part = returned("asked").part.as_ref().unwrap();
+    assert_eq!(part.asks, Some(EndpointOperation::Valid));
+    assert!(matches!(part.path.as_slice(), [Step::Member(1)]));
+    let make = returned("made").make.as_ref().unwrap();
+    let places: Vec<_> = make.parts.iter().map(|(place, _)| *place).collect();
+    assert_eq!(places, [1, 0]);
+    assert!(returned("short").make.is_none());
+}
+
+/// EXPR-3, CTRL-12: a `var` of a hook, what assigns it and a loop have a plan beside
+/// the typed statement. An update of `out` has none.
+#[test]
+fn a_statement_of_a_hook_has_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn total(xs: list<f64, 3>) -> f64 {
+    when all_valid(xs) {
+        var sum = 0.0
+        for x in xs { sum += x }
+        return sum
+    }
+}
+fn kept(x: i64) -> i64 {
+    inject out
+    when valid(x, out) { out += x }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let statements = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        &handlers[0].body.code.statements
+    };
+    let [first, each, ..] = statements("total").as_slice() else {
+        panic!("a variable and a loop");
+    };
+    for statement in [first, each] {
+        assert!(matches!(statement.kind, StatementKind::Typed(_)));
+    }
+    assert!(matches!(
+        first.plan.as_deref(),
+        Some(StatementKind::Var { value: Some(_), .. })
+    ));
+    let Some(StatementKind::For { body, .. }) = each.plan.as_deref() else {
+        panic!("{each:?}");
+    };
+    assert!(matches!(
+        body.statements[0].plan.as_deref(),
+        Some(StatementKind::Do {
+            effect: Effect::Store(_),
+            ..
+        })
+    ));
+    assert!(statements("kept")[0].plan.is_none());
 }

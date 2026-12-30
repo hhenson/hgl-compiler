@@ -10,11 +10,11 @@
 //! `docs/design/hgl-rust/PLAN.md` lowers every ordinary value to a `Value` of
 //! the node IR and takes this module away.
 
-use hgl_analyser::hir::{Expr, ExprKind, Form, LocalId, UnaryOperator, Value};
+use hgl_analyser::hir::{Argument, Expr, ExprKind, Form, LocalId, UnaryOperator, Value};
 use hgl_analyser::{NamedKind, Program, Type};
 
 use crate::statement::Ordinary;
-use crate::types::fields_of;
+use crate::types::{fields_of, fixed_list_size};
 use crate::wire::Operand;
 
 /// An ordinary value that is evaluated by naming it: it cannot fail, and it
@@ -48,42 +48,76 @@ pub(crate) fn simple(value: &Expr) -> Option<Simple> {
     }
 }
 
-/// A leaf of a struct that is written out: a field of a scalar type.
+/// A leaf of a composite that is written out: a part of a scalar type.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Leaf<'a> {
-    /// A number or a truth value, fitted to the field's type (EXPR-5).
+    /// A number or a truth value, fitted to the part's type (EXPR-5).
     Simple(Simple),
     /// A `str` literal, escapes decoded (LEX-8).
     Text(&'a str),
 }
 
-/// The leaves of one cell, each with the names of the fields that lead to it,
-/// the outermost first.
+/// The leaves of one cell, each with the way that leads to it, the outermost
+/// step first: a field by its name, and a position of a tuple or a list by its
+/// number.
 pub type Leaves<'a> = Vec<(Vec<String>, Leaf<'a>)>;
 
-/// The leaves that `value`, a cell of a struct's trace, publishes. `of`
-/// is the type of the trace. A whole value gives every leaf of `of`, and the fields
-/// of its own struct beside them (TIME-9a.1, TYPE-5), and a delta those that
-/// it names (TYPE-16). `None` where a part of it is not written out.
-pub fn struct_leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leaves<'a>> {
-    let (arguments, own, whole) = match &value.kind {
-        ExprKind::Construct { arguments, .. } => (arguments, &value.ty, true),
-        ExprKind::Delta { arguments } => (arguments, of, false),
+/// The leaves that `value`, a cell of the trace of a struct, a tuple or a fixed
+/// list, publishes. `of` is the type of the trace. A whole value gives every leaf
+/// of `of`, and the fields of its own struct beside them (TIME-9a.1, TYPE-5), and
+/// a delta those that it names (TYPE-16). `None` where a part of it is not
+/// written out, and for a delta that takes a value away.
+pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<Leaves<'a>> {
+    let parts: Vec<(String, Type, &'a Expr)> = match (&value.kind, of) {
+        (ExprKind::Tuple(entries), Type::Tuple(positions)) if entries.len() == positions.len() => {
+            let entries = entries.iter().zip(positions).enumerate();
+            entries
+                .map(|(place, (entry, ty))| (place.to_string(), ty.clone(), entry))
+                .collect()
+        }
+        (ExprKind::Sequence(entries), Type::List { element, size }) => {
+            fixed_list_size(size.as_ref())?;
+            let entries = entries.iter().enumerate();
+            entries
+                .map(|(place, entry)| (place.to_string(), (**element).clone(), entry))
+                .collect()
+        }
+        (ExprKind::Delta { arguments }, Type::List { element, size }) => {
+            fixed_list_size(size.as_ref())?;
+            let mut updated = Vec::new();
+            for argument in arguments {
+                // TYPE-16: `updated` is the first property of a list's delta.
+                let (Some(0), ExprKind::Pairs(entries)) =
+                    (argument.parameter, &argument.value.kind)
+                else {
+                    return None;
+                };
+                for (place, entry) in entries {
+                    let Simple::Int(place @ 0..) = literal(place)? else {
+                        return None;
+                    };
+                    updated.push((place.to_string(), (**element).clone(), entry));
+                }
+            }
+            updated
+        }
+        (ExprKind::Construct { arguments, .. }, _) => {
+            let fields = fields_of(program, &value.ty)?;
+            // TYPE-5: a default that a whole value takes is evaluated, not written.
+            if arguments.len() != fields.len() {
+                return None;
+            }
+            named(fields, arguments)?
+        }
+        (ExprKind::Delta { arguments }, _) => named(fields_of(program, of)?, arguments)?,
         _ => return None,
     };
-    let fields = fields_of(program, own)?;
-    let mut leaves = Vec::new();
-    for argument in arguments {
-        let (field, ty) = fields.get(argument.parameter?)?;
-        let given = &argument.value;
-        if let Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        } = ty
-        {
-            for (mut path, leaf) in struct_leaves(program, ty, given)? {
-                path.insert(0, field.name.clone());
-                leaves.push((path, leaf));
+    let mut found = Vec::new();
+    for (name, ty, given) in parts {
+        if composite(&ty) {
+            for (mut path, leaf) in leaves(program, &ty, given)? {
+                path.insert(0, name.clone());
+                found.push((path, leaf));
             }
             continue;
         }
@@ -98,10 +132,31 @@ pub fn struct_leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Optio
                 Leaf::Simple(fitted_literal(&given).filter(|value| *value != Simple::Null)?)
             }
         };
-        leaves.push((vec![field.name.clone()], leaf));
+        found.push((vec![name], leaf));
     }
-    // TYPE-5: a default that a whole value takes is evaluated, not written.
-    (!whole || arguments.len() == fields.len()).then_some(leaves)
+    Some(found)
+}
+
+/// The fields that `arguments` give, each with its name and its type.
+fn named<'a>(
+    fields: Vec<(&hgl_analyser::Member, Type)>,
+    arguments: &'a [Argument],
+) -> Option<Vec<(String, Type, &'a Expr)>> {
+    let given = arguments.iter().map(|argument| {
+        let (field, ty) = fields.get(argument.parameter?)?;
+        Some((field.name.clone(), ty.clone(), &argument.value))
+    });
+    given.collect()
+}
+
+/// Whether a part of the type `ty` has parts of its own in a trace.
+fn composite(ty: &Type) -> bool {
+    match ty {
+        Type::Named { kind, .. } => *kind == NamedKind::Struct,
+        Type::Tuple(_) => true,
+        Type::List { size, .. } => fixed_list_size(size.as_ref()).is_some(),
+        _ => false,
+    }
 }
 
 impl Operand {

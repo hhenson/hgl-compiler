@@ -1,0 +1,459 @@
+//! Structs, tuples and lists of a fixed length, with their parts in place
+//! (TYPE-5, TIME-7, TIME-9).
+//!
+//! A composite is written as a list of its parts: [`Both`] is one part and the
+//! rest, and `()` ends it. A list of a fixed length is a [`Row`]. The same two
+//! types hold a plain value, the parts of an output, a node's views of an input
+//! and the connections of a graph:
+//!
+//! ```text
+//! struct Quote { bid: f64, ask: f64 }
+//! plain value     Both<f64, Both<f64, ()>>
+//! output          InPlace<Both<Leaf<f64>, Both<Leaf<f64>, ()>>>
+//! input           Group<Both<Leaf<f64>, Both<Leaf<f64>, ()>>>
+//! ```
+//!
+//! An output has a stamp for the whole and one for each [`Leaf`]. A reader of a
+//! part has a link to the part itself ([`Wiring::parts`](crate::Wiring::parts)),
+//! so nothing is copied and there is no node between. An input holds a link for
+//! each leaf, since the parts of a connection may come from several nodes.
+//!
+//! An evaluation writes an output whole, and then every part ticks. A write or
+//! an `invalidate` of one part is not here yet (slice 3c, second part).
+
+use std::any::Any;
+use std::marker::PhantomData;
+
+use crate::memory::{Link, Spot, Stamped, Stored};
+use crate::piece::Reader;
+use crate::stored::registered;
+use crate::views::{In, NEVER, Out, Stamp, Time, Write};
+use crate::wiring::{Edges, PartWires, Sources, Wire};
+
+/// A part that readers can have: a value with its stamp.
+pub type Leaf<T> = Stamped<T>;
+
+/// One part of a composite, and those after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Both<A, B> {
+    /// The part.
+    pub first: A,
+    /// The parts after it, `()` for none.
+    pub rest: B,
+}
+
+registered! {
+    [A: Stored, B: Stored] Both<A, B> { Self { first, rest } }
+}
+
+/// The elements of a list of a fixed length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row<T, const N: usize>(pub [T; N]);
+
+registered! {
+    [T: Stored, const N: usize] Row<T, N> { Self(parts) }
+}
+
+// By hand: an array has it only up to 32 elements.
+impl<T: Default, const N: usize> Default for Row<T, N> {
+    fn default() -> Self {
+        Row(std::array::from_fn(|_| T::default()))
+    }
+}
+
+/// The type of an output whose parts lie in place.
+pub struct InPlace<P>(pub(crate) P);
+
+registered! {
+    @checked [P: Placed] InPlace<P> { Self(parts) }
+
+    // TIME-7, CTRL-13. A whole write publishes every part. Each keeps its own
+    // history of the cycle.
+    fn prepare_write(&mut self, previous: Option<&Self>, now: Time, _: Write) -> bool {
+        self.0.carry(previous.map(|whole| &whole.0), now);
+        true
+    }
+
+    fn parts(whole: Link<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        P::leaves(whole.inside().parts(), show);
+    }
+
+    // END-4, END-11. The parts go with the whole.
+    fn invalidate_children(out: &mut Out<'_, Self>) {
+        if out.valid() {
+            let now = out.now();
+            out.inside().0.lose(now);
+        }
+    }
+}
+
+// Every publication replaces the whole value, which a mesh can then keep.
+impl<P: Placed> crate::mesh::Moving for InPlace<P> {}
+
+impl<P: Placed> InPlace<P> {
+    /// The parts of `value`, to be written in one evaluation.
+    pub fn of(value: P::Value) -> Self {
+        InPlace(P::of(value))
+    }
+}
+
+impl<P: Placed> Default for InPlace<P> {
+    fn default() -> Self {
+        InPlace(P::never())
+    }
+}
+
+/// A composite as the type of one input. It is wired with the connections of
+/// its parts and seen as their views. There is no value of this type.
+pub struct Group<P>(PhantomData<fn(P) -> P>);
+
+/// What the parts of a composite are to the engine: a [`Leaf`], a [`Both`], a
+/// [`Row`], or `()`.
+pub trait Placed: Stored + Sized {
+    /// How many leaves it has.
+    const LEAVES: u32;
+    /// The same parts as a plain value.
+    type Value;
+    /// The connections of its parts in a graph.
+    type Wires: Copy;
+    /// Where the parts of an input lie.
+    #[doc(hidden)]
+    type Links: 'static + Send + Sync;
+    /// A node's views of the parts of an input.
+    type Views<'c>: Seen;
+
+    /// Parts that never had a value.
+    #[doc(hidden)]
+    fn never() -> Self;
+    /// The parts of `value`, not yet published.
+    #[doc(hidden)]
+    fn of(value: Self::Value) -> Self;
+    /// Publishes each part at `now`, with the history of the one before.
+    #[doc(hidden)]
+    fn carry(&mut self, previous: Option<&Self>, now: Time);
+    /// Takes the value of each part away at `now`. One that had none before the
+    /// cycle has lost nothing (END-5).
+    #[doc(hidden)]
+    fn lose(&mut self, now: Time);
+    /// Shows each leaf in order: its offset and its `Link`.
+    #[doc(hidden)]
+    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any));
+    /// The connections of the leaves, each the next one in order.
+    #[doc(hidden)]
+    fn wires(next: &mut PartWires) -> Self::Wires;
+
+    // The next four are those of an input: see `Inputs`.
+    #[doc(hidden)]
+    fn wire(wires: Self::Wires, to: &mut Edges<'_>);
+    #[doc(hidden)]
+    fn link(from: &mut Sources<'_>) -> Self::Links;
+    #[doc(hidden)]
+    fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c>;
+    #[doc(hidden)]
+    fn woke(links: &Self::Links, views: &Self::Views<'_>, reader: Reader<'_, '_>) -> bool;
+}
+
+impl<T: Stored + Default> Placed for Stamped<T> {
+    const LEAVES: u32 = 1;
+    type Value = T;
+    type Wires = Wire<T>;
+    type Links = Link<T>;
+    type Views<'c> = In<'c, T>;
+
+    fn never() -> Self {
+        Stamped::never(T::default())
+    }
+
+    fn of(value: T) -> Self {
+        Stamped::never(value)
+    }
+
+    fn carry(&mut self, previous: Option<&Self>, now: Time) {
+        let before = previous.map_or_else(Stamp::default, |part| *part.history());
+        *self.history_mut() = before.changed(now);
+    }
+
+    fn lose(&mut self, now: Time) {
+        if self.stamp() > NEVER {
+            let before = *self.history();
+            *self.history_mut() = if before.held_before(now) {
+                before.changed(-now)
+            } else {
+                Stamp::default()
+            };
+        }
+    }
+
+    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        let link = at.link();
+        show(link.offset(), &link);
+    }
+
+    fn wires(next: &mut PartWires) -> Wire<T> {
+        next.next()
+    }
+
+    fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+        to.add(wire);
+    }
+
+    fn link(from: &mut Sources<'_>) -> Link<T> {
+        from.next()
+    }
+
+    fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
+        reader.view(*link)
+    }
+
+    fn woke(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> bool {
+        reader.woke(*link, *view)
+    }
+}
+
+/// The end of the parts.
+impl Placed for () {
+    const LEAVES: u32 = 0;
+    type Value = ();
+    type Wires = ();
+    type Links = ();
+    type Views<'c> = ();
+
+    fn never() -> Self {}
+
+    fn of((): ()) -> Self {}
+
+    fn carry(&mut self, _: Option<&Self>, _: Time) {}
+
+    fn lose(&mut self, _: Time) {}
+
+    fn leaves(_: Spot<Self>, _: &mut dyn FnMut(u32, &dyn Any)) {}
+
+    fn wires(_: &mut PartWires) -> Self::Wires {}
+
+    fn wire((): (), _: &mut Edges<'_>) {}
+
+    fn link(_: &mut Sources<'_>) -> Self::Links {}
+
+    fn view<'c>((): &(), _: Reader<'_, 'c>) -> Self::Views<'c> {}
+
+    fn woke((): &(), (): &(), _: Reader<'_, '_>) -> bool {
+        false
+    }
+}
+
+impl<A: Placed, B: Placed> Placed for Both<A, B> {
+    const LEAVES: u32 = A::LEAVES + B::LEAVES;
+    type Value = Both<A::Value, B::Value>;
+    type Wires = Both<A::Wires, B::Wires>;
+    type Links = Both<A::Links, B::Links>;
+    type Views<'c> = Both<A::Views<'c>, B::Views<'c>>;
+
+    fn never() -> Self {
+        Both {
+            first: A::never(),
+            rest: B::never(),
+        }
+    }
+
+    fn of(value: Self::Value) -> Self {
+        Both {
+            first: A::of(value.first),
+            rest: B::of(value.rest),
+        }
+    }
+
+    fn carry(&mut self, previous: Option<&Self>, now: Time) {
+        self.first.carry(previous.map(|both| &both.first), now);
+        self.rest.carry(previous.map(|both| &both.rest), now);
+    }
+
+    fn lose(&mut self, now: Time) {
+        self.first.lose(now);
+        self.rest.lose(now);
+    }
+
+    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        A::leaves(at.first(), show);
+        B::leaves(at.rest(), show);
+    }
+
+    fn wires(next: &mut PartWires) -> Self::Wires {
+        Both {
+            first: A::wires(next),
+            rest: B::wires(next),
+        }
+    }
+
+    fn wire(wires: Self::Wires, to: &mut Edges<'_>) {
+        A::wire(wires.first, to);
+        B::wire(wires.rest, to);
+    }
+
+    fn link(from: &mut Sources<'_>) -> Self::Links {
+        Both {
+            first: A::link(from),
+            rest: B::link(from),
+        }
+    }
+
+    fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c> {
+        Both {
+            first: A::view(&links.first, reader),
+            rest: B::view(&links.rest, reader),
+        }
+    }
+
+    fn woke(links: &Self::Links, views: &Self::Views<'_>, reader: Reader<'_, '_>) -> bool {
+        A::woke(&links.first, &views.first, reader) || B::woke(&links.rest, &views.rest, reader)
+    }
+}
+
+impl<P: Placed, const N: usize> Placed for Row<P, N> {
+    const LEAVES: u32 = P::LEAVES * N as u32;
+    type Value = Row<P::Value, N>;
+    type Wires = [P::Wires; N];
+    type Links = [P::Links; N];
+    type Views<'c> = [P::Views<'c>; N];
+
+    fn never() -> Self {
+        Row(std::array::from_fn(|_| P::never()))
+    }
+
+    fn of(value: Self::Value) -> Self {
+        Row(value.0.map(P::of))
+    }
+
+    fn carry(&mut self, previous: Option<&Self>, now: Time) {
+        for (nth, part) in self.0.iter_mut().enumerate() {
+            part.carry(previous.map(|row| &row.0[nth]), now);
+        }
+    }
+
+    fn lose(&mut self, now: Time) {
+        for part in &mut self.0 {
+            part.lose(now);
+        }
+    }
+
+    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        for nth in 0..N {
+            P::leaves(at.nth(nth), show);
+        }
+    }
+
+    fn wires(next: &mut PartWires) -> Self::Wires {
+        std::array::from_fn(|_| P::wires(next))
+    }
+
+    fn wire(wires: Self::Wires, to: &mut Edges<'_>) {
+        for wire in wires {
+            P::wire(wire, to);
+        }
+    }
+
+    fn link(from: &mut Sources<'_>) -> Self::Links {
+        std::array::from_fn(|_| P::link(from))
+    }
+
+    fn view<'c>(links: &Self::Links, reader: Reader<'_, 'c>) -> Self::Views<'c> {
+        std::array::from_fn(|nth| P::view(&links[nth], reader))
+    }
+
+    fn woke(links: &Self::Links, views: &Self::Views<'_>, reader: Reader<'_, '_>) -> bool {
+        let mut parts = links.iter().zip(views);
+        parts.any(|(links, views)| P::woke(links, views, reader))
+    }
+}
+
+/// What a node asks of an input, whether that has parts or not (TIME-9).
+pub trait Seen: Copy {
+    /// Whether it has a value: of a composite, whether any part has.
+    fn valid(&self) -> bool;
+    /// Whether it was published in this cycle, or any part of it was.
+    fn modified(&self) -> bool;
+    /// Whether each part has a value by its own `valid`, one level deep.
+    fn all_valid(&self) -> bool;
+}
+
+impl<T> Seen for In<'_, T> {
+    fn valid(&self) -> bool {
+        In::valid(*self)
+    }
+
+    fn modified(&self) -> bool {
+        In::modified(*self)
+    }
+
+    fn all_valid(&self) -> bool {
+        In::valid(*self)
+    }
+}
+
+/// The end of the parts asks for nothing and has nothing.
+impl Seen for () {
+    fn valid(&self) -> bool {
+        false
+    }
+
+    fn modified(&self) -> bool {
+        false
+    }
+
+    fn all_valid(&self) -> bool {
+        true
+    }
+}
+
+impl<A: Seen, B: Seen> Seen for Both<A, B> {
+    fn valid(&self) -> bool {
+        self.first.valid() || self.rest.valid()
+    }
+
+    fn modified(&self) -> bool {
+        self.first.modified() || self.rest.modified()
+    }
+
+    fn all_valid(&self) -> bool {
+        self.first.valid() && self.rest.all_valid()
+    }
+}
+
+impl<A: Seen, const N: usize> Seen for [A; N] {
+    fn valid(&self) -> bool {
+        self.iter().any(A::valid)
+    }
+
+    fn modified(&self) -> bool {
+        self.iter().any(A::modified)
+    }
+
+    fn all_valid(&self) -> bool {
+        self.iter().all(A::valid)
+    }
+}
+
+/// `valid(input)` (TIME-9).
+pub fn valid(input: &impl Seen) -> bool {
+    input.valid()
+}
+
+/// `modified(input)` (TIME-9).
+pub fn modified(input: &impl Seen) -> bool {
+    input.modified()
+}
+
+/// `all_valid(input)` (TIME-9).
+pub fn all_valid(input: &impl Seen) -> bool {
+    input.all_valid()
+}
+
+/// EXPR-7. The element at `index`, from the end where that is below zero, or
+/// `None` where the list has none there.
+pub fn position<T: Copy>(parts: &[T], index: i64) -> Option<T> {
+    let at = if index < 0 {
+        index.checked_add(i64::try_from(parts.len()).ok()?)?
+    } else {
+        index
+    };
+    parts.get(usize::try_from(at).ok()?).copied()
+}

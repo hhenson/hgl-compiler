@@ -68,7 +68,8 @@ impl Writer<'_> {
         let mut text = String::new();
         let tab = indent(depth);
         for statement in &block.statements {
-            match &statement.kind {
+            // A `var` and a loop of a hook are typed, with what they do beside them.
+            match statement.plan.as_deref().unwrap_or(&statement.kind) {
                 StatementKind::Let { local, value, .. } => {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
@@ -98,8 +99,9 @@ impl Writer<'_> {
                     to: _,
                     change: Change::Whole(value),
                 } => {
-                    // TIME-7. The whole scalar is evaluated before it is written.
-                    let value = self.value(value, depth);
+                    // TIME-7. The whole value is evaluated before it is written.
+                    let written = self.value(value, depth);
+                    let value = self.written(value, written);
                     // TYPE-11, END-5. A value given to a window of a tick count
                     // arrives there.
                     let publish = if self.arrives { "arrive" } else { "write" };
@@ -210,6 +212,16 @@ impl Writer<'_> {
                     over: Over::Values { value, .. },
                     body,
                 } => {
+                    // CTRL-17. No statement changes an input, so its parts are read
+                    // one by one.
+                    if let [(local, _)] = binds.as_slice() {
+                        let name = self.locals[*local].clone();
+                        if let Some(head) = self.each_part(value, &name, &tab) {
+                            let pass = self.block(body, depth + 1);
+                            let _ = writeln!(text, "{head}{pass}{tab}}}");
+                            continue;
+                        }
+                    }
                     // CTRL-17. Read one snapshot even if the body changes the source.
                     let sequence = self.value(value, depth);
                     let pattern = match (Repr::of(&value.ty), binds.as_slice()) {
@@ -377,6 +389,8 @@ impl Writer<'_> {
             K::Call(call) => self.call(call, value, depth),
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
+            K::Typed(_) if let Some(of) = &value.part => self.part(of, value, depth),
+            K::Typed(_) if let Some(make) = &value.make => self.make(make, value, depth),
             K::Typed(_) if value.has_call_text() => {
                 self.missing(at, "a formatter with `Call.text`")
             }
@@ -645,8 +659,16 @@ impl Writer<'_> {
                 if let Some(list) = self.window_list(local, at) {
                     return list;
                 }
+                let binding = &self.bindings[local];
+                if self.composite(local).is_some() {
+                    let what = format!("a read of the whole of the input `{}`", binding.name);
+                    return self.missing(at, what);
+                }
                 let view = self.view(local);
-                let how = if scalar_type(&self.bindings[local].ty) == Some(crate::graphs::STR) {
+                // TYPE-9. The value of an `atomic` may hold a text too.
+                let how = if scalar_type(&binding.ty) == Some(crate::graphs::STR)
+                    || matches!(binding.ty, Type::Atomic(_))
+                {
                     "cloned"
                 } else {
                     "copied"

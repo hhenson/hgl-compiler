@@ -911,11 +911,9 @@ fn with_math(x: i64) -> bool {
 }
 fn calls_math(x: i64) -> bool => with_math(x)
 test uses_math { eval calls_math([1]) }
-fn with_var(x: i64) -> i64 {
-    when {
-        var held = x
-        return held
-    }
+fn with_sum(x: i64) -> i64 {
+    inject out
+    when valid(x, out) { out += x }
 }
 ";
     let (output, said) = written(&[("m.hgl", source)]);

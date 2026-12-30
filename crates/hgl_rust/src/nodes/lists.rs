@@ -12,6 +12,7 @@ use hgl_lower::nodes::Role;
 
 use super::Writer;
 use super::values::Repr;
+use crate::composites;
 use crate::program::place;
 
 impl Writer<'_> {
@@ -49,8 +50,8 @@ impl Writer<'_> {
         Some(format!("{held}.cloned().collect::<::std::vec::Vec<_>>()"))
     }
 
-    /// TIME-9, END-9. A window is all valid from its minimum on, and a scalar
-    /// where it is valid.
+    /// TIME-9, END-9. A window is all valid from its minimum on, an input with
+    /// parts where each of them is valid, and any other where it is valid itself.
     pub(super) fn all_valid(&mut self, locals: &[LocalId], at: Location) -> String {
         if locals
             .iter()
@@ -61,12 +62,14 @@ impl Writer<'_> {
         let tests: Vec<_> = locals
             .iter()
             .map(|&local| {
-                let method = if self.is_window(local) {
-                    "all_valid"
+                let view = self.view(local);
+                if self.composite(local).is_some() {
+                    format!("{}::all_valid(&{view})", composites::PATH)
+                } else if self.is_window(local) {
+                    format!("{view}.all_valid()")
                 } else {
-                    "valid"
-                };
-                format!("{}.{method}()", self.view(local))
+                    format!("{view}.valid()")
+                }
             })
             .collect();
         if tests.is_empty() {

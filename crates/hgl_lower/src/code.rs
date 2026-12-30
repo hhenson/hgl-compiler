@@ -8,6 +8,7 @@ mod call;
 mod element;
 mod format;
 mod function;
+mod part;
 mod value;
 pub use actions::{Append, Effect, Otherwise, Over};
 pub use bind::{Bind, Reads, by_value};
@@ -19,6 +20,7 @@ pub use element::Element;
 pub use format::{Format, FormatArgument, FormatPart};
 pub(crate) use function::locals;
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
+pub use part::{Make, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, Selection, Taken, Tested, Value, ValueKind, Values, null_only,
     question, struct_operand,
@@ -92,6 +94,21 @@ pub struct Statement {
     pub at: Location,
     /// The action at this point in the block.
     pub kind: StatementKind,
+    /// What a typed statement of a hook does, for a target that reads no typed
+    /// tree: a `var`, its assignment or a loop (CTRL-12, EXPR-3). `None` for one
+    /// that is lowered, and for a form that has no such plan yet.
+    pub plan: Option<Box<StatementKind>>,
+}
+
+impl Statement {
+    /// An action that is lowered.
+    pub(crate) fn new(at: Location, kind: StatementKind) -> Self {
+        Self {
+            at,
+            kind,
+            plan: None,
+        }
+    }
 }
 
 /// Statements of written hooks (TIME-5, TIME-7) and value functions (FN-1).
@@ -201,12 +218,9 @@ pub struct Place {
     /// None means the implicit result, Some names the explicit out local.
     pub root: Option<LocalId>,
     /// Empty for a whole publication.
-    pub path: Vec<Part>,
+    /// A write of a part is still a typed statement.
+    pub path: Vec<Step>,
 }
-
-/// A path step. Partial writes still use typed statements.
-#[derive(Debug, Clone)]
-pub enum Part {}
 
 /// What a publication writes (TIME-7).
 #[derive(Debug, Clone)]
@@ -275,6 +289,10 @@ impl Reads for Lower<'_> {
         self.block(statements)
     }
 
+    fn plans_parts(&self) -> bool {
+        self.returns == Returns::Publishes
+    }
+
     fn effect(&self, expr: &Expr) -> Option<StatementKind> {
         if self.returns == Returns::Gives
             && let ExprKind::Call { callee, .. } = &expr.kind
@@ -331,21 +349,16 @@ pub fn publication(
         let previous = pending.replace(updating);
         let value = values.value(value);
         pending.set(previous);
-        Statement {
-            at,
-            kind: StatementKind::Publish {
-                to: Place {
-                    root,
-                    path: Vec::new(),
-                },
-                change: Change::Whole(value),
-            },
-        }
+        let to = Place {
+            root,
+            path: Vec::new(),
+        };
+        let change = Change::Whole(value);
+        Statement::new(at, StatementKind::Publish { to, change })
     });
-    let leave = root.is_none().then_some(Statement {
-        at,
-        kind: StatementKind::Leave,
-    });
+    let leave = root
+        .is_none()
+        .then_some(Statement::new(at, StatementKind::Leave));
     // Each Option contributes zero or one action, always in this order.
     Some(publish.into_iter().chain(leave))
 }
@@ -378,7 +391,7 @@ impl Lower<'_> {
             if self.returns == Returns::Gives
                 && let Some(kind) = self.function_action(statement, hoisted)
             {
-                block.statements.push(Statement { at, kind });
+                block.statements.push(Statement::new(at, kind));
                 continue;
             }
             let kind = match statement {
@@ -406,7 +419,13 @@ impl Lower<'_> {
                 Stmt::Return { value: None, .. } => StatementKind::Leave,
                 _ => StatementKind::Typed(Box::new(statement.clone())),
             };
-            block.statements.push(Statement { at, kind });
+            let plan = matches!(kind, StatementKind::Typed(_))
+                .then(|| self.hook_action(statement, hoisted))
+                .flatten();
+            block.statements.push(Statement {
+                plan: plan.map(Box::new),
+                ..Statement::new(at, kind)
+            });
         }
         block
     }
@@ -431,12 +450,10 @@ impl Values<'_> {
             let (statements, tail) = crate::graphs::parts(expr);
             let mut block = self.reads.value_block(statements, self.locals);
             if let Some(value) = tail {
-                block.statements.push(Statement {
-                    at: value.at,
-                    kind: self.dropped(value).unwrap_or_else(|| {
-                        StatementKind::Typed(Box::new(Stmt::Expr(value.clone())))
-                    }),
-                });
+                let kind = self
+                    .dropped(value)
+                    .unwrap_or_else(|| StatementKind::Typed(Box::new(Stmt::Expr(value.clone()))));
+                block.statements.push(Statement::new(value.at, kind));
             }
             block
         };

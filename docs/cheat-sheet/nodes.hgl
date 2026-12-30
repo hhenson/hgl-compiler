@@ -198,6 +198,31 @@ fn window_size(prices: rolling_window<i64, 2>) -> i64 {
 }
 fn sizes_held(price: i64) -> i64 => window_size(last_two(price))
 
+# TYPE-5, TIME-7, TIME-9. A node gives a struct whole, and another reads its fields.
+struct Level {
+    bid: f64
+    ask: f64
+}
+fn level(price: f64) -> Level {
+    when { return Level(bid: price - 1.0, ask: price + 1.0) }
+}
+fn middle(quote: Level) -> f64 {
+    when all_valid(quote) { return (quote.bid + quote.ask) / 2.0 }
+}
+fn middle_of(price: f64) -> f64 => middle(level(price))
+fn sum_of(sizes: list<f64, 3>) -> f64 {
+    when all_valid(sizes) {
+        var sum = 0.0
+        for size in sizes { sum += size }
+        return sum
+    }
+}
+
+test reads_the_parts {
+    assert eval middle_of(price: [5.0, 6.0]) == [5.0, 6.0]
+    assert eval sum_of(sizes: [[1.0, 2.0, 3.0]]) == [6.0]
+}
+
 test reads_a_window {
     assert eval rise(price: [1, 2, 5]) == [_, 1, 3]
     assert eval sizes_held(price: [1, 2, 5]) == [_, 2, 2]
