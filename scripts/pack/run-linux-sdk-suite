@@ -1,7 +1,0 @@
-#!/bin/sh
-# Launch a plain Linux train suite from the standard test pack.
-set -eu
-export CXX=g++-15
-export LD_LIBRARY_PATH="$HGL_SDK_HGRAPH_DEPS/lib"
-export HGL_CPP_FLAGS=
-exec ./target/debug/hgl_build_tool packed-sdk "$1"
