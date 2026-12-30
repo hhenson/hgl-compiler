@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 127 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899)
+# eval-run: compiler, 131 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899, #2917)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -698,4 +698,61 @@ test a_loss_reaches_a_conjunct_before_the_selector {
     assert raises("numeric.division_by_zero") {
         let trace = eval shared(xs: [[1], delta<list<i64>>(removed: {0,})], n: [1, 0])
     }
+}
+
+# TIME-3, END-5, END-7 (#2917): the second part holds a value, so the
+# default validity check passes even on a resize of the vacant first part.
+fn once_struct(a: i64, quote: Sides) -> bool {
+    when modified(a, quote) {
+        passivate(a)
+        return true
+    }
+}
+fn guarded_struct(quote: Sides, n: i64) -> bool {
+    when 12 // n > 0 && modified(quote) { return true }
+}
+test unwoken_runs_struct {
+    assert eval once_struct(
+        a: [1, 2],
+        quote: [
+            delta<Sides>(ask: delta<list<i64>>(updated: {0: 9})),
+            delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+        ],
+    ) == [true, _]
+}
+test guarded_unwoken_struct {
+    assert eval guarded_struct(
+        quote: [
+            delta<Sides>(ask: delta<list<i64>>(updated: {0: 9})),
+            delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+        ],
+        n: [1, 0],
+    ) == [true, _]
+}
+fn once_tuple(a: i64, quote: tuple<list<i64>, list<i64>>) -> bool {
+    when modified(a, quote) {
+        passivate(a)
+        return true
+    }
+}
+fn guarded_tuple(quote: tuple<list<i64>, list<i64>>, n: i64) -> bool {
+    when 12 // n > 0 && modified(quote) { return true }
+}
+test unwoken_runs_tuple {
+    assert eval once_tuple(
+        a: [1, 2],
+        quote: [
+            (null, delta<list<i64>>(updated: {0: 9})),
+            (delta<list<i64>>(size_modified: 2), null),
+        ],
+    ) == [true, _]
+}
+test guarded_unwoken_tuple {
+    assert eval guarded_tuple(
+        quote: [
+            (null, delta<list<i64>>(updated: {0: 9})),
+            (delta<list<i64>>(size_modified: 2), null),
+        ],
+        n: [1, 0],
+    ) == [true, _]
 }
