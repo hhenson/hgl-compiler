@@ -2,12 +2,11 @@
 //! manifests.
 
 use std::fs;
-use std::path::Path;
 
 use hgl_rust::runtime::{CRATES, ENGINE, FILES, OLDEST_RUST, TEST_HOST, VALUE_RULES};
 
 fn read(path: &str) -> toml::Table {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
     let text = fs::read_to_string(root.join(path)).unwrap();
     text.parse().unwrap()
 }
