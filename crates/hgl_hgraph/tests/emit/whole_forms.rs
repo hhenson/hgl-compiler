@@ -2,6 +2,69 @@
 
 use super::emit;
 
+/// TIME-7, END-4, END-11: the forwarded delta must reach the same mark
+/// as a whole publication, including when only a field was invalidated.
+#[test]
+fn forwarding_a_child_carries_the_evaluations_invalidation() {
+    for (place, mark) in [
+        ("out", "invalidated_.mark()"),
+        ("out.name", "invalidated_.part("),
+    ] {
+        let unit = super::module(&format!(
+            r#"module m
+abstract struct Shape {{ name: str }}
+struct Round : Shape {{ radius: f64 }}
+fn forward(clear: bool, book: dict<str, Shape>, key: str) -> Shape {{
+    inject out
+    when valid(clear) && valid(book) && valid(key) {{
+        if clear {{ invalidate({place}) }}
+        return book[key]
+    }}
+}}
+"#
+        ));
+        super::in_order(
+            &unit,
+            &[
+                mark,
+                "::hglrt::pass_on(out_, ",
+                "::hglrt::keyed_child(",
+                ", &invalidated_);",
+            ],
+        );
+    }
+}
+
+/// EXPR-17, TIME-1, TIME-9a.3: iterate checked children and read each
+/// bound row's own size or the selected child's field.
+#[test]
+fn comprehensions_bind_children_of_structural_inputs() {
+    let unit = super::module(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn sizes(rows: list<list<Shape>>) -> list<i64> {
+    when valid(rows) { return [for row in rows: len(row)] }
+}
+fn names(rows: list<list<Shape>>, at: i64) -> list<str> {
+    when all_valid(rows) && valid(at) { return [for shape in rows[at]: shape.name] }
+}
+fn keyed(book: dict<str, list<Shape>>) -> list<i64> {
+    when valid(book) { return [for key, row in book: len(key) + len(row)] }
+}
+"#,
+    );
+    for expected in [
+        "row_hgl : ::hglrt::child_entries(::hglrt::checked_structure_view(rows_hgl, ",
+        "::hglrt::structure(::hglrt::checked_structure_view(row_hgl, ",
+        "shape_hgl : ::hglrt::child_entries(::hglrt::checked_structure_view(",
+        "::hglrt::checked_whole(::hglrt::child<0>(shape_hgl), ",
+        "[key_hgl, row_hgl] : ::hglrt::child_entries(::hglrt::checked_structure_view(book_hgl, ",
+    ] {
+        assert!(unit.contains(expected), "no `{expected}` in\n{unit}");
+    }
+}
+
 /// TYPE-16b: delta values have one endpoint. Their own delta is the
 /// entire held value, including for a delta embedded in a struct.
 #[test]

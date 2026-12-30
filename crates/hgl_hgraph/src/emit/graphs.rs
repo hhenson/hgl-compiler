@@ -113,8 +113,17 @@ impl Emitter<'_> {
     /// FN-6: a lifted call also takes ordinary arguments as configuration.
     /// Only a parameter marked `const` calls for FN-1 constant evaluation.
     pub(super) fn input_value(&mut self, input: &wire::Input, text: String) -> Option<String> {
-        match &input.from {
-            Ok(operand) if input.constant.is_some() => self.constant_operand(operand, text),
+        match (&input.from, &input.constant) {
+            (Ok(operand), Some((ty, _))) => {
+                // TYPE-8, EXPR-2: eval and run may have already evaluated
+                // this expression. Its conversion still happens here.
+                if let Some((source, null, at)) = input.configuration_source()
+                    && !self.check_any_type(ty, source, null, at)
+                {
+                    return None;
+                }
+                self.constant_operand(operand, text)
+            }
             _ => Some(text),
         }
     }
@@ -687,6 +696,10 @@ impl Emitter<'_> {
                             let updated = reference.as_deref().unwrap_or(&name);
                             text.push_str(&format!("{indent}{ref_var} = {updated};\n"));
                         }
+                        let replace = self.replace_capture(local);
+                        if !replace.is_empty() {
+                            text.push_str(&format!("{indent}{}\n", replace.trim_end()));
+                        }
                     }
                 }
             }
@@ -1045,10 +1058,12 @@ impl<'a> Printer<'a> {
                         emitter.missing_reason(at, &reasons::CAST_CONNECTION),
                     ));
                 }
-                return Some(Ports {
-                    value: scope.local(*local),
-                    reference: scope.ref_ports.get(local).cloned(),
-                });
+                let value = emitter.read_capture(*local, scope.local(*local));
+                let reference = scope
+                    .ref_ports
+                    .get(local)
+                    .map(|port| emitter.read_capture(*local, port.clone()));
+                return Some(Ports { value, reference });
             }
             Operand::Input { index, .. } => {
                 return self
@@ -1481,7 +1496,12 @@ impl<'a> Printer<'a> {
             Called::Unwritten(function, graph) => {
                 let signature = anonymous_signature(function);
                 (
-                    emitter.anonymous_helper(function, &signature, Some((graph, used_split)))?,
+                    emitter.anonymous_helper(
+                        function,
+                        &signature,
+                        Some((graph, used_split)),
+                        &[],
+                    )?,
                     true,
                 )
             }

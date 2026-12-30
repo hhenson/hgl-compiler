@@ -318,7 +318,7 @@ lowering: done
 
 lowering: done
 
-- `ServicePlan::order` puts an adaptor after those whose `feed`, `subscribe` or `publish` it calls.
+- `ServicePlan::order` puts an adaptor after those whose `feed`, `subscribe` or `publish` it calls. If the possible calls cycle, only certain calls constrain this order and the target ranks the chosen connections.
 
 hgraph: partial
 
@@ -327,16 +327,17 @@ hgraph: partial
 
 ## SVC-23
 
-lowering: partial
+lowering: done
 
 - Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. A mesh call carries dependence from key to result even when the member ignores its key.
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
-- Left: a dependence that only the building of the graph decides (local `services.wired_timing`, #2592).
+- `Delivery::Wiring` leaves a dependence on a wiring value to construction.
 
 hgraph: done
 
-- Opens an instance with what its clients send given at once or through a feedback, as the plan says.
+- Opens an instance with direct or feedback delivery. For a wiring choice, traces the selected outputs back to the input before closing the instance. For timing and cycle checks, temporal branches in adaptors and the entry record which incoming connections their ordinary choices read, accounting for variable rebinding (CTRL-1, CTRL-14, SVC-23, SVC-39).
+- A deferred sibling keeps incoming connections it can read before replacement or forward unchanged. Eager branches still choose their other captures (CTRL-4, CTRL-7, CTRL-14, FN-9).
 
 hgl-rust: partial
 
@@ -344,10 +345,10 @@ hgl-rust: partial
 
 ## SVC-24
 
-lowering: partial
+lowering: done
 
 - `Served::response` is fed back where the output of a `request` depends on its own `requests`. With `Served::arrives` it gives the three rows of the table.
-- Left: as SVC-23 (#2592).
+- As in SVC-23, the plan can defer the decision to construction.
 
 hgraph: done
 
@@ -489,11 +490,13 @@ lowering: partial
 
 - Items 1 to 3: a cycle of the connections of a whole run, the entry's and each bound adaptor's, fails admission (local `admission.connection_cycle`). A feedback, an arrival and a status are no steps.
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`. Joined meshes count as one adaptor that serves a `subscribe` to outside callers (MESH-8).
+- An ordinary choice inside a temporal child leaves a read confined to one arm conditional, including on return paths (CTRL-1). Construction decides a cycle that depends on that read.
 - A cycle through an unmade pass-through graph can be certain where known generic arguments or omitted nullable inputs select its branch, as for SVC-23. Tests: `service_timing`.
-- Left: a cycle that only the building of a graph decides (local `services.wired_timing`, #2592), and an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
+- Left: an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
 hgraph: partial
 
+- Construction rejects a selected call cycle containing a non-request, or a connection cycle left after the chosen feedbacks (RUN-4).
 - A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
 
 ## SVC-40
@@ -627,12 +630,12 @@ hgraph: done
 
 ## SVC-53
 
-lowering: partial
+lowering: done
 
 - Items 1 to 3: a `publish`'s dictionary is an input of SVC-23's test, fed back where an output of a service that the adaptor assigns depends on it (`Served::arrives`).
 - Item 5: what a client publishes is a step of a cycle (SVC-39). A call of a `publish` on a cycle of adaptors fails admission.
 - Item 7: a dictionary of windows takes the same feedback.
-- Left: as SVC-23 (#2592).
+- As in SVC-23, the plan can defer the decision to construction.
 
 hgraph: done
 

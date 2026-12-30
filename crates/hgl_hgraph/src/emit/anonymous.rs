@@ -8,6 +8,7 @@ use hgl_lower::body::Lowering;
 
 use super::Emitter;
 use super::names;
+use super::statements::Scope;
 
 impl Emitter<'_> {
     /// Give an invoked function a private C++ helper in the current
@@ -23,6 +24,7 @@ impl Emitter<'_> {
         function: &AnonymousFunction,
         signature: &Signature,
         graph: Option<(&Lowering, bool)>,
+        window_slots: &[usize],
     ) -> Option<String> {
         let name = names::temporary("anonymous", self.anonymous_number);
         self.anonymous_number += 1;
@@ -50,7 +52,7 @@ impl Emitter<'_> {
                 routes.as_ref(),
             )
         } else {
-            self.anonymous_value(function, signature, &name)
+            self.anonymous_value(function, signature, &name, window_slots)
         };
         self.temporal = outer;
         self.control = control;
@@ -69,19 +71,16 @@ impl Emitter<'_> {
         function: &AnonymousFunction,
         signature: &Signature,
         name: &str,
+        window_slots: &[usize],
     ) -> Option<String> {
         let local_names = names::LocalNames::of(&function.body.locals);
-        let (_, head) = self
+        let head = self
             .head(name, signature, &function.body, &local_names, function.at)?
-            .render(&[]);
+            .render_callback(window_slots);
         let mut text = format!("{head}\n{{\n");
-        self.value_body(
-            &function.body,
-            &local_names,
-            signature.result.as_ref(),
-            function.at,
-            &mut text,
-        )?;
+        let mut scope = Scope::with_names(self.program, &function.body, local_names);
+        scope.window_lists.extend(window_slots.iter().copied());
+        self.value_body(scope, signature.result.as_ref(), function.at, &mut text)?;
         text.push_str(&self.debug_end(function.at, function.at.span.end, "}\n".to_string()));
         Some(text)
     }

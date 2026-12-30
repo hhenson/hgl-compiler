@@ -2608,15 +2608,20 @@ fn a_function_after_a_forwarded_tuple_is_held_to_the_function_that_binds_the_pac
 #[test]
 fn a_whole_named_spread_preserves_a_required_key() {
     let source = r#"module m
-const fn need<...Ts>(rest: tuple<...Ts>, EXTRA named: ...{Ts}) -> i64
+const fn need<...Ts{1}>(rest: tuple<...Ts>, EXTRA named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 const fn relay<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => need(rest, ...named)
 test t { assert relay((10,), a: 20) == 1 }
 "#;
     for extra in ["", "extra: i64 = 0, ", "extra: i64 = 0, ignored: ...i64, "] {
-        accepts(&source.replace("EXTRA ", extra));
+        let bounded = source.replace("EXTRA ", extra);
+        accepts(&bounded);
+        accepts(&bounded.replace("Ts{1}", "Ts"));
     }
+    let (declarations, _) = source.split_once("test t").unwrap();
+    let too_few = declarations.replace("EXTRA ", "").replace("Ts{1}", "Ts{2}");
+    rejects(&too_few, "type/pack.cardinality");
 }
 
 /// FN-19, GEN-17c: excluding the keys that other slots could consume
@@ -2629,11 +2634,45 @@ const fn need<...Ts>(rest: tuple<...Ts>, extra: i64 = 0, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 const fn relay<...Us{2}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) && !("extra" in arg_keys(Us))
-        && !(0 in arg_keys(Us)) && !(1 in arg_keys(Us))
+        && !("rest" in arg_keys(Us)) && !(0 in arg_keys(Us)) && !(1 in arg_keys(Us))
 => need(rest, ...named)
 test t { assert relay((10, 20), a: 30, b: 40) == 1 }
 "#,
     );
+}
+
+/// GEN-7c, GEN-8, FN-19. A forwarded name may collide at specialization.
+#[test]
+fn a_whole_named_spread_must_avoid_fixed_and_generic_names() {
+    for (generic, fixed, given, name) in [
+        ("", "tag: i64, ", "0, ", "tag"),
+        ("", "", "", "rest"),
+        ("const extra: i64 = 0, ", "", "", "extra"),
+    ] {
+        let source = format!(
+            r#"module m
+const fn need<{generic}...Ts>({fixed}rest: tuple<...Ts>, named: ...{{Ts}}) -> bool
+    requires "a" in arg_keys(Ts) => true
+const fn relay<...Us{{2}}>(rest: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "a" in arg_keys(Us) EXCLUDE => need({given}rest, ...named)
+"#
+        );
+        let mut exclusions = String::new();
+        if name != "rest" {
+            exclusions.push_str(r#" && !("rest" in arg_keys(Us))"#);
+        }
+        let invalid = source.replace("EXCLUDE", &exclusions);
+        rejects(&invalid, "constraint/requires.unmet");
+        exclusions.push_str(&format!(r#" && !("{name}" in arg_keys(Us))"#));
+        let valid = source.replace("EXCLUDE", &exclusions);
+        accepts(&valid);
+        if name == "extra" {
+            for call in ["need<0>(", "need{extra: 0}("] {
+                rejects(&invalid.replace("need(", call), "constraint/requires.unmet");
+                accepts(&valid.replace("need(", call));
+            }
+        }
+    }
 }
 
 /// GEN-10, GEN-17c, GEN-32: positional arguments can give a named

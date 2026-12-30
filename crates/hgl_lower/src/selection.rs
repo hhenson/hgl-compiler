@@ -1235,15 +1235,15 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
                 ..
             }) => {
                 // An unmatched selector fails and cannot reach the exit (CTRL-6).
+                let mut arms = cases
+                    .iter()
+                    .map(|case| case.body.as_slice())
+                    .chain(default.as_deref())
+                    .peekable();
                 binds(selector)
-                    || ((!cases.is_empty() || default.is_some())
-                        && cases
-                            .iter()
-                            .all(|case| binds_on_exit(var, &case.body, None))
-                        && default
-                            .as_ref()
-                            .is_none_or(|body| binds_on_exit(var, body, None)))
+                    || (arms.peek().is_some() && arms.all(|arm| binds_on_exit(var, arm, None)))
             }
+            // A loop can make no pass.
             Node::Statement(Stmt::For { sequence, .. }) => binds(sequence),
             Node::Expression(Expr {
                 kind: ExprKind::ListComprehension { sequence, .. },
@@ -1460,7 +1460,8 @@ fn selection(
         .map(|(branch, writes)| {
             // Even a first binding confined to this arm needs local storage.
             let mut declares: Vec<_> = writes
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|var| !bound.contains(var))
                 .collect();
             // The continuation owns its ordinary variables and can rebind

@@ -151,7 +151,7 @@ impl Emitter<'_> {
         }
         // True for the call that is the whole of a statement.
         let statement = std::mem::take(&mut scope.statement_call);
-        let Some(called) = self.called_value(call, at) else {
+        let Some(called) = self.called_value(scope, call, at) else {
             return "0".to_string();
         };
         let written = self.value_call(scope, call, &called, statement, at);
@@ -174,7 +174,7 @@ impl Emitter<'_> {
 
     /// The C++ function that `call` calls. `None` for one not written, which
     /// is reported.
-    fn called_value(&mut self, call: &Call, at: Location) -> Option<String> {
+    fn called_value(&mut self, scope: &Scope, call: &Call, at: Location) -> Option<String> {
         let program = self.program;
         let target = match &call.target {
             Ok(target) => target,
@@ -193,7 +193,13 @@ impl Emitter<'_> {
                 self.missing_reason(at, &reasons::TEMPORAL_CALL_IN_VALUE_CODE);
                 return None;
             }
-            return self.anonymous_helper(function, &anonymous_signature(function), None);
+            let slots: Vec<_> = call
+                .arguments
+                .iter()
+                .filter(|arg| arg.pass == Pass::Refer && scope.window_list(&arg.value))
+                .map(|arg| arg.parameter)
+                .collect();
+            return self.anonymous_helper(function, &anonymous_signature(function), None, &slots);
         }
         let (module, declaration) = call.declaration?;
         let generics = &call.generics[..];
@@ -393,6 +399,15 @@ impl Emitter<'_> {
                 }
             } else if argument.last {
                 places.push_str(&format!("const {ty}& {name} = {text}; "));
+            } else if hold == Hold::AsValue
+                && argument.pass == Pass::Refer
+                && scope.window_list(&argument.value)
+                && argument.held == argument.value.ty
+            {
+                let library = crate::runtime::NAMESPACE;
+                steps.push_str(&format!(
+                    "const auto& {name} = ::{library}::list_operand_snapshot({text}); "
+                ));
             } else {
                 let reference = match argument.pass {
                     Pass::Endpoint(lent) => lent.native,

@@ -17,8 +17,8 @@ native type Symbol { text: str }
 native const fn symbol_of(text: str) -> Symbol
 native const fn trim(value: str) -> str
 
-# NATIVE-2, GEN-3, GEN-8. The provider repeats the equality by position.
-native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U
+# NATIVE-2, GEN-3, GEN-8. The provider repeats the conjuncts by generic position.
+native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
 
 export feed latest() -> f64
 

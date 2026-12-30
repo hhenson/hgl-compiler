@@ -151,6 +151,12 @@ class GivenBranches {
     /// The branch `made` that a key no other has selects.
     void otherwise(bool, std::shared_ptr<Open> made) { fallback_ = std::move(made); }
 
+    /// SVC-39: after composition, disconnect an unused capture without
+    /// changing the type facts or boundary shapes supplied to the branches.
+    void replace_source(std::size_t index, hgraph::WiringPortRef source) {
+        shaped_.sources.at(index) = std::move(source);
+    }
+
     /// CTRL-2, CTRL-13: `if_` over these branches, with the sample of the one
     /// selected. `keeps` where a branch holds a sink (FN-3).
     auto if_(const hgraph::Port<hgraph::TS<hgraph::Bool>>& condition, bool keeps) {

@@ -3,7 +3,6 @@
 //! of them with Cargo.
 
 use std::fs;
-use std::path::Path;
 
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
@@ -102,7 +101,8 @@ pub(crate) fn module(source: &str) -> (String, Vec<String>) {
 }
 
 pub(crate) fn golden(path: &str) -> String {
-    let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_rust_driver/tests/goldens");
+    let goldens =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_rust_driver/tests/goldens");
     let text = fs::read_to_string(goldens.join("scalar").join(path)).unwrap();
     text.replace("\r\n", "\n")
 }
@@ -849,6 +849,36 @@ fn choose(a: i64, b: i64, gate: bool) -> i64 {
         text.contains("    if b.valid() && b.modified() {"),
         "{text}"
     );
+}
+
+/// GEN-8, TYPE-14. Placed literals in a hook keep their optional representation.
+#[test]
+fn nullable_constants_in_node_hooks() {
+    let (text, said) = module(
+        "module m
+fn has_limit<const k: i64?>(x: i64) -> bool { when { return k != null } }
+fn differs<const k: i64?>(x: i64) -> bool {
+    when {
+        let v: i64? = x
+        return v != k
+    }
+}
+fn present(x: i64) -> bool => has_limit<3>(x)
+fn absent(x: i64) -> bool => has_limit<null>(x)
+fn local_limit<const k: i64?>(x: i64) -> bool {
+    when {
+        let v: i64? = k
+        return v != null
+    }
+}
+fn local_null(x: i64) -> bool => local_limit<null>(x)
+fn test_x(x: i64) -> bool => differs<null>(x)
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains("Some(3_i64)"), "{text}");
+    assert!(text.contains("None::<i64>"), "{text}");
+    assert!(text.contains(".is_some()"), "{text}");
 }
 
 /// A refusal names the first unsupported form, and reaches a test through

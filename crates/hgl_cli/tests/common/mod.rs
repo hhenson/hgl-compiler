@@ -21,9 +21,8 @@ pub const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_a
 
 /// The workspace root, the directory of the top `Cargo.toml`.
 pub fn workspace() -> PathBuf {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    // The workspace root is two levels above the crate.
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..")
 }
 
 /// Runs `hgl` with `arguments` and waits for it to finish.
@@ -35,9 +34,7 @@ pub fn hgl(arguments: &[&str]) -> Output {
 /// and a value, set in its environment. It shows no progress unless
 /// `environment` sets [`PROGRESS`].
 pub fn hgl_with(arguments: &[&str], environment: &[(&str, &str)]) -> Output {
-    // Cargo builds the binary before the test and puts its path in this
-    // environment variable at compile time.
-    Command::new(env!("CARGO_BIN_EXE_hgl"))
+    Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(arguments)
         .env(PROGRESS, "off")
         .envs(environment.iter().copied())
@@ -49,7 +46,7 @@ pub fn hgl_with(arguments: &[&str], environment: &[(&str, &str)]) -> Output {
 /// of `unset` taken out of it. It shows no progress unless `set` sets
 /// [`PROGRESS`].
 pub fn hgl_in(arguments: &[&str], set: &[(&str, &str)], unset: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     command
         .args(arguments)
         .env(PROGRESS, "off")
@@ -76,7 +73,7 @@ pub fn text(bytes: &[u8]) -> String {
 pub fn scratch(test: &str) -> PathBuf {
     // Cargo gives integration tests a scratch directory under `target/`,
     // and names the program it compiles from `tests/check.rs` `check`.
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+    let directory = hgl_test_paths::path!("CARGO_TARGET_TMPDIR")
         .join(env!("CARGO_CRATE_NAME"))
         .join(test);
     // Left over from an earlier run, perhaps; `ok()` ignores "not there".
@@ -138,7 +135,7 @@ pub fn argument(path: &Path) -> String {
 
 /// The path of a file in `tests/fixtures`.
 pub fn fixture(name: &str) -> String {
-    let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path: PathBuf = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("tests/fixtures")
         .join(name);
     path.display().to_string()

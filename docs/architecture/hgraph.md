@@ -402,6 +402,31 @@ A run that reaches a service composes in this order (SVC-11, SVC-22):
    it stands: in the root graph, a called graph or a child.
 5. The close of each instance, which ranks its nodes against its clients.
 
+When lowering leaves timing to construction, `begin_adaptor` records
+the instances of one graph. At `end_adaptor`, the runtime walks from
+the assigned outputs to their producers (SVC-23). For this walk alone
+it follows a request result to its argument. Keys and requests select
+delivery in their books. A published dictionary follows a reference to
+the selected side of the feedback (SVC-53).
+
+When a run checks timing or cycles at construction, `SelectionReads`
+records which captures ordinary choices use in the branches of both
+adaptors and the entry (CTRL-1, SVC-23, SVC-39). Wiring composes every
+branch, so all of them are settled (FN-3). A
+write alone requires a boundary slot but leaves its incoming connection
+available for filtering (CTRL-4, CTRL-7, CTRL-14). Each branch
+tracks assignment to the binding after evaluating its right side. This
+distinguishes replacements even when two boundary ports have no producer
+node (CTRL-14). An unused slot gets a silent port after composition,
+including where `GivenBranches` needs the original shapes and concrete
+struct information to compose the arms (TIME-9a.1). Each actual input still
+leads to every output of the host (TIME-2).
+
+After composing the entry, `check_cycles` rejects a cycle of adaptor
+calls containing any non-request service, even an unused call. It also
+checks the graph with each client joined to its instance, omitting
+feedbacks and channel arrivals (SVC-39, RUN-4).
+
 A client in a temporal child reads and writes the run's object, and gives
 the child no input or result. hgraph must still rank that child's node
 against the adaptor, so the outermost child that holds a client is named to
@@ -1100,7 +1125,7 @@ version and the reason allows it.
 The checks of the lists that follow the specification's and Core's pins run
 the pinned cases, which takes minutes and which `cargo test` leaves to
 `nightly`. They run where what was committed, staged or edited since then
-touches `spec/` or a list those checks read, or with `--pins`. The tool takes
+touches `spec/`, a listed test helper or a list those checks read, or with `--pins`. The tool takes
 these paths from the `check-lists-pins` step in `tests.toml`. The analyser's
 two checks of Core's conformance packs take seconds and run every time, so a
 change that adds or removes a warning there fails at once. A change of the

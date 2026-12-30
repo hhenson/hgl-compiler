@@ -53,6 +53,17 @@ use super::nodes::Placed;
 use super::reasons;
 use super::statements::Scope;
 
+/// SVC-23, SVC-39: the entry and its adaptors share one graph check.
+pub(super) fn inspect(plan: &ServicePlan) -> bool {
+    if plan.check_wiring {
+        return true;
+    }
+    plan.graphs
+        .iter()
+        .flat_map(|g| &g.serves)
+        .any(|served| [served.arrives, served.response].contains(&Some(Delivery::Wiring)))
+}
+
 /// The library's namespace for services.
 pub(super) const LIBRARY: &str = "::hglrt::services";
 
@@ -362,7 +373,7 @@ impl<'a> Emitter<'a> {
     ) -> Option<RunServices> {
         let Some(plan) = plan else {
             // RUN-2, SVC-11: one that fails admission is not run. Lowering
-            // reports it, and one that it does not time yet (#2592, #2601).
+            // reports it, and one that it does not time yet (#2601).
             if let Some(report) = self.services.refused(at) {
                 self.piece.reach.broken.get_or_insert(report.clone());
                 return None;
@@ -403,6 +414,10 @@ impl<'a> Emitter<'a> {
                 given[graph] = self.bind_options(bind, composed.body, locals, &mut run)?;
             }
         }
+        // SVC-23, SVC-39: keep the identity of each composed graph when
+        // the plan needs to inspect the calls or paths actually chosen.
+        let mut groups = vec![Vec::new(); plan.graphs.len()];
+        let inspect = inspect(plan);
         // Each instance is opened before any graph that calls one.
         for (graph, composed) in plan.graphs.iter().enumerate() {
             if plan.bindings[composed.binding].native {
@@ -420,7 +435,10 @@ impl<'a> Emitter<'a> {
                 }
                 let name = names::string(&name);
                 let kind = types.kind.as_str();
-                let open = format!("{LIBRARY}::open_{kind}<{}>", written.opened);
+                groups[graph].push(name.clone());
+                let wired = [served.arrives, served.response].contains(&Some(Delivery::Wiring));
+                let prefix = if wired { "open_wired" } else { "open" };
+                let open = format!("{LIBRARY}::{prefix}_{kind}<{}>", written.opened);
                 given[graph].push(name.clone());
                 match types.kind {
                     InterfaceKind::Subscribe | InterfaceKind::Request | InterfaceKind::Publish => {
@@ -462,6 +480,9 @@ impl<'a> Emitter<'a> {
                     .push(format!("{LIBRARY}::close({WIRING}, {name});"));
             }
         }
+        if inspect {
+            run.closing.insert(0, format!("{LIBRARY}::check_cycles();"));
+        }
         for &graph in &plan.order {
             let composed = &plan.graphs[graph];
             let binding = &plan.bindings[composed.binding];
@@ -489,11 +510,20 @@ impl<'a> Emitter<'a> {
                 let bind = services.bind(program, self.module, binding)?;
                 arguments.push(self.source_location(bind.call.at));
             }
+            if inspect {
+                let names = groups[graph].join(", ");
+                run.opening
+                    .push(format!("{LIBRARY}::begin_adaptor({{{names}}});"));
+            }
             run.opening.push(format!(
                 "{}({});",
                 placed.wiring_qualified(program, module),
                 arguments.join(", ")
             ));
+            if inspect {
+                run.opening
+                    .push(format!("{LIBRARY}::end_adaptor({WIRING});"));
+            }
         }
         Some(run)
     }
@@ -562,6 +592,9 @@ impl<'a> Emitter<'a> {
                 Some(instance) => instance.parameter(argument),
                 None => argument.parameter,
             }?;
+            if !self.check_any_conversion(&signature.parameters[index].ty, &argument.value) {
+                return None;
+            }
             let written = self.expression(&mut scope, &argument.value);
             held[index] = Some(self.held_option(
                 &mut scope,
@@ -577,7 +610,12 @@ impl<'a> Emitter<'a> {
             }
             let declared = instance.map_or(index, |instance| instance.original_parameter(index));
             let written = match left_out(program, callee, declared, parameter)? {
-                LeftOut::Default(default) => self.write_default(&default)?,
+                LeftOut::Default(default) => {
+                    if !self.check_any_conversion(&parameter.ty, &default) {
+                        return None;
+                    }
+                    self.write_default(&default)?
+                }
                 LeftOut::Null => "::std::nullopt".to_string(),
             };
             held[index] = Some(self.held_option(

@@ -330,7 +330,7 @@ fn returning_argument<'e>(
             ExprKind::Local(local) | ExprKind::Narrowed(local) if !may_fail(value) => {
                 earlier.push(local)
             }
-            ExprKind::Literal(_) if !may_fail(value) => {}
+            _ if value.kind.placed_literal().is_some() && !may_fail(value) => {}
             _ => return None,
         }
     }
