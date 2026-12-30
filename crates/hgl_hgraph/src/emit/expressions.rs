@@ -99,6 +99,15 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written
             }
+            // GEN-8, TYPE-14. A specialized null must select the optional
+            // overload even when its payload is read in an untaken branch.
+            K::Literal(Constant::PlacedNull) => {
+                scope.acted |= value.fails;
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                };
+                format!("{ty}{{::std::nullopt}}")
+            }
             K::Literal(Constant::Written(literal)) => {
                 scope.acted |= value.fails;
                 // GEN-8, TYPE-14: a present generic constant can already
@@ -174,9 +183,7 @@ impl Emitter<'_> {
                 if !self.check_boxed_equality(&of.ty, of.at) {
                     return "0".to_string();
                 }
-                // GEN-8, TYPE-8: a specialized null has the parameter's
-                // nullable type. Template deduction cannot recover it
-                // from std::nullopt alone.
+                // TYPE-8. Template deduction needs a type for a bare null.
                 let mut operand = self.code_value(scope, of);
                 if !hgl_lower::types::is_nullable(&of.ty) {
                     return format!("::{}::any{{{operand}}}", runtime::NAMESPACE);
@@ -248,7 +255,8 @@ impl Emitter<'_> {
                 format!("({left} {symbol} {right})")
             }
             K::Do(block, tail, _) if block.statements.is_empty() => match tail {
-                Some(tail) => self.code_value(scope, tail),
+                Some(tail) if self.accepts(&value.ty, tail) => self.code_value(scope, tail),
+                Some(_) => "0".to_string(),
                 None => self.missing_reason(at, &reasons::EMPTY_VALUE_BLOCK),
             },
             K::If(arms, Flow::Plain) => {
@@ -292,7 +300,9 @@ impl Emitter<'_> {
         let name = match test {
             Tested::Null | Tested::Present => {
                 let result = (test == Tested::Null) == equal;
-                if let ValueKind::Literal(Constant::Written(Value::Null)) = of.kind {
+                if let ValueKind::Literal(Constant::Written(Value::Null) | Constant::PlacedNull) =
+                    of.kind
+                {
                     return result.to_string();
                 }
                 let tested = match &of.kind {
@@ -342,6 +352,26 @@ impl Emitter<'_> {
     }
 
     fn typed_value(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if let Some((place, written)) = &scope.read_as
+            && place == value
+        {
+            // EXPR-18: use the target bound after evaluating the right
+            // operand. Indexing and nullable receiver checks can fail
+            // (EXPR-7, GEN-20g).
+            scope.read = true;
+            if reads_an_element(place) || place.has_nullable_receiver() || !self.certain(value) {
+                scope.acted = true;
+            }
+            return written.clone();
+        }
+        // TYPE-14, GEN-8. Only evaluating the payload can have effects.
+        if let ExprKind::NullableValue(inner) = &value.kind {
+            let Some(ty) = self.written_type(&value.ty, value.at) else {
+                return "0".to_string();
+            };
+            let inner = self.expression(scope, inner);
+            return format!("{ty}({inner})");
+        }
         let written = self.expression_text(scope, value);
         if !self.certain(value) {
             scope.acted = true;
@@ -383,17 +413,6 @@ impl Emitter<'_> {
 
     /// The text of [`Self::expression`].
     fn expression_text(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        if let Some((place, written)) = &scope.read_as
-            && place == value
-        {
-            // EXPR-18: use the target bound after evaluating the right
-            // operand. Looking up a list element can fail (EXPR-7).
-            scope.read = true;
-            if reads_an_element(place) || place.has_nullable_receiver() {
-                scope.acted = true;
-            }
-            return written.clone();
-        }
         if let Some(inner) = hgl_lower::code::struct_operand(value) {
             return self.struct_question(scope, value, inner);
         }
@@ -529,7 +548,17 @@ impl Emitter<'_> {
                     } else {
                         "const auto"
                     };
-                    let base = self.expression(scope, base);
+                    let snapshot = held == "const auto"
+                        && base
+                            .local_read()
+                            .is_some_and(|local| scope.window_lists.contains(&local));
+                    let mut base = self.expression(scope, base);
+                    let held = if snapshot {
+                        base = format!("::{}::list_operand_snapshot({base})", runtime::NAMESPACE);
+                        "const auto&"
+                    } else {
+                        held
+                    };
                     let index = self.expression(scope, index);
                     scope.acted = true;
                     let list = names::temporary("list", self.temporary());
@@ -663,13 +692,6 @@ impl Emitter<'_> {
             ExprKind::Delta { arguments } => self.delta(scope, value, arguments),
             ExprKind::Sequence(entries) => self.set_literal(scope, value, entries),
             ExprKind::Pairs(entries) => self.dict_literal(scope, value, entries),
-            ExprKind::NullableValue(inner) => {
-                let Some(ty) = self.written_type(&value.ty, value.at) else {
-                    return "0".to_string();
-                };
-                let inner = self.expression(scope, inner);
-                format!("{ty}({inner})")
-            }
             ExprKind::ParentList(inner) => self.parent_list(scope, value, inner),
             // TYPE-7: `Side(1)`, `Side("buy")`.
             ExprKind::EnumFrom {
@@ -787,7 +809,7 @@ impl Emitter<'_> {
         let mut text = format!("::std::optional<{ty}> {held};\n");
         // The place an assignment writes is not what these statements write.
         let assigning = scope.assigning.take();
-        self.settled(scope, value, Some((&ty, &held)), 0, &mut text);
+        self.settled(scope, value, Some((expected, &ty, &held)), 0, &mut text);
         scope.assigning = assigning;
         scope.before.push(text);
         format!("{ty}(*::std::move({held}))")
@@ -1051,7 +1073,13 @@ impl Emitter<'_> {
             );
             return false;
         }
-        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(value_ty, at)
+        // TYPE-8, TYPE-14: widening to any? boxes only a present payload.
+        // A whole nullable going into any has its own Convert expression.
+        let payload = match value_ty {
+            Type::Nullable(inner) if optional => inner.as_ref(),
+            _ => value_ty,
+        };
+        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(payload, at)
     }
 
     /// `left == right` or `left != right` where at least one operand is

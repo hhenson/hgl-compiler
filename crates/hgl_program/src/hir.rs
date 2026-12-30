@@ -3433,6 +3433,15 @@ impl ExprKind {
         }
     }
 
+    /// GEN-8, TYPE-14. A literal can carry the nullable type of its parameter.
+    pub fn placed_literal(&self) -> Option<&Value> {
+        match self {
+            Self::Literal(value) => Some(value),
+            Self::NullableValue(inner) => inner.kind.placed_literal(),
+            _ => None,
+        }
+    }
+
     /// The operator and operands of a symbol between two operands,
     /// however it is recorded: an [`ExprKind::Binary`], or the call the
     /// symbol stands for.

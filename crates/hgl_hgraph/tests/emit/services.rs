@@ -186,11 +186,10 @@ test t {{
     }
 }
 
-/// SVC-23: a run whose feedbacks only wiring decides is not written yet
-/// (#2592), and says so. The others of the program are.
+/// SVC-23: decide the feedback in the composed graph (#2592).
 #[test]
-fn a_run_that_is_not_timed_is_left_out() {
-    let emitted = emit(
+fn wiring_decides_the_feedback() {
+    let text = written(
         "subscribe held(key: i64) -> i64
 fn table(n: i64) -> dict<i64, i64> { when { } }
 fn size(keys: set<i64>) -> i64 { when { } }
@@ -215,12 +214,109 @@ test settled {
 }
 ",
     );
-    let [told] = &emitted.reported[..] else {
-        panic!("{:?}", emitted.reported);
-    };
-    assert!(told.contains("#2592"), "{told}");
-    assert_eq!(emitted.blocked("unsettled").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("settled"), None);
+    in_order(
+        &text,
+        &[
+            "open_wired_subscribe",
+            "begin_adaptor",
+            "end_adaptor",
+            "check_cycles",
+        ],
+    );
+    assert!(text.contains("open_subscribe"));
+}
+
+/// CTRL-1, SVC-23: the ordinary arm alone reads the capture. Register
+/// it while composing the branch, before wiring the shared inputs.
+#[test]
+fn wiring_tracks_captures_used_by_an_ordinary_choice() {
+    let text = written(
+        "subscribe held(key: i64) -> i64
+feed observed_count() -> i64
+fn table() -> dict<i64, i64> { when { } }
+fn size(keys: set<i64>) -> i64 { when { } }
+fn enabled() -> bool { when { return true } }
+fn one() -> i64 { when { return 1 } }
+const fn deep(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+adaptor maybe{on: bool} serves held, observed_count {
+    let n = size(held.keys)
+    held = table()
+    observed_count = if enabled() { if on { n } else { one() } } else { one() }
+}
+test selected {
+    bind maybe{on: deep(3)}
+    assert eval observed_count() == [1]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            "SelectionReads reads_",
+            "branch_inputs(inputs_)",
+            "compile_branch<",
+            "reads_.input(",
+            "shaped_.sources[",
+        ],
+    );
+}
+
+/// SVC-39, CTRL-14: even a plan with only feeds can need a wiring
+/// check. Track rebinding in the entry even when another capture needs
+/// the concrete type of a plain abstract struct (TIME-9a.1).
+#[test]
+fn a_cycle_check_alone_enables_entry_capture_tracking() {
+    let text = written(
+        "feed level() -> i64
+fn enabled() -> bool { yield 0s: true }
+fn one() -> i64 { yield 0s: 1 }
+const fn choose(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+adaptor guarded{on: bool} serves level {
+    level = if on { level() } else { one() }
+}
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+fn note(s: Shape, n: i64) -> i64 { when modified(n) { return n } }
+fn client(s: Shape, y: i64) -> i64 {
+    var x = level()
+    let use_x = choose(2)
+    if enabled() {
+        if !use_x { x = y }
+    } else {
+        x = note(s, y)
+    }
+    return x
+}
+fn round_client(s: Round, y: i64) -> i64 => client(s, y)
+test selected {
+    bind guarded{on: choose(2)}
+    assert eval round_client(s: [Round(name: \"r\", radius: 1)], y: [1]) == [1]
+}
+",
+    );
+    assert!(text.contains("check_cycles()"));
+    in_order(
+        &text,
+        &[
+            "SelectionReads::incoming(",
+            "SelectionReads::read(",
+            "SelectionReads::replace(",
+            "GivenBranches<",
+            "branches_.add<",
+            "reads_.input(",
+            "branches_.replace_source(",
+            "branches_.if_(",
+        ],
+    );
 }
 
 /// RUN-2, SVC-11 items 7 and 8, SVC-39: a test whose run fails admission is

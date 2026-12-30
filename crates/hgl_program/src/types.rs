@@ -1079,6 +1079,13 @@ pub enum ConstantValue {
         /// Where it is declared.
         at: Location,
     },
+    /// A GEN-17 key test whose pack or key is still open.
+    PackKeyMembership {
+        /// The lexical declaration of the type pack.
+        pack: Location,
+        /// The key being tested.
+        key: Box<ConstantValue>,
+    },
     /// A constant of a module (UNIT-13) whose value this compiler does
     /// not work out: a struct or a dictionary, or what its expression
     /// computes by a call that is not followed. It is the same as itself, and not known beside any

@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 131 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899, #2917)
+# eval-run: compiler, 138 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -577,6 +577,10 @@ fn list_at(step: i64) -> list<i64> {
         if step == 2 { out = delta<list<i64>>(size_modified: 3) }
         if step == 3 { invalidate(out) }
         if step == 4 { out = [] }
+        if step == 5 {
+            out[0] = 8
+            invalidate(out)
+        }
     }
 }
 fn sides_life(step: i64) -> bool => has_value(sides_at(step))
@@ -607,6 +611,11 @@ test rows_resized { assert eval rows_life([_, 2, 0, 1, 2, 5, 3]) == [_, _, true,
 test rows_cut { assert eval rows_life([0, 5, 5]) == [true, false, _] }
 test list_resized_then_cleared { assert eval list_life([_, 2, 3, 0, 3]) == [_, _, _, true, false] }
 test list_empty_then_resized { assert eval list_life([4, 2, 3]) == [true, false, _] }
+# END-4, END-5: an in-place write followed by a clear loses a held list
+# once. The same write into a vacant position gives the reader nothing.
+test list_write_then_clear {
+    assert eval list_life([0, 5, 2, 5]) == [true, false, _, _]
+}
 test tuple_resized {
     assert eval tuple_has_value(quote: [_, (delta<list<i64>>(size_modified: 2), null), (delta<list<i64>>(updated: {0: 1}), null)]) == [_, _, true]
 }
@@ -755,4 +764,73 @@ test guarded_unwoken_tuple {
         ],
         n: [1, 0],
     ) == [true, _]
+}
+
+# TIME-3, TIME-7, END-2, END-5 (#4407): another input wakes the reader.
+# Losing bid publishes on quote alone. Resizing vacant bid publishes on neither.
+fn read_changes(quote: Sides, pulse: i64) -> tuple<bool, bool> {
+    when modified(pulse) { return (modified(quote), modified(quote.bid)) }
+}
+test held_sibling_does_not_publish {
+    assert eval read_changes(
+        quote: [
+            Sides(bid: [1], ask: [2]),
+            delta<Sides>(bid: delta<list<i64>>(removed: {0,})),
+            delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+            delta<Sides>(bid: delta<list<i64>>(updated: {0: 1})),
+        ],
+        pulse: [1, 2, 3, 4],
+    ) == [(true, true), (true, false), (false, false), (true, true)]
+}
+
+# TIME-3, END-7: the same check applies through each enclosing collection.
+fn nested_change(quote: Nested) -> bool { when modified(quote) { return true } }
+fn tuple_change(rows: list<tuple<list<i64>, i64>>) -> bool { when { return true } }
+fn fixed_change(rows: list<list<i64>, 2>) -> bool { when modified(rows) { return true } }
+test nested_vacant_resize {
+    assert eval nested_change(quote: [
+        delta<Nested>(side: delta<Sides>(ask: delta<list<i64>>(updated: {0: 9}))),
+        delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))),
+    ]) == [true, _]
+}
+# TIME-3, END-5, END-7: tag keeps the outer value valid when side loses
+# its only value. The later resize of bid has nothing left to lose.
+struct TaggedSides {
+    tag: i64
+    side: Sides
+}
+fn tagged_at(step: i64) -> TaggedSides {
+    inject out
+    when {
+        if step == 1 { out = delta<TaggedSides>(tag: 1, side: delta<Sides>(bid: delta<list<i64>>(updated: {0: 7}))) }
+        if step == 2 { invalidate(out.side.bid) }
+        if step == 3 { out = delta<TaggedSides>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))) }
+        if step == 4 {
+            out.side.bid[0] = 8
+            invalidate(out.side.bid)
+        }
+    }
+}
+fn tagged_modified(quote: TaggedSides) -> bool { when { return modified(quote) } }
+fn tagged_changes(step: i64) -> bool => tagged_modified(tagged_at(step))
+test nested_clear_then_vacant_resize {
+    assert eval tagged_changes([1, 2, 3]) == [true, true, _]
+}
+# TIME-3, END-4, END-5: only the first clear loses a value through side.
+test nested_write_then_clear {
+    assert eval tagged_changes([1, 4, 3, 4]) == [true, true, _, _]
+}
+test tuple_in_list_vacant_resize {
+    assert eval tuple_change(rows: [
+        delta<list<tuple<list<i64>, i64>>>(updated: {0: (null, 9)}),
+        delta<list<tuple<list<i64>, i64>>>(updated: {0: (delta<list<i64>>(size_modified: 2), null)}),
+    ]) == [true, _]
+}
+test fixed_list_vacant_resize {
+    assert eval fixed_change(rows: [
+        delta<list<list<i64>, 2>>(updated: {1: delta<list<i64>>(updated: {0: 9})}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(size_modified: 2)}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(updated: {0: 1})}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(removed: {0,})}),
+    ]) == [true, _, true, true]
 }

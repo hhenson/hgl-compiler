@@ -204,6 +204,13 @@ impl ConstantValue {
                 (at == other).then_some(true)
             }
             (
+                V::PackKeyMembership { pack, key },
+                V::PackKeyMembership {
+                    pack: other_pack,
+                    key: other_key,
+                },
+            ) if pack == other_pack => alike(key.compared(other_key, floats)),
+            (
                 V::Named {
                     module,
                     declaration,
@@ -316,6 +323,7 @@ impl ConstantValue {
         matches!(
             self,
             V::Parameter { .. }
+                | V::PackKeyMembership { .. }
                 | V::Named { .. }
                 | V::Constructed { .. }
                 | V::BoxRead(..)
@@ -334,7 +342,7 @@ impl ConstantValue {
 pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Boxed(_, value, _) => symbolic(value),
-        ConstantValue::Parameter { .. } => true,
+        ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
@@ -514,6 +522,7 @@ impl ConstantValue {
             V::Tuple(values) => format!("({})", all(values)?),
             V::Unbounded => "unbounded".to_string(),
             V::Parameter { .. }
+            | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
             | V::BoxRead(..)
@@ -652,6 +661,9 @@ impl ConstantValue {
             ConstantValue::Parameter { at, .. } => named(*at),
             ConstantValue::Boxed(ty, value, _) => {
                 mentions_where(ty, named) || value.names_where(named)
+            }
+            ConstantValue::PackKeyMembership { pack, key } => {
+                named(*pack) || key.names_where(named)
             }
             ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {

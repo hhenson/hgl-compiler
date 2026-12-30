@@ -185,6 +185,8 @@ impl Value {
 pub enum Constant {
     /// The decoded literal.
     Written(Literal),
+    /// GEN-8, TYPE-14. A null already placed at its parameter's nullable type.
+    PlacedNull,
     /// UNIT-13. The module and declaration, evaluated on first use.
     Named(usize, usize),
     /// TYPE-7. The module, enum and member.
@@ -395,6 +397,10 @@ impl Values<'_> {
                 callee, arguments, ..
             } => K::Call(Box::new(self.call(expr, callee, arguments)?)),
             ExprKind::Literal(value) => K::Literal(Constant::Written(value.clone())),
+            ExprKind::NullableValue(inner) => K::Literal(match inner.kind.placed_literal()? {
+                Literal::Null => Constant::PlacedNull,
+                value => Constant::Written(value.clone()),
+            }),
             ExprKind::Constant {
                 module,
                 declaration,
@@ -496,7 +502,7 @@ pub fn question(operation: EndpointOperation) -> bool {
 }
 
 fn is_null(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Literal(Literal::Null))
+    matches!(expr.kind.placed_literal(), Some(Literal::Null))
 }
 
 /// CTRL-10, TYPE-14. Every possible value of this expression is null.
