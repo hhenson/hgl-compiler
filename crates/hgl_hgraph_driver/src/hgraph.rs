@@ -345,6 +345,7 @@ impl BuildSession {
         then(&Host {
             directory: &self.workspace.directory,
             executable: &|stem| self.workspace.test_executable(stem),
+            enforces_time_limits: true,
             libraries: sdk::library_path(description),
             jobs: self.jobs.as_deref(),
             written: &|paths| {

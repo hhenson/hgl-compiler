@@ -421,6 +421,13 @@ impl<'a> Typer<'a> {
         }
         let evaluate = |this: &mut Self, place: Option<&Type>| {
             let mark = this.mark();
+            // A failed enclosing expression can discard its typed operands.
+            // Keep the brace schema decisions for this read independently.
+            let own_audit = !braces.is_empty() && this.results.capture_key_reads().is_none();
+            if own_audit {
+                this.results.audit_capture_keys();
+            }
+            let first_key = this.results.capture_key_reads().map_or(0, <[_]>::len);
             let was_graph = this.modes.graph();
             let (expr, is_connection) =
                 this.with_position(Modes::GRAPH, was_graph && !in_header, |this| {
@@ -429,6 +436,33 @@ impl<'a> Typer<'a> {
                         was_graph && this.category(&expr) == ValueCategory::Connection;
                     (expr, is_connection)
                 });
+            let constructs = this.results.capture_key_reads().is_some_and(|keys| {
+                keys[first_key..]
+                    .iter()
+                    .any(|(at, field)| *field && braces.contains(at))
+            }) || constructs_in_size(&expr, &braces);
+            if own_audit {
+                this.results.finish_capture_keys(&mark.results);
+            }
+            if constructs {
+                this.take_back(mark, false);
+                let (rule, kind) = if code == codes::LIST_SIZE {
+                    ("TYPE-10", "a list's size is a compile-time count")
+                } else {
+                    (
+                        "TYPE-11",
+                        "a window's size is a compile-time tick count or duration",
+                    )
+                };
+                this.results.diagnostics.emit(error(
+                    Category::Type,
+                    code,
+                    size.at(),
+                    format!("{kind}, and this has a construction in it"),
+                    rule,
+                ));
+                return None;
+            }
             let has_lambda = !in_header
                 && was_graph
                 && walk::reached(size.body(), [size.used])
@@ -446,9 +480,9 @@ impl<'a> Typer<'a> {
                             )
                         )
                     });
-            (mark, expr, is_connection, lambda_phase_only)
+            Some((mark, expr, is_connection, lambda_phase_only))
         };
-        let (mut mark, mut expr, is_connection, lambda_phase_only) = evaluate(self, expected);
+        let (mut mark, mut expr, is_connection, lambda_phase_only) = evaluate(self, expected)?;
         if lambda_phase_only {
             self.take_back(mark, false);
             return None;
@@ -461,7 +495,7 @@ impl<'a> Typer<'a> {
             && expected.is_some()
         {
             self.take_back(mark, false);
-            let fallback = evaluate(self, None);
+            let fallback = evaluate(self, None)?;
             if fallback.2 || fallback.3 {
                 self.take_back(fallback.0, false);
                 return None;
@@ -482,24 +516,6 @@ impl<'a> Typer<'a> {
             clean
         };
         if !clean {
-            return None;
-        }
-        if constructs_in_size(&expr, &braces) {
-            let (rule, kind) = if code == codes::LIST_SIZE {
-                ("TYPE-10", "a list's size is a compile-time count")
-            } else {
-                (
-                    "TYPE-11",
-                    "a window's size is a compile-time tick count or duration",
-                )
-            };
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                code,
-                size.at(),
-                format!("{kind}, and this has a construction in it"),
-                rule,
-            ));
             return None;
         }
         Some(if let Some(ty) = constant {

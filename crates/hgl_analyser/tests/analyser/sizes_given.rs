@@ -859,6 +859,8 @@ fn a_brace_construction_written_in_a_size_is_rejected_at_the_size() {
         "const POINT: Point = {x: 2}\n",
         "fn named(xs: list<i64, (POINT + 1)>) {}\n",
         "fn dictionary(xs: list<i64, ({0: 3}[0])>) {}\n",
+        "fn bad_list(xs: list<i64, (({x: 2} + 1) + true)>) {}\n",
+        "fn bad_window(w: rolling_window<i64, (({x: 2} + 1) + true)>) {}\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -866,6 +868,8 @@ fn a_brace_construction_written_in_a_size_is_rejected_at_the_size() {
             "m.hgl:4:25 type/list.size TYPE-10",
             "m.hgl:5:36 type/rolling_window.size_kind TYPE-11",
             "m.hgl:5:50 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:9:27 type/list.size TYPE-10",
+            "m.hgl:10:38 type/rolling_window.size_kind TYPE-11",
         ],
         "{}",
         checked.report

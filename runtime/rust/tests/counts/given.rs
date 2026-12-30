@@ -67,7 +67,7 @@ impl Uses {
                 self.scheduler.after(FAR, Some("1"), false, cx, at)?;
             }
             Use::Logs => cx.logger().message(Level::Error, "a record"),
-            Use::Drops => self.scheduler.at(cx.now(), Some("a"), false, cx),
+            Use::Drops => self.scheduler.at(cx.now(), Some("a"), false, cx, at)?,
             Use::Stores => {
                 let store = cx.global_state();
                 store.put("count", self.count, at)?;
@@ -185,7 +185,7 @@ impl Piece for Clocked {
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         for _ in 0..*times {
-            black_box(cx.clock().now());
+            black_box(cx.clock().now(Self::DESC.at)?);
         }
         Ok(())
     }
