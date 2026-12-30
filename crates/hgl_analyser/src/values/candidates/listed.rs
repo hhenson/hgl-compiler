@@ -223,7 +223,7 @@ fn can_be(signature: &Signature, listed: &Type) -> Option<bool> {
 }
 
 /// The one destination that core's two permitted enum results share.
-pub(super) fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a Type> {
+fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a Type> {
     match (one, two) {
         (destination, Type::Result { value, error })
         | (Type::Result { value, error }, destination)
@@ -241,6 +241,27 @@ pub(super) fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> O
             Some(destination)
         }
         _ => None,
+    }
+}
+
+/// OPS-4, OPS-7: `convert<E>` states the enum even when the result has no
+/// place that says it. The policy still selects `E` or `result<E, error>`.
+pub(super) fn bind_enum_destination(
+    signature: &Signature,
+    wanted: &Wanted,
+    found: &mut [Option<Argument>],
+) {
+    if let Some(result) = signature.result.as_ref()
+        && let Some([one, two]) = wanted.among.as_deref()
+        && let Some(destination) = enum_conversion_destination(one, two)
+    {
+        let success = match result {
+            Type::Result { value, error } if **error == Type::Error => value.as_ref(),
+            other => other,
+        };
+        if bare_parameter(success, &signature.generics).is_some() {
+            infer(success, destination, &signature.generics, found);
+        }
     }
 }
 

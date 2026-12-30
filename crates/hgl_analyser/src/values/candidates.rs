@@ -38,7 +38,6 @@ pub(super) use defaults::{
 mod exact;
 use exact::callback_input_from_arguments;
 mod listed;
-use listed::enum_conversion_destination;
 mod literals;
 mod packs;
 mod parent_order;
@@ -4959,21 +4958,8 @@ fn candidate_bindings(
             found[index] = Some(Argument::Constant(Constant { text, value }));
         }
     }
-    // OPS-4, OPS-7: `convert<E>` states the enum even when the result's
-    // place says nothing. The policy still selects `E` or `result<E, error>`.
-    if Some(module) == typer.env.program.core()
-        && declaration.name == "convert"
-        && let Some(result) = signature.result.as_ref()
-        && let Some([one, two]) = wanted.among.as_deref()
-        && let Some(destination) = enum_conversion_destination(one, two)
-    {
-        let success = match result {
-            Type::Result { value, error } if **error == Type::Error => value.as_ref(),
-            other => other,
-        };
-        if bare_parameter(success, generics).is_some() {
-            infer(success, destination, generics, &mut found);
-        }
+    if Some(module) == typer.env.program.core() && declaration.name == "convert" {
+        listed::bind_enum_destination(signature, wanted, &mut found);
     }
     // GEN-5: "Match candidates against the requested output before
     // inputs". The `V` of core's `get<V>(store: GlobalState, const key:

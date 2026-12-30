@@ -2902,13 +2902,13 @@ fn a_service_given_a_pack_keeps_the_parts_it_uses() {
         "subscribe members<K>(x: atomic<set<K>>) -> i64\n",
         "feed packed<...Ks>() -> tuple<...Ks>\n",
         "feed grouped<...Ks>() -> set<tuple<...Ks>>\n",
-        "fn wrapped<...Ts{1:*}>(all: atomic<set<Ts[0]>>) -> tuple<...Ts> {\n",
-        "    let count = members<Ts[0]>(all)\n",
+        "fn wrapped<const k: i64, ...Ts>(all: atomic<set<Ts[k]>>) -> tuple<...Ts> {\n",
+        "    let count = members<Ts[k]>(all)\n",
         "    let group = grouped<...Ts>()\n",
-        "    let one = grouped<Ts[0], i64>()\n",
+        "    let one = grouped<Ts[k], i64>()\n",
         "    return packed<...Ts>()\n",
         "}\n",
-        "fn outer(all: atomic<set<Bond with key {.id}>>) -> tuple<Bond, i64> => wrapped<Bond with key {.id}, i64>(all)\n",
+        "fn outer(all: atomic<set<Bond with key {.id}>>) -> tuple<Bond, i64> => wrapped<0, Bond with key {.id}, i64>(all)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let mut made = None;
