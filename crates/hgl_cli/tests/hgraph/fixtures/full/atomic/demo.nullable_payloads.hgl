@@ -12,9 +12,11 @@ const fn quote(bid: i64, ask: i64) -> Quote => Quote(bid: bid, ask: ask, venue: 
 
 fn bid(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }
 fn fee(q: Quote?) -> i64 => if q != null { q.venue.fee } else { 0 }
+fn present(q: Quote?) -> bool => q != null
 test a_field {
     assert eval bid(q: [quote(3, 4), null, quote(5, 5)]) == [3, 0, 5]
     assert eval fee(q: [quote(3, 4), null]) == [1, 0]
+    assert eval present(q: [quote(3, 4), null, quote(5, 5)]) == [true, false, true]
 }
 
 fn total(q: Quote) -> i64 {
