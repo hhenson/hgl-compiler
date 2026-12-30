@@ -39,7 +39,7 @@ class JoinedStruct {
     template <plain_abstract S>
     void take(const hgraph::Port<S>& port) {
         selected_.take(port.given_struct());
-        // One that a moving key selected has the declared fields alone.
+        // A live read that carries the concrete fields joins as a literal does.
         whole_ = whole_ && port.known() == nullptr;
     }
 

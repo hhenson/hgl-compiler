@@ -528,7 +528,8 @@ analyser: done
 analyser: partial
 
 - Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call, a `serves` or a `bind` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
-- Subscription keys check named parts (TYPE-25, #3884). Checks for unstable whole abstract-struct keys remain pending (TYPE-1, #3878).
+- A client's argument whose struct holds an `f64` rejects before it widens to the abstract key, and the declared key warns (`key.unstable`, `key.unstable_struct`, TYPE-1, #3878). Tests: `types::abstract_key_places_check_the_type_before_widening`.
+- Subscription keys check named parts (TYPE-25, #3884).
 
 ## SVC-43
 

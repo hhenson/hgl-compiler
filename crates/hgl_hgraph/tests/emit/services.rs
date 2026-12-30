@@ -227,12 +227,9 @@ test settled {
     assert!(text.contains("open_subscribe"));
 }
 
-/// CTRL-1, SVC-23: the ordinary arm alone reads the capture. Register
-/// it while composing the branch, before wiring the shared inputs.
-#[test]
-fn wiring_tracks_captures_used_by_an_ordinary_choice() {
-    let text = written(
-        "subscribe held(key: i64) -> i64
+/// A subscription whose keys a feed can count, and `deep`, which only the
+/// construction of a run settles.
+const COUNTED: &str = "subscribe held(key: i64) -> i64
 feed observed_count() -> i64
 fn table() -> dict<i64, i64> { when { } }
 fn size(keys: set<i64>) -> i64 { when { } }
@@ -243,7 +240,16 @@ const fn deep(n: i64) -> bool {
     while i < n { i += 1 }
     return i > 2
 }
-adaptor maybe{on: bool} serves held, observed_count {
+";
+
+/// CTRL-1, SVC-23: the ordinary arm alone reads the capture. Register
+/// it while composing the branch, before wiring the shared inputs.
+#[test]
+fn wiring_tracks_captures_used_by_an_ordinary_choice() {
+    let text = written(
+        &[
+            COUNTED,
+            "adaptor maybe{on: bool} serves held, observed_count {
     let n = size(held.keys)
     held = table()
     observed_count = if enabled() { if on { n } else { one() } } else { one() }
@@ -253,6 +259,8 @@ test selected {
     assert eval observed_count() == [1]
 }
 ",
+        ]
+        .concat(),
     );
     in_order(
         &text,
@@ -273,18 +281,9 @@ test selected {
 #[test]
 fn wiring_tracks_captures_of_rehearsed_branches() {
     let text = written(
-        "subscribe held(key: i64) -> i64
-feed observed_count() -> i64
-fn table() -> dict<i64, i64> { when { } }
-fn size(keys: set<i64>) -> i64 { when { } }
-fn enabled() -> bool { when { return true } }
-fn one() -> i64 { when { return 1 } }
-const fn deep(n: i64) -> bool {
-    var i = 0
-    while i < n { i += 1 }
-    return i > 2
-}
-fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
+        &[
+            COUNTED,
+            "fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
     if open {
         if on { return n }
     } else { let checked = 12 // by }
@@ -300,6 +299,8 @@ test selected {
     assert eval observed_count() == [1]
 }
 ",
+        ]
+        .concat(),
     );
     assert_eq!(text.matches("continued_.rehearse(").count(), 2, "{text}");
     in_order(
