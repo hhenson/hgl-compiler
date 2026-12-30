@@ -2,6 +2,7 @@
 //! each harness root, and Rust module declarations link it to its files.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Seek};
@@ -15,6 +16,49 @@ use syn::{Attribute, Expr, Item, Lit, Meta, Token, punctuated::Punctuated};
 use super::{Pack, Program, Report, Result, children, relocate};
 
 const LIMIT: Duration = Duration::from_secs(180);
+const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
+
+/// Record the diff while the packer still has Git. The builder's base
+/// takes precedence over the main refs available to an older recipe.
+pub(super) fn pack_paths(tree: &Path) -> Result<()> {
+    let base = if let Some(base) = env::var_os("HGL_AI_BASE_SHA").filter(|base| base != "none") {
+        Some(base)
+    } else {
+        let mut main = None;
+        for candidate in ["refs/remotes/origin/main", "refs/heads/main"] {
+            let resolved = Command::new("git")
+                .args(["rev-parse", "--verify", "--quiet", candidate])
+                .output()?;
+            if resolved.status.success() {
+                main = Some(candidate.into());
+                break;
+            }
+        }
+        main
+    };
+    let Some(base) = base else {
+        // A local pack without main can still run the workspace suite.
+        println!("No base SHA or main ref for changed-test selection");
+        return Ok(());
+    };
+    let merge_base = crate::output(Command::new("git").args(["merge-base", "HEAD"]).arg(base))?;
+    let merge_base = std::str::from_utf8(&merge_base.stdout)?.trim_end();
+    let diff = crate::output(Command::new("git").args([
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-filter=AMT",
+        merge_base,
+        "HEAD",
+        "--",
+        "crates",
+    ]))?;
+    let paths = tree.join(CHANGED_PATHS);
+    fs::create_dir_all(paths.parent().expect("path list has a directory"))?;
+    fs::write(paths, diff.stdout)?;
+    Ok(())
+}
 
 struct Module {
     file: PathBuf,
@@ -98,7 +142,10 @@ fn read_items(
         }
         let (source, directory) = if let Some(path) = override_path {
             let source = module_dir.join(path);
-            let directory = source.parent().expect("module path has a parent").to_owned();
+            let directory = source
+                .parent()
+                .expect("module path has a parent")
+                .to_owned();
             (source, directory)
         } else {
             let directory = module_dir.join(name);
@@ -166,9 +213,10 @@ fn inventory(tree: &Path, pack: &Pack, files: &BTreeSet<PathBuf>) -> Result<Vec<
                 program.label.as_str()
             } else if program.kind == "lib"
                 || (program.kind == "bin"
-                    && !pack.programs.iter().any(|other| {
-                        other.kind == "lib" && other.crate_dir == program.crate_dir
-                    }))
+                    && !pack
+                        .programs
+                        .iter()
+                        .any(|other| other.kind == "lib" && other.crate_dir == program.crate_dir))
             {
                 program
                     .label
@@ -303,9 +351,13 @@ fn run_selected(
 }
 
 /// Run only non-ignored cases owned by the changed Rust test sources.
-pub(super) fn run(root: &Path, pack: &Pack, paths: &Path) -> Result<u8> {
+pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
     let tree = root.join("tree").canonicalize()?;
-    let mut files = changed_files(&tree, paths)?;
+    let paths = tree.join(CHANGED_PATHS);
+    if !paths.is_file() {
+        return Err("test pack has no changed-path list: build base unavailable".into());
+    }
+    let mut files = changed_files(&tree, &paths)?;
     if files.is_empty() {
         println!("No changed Rust files");
         return Ok(0);
@@ -411,7 +463,9 @@ mod tests {
         assert!(inline.test_only);
         assert_eq!(inline.file, root);
         assert_eq!(
-            owner(&modules, "ordinary::tests::cases::external").unwrap().file,
+            owner(&modules, "ordinary::tests::cases::external")
+                .unwrap()
+                .file,
             cases
         );
         let mut changed = BTreeSet::from([root.clone(), cases.clone(), production]);

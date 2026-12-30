@@ -41,7 +41,7 @@ pub(crate) enum PackCommand {
         lists_passed: bool,
     },
     /// Run tests from the build's NUL-delimited list of changed paths.
-    Changed { paths: PathBuf },
+    Changed,
     /// Run the test programs for one crate.
     Crate { name: String },
     /// Run the gate, integration or full suite of SDK cases.
@@ -264,6 +264,7 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         let path = Path::new(std::ffi::OsStr::from_bytes(path));
         copy(path, &tree.join(path))?;
     }
+    changed::pack_paths(&tree)?;
     let mut pack = Pack {
         place: format!("/hgl-compiler-pack/{:x<221}", ""),
         binaries: Vec::new(),
@@ -627,8 +628,8 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let exe = env::current_exe()?;
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     let pack = read_pack(&root.join("tree"))?;
-    if let PackCommand::Changed { paths } = &mode {
-        return changed::run(root, &pack, paths);
+    if matches!(mode, PackCommand::Changed) {
+        return changed::run(root, &pack);
     }
     let tree = relocate(root, &pack)?;
     let lists_passed = matches!(
@@ -640,7 +641,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     );
     let mut report = Report::default();
     let programs = match mode {
-        PackCommand::Changed { .. } => unreachable!(),
+        PackCommand::Changed => unreachable!(),
         PackCommand::All { shard, shards, .. } => {
             report = Report::from_env()?;
             if shard == 0 || shard > shards {
