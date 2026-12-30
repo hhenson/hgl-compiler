@@ -261,7 +261,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("phases.rs", 3),
     ("laws.rs", 0),
     ("signatures.rs", 3),
-    ("signatures/native.rs", 1),
+    ("signatures/native.rs", 0),
     // Slice 4 (#1440).
     ("read.rs", 1),
     ("read/applications.rs", 3),
@@ -587,7 +587,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values.rs", [0, 2, 0, 0]),
     ("values/attribute_reads.rs", [1, 0, 0, 0]),
     ("values/call_checks.rs", [3, 0, 0, 0]),
-    ("values/calls.rs", [2, 0, 0, 0]),
+    ("values/calls.rs", [3, 0, 0, 0]),
     ("values/children.rs", [4, 0, 0, 0]),
     ("values/constants.rs", [2, 0, 0, 0]),
     ("values/format_calls.rs", [0, 1, 0, 0]),

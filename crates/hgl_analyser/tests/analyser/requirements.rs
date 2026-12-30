@@ -5041,34 +5041,37 @@ fn an_any_on_the_operator_declaration_binds_k() {
     assert_eq!(locals(&checked, "two_types")[2..], ["out: dict<str, f64>"]);
 }
 
-/// GEN-10: the two deliberate rejections of the fragment, each as
-/// "does not hold", not as "not known to hold": with both arguments an
-/// `f64` the `any` holds for no argument; with `by_id` a
-/// `dict<i64, f64>` the `each` rejects it, K being `str` from `prices`.
+/// GEN-3 and GEN-10: a false public requirement excludes all candidates.
+/// The existential fails for two scalars, and the universal fails for
+/// dictionaries with different keys, whichever argument binds K first.
 #[test]
-fn the_equality_fragment_rejections_are_unmet_not_untold() {
-    let checked = module(
-        &(keyed_equality()
-            + "fn both(one: f64, two: f64) -> dict<str, f64> =>\n"
-            + "    keyed(scaled, one, two)\n"
-            + "fn by_id(prices: dict<str, f64>, by_id: dict<i64, f64>) -> dict<str, f64> =>\n"
-            + "    keyed(scaled, prices, by_id)\n"),
-    );
-    assert_eq!(checked.findings.len(), 2, "{}", checked.report);
-    for finding in &checked.findings {
-        assert_eq!(finding.code, "constraint/requires.unmet");
-        assert_eq!(finding.rule, "GEN-3");
+fn a_false_reflected_public_requirement_excludes_all_candidates() {
+    let declared = keyed_equality();
+    for (parameters, arguments) in [
+        ("one: f64, two: f64", "one, two"),
+        (
+            "prices: dict<str, f64>, by_id: dict<i64, f64>",
+            "prices, by_id",
+        ),
+        (
+            "prices: dict<str, f64>, by_id: dict<i64, f64>",
+            "by_id, prices",
+        ),
+    ] {
+        let checked = module(&format!(
+            "{declared}fn probe({parameters}) -> dict<str, f64> => keyed(scaled, {arguments})"
+        ));
+        let [finding] = checked.findings.as_slice() else {
+            panic!("{}", checked.report);
+        };
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, "keyed");
+        assert!(
+            checked.report.contains("does not hold"),
+            "{}",
+            checked.report
+        );
     }
-    assert!(
-        checked.report.contains("does not hold"),
-        "{}",
-        checked.report
-    );
-    assert!(
-        !checked.report.contains("not known to hold"),
-        "{}",
-        checked.report
-    );
 }
 
 /// GEN-10: the operator declaration's `any` binds without a candidate
