@@ -1577,6 +1577,57 @@ fn native_parts_compare_constant_relations_and_quantifiers() {
     );
 }
 
+/// NATIVE-2, TYPE-8: a concrete subject can equal a boxed constant only
+/// when the payload type agrees, even when the provider uses a literal.
+#[test]
+fn native_parts_compare_boxed_booleans_and_strings() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "const B: any = true\n",
+                "const S: any = \"item\"\n",
+                "const OPT: any? = B\n",
+                "native const fn mixed_bool<const N: bool>() -> i64 requires N != B\n",
+                "native const fn same_bool<const N: bool>() -> i64 requires N != B\n",
+                "native const fn mixed_str<const N: str>() -> i64 requires N != S\n",
+                "native const fn same_str<const N: str>() -> i64 requires N != S\n",
+                "native const fn wrong_bool<const N: bool>() -> i64 requires N != S\n",
+                "native const fn wrong_str<const N: str>() -> i64 requires N != B\n",
+                "native const fn lifted<const N: bool?>() -> i64 requires N != OPT\n",
+                "native const fn whole<const N: bool?>() -> i64 requires N != B\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn mixed_bool<const N: bool>() -> i64 requires N != false {}\n",
+                "native const fn same_bool<const N: bool>() -> i64 requires N != true {}\n",
+                "native const fn mixed_str<const N: str>() -> i64 requires N != \"other\" {}\n",
+                "native const fn same_str<const N: str>() -> i64 requires \"item\" != N {}\n",
+                "native const fn wrong_bool<const N: bool>() -> i64 requires N != true {}\n",
+                "native const fn wrong_str<const N: str>() -> i64 requires N != \"item\" {}\n",
+                "native const fn lifted<const N: bool?>() -> i64 requires N != true {}\n",
+                "native const fn whole<const N: bool?>() -> i64 requires N != true {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
+            "provider.hgl:9:17 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// NATIVE-2, GEN-3c, GEN-10, UNIT-13: binding equalities preserve
 /// constant identity, and an existential compares known type identities.
 #[test]

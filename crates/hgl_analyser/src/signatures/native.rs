@@ -532,10 +532,7 @@ impl ValueConstraint {
     ) -> Option<bool> {
         let (value, other) = match (&self.tested, &other.tested) {
             (None, None) => return Some(true),
-            (Some(value), None) | (None, Some(value)) => {
-                return matches!(value, ConstantValue::Int(_) | ConstantValue::Float(_))
-                    .then_some(false);
-            }
+            (Some(value), None) | (None, Some(value)) => return value.key().map(|_| false),
             (Some(value), Some(other)) => (value, other.substituted(&rename)),
         };
         if value.same(&other) == Some(true) {
@@ -813,22 +810,38 @@ fn value_constraint(
     } else {
         Offer::Unavailable
     };
-    let tested = subject_value(expected, read.tested_against(expected)?);
+    // With an optional box the subject lifts its nullable payload. A
+    // required box instead holds the subject's whole declared type.
+    let optional_box = matches!(read.ty(), Some(ty @ Type::Nullable(_)) if ty.is_any_box());
+    let tested = subject_value(expected, read.tested_against(expected)?, optional_box);
     Some(ValueConstraint { tested, offered })
 }
 
-/// TYPE-8, NUM-2, NUM-5: find the numeric subject value that can equal
+/// TYPE-8, NUM-2, NUM-5: find the concrete subject value that can equal
 /// this operand. Leave symbolic operands for comparison after renaming.
-fn subject_value(expected: &Type, operand: ConstantValue) -> Option<ConstantValue> {
+fn subject_value(
+    expected: &Type,
+    operand: ConstantValue,
+    optional_box: bool,
+) -> Option<ConstantValue> {
     use ConstantValue as V;
-    let Type::Scalar(subject @ (Scalar::I64 | Scalar::F64)) = expected else {
+    if expected.is_any_box() || expected.identity().is_none() {
         return Some(operand);
-    };
+    }
+    let subject = constant::non_null(expected);
     let value = match operand {
-        V::Boxed(tag, value, false) if tag.identity().is_some() && value.key().is_some() => {
-            (tag.as_ref() == expected).then_some(*value)?
+        V::Boxed(tag, value, false) if value.key().is_some() => {
+            let boxed = if optional_box { subject } else { expected };
+            match tag.identity() {
+                Some(identity) => (Some(identity) == boxed.identity()).then_some(*value)?,
+                None => return Some(V::Boxed(tag, value, false)),
+            }
         }
+        V::Null if !matches!(expected, Type::Nullable(_)) => return None,
         value => value,
+    };
+    let Type::Scalar(subject @ (Scalar::I64 | Scalar::F64)) = subject else {
+        return Some(value);
     };
     // A cast only proposes a candidate. Exact equality rejects rounding,
     // saturation at the i64 bounds, and NaN.
